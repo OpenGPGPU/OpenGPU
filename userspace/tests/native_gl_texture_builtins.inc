@@ -2214,32 +2214,572 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         {GL_MAX_DRAW_BUFFERS, 4, "MAX_DRAW_BUFFERS"},
         {GL_MAX_COLOR_ATTACHMENTS, 4, "MAX_COLOR_ATTACHMENTS"},
         {GL_MAX_TEXTURE_SIZE, 2048, "MAX_TEXTURE_SIZE"},
+        {GL_MAX_CUBE_MAP_TEXTURE_SIZE, 2048, "MAX_CUBE_MAP_TEXTURE_SIZE"},
         {GL_MAX_3D_TEXTURE_SIZE, 256, "MAX_3D_TEXTURE_SIZE"},
         {GL_MAX_ARRAY_TEXTURE_LAYERS, 256, "MAX_ARRAY_TEXTURE_LAYERS"},
+        {GL_MAX_RENDERBUFFER_SIZE, 2048, "MAX_RENDERBUFFER_SIZE"},
+        {GL_MAX_SAMPLES, 4, "MAX_SAMPLES"},
         {GL_MAX_VERTEX_ATTRIB_STRIDE, 2048, "MAX_VERTEX_ATTRIB_STRIDE"},
+        {GL_MAX_VERTEX_UNIFORM_COMPONENTS, 1024, "MAX_VERTEX_UNIFORM_COMPONENTS"},
+        {GL_MAX_VERTEX_UNIFORM_VECTORS, 256, "MAX_VERTEX_UNIFORM_VECTORS"},
+        {GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, 1024, "MAX_FRAGMENT_UNIFORM_COMPONENTS"},
+        {GL_MAX_FRAGMENT_UNIFORM_VECTORS, 256, "MAX_FRAGMENT_UNIFORM_VECTORS"},
+        {GL_MAX_VERTEX_UNIFORM_BLOCKS, 12, "MAX_VERTEX_UNIFORM_BLOCKS"},
+        {GL_MAX_FRAGMENT_UNIFORM_BLOCKS, 12, "MAX_FRAGMENT_UNIFORM_BLOCKS"},
+        {GL_MAX_COMBINED_UNIFORM_BLOCKS, 72, "MAX_COMBINED_UNIFORM_BLOCKS"},
+        {GL_MAX_UNIFORM_BUFFER_BINDINGS, 72, "MAX_UNIFORM_BUFFER_BINDINGS"},
         {GL_MAX_UNIFORM_BLOCK_SIZE, 16384, "MAX_UNIFORM_BLOCK_SIZE"},
+        {GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 64, "UNIFORM_BUFFER_OFFSET_ALIGNMENT"},
+        {GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, 50176, "MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS"},
+        {GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, 50176, "MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS"},
+        {GL_MAX_VERTEX_OUTPUT_COMPONENTS, 64, "MAX_VERTEX_OUTPUT_COMPONENTS"},
+        {GL_MAX_FRAGMENT_INPUT_COMPONENTS, 64, "MAX_FRAGMENT_INPUT_COMPONENTS"},
+        {GL_MAX_VARYING_COMPONENTS, 64, "MAX_VARYING_COMPONENTS"},
+        {GL_MAX_VARYING_VECTORS, 16, "MAX_VARYING_VECTORS"},
+        {GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, 16, "MAX_VERTEX_TEXTURE_IMAGE_UNITS"},
         {GL_MAX_TEXTURE_IMAGE_UNITS, 16, "MAX_TEXTURE_IMAGE_UNITS"},
+        {GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112, "MAX_COMBINED_TEXTURE_IMAGE_UNITS"},
+        {GL_MAX_COMPUTE_UNIFORM_BLOCKS, 12, "MAX_COMPUTE_UNIFORM_BLOCKS"},
+        {GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, 32, "MAX_COMPUTE_TEXTURE_IMAGE_UNITS"},
+        {GL_MAX_COMPUTE_UNIFORM_COMPONENTS, 1024, "MAX_COMPUTE_UNIFORM_COMPONENTS"},
+        {GL_MAX_COMBINED_COMPUTE_UNIFORM_COMPONENTS, 50176, "MAX_COMBINED_COMPUTE_UNIFORM_COMPONENTS"},
+        {GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, 16384, "MAX_COMPUTE_SHARED_MEMORY_SIZE"},
+        {GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, 128, "MAX_COMPUTE_WORK_GROUP_INVOCATIONS"},
+        {GL_MAX_COMPUTE_ATOMIC_COUNTERS, 8, "MAX_COMPUTE_ATOMIC_COUNTERS"},
+        {GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS, 1, "MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS"},
+        {GL_MAX_COMBINED_ATOMIC_COUNTERS, 8, "MAX_COMBINED_ATOMIC_COUNTERS"},
+        {GL_MAX_COMBINED_ATOMIC_COUNTER_BUFFERS, 1, "MAX_COMBINED_ATOMIC_COUNTER_BUFFERS"},
+        {GL_MAX_ATOMIC_COUNTER_BUFFER_BINDINGS, 1, "MAX_ATOMIC_COUNTER_BUFFER_BINDINGS"},
+        {GL_MAX_ATOMIC_COUNTER_BUFFER_SIZE, 32, "MAX_ATOMIC_COUNTER_BUFFER_SIZE"},
+        {GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, 4, "MAX_COMPUTE_SHADER_STORAGE_BLOCKS"},
+        {GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS, 4, "MAX_COMBINED_SHADER_STORAGE_BLOCKS"},
+        {GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 4, "MAX_SHADER_STORAGE_BUFFER_BINDINGS"},
+        {GL_MAX_SHADER_STORAGE_BLOCK_SIZE, 134217728, "MAX_SHADER_STORAGE_BLOCK_SIZE"},
+        {GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, 256, "SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT"},
+        {GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4, "MAX_COMPUTE_IMAGE_UNIFORMS"},
+        {GL_MAX_COMBINED_IMAGE_UNIFORMS, 4, "MAX_COMBINED_IMAGE_UNIFORMS"},
         {GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, -8, "MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
         {GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, 7, "MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
     };
     for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
         GLint value = -1;
         glGetIntegerv(limits[i].name, &value);
-        assert(glGetError() == GL_NO_ERROR);
+        GLenum error = glGetError();
+        if (error != GL_NO_ERROR || value != limits[i].expected)
+            fprintf(stderr, "%s returned %d (error %#x), expected %d\n",
+                    limits[i].label, value, error, limits[i].expected);
+        assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
-        assert(value == limits[i].expected);
     }
-    {
-        GLint combined = -1, uniform_blocks = -1;
-        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
-        glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &uniform_blocks);
-        assert(glGetError() == GL_NO_ERROR);
-        printf("MAX_COMBINED_TEXTURE_IMAGE_UNITS %d MAX_UNIFORM_BUFFER_BINDINGS %d\n",
-               combined, uniform_blocks);
-    }
+    GLint viewport[2] = {0, 0};
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
+    assert(glGetError() == GL_NO_ERROR && viewport[0] == 2048 && viewport[1] == 2048);
+    GLint group_count[3] = {0, 0, 0}, group_size[3] = {0, 0, 0};
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &group_count[0]);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 1, &group_count[1]);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 2, &group_count[2]);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 0, &group_size[0]);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 1, &group_size[1]);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 2, &group_size[2]);
+    assert(glGetError() == GL_NO_ERROR &&
+           group_count[0] == 2147483646 && group_count[1] == 2147483646 && group_count[2] == 2147483646 &&
+           group_size[0] == 128 && group_size[1] == 128 && group_size[2] == 128);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     puts("Default OpenGL ES 3.1 resource limits matched the combined profile bounds.");
+    return 0;
+}
+
+static void public_es31_check_resource_properties(PFNGLGETPROGRAMRESOURCEIVPROC get_properties,
+    GLuint program, GLenum interface, GLuint index, const GLenum *props, const GLint *expected,
+    unsigned count)
+{
+    GLint values[16] = {0};
+    GLsizei length = -1;
+    assert(count && count <= ARRAY_SIZE(values));
+    get_properties(program, interface, index, (GLsizei)count, props, (GLsizei)count, &length, values);
+    GLenum error = glGetError();
+    if (error != GL_NO_ERROR || length != (GLsizei)count) {
+        fprintf(stderr, "program resource query failed: interface %#x index %u error %#x length %d\n",
+                interface, index, error, length);
+    }
+    assert(error == GL_NO_ERROR && length == (GLsizei)count);
+    for (unsigned i = 0; i < count; ++i) {
+        if (values[i] != expected[i]) {
+            fprintf(stderr, "program resource %#x index %u property %#x returned %d, expected %d\n",
+                    interface, index, props[i], values[i], expected[i]);
+        }
+        assert(values[i] == expected[i]);
+    }
+}
+
+static void public_es31_check_resource_name(PFNGLGETPROGRAMRESOURCENAMEPROC get_name,
+    GLuint program, GLenum interface, GLuint index, const char *expected)
+{
+    GLchar name[64] = {0};
+    GLsizei length = -1;
+    get_name(program, interface, index, sizeof(name), &length, name);
+    GLenum error = glGetError();
+    if (error != GL_NO_ERROR || length != (GLsizei)strlen(expected) || strcmp(name, expected)) {
+        fprintf(stderr, "program resource %#x index %u name '%s' (%d, error %#x), expected '%s'\n",
+                interface, index, name, length, error, expected);
+    }
+    assert(error == GL_NO_ERROR && length == (GLsizei)strlen(expected) && !strcmp(name, expected));
+}
+
+static GLuint public_es31_find_program_resource(PFNGLGETPROGRAMRESOURCEINDEXPROC get_index,
+    GLuint program, GLenum interface, const char *name, GLint active)
+{
+    const GLuint index = get_index(program, interface, name);
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR || index == GL_INVALID_INDEX || index >= (GLuint)active)
+        fprintf(stderr, "program resource index interface %#x name '%s' returned %u active %d error %#x\n",
+                interface, name, index, active, error);
+    assert(error == GL_NO_ERROR && index != GL_INVALID_INDEX && index < (GLuint)active);
+    return index;
+}
+
+/* Linked-stage interface queries through the ES 3.1 program interface API:
+ * input/output locations, uniform block membership, stage references,
+ * transform feedback varyings and the compute resource namespaces. */
+/* Linked-stage interface queries through the ES 3.1 program interface API:
+ * input/output locations, uniform block membership, stage references,
+ * transform feedback varyings and the compute resource namespaces. */
+static int public_es31_stage_interfaces(const char *graphics_profile, const char *compute_profile)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
+                                                             submit_public_es31_sampler_array, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    const PFNGLGETPROGRAMINTERFACEIVPROC get_interface =
+        (PFNGLGETPROGRAMINTERFACEIVPROC)_glapi_get_proc_address("glGetProgramInterfaceiv");
+    const PFNGLGETPROGRAMRESOURCEINDEXPROC get_index =
+        (PFNGLGETPROGRAMRESOURCEINDEXPROC)_glapi_get_proc_address("glGetProgramResourceIndex");
+    const PFNGLGETPROGRAMRESOURCENAMEPROC get_name =
+        (PFNGLGETPROGRAMRESOURCENAMEPROC)_glapi_get_proc_address("glGetProgramResourceName");
+    const PFNGLGETPROGRAMRESOURCEIVPROC get_properties =
+        (PFNGLGETPROGRAMRESOURCEIVPROC)_glapi_get_proc_address("glGetProgramResourceiv");
+    const PFNGLGETPROGRAMRESOURCELOCATIONPROC get_location =
+        (PFNGLGETPROGRAMRESOURCELOCATIONPROC)_glapi_get_proc_address("glGetProgramResourceLocation");
+    const PFNGLGETUNIFORMBLOCKINDEXPROC get_block_index =
+        (PFNGLGETUNIFORMBLOCKINDEXPROC)_glapi_get_proc_address("glGetUniformBlockIndex");
+    const PFNGLGETACTIVEUNIFORMBLOCKIVPROC get_block =
+        (PFNGLGETACTIVEUNIFORMBLOCKIVPROC)_glapi_get_proc_address("glGetActiveUniformBlockiv");
+    const PFNGLGETACTIVEUNIFORMBLOCKNAMEPROC get_block_name =
+        (PFNGLGETACTIVEUNIFORMBLOCKNAMEPROC)_glapi_get_proc_address("glGetActiveUniformBlockName");
+    const PFNGLGETACTIVEUNIFORMSIVPROC get_uniforms =
+        (PFNGLGETACTIVEUNIFORMSIVPROC)_glapi_get_proc_address("glGetActiveUniformsiv");
+    const PFNGLUNIFORMBLOCKBINDINGPROC set_block_binding =
+        (PFNGLUNIFORMBLOCKBINDINGPROC)_glapi_get_proc_address("glUniformBlockBinding");
+    assert(get_interface && get_index && get_name && get_properties && get_location &&
+           get_block_index && get_block && get_block_name && get_uniforms && set_block_binding);
+
+    GLuint program = glCreateProgram();
+    GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
+        "#version 310 es\n"
+        "layout(location=0) in vec4 a0;\n"
+        "layout(location=1) in vec3 a1;\n"
+        "layout(location=2) in float a2;\n"
+        "layout(std140, binding=0) uniform VertexBlock { vec4 offset; float scale; } vb;\n"
+        "uniform vec4 vertexDefault;\n"
+        "out vec4 vColor;\n"
+        "void main() {\n"
+        "  gl_Position = a0 + vb.offset;\n"
+        "  vColor = vertexDefault + vec4(a1, a2) * vb.scale;\n"
+        "}\n");
+    GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+        "#version 310 es\n"
+        "precision highp float;\n"
+        "uniform highp sampler2D tex;\n"
+        "in vec4 vColor;\n"
+        "layout(location=0) out vec4 color;\n"
+        "void main() {\n"
+        "  color = texture(tex, vec2(0.5, 0.5)) * vColor;\n"
+        "}\n");
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    const GLchar *varyings[] = {"vColor"};
+    glTransformFeedbackVaryings(program, 1, varyings, GL_SEPARATE_ATTRIBS);
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    GLint active = -1, max_length = -1;
+    get_interface(program, GL_PROGRAM_INPUT, GL_ACTIVE_RESOURCES, &active);
+    get_interface(program, GL_PROGRAM_INPUT, GL_MAX_NAME_LENGTH, &max_length);
+    assert(glGetError() == GL_NO_ERROR && active == 3 && max_length == 3);
+    get_interface(program, GL_PROGRAM_OUTPUT, GL_ACTIVE_RESOURCES, &active);
+    get_interface(program, GL_PROGRAM_OUTPUT, GL_MAX_NAME_LENGTH, &max_length);
+    assert(glGetError() == GL_NO_ERROR && active == 1 && max_length == 6);
+    get_interface(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &active);
+    get_interface(program, GL_UNIFORM_BLOCK, GL_MAX_NAME_LENGTH, &max_length);
+    assert(glGetError() == GL_NO_ERROR && active == 1 && max_length == 12);
+    get_interface(program, GL_UNIFORM_BLOCK, GL_MAX_NUM_ACTIVE_VARIABLES, &max_length);
+    assert(glGetError() == GL_NO_ERROR && max_length == 2);
+    get_interface(program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &active);
+    get_interface(program, GL_UNIFORM, GL_MAX_NAME_LENGTH, &max_length);
+    assert(glGetError() == GL_NO_ERROR && active == 4 && max_length == 19);
+
+    const char *input_names[] = {"a0", "a1", "a2"};
+    const GLenum input_types[] = {GL_FLOAT_VEC4, GL_FLOAT_VEC3, GL_FLOAT};
+    for (unsigned i = 0; i < ARRAY_SIZE(input_names); ++i) {
+        const GLuint index = public_es31_find_program_resource(get_index, program,
+                                                               GL_PROGRAM_INPUT, input_names[i], active);
+        public_es31_check_resource_name(get_name, program, GL_PROGRAM_INPUT, index, input_names[i]);
+        assert(get_location(program, GL_PROGRAM_INPUT, input_names[i]) == (GLint)i);
+        const GLenum props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_LOCATION, GL_NAME_LENGTH};
+        const GLint expected[] = {(GLint)input_types[i], 1, (GLint)i, 3};
+        public_es31_check_resource_properties(get_properties, program, GL_PROGRAM_INPUT, index,
+                                              props, expected, ARRAY_SIZE(props));
+    }
+    const GLuint output_index = public_es31_find_program_resource(get_index, program,
+                                                                   GL_PROGRAM_OUTPUT, "color", 1);
+    public_es31_check_resource_name(get_name, program, GL_PROGRAM_OUTPUT, output_index, "color");
+    assert(get_location(program, GL_PROGRAM_OUTPUT, "color") == 0);
+    {
+        const GLenum output_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_LOCATION, GL_NAME_LENGTH};
+        const GLint output_expected[] = {GL_FLOAT_VEC4, 1, 0, 6};
+        public_es31_check_resource_properties(get_properties, program, GL_PROGRAM_OUTPUT, output_index,
+                                              output_props, output_expected, ARRAY_SIZE(output_props));
+    }
+
+    const GLuint vertex_block = get_block_index(program, "VertexBlock");
+    assert(glGetError() == GL_NO_ERROR && vertex_block != GL_INVALID_INDEX && vertex_block < 1);
+    {
+        char block_name[32] = {0};
+        GLsizei length = -1;
+        get_block_name(program, vertex_block, sizeof(block_name), &length, block_name);
+        assert(glGetError() == GL_NO_ERROR && length == 11 && !strcmp(block_name, "VertexBlock"));
+    }
+    set_block_binding(program, vertex_block, 5);
+    assert(glGetError() == GL_NO_ERROR);
+    GLint block_binding = -1, block_size = -1, block_uniforms = -1;
+    get_block(program, vertex_block, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+    get_block(program, vertex_block, GL_UNIFORM_BLOCK_DATA_SIZE, &block_size);
+    get_block(program, vertex_block, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &block_uniforms);
+    assert(glGetError() == GL_NO_ERROR && block_binding == 5 && block_size == 32 && block_uniforms == 2);
+    set_block_binding(program, vertex_block, 72);
+    assert(glGetError() == GL_INVALID_VALUE);
+    get_block(program, vertex_block, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+    assert(glGetError() == GL_NO_ERROR && block_binding == 5);
+
+    const GLuint vertex_member_indices[2] = {
+        public_es31_find_program_resource(get_index, program, GL_UNIFORM, "VertexBlock.offset", active),
+        public_es31_find_program_resource(get_index, program, GL_UNIFORM, "VertexBlock.scale", active),
+    };
+    public_es31_check_resource_name(get_name, program, GL_UNIFORM, vertex_member_indices[0],
+                                    "VertexBlock.offset");
+    public_es31_check_resource_name(get_name, program, GL_UNIFORM, vertex_member_indices[1],
+                                    "VertexBlock.scale");
+    {
+        const GLenum member_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_OFFSET,
+                                       GL_ARRAY_STRIDE, GL_MATRIX_STRIDE, GL_IS_ROW_MAJOR, GL_LOCATION,
+                                       GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_FRAGMENT_SHADER,
+                                       GL_NAME_LENGTH};
+        const GLint members[2][ARRAY_SIZE(member_props)] = {
+            {GL_FLOAT_VEC4, 1, (GLint)vertex_block, 0, 0, 0, 0, -1, 1, 0, 19},
+            {GL_FLOAT, 1, (GLint)vertex_block, 16, 0, 0, 0, -1, 1, 0, 18},
+        };
+        for (unsigned i = 0; i < 2; ++i) {
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                  vertex_member_indices[i], member_props, members[i],
+                                                  ARRAY_SIZE(member_props));
+        }
+    }
+    {
+        const GLuint uniform = public_es31_find_program_resource(get_index, program,
+                                                                 GL_UNIFORM, "vertexDefault", active);
+        public_es31_check_resource_name(get_name, program, GL_UNIFORM, uniform, "vertexDefault");
+        const GLint location = glGetUniformLocation(program, "vertexDefault");
+        assert(location >= 0 && get_location(program, GL_UNIFORM, "vertexDefault") == location);
+        const GLenum uniform_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_LOCATION,
+                                        GL_NAME_LENGTH, GL_REFERENCED_BY_VERTEX_SHADER,
+                                        GL_REFERENCED_BY_FRAGMENT_SHADER};
+        const GLint uniform_expected[] = {GL_FLOAT_VEC4, 1, -1, location, 14, 1, 0};
+        public_es31_check_resource_properties(get_properties, program, GL_UNIFORM, uniform,
+                                              uniform_props, uniform_expected, ARRAY_SIZE(uniform_props));
+    }
+    {
+        const GLuint uniform = public_es31_find_program_resource(get_index, program,
+                                                                 GL_UNIFORM, "tex", active);
+        public_es31_check_resource_name(get_name, program, GL_UNIFORM, uniform, "tex");
+        const GLint location = glGetUniformLocation(program, "tex");
+        assert(location >= 0 && get_location(program, GL_UNIFORM, "tex") == location);
+        const GLenum uniform_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_LOCATION,
+                                        GL_NAME_LENGTH, GL_REFERENCED_BY_VERTEX_SHADER,
+                                        GL_REFERENCED_BY_FRAGMENT_SHADER};
+        const GLint uniform_expected[] = {GL_SAMPLER_2D, 1, -1, location, 4, 0, 1};
+        public_es31_check_resource_properties(get_properties, program, GL_UNIFORM, uniform,
+                                              uniform_props, uniform_expected, ARRAY_SIZE(uniform_props));
+    }
+    const GLuint vertex_block_index = public_es31_find_program_resource(
+        get_index, program, GL_UNIFORM_BLOCK, "VertexBlock", 1);
+    assert(vertex_block_index == vertex_block);
+    {
+        const GLenum block_props[] = {GL_NUM_ACTIVE_VARIABLES, GL_REFERENCED_BY_VERTEX_SHADER,
+                                      GL_REFERENCED_BY_FRAGMENT_SHADER, GL_BUFFER_BINDING,
+                                      GL_BUFFER_DATA_SIZE, GL_NAME_LENGTH};
+        const GLint block_expected[] = {2, 1, 0, 5, 32, 12};
+        public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
+                                              vertex_block_index, block_props, block_expected,
+                                              ARRAY_SIZE(block_props));
+    }
+    {
+        const GLenum active_prop = GL_ACTIVE_VARIABLES;
+        GLint variables[2] = {-1, -1};
+        GLsizei length = -1;
+        get_properties(program, GL_UNIFORM_BLOCK, vertex_block_index, 1, &active_prop, 2, &length, variables);
+        assert(glGetError() == GL_NO_ERROR && length == 2);
+        assert((variables[0] == (GLint)vertex_member_indices[0] &&
+                variables[1] == (GLint)vertex_member_indices[1]) ||
+               (variables[1] == (GLint)vertex_member_indices[0] &&
+                variables[0] == (GLint)vertex_member_indices[1]));
+    }
+    {
+        GLint active_indices[2] = {-1, -1}, offsets[2] = {-1, -1};
+        get_block(program, vertex_block, GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES, active_indices);
+        assert(glGetError() == GL_NO_ERROR && active_indices[0] >= 0 && active_indices[1] >= 0 &&
+               active_indices[0] != active_indices[1]);
+        const GLuint indices[2] = {(GLuint)active_indices[0], (GLuint)active_indices[1]};
+        get_uniforms(program, 2, indices, GL_UNIFORM_OFFSET, offsets);
+        assert(glGetError() == GL_NO_ERROR &&
+               ((offsets[0] == 0 && offsets[1] == 16) || (offsets[0] == 16 && offsets[1] == 0)));
+    }
+    {
+        GLint xfb_count = -1, xfb_size = -1, xfb_length = -1;
+        GLenum xfb_type = 0;
+        GLchar xfb_name[32] = {0};
+        glGetProgramiv(program, GL_TRANSFORM_FEEDBACK_VARYINGS, &xfb_count);
+        assert(glGetError() == GL_NO_ERROR && xfb_count == 1);
+        glGetTransformFeedbackVarying(program, 0, sizeof(xfb_name), &xfb_length, &xfb_size,
+                                      &xfb_type, xfb_name);
+        assert(glGetError() == GL_NO_ERROR && xfb_length == 6 && xfb_size == 1 &&
+               xfb_type == GL_FLOAT_VEC4 && !strcmp(xfb_name, "vColor"));
+        get_interface(program, GL_TRANSFORM_FEEDBACK_VARYING, GL_ACTIVE_RESOURCES, &active);
+        assert(glGetError() == GL_NO_ERROR && active == 1);
+        const GLuint index = public_es31_find_program_resource(
+            get_index, program, GL_TRANSFORM_FEEDBACK_VARYING, "vColor", 1);
+        public_es31_check_resource_name(get_name, program, GL_TRANSFORM_FEEDBACK_VARYING, index, "vColor");
+        const GLenum xfb_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_OFFSET, GL_NAME_LENGTH};
+        const GLint xfb_expected[] = {GL_FLOAT_VEC4, 1, 0, 7};
+        public_es31_check_resource_properties(get_properties, program, GL_TRANSFORM_FEEDBACK_VARYING,
+                                              index, xfb_props, xfb_expected, ARRAY_SIZE(xfb_props));
+    }
+    assert(get_location(program, GL_PROGRAM_INPUT, "missing") == -1);
+    assert(get_index(program, GL_PROGRAM_INPUT, "missing") == GL_INVALID_INDEX);
+    assert(glGetError() == GL_NO_ERROR);
+    glDeleteProgram(program);
+
+    /* Separate fragment program so the uniform block is the single
+     * CONST[0][0] column on the sample path. */
+    GLuint fragment_program = glCreateProgram();
+    GLuint fragment_vs = compile_gl_shader(GL_VERTEX_SHADER,
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}\n");
+    GLuint fragment_fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+        "#version 310 es\n"
+        "precision highp float;\n"
+        "layout(std140, binding=0) uniform FragmentBlock { vec4 tint; } fb;\n"
+        "uniform highp sampler2D tex;\n"
+        "layout(location=0) out vec4 color;\n"
+        "void main() {\n"
+        "  color = texture(tex, vec2(0.5, 0.5)) * fb.tint;\n"
+        "}\n");
+    glAttachShader(fragment_program, fragment_vs);
+    glAttachShader(fragment_program, fragment_fs);
+    glBindAttribLocation(fragment_program, 0, "a0");
+    glLinkProgram(fragment_program);
+    glGetProgramiv(fragment_program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(fragment_program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glDeleteShader(fragment_vs);
+    glDeleteShader(fragment_fs);
+    get_interface(fragment_program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &active);
+    get_interface(fragment_program, GL_UNIFORM_BLOCK, GL_MAX_NAME_LENGTH, &max_length);
+    assert(glGetError() == GL_NO_ERROR && active == 1 && max_length == 14);
+    get_interface(fragment_program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &active);
+    get_interface(fragment_program, GL_UNIFORM, GL_MAX_NAME_LENGTH, &max_length);
+    assert(glGetError() == GL_NO_ERROR && active == 2 && max_length == 19);
+    const GLuint fragment_block = get_block_index(fragment_program, "FragmentBlock");
+    assert(glGetError() == GL_NO_ERROR && fragment_block != GL_INVALID_INDEX && fragment_block < 1);
+    {
+        char block_name[32] = {0};
+        GLsizei length = -1;
+        get_block_name(fragment_program, fragment_block, sizeof(block_name), &length, block_name);
+        assert(glGetError() == GL_NO_ERROR && length == 13 && !strcmp(block_name, "FragmentBlock"));
+    }
+    set_block_binding(fragment_program, fragment_block, 71);
+    assert(glGetError() == GL_NO_ERROR);
+    get_block(fragment_program, fragment_block, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+    get_block(fragment_program, fragment_block, GL_UNIFORM_BLOCK_DATA_SIZE, &block_size);
+    get_block(fragment_program, fragment_block, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &block_uniforms);
+    assert(glGetError() == GL_NO_ERROR && block_binding == 71 && block_size == 16 && block_uniforms == 1);
+    const GLuint fragment_member_index = public_es31_find_program_resource(
+        get_index, fragment_program, GL_UNIFORM, "FragmentBlock.tint", active);
+    public_es31_check_resource_name(get_name, fragment_program, GL_UNIFORM, fragment_member_index,
+                                    "FragmentBlock.tint");
+    {
+        const GLenum member_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_OFFSET,
+                                       GL_ARRAY_STRIDE, GL_MATRIX_STRIDE, GL_IS_ROW_MAJOR, GL_LOCATION,
+                                       GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_FRAGMENT_SHADER,
+                                       GL_NAME_LENGTH};
+        const GLint member_expected[] = {GL_FLOAT_VEC4, 1, (GLint)fragment_block, 0, 0, 0, 0, -1, 0, 1, 19};
+        public_es31_check_resource_properties(get_properties, fragment_program, GL_UNIFORM,
+                                              fragment_member_index, member_props, member_expected,
+                                              ARRAY_SIZE(member_props));
+    }
+    {
+        const GLuint uniform = public_es31_find_program_resource(
+            get_index, fragment_program, GL_UNIFORM, "tex", active);
+        public_es31_check_resource_name(get_name, fragment_program, GL_UNIFORM, uniform, "tex");
+        const GLint location = glGetUniformLocation(fragment_program, "tex");
+        assert(location >= 0 && get_location(fragment_program, GL_UNIFORM, "tex") == location);
+        const GLenum uniform_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_LOCATION,
+                                        GL_NAME_LENGTH, GL_REFERENCED_BY_VERTEX_SHADER,
+                                        GL_REFERENCED_BY_FRAGMENT_SHADER};
+        const GLint uniform_expected[] = {GL_SAMPLER_2D, 1, -1, location, 4, 0, 1};
+        public_es31_check_resource_properties(get_properties, fragment_program, GL_UNIFORM, uniform,
+                                              uniform_props, uniform_expected, ARRAY_SIZE(uniform_props));
+    }
+    const GLuint fragment_block_index = public_es31_find_program_resource(
+        get_index, fragment_program, GL_UNIFORM_BLOCK, "FragmentBlock", 1);
+    assert(fragment_block_index == fragment_block);
+    {
+        const GLenum block_props[] = {GL_NUM_ACTIVE_VARIABLES, GL_REFERENCED_BY_VERTEX_SHADER,
+                                      GL_REFERENCED_BY_FRAGMENT_SHADER, GL_BUFFER_BINDING,
+                                      GL_BUFFER_DATA_SIZE, GL_NAME_LENGTH};
+        const GLint block_expected[] = {1, 0, 1, 71, 16, 14};
+        public_es31_check_resource_properties(get_properties, fragment_program, GL_UNIFORM_BLOCK,
+                                              fragment_block_index, block_props, block_expected,
+                                              ARRAY_SIZE(block_props));
+    }
+    {
+        const GLenum active_prop = GL_ACTIVE_VARIABLES;
+        GLint variable = -1;
+        GLsizei length = -1;
+        get_properties(fragment_program, GL_UNIFORM_BLOCK, fragment_block_index, 1, &active_prop, 1,
+                       &length, &variable);
+        assert(glGetError() == GL_NO_ERROR && length == 1 &&
+               variable == (GLint)fragment_member_index);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    glDeleteProgram(fragment_program);
+
+    GLuint compute_program = glCreateProgram();
+    GLuint cs = compile_gl_shader(GL_COMPUTE_SHADER,
+        "#version 310 es\n"
+        "layout(local_size_x=128) in;\n"
+        "layout(std140, binding=1) uniform ComputeBlock { vec4 offset; } cb;\n"
+        "layout(std430, binding=2) writeonly buffer ComputeData { uvec4 values[4]; } data;\n"
+        "uniform highp sampler2D computeTex;\n"
+        "void main() {\n"
+        "  uint index = gl_GlobalInvocationID.x & 3u;\n"
+        "  data.values[index] = uvec4(uint(cb.offset.x), uint(texture(computeTex, vec2(0.5)).r), 0u, 0u);\n"
+        "}\n");
+    glAttachShader(compute_program, cs);
+    glLinkProgram(compute_program);
+    glGetProgramiv(compute_program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(compute_program, sizeof(message), NULL, message);
+        fprintf(stderr, "%s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glDeleteShader(cs);
+
+    get_interface(compute_program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &active);
+    assert(glGetError() == GL_NO_ERROR && active == 1);
+    get_interface(compute_program, GL_SHADER_STORAGE_BLOCK, GL_ACTIVE_RESOURCES, &active);
+    assert(glGetError() == GL_NO_ERROR && active == 1);
+    get_interface(compute_program, GL_BUFFER_VARIABLE, GL_ACTIVE_RESOURCES, &active);
+    assert(glGetError() == GL_NO_ERROR && active == 1);
+    get_interface(compute_program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &active);
+    assert(glGetError() == GL_NO_ERROR && active == 2);
+    {
+        const GLuint index = public_es31_find_program_resource(
+            get_index, compute_program, GL_UNIFORM_BLOCK, "ComputeBlock", 1);
+        public_es31_check_resource_name(get_name, compute_program, GL_UNIFORM_BLOCK, index, "ComputeBlock");
+        const GLenum props[] = {GL_NUM_ACTIVE_VARIABLES, GL_REFERENCED_BY_COMPUTE_SHADER,
+                                GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_FRAGMENT_SHADER,
+                                GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NAME_LENGTH};
+        const GLint expected[] = {1, 1, 0, 0, 1, 16, 13};
+        public_es31_check_resource_properties(get_properties, compute_program, GL_UNIFORM_BLOCK,
+                                              index, props, expected, ARRAY_SIZE(props));
+    }
+    {
+        const GLuint index = public_es31_find_program_resource(
+            get_index, compute_program, GL_UNIFORM, "ComputeBlock.offset", 2);
+        public_es31_check_resource_name(get_name, compute_program, GL_UNIFORM, index,
+                                        "ComputeBlock.offset");
+        const GLenum props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_OFFSET, GL_LOCATION,
+                                GL_REFERENCED_BY_COMPUTE_SHADER, GL_REFERENCED_BY_VERTEX_SHADER,
+                                GL_REFERENCED_BY_FRAGMENT_SHADER, GL_NAME_LENGTH};
+        const GLint expected[] = {GL_FLOAT_VEC4, 1, 0, 0, -1, 1, 0, 0, 20};
+        public_es31_check_resource_properties(get_properties, compute_program, GL_UNIFORM, index,
+                                              props, expected, ARRAY_SIZE(props));
+    }
+    {
+        const GLuint index = public_es31_find_program_resource(
+            get_index, compute_program, GL_UNIFORM, "computeTex", 2);
+        public_es31_check_resource_name(get_name, compute_program, GL_UNIFORM, index, "computeTex");
+        const GLint location = glGetUniformLocation(compute_program, "computeTex");
+        assert(location >= 0 && get_location(compute_program, GL_UNIFORM, "computeTex") == location);
+        const GLenum props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_LOCATION,
+                                GL_REFERENCED_BY_COMPUTE_SHADER, GL_REFERENCED_BY_VERTEX_SHADER,
+                                GL_REFERENCED_BY_FRAGMENT_SHADER, GL_NAME_LENGTH};
+        const GLint expected[] = {GL_SAMPLER_2D, 1, -1, location, 1, 0, 0, 11};
+        public_es31_check_resource_properties(get_properties, compute_program, GL_UNIFORM, index,
+                                              props, expected, ARRAY_SIZE(props));
+    }
+    {
+        const GLuint index = public_es31_find_program_resource(
+            get_index, compute_program, GL_SHADER_STORAGE_BLOCK, "ComputeData", 1);
+        public_es31_check_resource_name(get_name, compute_program, GL_SHADER_STORAGE_BLOCK, index,
+                                        "ComputeData");
+        const GLenum block_props[] = {GL_NUM_ACTIVE_VARIABLES, GL_REFERENCED_BY_COMPUTE_SHADER,
+                                      GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_FRAGMENT_SHADER,
+                                      GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NAME_LENGTH};
+        const GLint block_expected[] = {1, 1, 0, 0, 2, 64, 12};
+        public_es31_check_resource_properties(get_properties, compute_program, GL_SHADER_STORAGE_BLOCK,
+                                              index, block_props, block_expected, ARRAY_SIZE(block_props));
+        const GLenum active_prop = GL_ACTIVE_VARIABLES;
+        GLint variable = -1;
+        GLsizei length = -1;
+        get_properties(compute_program, GL_SHADER_STORAGE_BLOCK, index, 1, &active_prop, 1,
+                       &length, &variable);
+        assert(glGetError() == GL_NO_ERROR && length == 1 && variable >= 0);
+        char buffer_name[64] = {0};
+        get_name(compute_program, GL_BUFFER_VARIABLE, (GLuint)variable, sizeof(buffer_name), &length,
+                 buffer_name);
+        assert(glGetError() == GL_NO_ERROR && length == 21 && !strcmp(buffer_name, "ComputeData.values[0]"));
+        const GLenum buffer_props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX, GL_OFFSET,
+                                       GL_ARRAY_STRIDE, GL_MATRIX_STRIDE, GL_IS_ROW_MAJOR,
+                                       GL_REFERENCED_BY_COMPUTE_SHADER, GL_REFERENCED_BY_VERTEX_SHADER,
+                                       GL_REFERENCED_BY_FRAGMENT_SHADER, GL_NAME_LENGTH};
+        const GLint buffer_expected[] = {GL_UNSIGNED_INT_VEC4, 4, 0, 0, 16, 0, 0, 1, 0, 0, length + 1};
+        public_es31_check_resource_properties(get_properties, compute_program, GL_BUFFER_VARIABLE,
+                                              (GLuint)variable, buffer_props, buffer_expected,
+                                              ARRAY_SIZE(buffer_props));
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    glDeleteProgram(compute_program);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts("Default OpenGL ES 3.1 stage interfaces matched linked graphics and compute resources.");
     return 0;
 }
 
