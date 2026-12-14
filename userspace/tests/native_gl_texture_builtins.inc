@@ -7009,6 +7009,135 @@ static int public_es31_depth_notequal(const char *graphics_profile, const char *
 
 
 
+static int submit_public_es31_depth_gequal(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    public_texture_count = 1;
+    public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
+    /* Capture only the color image; the depth attachment is not read back. */
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE || images[i].index)
+            continue;
+        assert(!public_texture_color && images[i].access == 3);
+        public_texture_color = images[i].gem_handle;
+    }
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    sample_live_plan = plan->draw;
+    assert(public_texture_color && !native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    sample_expected.syncobj = request->out_syncobj;
+    ++sample_expected.submits;
+    return 0;
+}
+
+static int public_es31_depth_gequal(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_depth_gequal, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH_COMPONENT24, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* One draw writes its own comparison baseline: triangle A covers the frame at
+     * z=0.75 and writes depth, then B (left half, z=0.25) must be rejected by
+     * GEQUAL while C (right half, z=0.9) passes. The frame buffer depth clear is
+     * irrelevant because every pixel is first written by A. */
+    static const float gequal_positions[] = {
+        -1.0f, -1.0f, 0.75f, 1.0f, 3.0f, -1.0f, 0.75f, 1.0f, -1.0f, 3.0f, 0.75f, 1.0f,
+        -1.0f, -1.0f, 0.25f, 1.0f, 0.0f, -1.0f, 0.25f, 1.0f, -1.0f, 1.0f, 0.25f, 1.0f,
+        0.0f, -1.0f, 0.25f, 1.0f, 0.0f, 1.0f, 0.25f, 1.0f, -1.0f, 1.0f, 0.25f, 1.0f,
+        0.0f, -1.0f, 0.9f, 1.0f, 1.0f, -1.0f, 0.9f, 1.0f, 0.0f, 1.0f, 0.9f, 1.0f,
+        1.0f, -1.0f, 0.9f, 1.0f, 1.0f, 1.0f, 0.9f, 1.0f, 0.0f, 1.0f, 0.9f, 1.0f};
+    const GLuint vertex = bind_gl_positions(gequal_positions, sizeof(gequal_positions), 0, 4);
+    static const float gequal_ids[] = {
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+        1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+        1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+        2.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f,
+        2.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f};
+    GLuint id_buffer;
+    glGenBuffers(1, &id_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, id_buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(gequal_ids), gequal_ids, GL_STATIC_DRAW);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, NULL);
+    glEnableVertexAttribArray(1);
+    glVertexAttribDivisor(1, 0);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClearDepthf(0.5f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_GEQUAL);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; in vec4 a1; flat out float id;"
+        "void main(){id=a1.x; gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "flat in float id; layout(location=0) out vec4 color;"
+        "void main(){float g=float(id>=0.5); float b=float(id>=1.5);"
+        "vec3 c=vec3(1.0,0.0,0.0)+g*vec3(-1.0,1.0,0.0)+b*vec3(0.0,-1.0,1.0);"
+        "color=texture(tex,vec2(0.5,0.5))*vec4(c,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 15);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const bool left = x < 2;
+                assert(pixels[y][x][0] == (left ? 255 : 0) && !pixels[y][x][1] &&
+                       pixels[y][x][2] == (left ? 0 : 255) && pixels[y][x][3] == 255);
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteBuffers(1, &id_buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteRenderbuffers(1, &depth);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 depth-gequal draw completed with device readback." :
+                     "Default OpenGL ES 3.1 depth-gequal draw passed protected submission.");
+    return 0;
+}
+
 static int submit_public_es31_wide_line(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
