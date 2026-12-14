@@ -255,8 +255,9 @@ and their allocation guards, with acknowledged retirement and context cleanup.
 The five-stage compiler regression passed ABIs 5, 7 and 10 and verified the
 GS Layer load at its resolved warp-relative address. The scalar GS controls
 accept exactly 64 components per vertex and 1,024 per invocation, and reject
-either bound exceeded. The general GL resource limits still require
-qualification.
+either bound exceeded. The public GLES 3.1 complete resource-limit and
+linked stage-interface preflights are recorded in
+[Public GLES 3.1 resource limits and stage interfaces](#public-gles-31-resource-limits-and-stage-interfaces).
 
 Run the preflight in the pinned Linux Mesa environment. Use the prepared
 GJP5 executor for the device replay. The draws at `f0253bd4a` and
@@ -288,7 +289,10 @@ as 4, `GL_MAX_TEXTURE_SIZE` 2048, `GL_MAX_3D_TEXTURE_SIZE` and
 `GL_MAX_UNIFORM_BLOCK_SIZE` 16384, `GL_MAX_TEXTURE_IMAGE_UNITS` 16 and
 gather offsets −8..7 through the public API
 (`--public-gles31-resource-limits-preflight`); combined texture units
-report 112 and uniform buffer bindings 72. The GSS1 through GSS5
+report 112 and uniform buffer bindings 72. The complete per-stage,
+combined, varying, compute, atomic and storage bounds and the linked
+program-interface queries are recorded in
+[Public GLES 3.1 resource limits and stage interfaces](#public-gles-31-resource-limits-and-stage-interfaces). The GSS1 through GSS5
 CPU preflights compile and link the original GLES shaders through Mesa,
 bind all 16 attributes and reject attribute index 16 with
 `GL_INVALID_VALUE`. Each draw reaches the original protected submitter
@@ -481,8 +485,10 @@ differs from the sampled texture handle, and the original uploaded block
 words. Both preflight submissions and the assertion-enabled dual-CU shared
 GSS6/GJP6 live replays pass, verifying the captured descriptor ranges,
 surviving pixels, API readback, allocation guards, retirement and
-acknowledged context cleanup. These two draws exercise one block per stage;
-the remaining ordinary GL resource queries and stage interfaces stay pending.
+acknowledged context cleanup. These two draws exercise one block per stage
+through the live sample path; the complete public ES 3.1 limit queries and
+linked stage interfaces are recorded in
+[Public GLES 3.1 resource limits and stage interfaces](#public-gles-31-resource-limits-and-stage-interfaces).
 
 Use the [public GL producer build and GSS6/GJP6 setup](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw).
 
@@ -495,6 +501,46 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-vertex-uniform-block-draw-preflight --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-vertex-uniform-block-draw --timeout 10800
+```
+
+### Public GLES 3.1 resource limits and stage interfaces
+
+The default GLES 3.1 context on the shared GSS6/GJP6 profile asserts the
+complete discoverable limit set through `glGetIntegerv`, `glGetIntegeri_v`
+and `glGetFloatv` (`--public-gles31-resource-limits-preflight`). Vertex
+and fragment stages each report 12 uniform blocks, 1024 default uniform
+components (256 vectors), 50176 combined uniform components and 16
+texture units; combined limits are 72 uniform blocks and buffer bindings
+and 112 texture units. Blocks are 16384 bytes with 64-byte binding
+alignment. Varyings are 16 vectors and 64 components, with 64 vertex
+output and 64 fragment input components. Compute reports 12 uniform
+blocks, 1024 default components, 50176 combined components, 32 texture
+units, 16384 bytes shared memory, 128 work-group invocations with a 128
+per-axis limit and 2147483646 work-group count per axis, 1 atomic counter
+buffer with 8 counters and a 32-byte buffer range, 4 shader storage
+blocks with a 128 MiB block ceiling and 256-byte binding alignment, and 4
+image uniforms. 2D and cube textures, renderbuffers and viewport
+dimensions are 2048, 3D size and array layers are 256, vertex stride is
+2048, samples are 4, and gather offsets are −8..7.
+
+A second preflight (`--public-gles31-stage-interfaces-preflight`) links
+graphics and compute programs and queries the ES 3.1 program interface
+API. It asserts active resource counts and maximum name lengths, vertex
+input and fragment output types/locations, std140 block members with
+offsets, strides, row-majority and block indices, per-stage referenced-by
+flags, default uniform locations, block data sizes and bindings (including
+`GL_INVALID_VALUE` at binding 72), transform feedback varying metadata,
+and compute uniform, shader-storage-block and buffer-variable metadata
+(`ComputeBlock.offset`, `ComputeData` with `ComputeData.values[0]` at
+offset 0 and 16-byte stride). Both preflights pass against the original
+Mesa 22.3.6 shared producer and modeled protected sample session on the
+prepared model; they do not render or perform a live replay.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-resource-limits-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stage-interfaces-preflight --timeout 10800
 ```
 
 ### Public OpenGL uniform blocks
@@ -743,8 +789,9 @@ replay used `bc21dac50`. The final source also passed the ASan/UBSan DRM
 and Sv32 preflight for the first three draws.
 
 The 128 MiB allocation ceiling has metadata preflight coverage. Public
-resource limits and the remaining linked stage interfaces still require
-qualification.
+GLES 3.1 resource-limit and linked stage-interface preflight results are
+recorded in [Public GLES 3.1 resource limits and stage interfaces](#public-gles-31-resource-limits-and-stage-interfaces);
+native draw/product qualification of those interfaces remains pending.
 
 Reuse the prepared `GJP5` executor.
 
