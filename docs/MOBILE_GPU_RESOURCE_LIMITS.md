@@ -478,11 +478,11 @@ The producer submit checks assert the captured uniform plan before submission:
 exactly one active program block on the matching stage at offset 0 with a
 16-byte range, the other stage inactive, a valid original GEM handle that
 differs from the sampled texture handle, and the original uploaded block
-words. Both preflight submissions pass. The assertion-enabled dual-CU shared
-GSS6/GJP6 live replay recorded for these fixtures verifies the surviving
-pixels, API readback, allocation guards, retirement and acknowledged context
-cleanup. These two draws exercise one block per stage; the remaining ordinary
-GL resource queries and stage interfaces stay pending.
+words. Both preflight submissions and the assertion-enabled dual-CU shared
+GSS6/GJP6 live replays pass, verifying the captured descriptor ranges,
+surviving pixels, API readback, allocation guards, retirement and
+acknowledged context cleanup. These two draws exercise one block per stage;
+the remaining ordinary GL resource queries and stage interfaces stay pending.
 
 Use the [public GL producer build and GSS6/GJP6 setup](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw).
 
