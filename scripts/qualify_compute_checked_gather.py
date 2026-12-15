@@ -84,7 +84,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_line_draw=False, gles_point_draw=False, gles_wide_line_draw=False,
            gles_polygon_offset_draw=False, gles_facing_cull_draw=False,
            gles_base_vertex_draw=False, gles_restart_draw=False,
-           gles_instanced_draw=False, gles_divisor_draw=False, gles_depth_range_draw=False, gles_vec3_attribute_draw=False, gles_vec2_attribute_draw=False, gles_uint_index_draw=False, gles_ubyte_index_draw=False, gles_normalized_attribute_draw=False, gles_divisor2_draw=False, gles_s8_normalized_draw=False, gles_f16_draw=False, gles_s8_raw_draw=False, gles_u8_raw_draw=False, gles_unorm16_draw=False, gles_snorm16_draw=False, gles_s16_raw_draw=False, gles_u16_raw_draw=False, gles_u32_raw_draw=False, gles_s32_raw_draw=False, gles_unorm32_draw=False, gles_snorm32_draw=False, gles_unorm2101010_draw=False, gles_uint2101010_draw=False, gles_fixed16_draw=False, gles_mediump_draw=False, gles_uniform_block_draw=False, gles_vertex_uniform_block_draw=False, gles_edge_tie_draw=False, gles_fragcoord_draw=False, gles_discard_draw=False, gles_pointcoord_draw=False, gles_index_offset_draw=False, gles_lowp_draw=False, gles_depth_greater_draw=False, gles_depth_always_draw=False, gles_depth_never_draw=False, gles_depth_notequal_draw=False, gles_depth_gequal_draw=False, gles_depth_lequal_draw=False, gles_depth_equal_draw=False, gles_clip_draw=False, gles_line_clip_draw=False, gles_side_clip_draw=False, gles_point_clip_draw=False, gles_perspective_clip_draw=False, gles_cull_front_draw=False, gles_frontfacing_draw=False, gles_s32_pure_draw=False, gles_u32_pure_draw=False, gles_u16_pure_draw=False, gles_s16_pure_draw=False, gles_u8_pure_draw=False, gles_s8_pure_draw=False,
+           gles_instanced_draw=False, gles_divisor_draw=False, gles_depth_range_draw=False, gles_vec3_attribute_draw=False, gles_vec2_attribute_draw=False, gles_uint_index_draw=False, gles_ubyte_index_draw=False, gles_normalized_attribute_draw=False, gles_offset_normalized_draw=False, gles_divisor2_draw=False, gles_s8_normalized_draw=False, gles_f16_draw=False, gles_s8_raw_draw=False, gles_u8_raw_draw=False, gles_unorm16_draw=False, gles_snorm16_draw=False, gles_s16_raw_draw=False, gles_u16_raw_draw=False, gles_u32_raw_draw=False, gles_s32_raw_draw=False, gles_unorm32_draw=False, gles_snorm32_draw=False, gles_unorm2101010_draw=False, gles_uint2101010_draw=False, gles_fixed16_draw=False, gles_mediump_draw=False, gles_uniform_block_draw=False, gles_vertex_uniform_block_draw=False, gles_edge_tie_draw=False, gles_fragcoord_draw=False, gles_discard_draw=False, gles_pointcoord_draw=False, gles_index_offset_draw=False, gles_lowp_draw=False, gles_depth_greater_draw=False, gles_depth_always_draw=False, gles_depth_never_draw=False, gles_depth_notequal_draw=False, gles_depth_gequal_draw=False, gles_depth_lequal_draw=False, gles_depth_equal_draw=False, gles_clip_draw=False, gles_line_clip_draw=False, gles_side_clip_draw=False, gles_point_clip_draw=False, gles_perspective_clip_draw=False, gles_cull_front_draw=False, gles_frontfacing_draw=False, gles_s32_pure_draw=False, gles_u32_pure_draw=False, gles_u16_pure_draw=False, gles_s16_pure_draw=False, gles_u8_pure_draw=False, gles_s8_pure_draw=False,
            gles_triangle_fan_draw=False, gles_offset_attribute_draw=False,
            gles_triangle_strip_draw=False, gles_line_loop_draw=False,
            gles_line_strip_draw=False, gles_first_vertex_draw=False):
@@ -120,7 +120,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or
                             gles_viewport_draw or gles_line_draw or gles_point_draw or
                             gles_wide_line_draw or gles_polygon_offset_draw or
-                            gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_normalized_attribute_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_clip_draw or gles_line_clip_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_cull_front_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw)
+                            gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_normalized_attribute_draw or gles_offset_normalized_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_clip_draw or gles_line_clip_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_cull_front_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
@@ -137,7 +137,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f or gles_compute_border or \
             gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or \
-            gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_normalized_attribute_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_clip_draw or gles_line_clip_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_cull_front_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw:
+            gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_normalized_attribute_draw or gles_offset_normalized_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_clip_draw or gles_line_clip_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_cull_front_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-multisample-texture-fetch' if gles_multisample_texture else
@@ -198,6 +198,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles31-s8-normalized-draw' if gles_s8_normalized_draw else
                                   '--gles31-divisor2-draw' if gles_divisor2_draw else
                                   '--gles31-normalized-attribute-draw' if gles_normalized_attribute_draw else
+                                  '--gles31-offset-normalized-draw' if gles_offset_normalized_draw else
                                   '--gles31-ubyte-index-draw' if gles_ubyte_index_draw else
                                   '--gles31-uint-index-draw' if gles_uint_index_draw else
                                   '--gles31-vec2-attribute-draw' if gles_vec2_attribute_draw else
@@ -378,6 +379,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-divisor2-draw' else
                                '--public-gles31-normalized-attribute-draw'
                                if mode == '--gles31-normalized-attribute-draw' else
+                               '--public-gles31-offset-normalized-draw'
+                               if mode == '--gles31-offset-normalized-draw' else
                                '--public-gles31-ubyte-index-draw'
                                if mode == '--gles31-ubyte-index-draw' else
                                '--public-gles31-uint-index-draw'
@@ -793,6 +796,11 @@ def main():
                        help='submit a normalized-attribute draw through default GLES 3.1')
     cases.add_argument('--public-gles31-normalized-attribute-draw', action='store_true',
                        help='replay a public GLES 3.1 normalized-attribute draw on the shared model')
+    cases.add_argument('--public-gles31-offset-normalized-draw-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-offset-normalized-draw',
+                       help='submit an offset and normalized attribute draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-offset-normalized-draw', action='store_true',
+                       help='replay a public GLES 3.1 offset and normalized attribute draw on the shared model')
     cases.add_argument('--public-gles31-divisor2-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-divisor2-draw',
                        help='submit a divisor-2 draw through default GLES 3.1')
@@ -1101,6 +1109,7 @@ def main():
                                   args.public_gles31_uint_index_draw or
                                   args.public_gles31_ubyte_index_draw or
                                   args.public_gles31_normalized_attribute_draw or
+                                  args.public_gles31_offset_normalized_draw or
                                   args.public_gles31_divisor2_draw or
                                   args.public_gles31_s8_normalized_draw or
                                   args.public_gles31_f16_draw or
@@ -1201,6 +1210,7 @@ def main():
                               args.public_gles31_uint_index_draw or
                               args.public_gles31_ubyte_index_draw or
                               args.public_gles31_normalized_attribute_draw or
+                              args.public_gles31_offset_normalized_draw or
                               args.public_gles31_divisor2_draw or
                               args.public_gles31_s8_normalized_draw or
                               args.public_gles31_f16_draw or
@@ -1281,6 +1291,7 @@ def main():
                    gles_uint_index_draw=args.public_gles31_uint_index_draw,
                    gles_ubyte_index_draw=args.public_gles31_ubyte_index_draw,
                    gles_normalized_attribute_draw=args.public_gles31_normalized_attribute_draw,
+                   gles_offset_normalized_draw=args.public_gles31_offset_normalized_draw,
                    gles_divisor2_draw=args.public_gles31_divisor2_draw,
                    gles_s8_normalized_draw=args.public_gles31_s8_normalized_draw,
                    gles_f16_draw=args.public_gles31_f16_draw,
