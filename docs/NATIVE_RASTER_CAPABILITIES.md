@@ -388,6 +388,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-uint-index-offset-draw --timeout 10800
 ```
 
+The public GLES 3.1 near/far clipped flat-varying draw
+(`--public-gles31-flat-clip-draw`) submits a rectangle whose clip-space z
+varies linearly from −2 to +2 across y so clipping retains window rows 1 and
+2, while the triangle vertices carry distinct `flat out` values with 1.0 at
+the provoking last vertex. Every retained fragment must stay red 255, with
+the captured descriptor marking the varying flat. The shared model live
+replay matched all 4×4 RGBA8 pixels, API `glReadPixels` readback, the original
+allocation guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-flat-clip-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-flat-clip-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
