@@ -93,6 +93,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_depth_gequal_draw,
                                         verify_public_gles31_depth_lequal_draw,
                                         verify_public_gles31_depth_equal_draw,
+                                        verify_public_gles31_depth_write_mask_draw,
                                         verify_public_gles31_clip_draw,
                                         verify_public_gles31_line_clip_draw,
                                         verify_public_gles31_side_clip_draw,
@@ -1041,6 +1042,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-depth-equal-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-equal draw',
                       help='replay a public GLES 3.1 depth-equal draw')
+    mode.add_argument('--public-gles31-depth-write-mask-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 depth-write-mask draw',
+                      help='replay a public GLES 3.1 masked depth-write draw')
     mode.add_argument('--public-gles31-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 clip draw',
                       help='replay a public GLES 3.1 near/far clip draw')
@@ -1376,6 +1380,8 @@ def main(argv=None):
                                       'the depth-lequal framebuffer output'),
             '3.1 depth-equal draw': (verify_public_gles31_depth_equal_draw,
                                      'the depth-equal framebuffer output'),
+            '3.1 depth-write-mask draw': (verify_public_gles31_depth_write_mask_draw,
+                                          'the depth-write-mask framebuffer output'),
             '3.1 clip draw': (verify_public_gles31_clip_draw,
                               'the near/far clip framebuffer output'),
             '3.1 line-clip draw': (verify_public_gles31_line_clip_draw,
