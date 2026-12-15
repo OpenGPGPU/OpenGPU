@@ -655,6 +655,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-line-clip-varying-draw --timeout 10800
 ```
 
+The public GLES 3.1 clip-boundary draw (`--public-gles31-clip-boundary-draw`)
+places the left and right frame halves exactly on the `z=-w` and `z=+w` clip
+planes with green attribute color, then draws full-frame triangles just outside
+at `z=±1.0009765625w` in red. The oracle expects an all-green 4×4 RGBA8 frame,
+proving the exact near/far boundaries are accepted while the outside geometry
+is rejected; it also checks the protected texture, API `glReadPixels` readback,
+allocation guard and acknowledged context cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-clip-boundary-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-clip-boundary-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
