@@ -465,6 +465,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-depth-range-reversed-draw --timeout 10800
 ```
 
+The public GLES 3.1 indexed-instanced draw
+(`--public-gles31-indexed-instanced-draw`) combines a ushort index buffer
+`{0, 1, 2}` with `glDrawElementsInstanced(..., 2)`: the vertex shader uses
+`gl_InstanceID` to move instance 0 off-screen and draw the full triangle only
+for instance 1. The oracle checks the six-byte index view, the index format,
+instance count and the full red frame. The shared model live replay matched
+all 4×4 RGBA8 pixels, API `glReadPixels` readback, the original allocation
+guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-indexed-instanced-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-indexed-instanced-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
