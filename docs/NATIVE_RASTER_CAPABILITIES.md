@@ -756,6 +756,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-clip-state-combo-draw --timeout 10800
 ```
 
+The public GLES 3.1 D24 depth-quantization draw
+(`--public-gles31-d24-depth-quantization-draw`) clears a
+`GL_DEPTH_COMPONENT24` attachment to `0.375 + 2^-25` (D24 code `0x600000`),
+with depth writes masked off. A blue triangle at NDC z=`-0.25 - 2^-24` maps to
+window depth `0.375 - 2^-25`, encodes to `0x5fffff` and passes `GL_LESS`; the
+red triangle at NDC z=`-0.25` maps to `0.375`, which encodes to the same
+`0x600000` as clear and must be rejected, leaving blue over the black clear.
+The oracle asserts `depthEnable=1`, `depthFunction=0`, `depthWrite=0` and the
+D24 format, and checks all 4×4 RGBA8 pixels, API `glReadPixels` readback,
+allocation guard and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-d24-depth-quantization-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-d24-depth-quantization-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
