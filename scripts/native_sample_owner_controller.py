@@ -117,6 +117,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_line_clip_draw,
                                         verify_public_gles31_clip_boundary_draw,
                                         verify_public_gles31_line_clip_varying_draw,
+                                        verify_public_gles31_invalid_clip_state_draw,
                                         verify_public_gles31_side_clip_draw,
                                         verify_public_gles31_point_clip_draw,
                                         verify_public_gles31_perspective_clip_draw,
@@ -1144,6 +1145,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-line-clip-varying-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line-clip-varying draw',
                       help='replay a public GLES 3.1 near/far line-clip varying draw')
+    mode.add_argument('--public-gles31-invalid-clip-state-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 invalid-clip-state draw',
+                      help='replay a public GLES 3.1 invalid clip-state rejection draw')
     mode.add_argument('--public-gles31-side-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 side-clip draw',
                       help='replay a public GLES 3.1 side-plane clip draw')
@@ -1540,6 +1544,8 @@ def main(argv=None):
                                        'the near/far clip-boundary framebuffer output'),
             '3.1 line-clip-varying draw': (verify_public_gles31_line_clip_varying_draw,
                                            'the near/far line-clip-varying framebuffer output'),
+            '3.1 invalid-clip-state draw': (verify_public_gles31_invalid_clip_state_draw,
+                                             'the invalid-clip-state framebuffer output'),
             '3.1 side-clip draw': (verify_public_gles31_side_clip_draw,
                                    'the side-clip framebuffer output'),
             '3.1 point-clip draw': (verify_public_gles31_point_clip_draw,
