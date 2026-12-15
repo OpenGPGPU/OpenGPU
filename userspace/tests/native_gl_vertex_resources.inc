@@ -977,6 +977,8 @@ int main(int argc, char **argv)
         return public_es31_line_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-clip-varying-draw"))
         return public_es31_line_clip_varying(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-clip-boundary-draw"))
+        return public_es31_clip_boundary(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-side-clip-draw"))
         return public_es31_side_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-clip-draw"))
