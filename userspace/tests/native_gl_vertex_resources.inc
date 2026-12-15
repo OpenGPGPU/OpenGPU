@@ -973,6 +973,8 @@ int main(int argc, char **argv)
         return public_es31_depth_equal(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-write-mask-draw"))
         return public_es31_depth_write_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-d24-depth-quantization-draw"))
+        return public_es31_d24_depth_quantization(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-color-mask-draw"))
         return public_es31_color_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-draw"))
