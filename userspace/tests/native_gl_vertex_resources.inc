@@ -831,6 +831,8 @@ int main(int argc, char **argv)
         return public_es31_line(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-wide-line-draw"))
         return public_es31_wide_line(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-line-width-draw"))
+        return public_es31_invalid_line_width(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-wide-line-max-draw"))
         return public_es31_wide_line_max(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-draw"))

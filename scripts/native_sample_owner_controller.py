@@ -38,6 +38,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
                                         verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw, verify_public_gles31_viewport_negative_draw,
                                         verify_public_gles31_line_draw, verify_public_gles31_point_draw, verify_public_gles31_point_max_draw, verify_public_gles31_point_sizes_draw, verify_public_gles31_wide_line_draw, verify_public_gles31_wide_line_max_draw,
+                                        verify_public_gles31_invalid_line_width_draw,
                                         verify_public_gles31_polygon_offset_draw,
                                         verify_public_gles31_polygon_offset_equal_draw,
                                         verify_public_gles31_polygon_offset_factor_draw,
@@ -903,6 +904,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-wide-line-max-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 wide-line-max draw',
                       help='replay a public GLES 3.1 maximum-width line draw')
+    mode.add_argument('--public-gles31-invalid-line-width-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 invalid-line-width draw',
+                      help='replay a public GLES 3.1 invalid line-width rejection draw')
     mode.add_argument('--public-gles31-polygon-offset-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset draw',
                       help='replay a public GLES 3.1 polygon-offset draw')
@@ -1366,6 +1370,8 @@ def main(argv=None):
                                    'the wide-line framebuffer output'),
             '3.1 wide-line-max draw': (verify_public_gles31_wide_line_max_draw,
                                        'the wide-line-max framebuffer output'),
+            '3.1 invalid-line-width draw': (verify_public_gles31_invalid_line_width_draw,
+                                            'the invalid-line-width framebuffer output'),
             '3.1 polygon-offset draw': (verify_public_gles31_polygon_offset_draw,
                                         'the polygon-offset framebuffer output'),
             '3.1 polygon-offset-equal draw': (verify_public_gles31_polygon_offset_equal_draw,
