@@ -983,6 +983,8 @@ int main(int argc, char **argv)
         return public_es31_color_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-draw"))
         return public_es31_four_attachments(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-scissor-draw"))
+        return public_es31_four_attachments_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-clip-draw"))
         return public_es31_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-scissor-clip-draw"))
