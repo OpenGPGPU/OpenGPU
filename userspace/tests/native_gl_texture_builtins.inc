@@ -8569,6 +8569,80 @@ static int public_es31_clip(const char *graphics_profile, const char *compute_pr
     return 0;
 }
 
+static int public_es31_line_clip(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_clip, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* Two GL_LINES segments cross the near and far planes and retain only the
+     * clipped halves; diamond-exit coverage yields columns 1 and 2 on row 1
+     * and column 0 on row 3. Two additional segments lie wholly behind the
+     * near or far plane and must be rejected. */
+    static const float line_clip_positions[] = {
+        -1.0f, -0.25f, -2.0f, 1.0f,  1.0f, -0.25f, 0.0f, 1.0f,
+        -1.0f,  0.75f,  0.0f, 1.0f,  1.0f,  0.75f, 2.0f, 1.0f,
+        -1.0f, -0.25f, -2.0f, 1.0f,  1.0f, -0.25f, -2.0f, 1.0f,
+        -1.0f,  0.25f,  2.0f, 1.0f,  1.0f,  0.25f,  2.0f, 1.0f};
+    const GLuint vertex = bind_gl_positions(line_clip_positions, sizeof(line_clip_positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5,0.5))*vec4(0.0,1.0,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_LINES, 0, 8);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const bool inside = (y == 1 && (x == 1 || x == 2)) || (y == 3 && x == 0);
+                assert(pixels[y][x][0] == 0 && pixels[y][x][1] == (inside ? 255 : 0) &&
+                       pixels[y][x][2] == 0 && pixels[y][x][3] == (inside ? 255 : 0));
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 line-clip draw completed with device readback." :
+                     "Default OpenGL ES 3.1 line-clip draw passed protected submission.");
+    return 0;
+}
+
 
 static int submit_public_es31_wide_line(unsigned long ioctl, void *argument)
 {
