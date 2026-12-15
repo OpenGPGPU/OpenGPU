@@ -671,6 +671,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-clip-boundary-draw --timeout 10800
 ```
 
+The public GLES 3.1 units-only polygon-offset draw
+(`--public-gles31-polygon-offset-units-draw`) enables `GL_POLYGON_OFFSET_FILL`
+with `glPolygonOffset(0, -1)` on a triangle at window depth 0.5 matching the
+depth clear value under `GL_LESS`. Only the units term lowers the fragment depth
+by the minimum resolvable difference, so all 4×4 pixels must pass; the oracle
+also asserts the captured raster v2 offset fields (enable=1, factor=0, units=-1),
+API `glReadPixels` readback, allocation guard and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-polygon-offset-units-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-polygon-offset-units-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
