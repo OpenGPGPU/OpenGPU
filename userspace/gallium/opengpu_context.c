@@ -5872,6 +5872,13 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     DRAW(VERTEX_VIEWPORT_Y) = (uint32_t)raster->y;
     DRAW(VERTEX_VIEWPORT_NEARDEPTH) = native_float_word(raster->near_depth);
     DRAW(VERTEX_VIEWPORT_FARDEPTH) = native_float_word(raster->far_depth);
+    if (raster->polygon_offset) {
+        /* Version 2 admits the signed offset state consumed by the rasterizer. */
+        DRAW(RASTER_VERSION) = 2u;
+        DRAW(RASTER_POLYGONOFFSETENABLE) = 1u;
+        DRAW(RASTER_POLYGONOFFSETFACTOR) = native_float_word(raster->polygon_offset_factor);
+        DRAW(RASTER_POLYGONOFFSETUNITS) = native_float_word(raster->polygon_offset_units);
+    }
     const unsigned full_coverage = BITFIELD_MASK(samples);
     const unsigned sample_mask = ctx->joint_sample_mask & full_coverage;
     if (!STATE(RASTERMASK) && sample_mask != full_coverage)
