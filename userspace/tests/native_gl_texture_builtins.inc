@@ -2282,6 +2282,11 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         {GL_MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS_OES, 16, "MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS_OES"},
         {GL_MAX_TESS_EVALUATION_INPUT_COMPONENTS_OES, 64, "MAX_TESS_EVALUATION_INPUT_COMPONENTS_OES"},
         {GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS_OES, 64, "MAX_TESS_EVALUATION_OUTPUT_COMPONENTS_OES"},
+        {GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS, 4, "MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS"},
+        {GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS, 64, "MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS"},
+        {GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, 4, "MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS"},
+        {GL_MAX_IMAGE_UNITS, 192, "MAX_IMAGE_UNITS"},
+        {GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 12, "MAX_COMBINED_SHADER_OUTPUT_RESOURCES"},
         {GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, -8, "MIN_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
         {GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB, 7, "MAX_PROGRAM_TEXTURE_GATHER_OFFSET_ARB"},
     };
@@ -2298,6 +2303,10 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
     GLint viewport[2] = {0, 0};
     glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
     assert(glGetError() == GL_NO_ERROR && viewport[0] == 2048 && viewport[1] == 2048);
+    GLint64 element_index = 0;
+    glGetInteger64v(GL_MAX_ELEMENT_INDEX, &element_index);
+    assert(glGetError() == GL_NO_ERROR && element_index == 4294967295ll);
+    printf("MAX_ELEMENT_INDEX %lld\n", (long long)element_index);
     GLint group_count[3] = {0, 0, 0}, group_size[3] = {0, 0, 0};
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &group_count[0]);
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 1, &group_count[1]);
