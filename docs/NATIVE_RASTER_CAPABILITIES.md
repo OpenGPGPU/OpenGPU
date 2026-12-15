@@ -806,6 +806,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-point-size-clamp-draw --timeout 10800
 ```
 
+The public GLES 3.1 mixed-format attributes divisor draw
+(`--public-gles31-mixed-attributes-divisor-draw`) combines three attributes of
+different formats in one instanced draw: float vec4 positions, a normalized
+`GL_UNSIGNED_BYTE` vec4 color with `glVertexAttribDivisor(1, 1)`, and a float
+vec4 per-vertex scale attribute on binding 2. Two instances produce the left
+green and right red halves, multiplying color by the third attribute. The
+oracle asserts binding-2 protected bytes/mapping, attribute-2 format, stride and
+divisor plus pixels, API `glReadPixels` readback, guard and cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-mixed-attributes-divisor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-mixed-attributes-divisor-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
