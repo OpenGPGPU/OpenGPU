@@ -791,6 +791,21 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-invalid-clip-state-draw --timeout 10800
 ```
 
+The public GLES 3.1 non-positive point-size clamp draw
+(`--public-gles31-point-size-clamp-draw`) writes `gl_PointSize=-4.0` in the
+vertex shader; the rasterizer clamps non-positive point sizes to 1.0, so the
+point at NDC `(0.25, -0.25)` covers only pixel `(2, 1)` of the 4×4 target. The
+oracle checks that single-pixel footprint, API `glReadPixels` readback,
+allocation guard and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-point-size-clamp-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-point-size-clamp-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
