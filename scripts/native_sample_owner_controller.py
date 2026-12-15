@@ -41,6 +41,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_polygon_offset_draw,
                                         verify_public_gles31_base_vertex_draw,
                                         verify_public_gles31_restart_draw,
+                                        verify_public_gles31_ubyte_restart_draw,
                                         verify_public_gles31_instanced_draw,
                                         verify_public_gles31_divisor_draw,
                                         verify_public_gles31_depth_range_draw,
@@ -877,6 +878,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-restart-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 restart draw',
                       help='replay a public GLES 3.1 primitive-restart draw')
+    mode.add_argument('--public-gles31-ubyte-restart-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 ubyte-restart draw',
+                      help='replay a public GLES 3.1 ubyte primitive-restart draw')
     mode.add_argument('--public-gles31-instanced-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 instanced draw',
                       help='replay a public GLES 3.1 instanced draw')
@@ -1240,6 +1244,8 @@ def main(argv=None):
                                      'the base-vertex framebuffer output'),
             '3.1 restart draw': (verify_public_gles31_restart_draw,
                                  'the primitive-restart framebuffer output'),
+            '3.1 ubyte-restart draw': (verify_public_gles31_ubyte_restart_draw,
+                                       'the ubyte-restart framebuffer output'),
             '3.1 instanced draw': (verify_public_gles31_instanced_draw,
                                    'the instanced framebuffer output'),
             '3.1 divisor draw': (verify_public_gles31_divisor_draw,
