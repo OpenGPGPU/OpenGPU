@@ -136,6 +136,20 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-side-clip-draw --timeout 10800
 ```
 
+The public GLES 3.1 point-clip draw (`--public-gles31-point-clip-draw`)
+draws one point inside the clip volume together with one point wholly behind
+the near plane (z=−2) and one beyond the far plane (z=+2), all at point size
+3.0. Only the inside 3×3 footprint may remain. The shared model live replay
+matched all 4×4 RGBA8 pixels, API `glReadPixels` readback, the original
+allocation guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-point-clip-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-point-clip-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
