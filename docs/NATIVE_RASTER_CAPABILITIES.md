@@ -719,6 +719,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-invalid-line-width-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-index rejection draw
+(`--public-gles31-invalid-index-draw`) calls
+`glDrawElements(GL_TRIANGLES, 3, GL_FLOAT, NULL)` (`GL_INVALID_ENUM`), a
+negative `glDrawElements` count and a negative `glDrawArrays` count
+(`GL_INVALID_VALUE`), asserting each call raises the expected error without
+submitting the protected session. It then issues a valid `GL_UNSIGNED_BYTE`
+indexed triangle with indices `{0, 1, 2}`. The oracle asserts the original index
+buffer bytes, zero view offset, 3-byte protected index mapping, full-red 4×4
+RGBA8 pixels, API `glReadPixels` readback, allocation guard and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-index-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-index-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
