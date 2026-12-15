@@ -632,6 +632,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-draw --timeout 10800
 ```
 
+### Public GLES 3.1 four color attachments with scissor
+
+The public GLES 3.1 four-attachments-scissor draw
+(`--public-gles31-four-attachments-scissor-draw`) binds four separate 4×4
+RGBA8 renderbuffers to `GL_COLOR_ATTACHMENT0..3`, selects all with
+`glDrawBuffers`, clears the frame black, and enables `glScissor(1, 1, 2, 2)`
+before a full-frame draw. The four fragment outputs may update only the
+central 2×2 window region; every surrounding pixel remains black in all four
+attachments, and the oracle also asserts the captured scissor descriptor
+words. The shared model live replay matched all 64 pixels across the four
+attachments, API `glReadPixels` readback, original guards, completion and
+acknowledged cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-scissor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-scissor-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
