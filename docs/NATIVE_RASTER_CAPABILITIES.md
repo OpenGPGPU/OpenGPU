@@ -606,6 +606,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-offset-normalized-divisor-draw --timeout 10800
 ```
 
+The public GLES 3.1 indexed triangle-strip offset draw
+(`--public-gles31-indexed-strip-offset-draw`) combines `GL_TRIANGLE_STRIP`
+topology with `GL_UNSIGNED_BYTE` indices, a 4-byte index-buffer offset and
+`baseVertex=1` through `glDrawElementsBaseVertex`. The protected indices
+`{0, 1, 2, 3}` map to vertices 1–4 after a sentinel vertex and draw the
+full-frame strip. The oracle asserts the captured triangle-strip topology,
+original index bytes and view offset, 4×4 RGBA8 pixels, API `glReadPixels`
+readback, allocation guard and acknowledged context cleanup. The shared model
+live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-indexed-strip-offset-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-indexed-strip-offset-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
