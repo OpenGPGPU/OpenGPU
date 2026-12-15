@@ -1641,7 +1641,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
 
 
 def verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                        expected, *, height=4, width=4, depth_format=0):
+                                        expected, *, height=4, width=4, depth_format=0, initial_rows=None):
     color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     view = 'FRAME_IMAGE_VIEWS0_'
     require(len(description['colors']) == 1, 'missing original GLES textured output')
@@ -1657,7 +1657,8 @@ def verify_public_gles_textured_pixels(initial, returned, description, command, 
     for row in range(height):
         start = physical + row * 64
         allowed.append((start, start + 4 * width))
-        require(initial.read(start, 4 * width) == bytes(4 * width), 'wrong initial GLES textured output row')
+        expected_initial = (bytes(4 * width) if initial_rows is None else initial_rows[row])
+        require(initial.read(start, 4 * width) == expected_initial, 'wrong initial GLES textured output row')
         if returned is not None:
             result = returned.read(start, 4 * width)
             expected_row = (expected[row * 4 * width:(row + 1) * 4 * width]
@@ -4745,6 +4746,44 @@ def verify_public_gles31_clip_varying_draw(initial, returned, description, progr
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4)
     return command
+
+
+
+def verify_public_gles31_scissor_clear_draw(initial, returned, description, programs, capture_data,
+                                            observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 2, 1), (3, -1, 2, 1), (-1, 3, 2, 1)))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES scissor-clear resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES scissor-clear selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES scissor-clear upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES scissor-clear lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(b''.join((red if 1 <= x <= 2 and 1 <= y <= 2 else black) for x in range(4)) for y in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, initial_rows=rows)
+    return command
+
 
 
 
