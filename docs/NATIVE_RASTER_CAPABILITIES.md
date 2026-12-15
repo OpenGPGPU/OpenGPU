@@ -703,6 +703,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-polygon-offset-factor-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-line-width draw
+(`--public-gles31-invalid-line-width-draw`) sets a valid line width of 3.0,
+then calls `glLineWidth(0)` and `glLineWidth(-2)`, observing
+`GL_INVALID_VALUE` for each while `GL_LINE_WIDTH` remains 3.0. The subsequent
+width-3 line draw must preserve the wide-line pixel pattern and the oracle
+asserts the captured raster line-width field equals 3.0 (`0x40400000`) along
+with the frame pixels, API `glReadPixels` readback, allocation guard and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-line-width-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-line-width-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
