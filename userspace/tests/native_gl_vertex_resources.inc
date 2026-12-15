@@ -887,6 +887,8 @@ int main(int argc, char **argv)
         return public_es31_offset_normalized(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-normalized-divisor-draw"))
         return public_es31_normalized_divisor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-mixed-attributes-divisor-draw"))
+        return public_es31_mixed_attributes_divisor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-offset-normalized-divisor-draw"))
         return public_es31_offset_normalized_divisor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-divisor2-draw"))

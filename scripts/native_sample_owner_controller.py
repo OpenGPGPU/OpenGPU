@@ -65,6 +65,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_normalized_attribute_draw,
                                         verify_public_gles31_offset_normalized_draw,
                                         verify_public_gles31_normalized_divisor_draw,
+                                        verify_public_gles31_mixed_attributes_divisor_draw,
                                         verify_public_gles31_offset_normalized_divisor_draw,
                                         verify_public_gles31_divisor2_draw,
                                         verify_public_gles31_s8_normalized_draw,
@@ -989,6 +990,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-normalized-divisor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 normalized-divisor draw',
                       help='replay a public GLES 3.1 normalized attribute divisor draw')
+    mode.add_argument('--public-gles31-mixed-attributes-divisor-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 mixed-attributes-divisor draw',
+                      help='replay a public GLES 3.1 mixed-format attributes divisor draw')
     mode.add_argument('--public-gles31-offset-normalized-divisor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 offset-normalized-divisor draw',
                       help='replay a public GLES 3.1 offset normalized attribute divisor draw')
@@ -1443,6 +1447,8 @@ def main(argv=None):
                                            'the offset-normalized framebuffer output'),
             '3.1 normalized-divisor draw': (verify_public_gles31_normalized_divisor_draw,
                                             'the normalized-divisor framebuffer output'),
+            '3.1 mixed-attributes-divisor draw': (verify_public_gles31_mixed_attributes_divisor_draw,
+                                                   'the mixed-attributes-divisor framebuffer output'),
             '3.1 offset-normalized-divisor draw': (verify_public_gles31_offset_normalized_divisor_draw,
                                                     'the offset-normalized-divisor framebuffer output'),
             '3.1 divisor-2 draw': (verify_public_gles31_divisor2_draw,
