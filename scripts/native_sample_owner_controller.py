@@ -44,6 +44,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_base_vertex_draw,
                                         verify_public_gles31_restart_draw,
                                         verify_public_gles31_ubyte_restart_draw,
+                                        verify_public_gles31_instanced_restart_draw,
                                         verify_public_gles31_uint_restart_draw,
                                         verify_public_gles31_uint_restart_offset_draw,
                                         verify_public_gles31_instanced_draw,
@@ -911,6 +912,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-ubyte-restart-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 ubyte-restart draw',
                       help='replay a public GLES 3.1 ubyte primitive-restart draw')
+    mode.add_argument('--public-gles31-instanced-restart-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 instanced-restart draw',
+                      help='replay a public GLES 3.1 instanced ubyte primitive-restart draw')
     mode.add_argument('--public-gles31-uint-restart-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 uint-restart draw',
                       help='replay a public GLES 3.1 uint primitive-restart draw')
@@ -1338,6 +1342,8 @@ def main(argv=None):
                                  'the primitive-restart framebuffer output'),
             '3.1 ubyte-restart draw': (verify_public_gles31_ubyte_restart_draw,
                                        'the ubyte-restart framebuffer output'),
+            '3.1 instanced-restart draw': (verify_public_gles31_instanced_restart_draw,
+                                          'the instanced-restart framebuffer output'),
             '3.1 uint-restart draw': (verify_public_gles31_uint_restart_draw,
                                       'the uint-restart framebuffer output'),
             '3.1 uint-restart-offset draw': (verify_public_gles31_uint_restart_offset_draw,
