@@ -613,6 +613,25 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-uniform-block-c
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES 3.1 four color attachments
+
+The public GLES 3.1 four-attachment draw
+(`--public-gles31-four-attachments-draw`) binds four separate 4×4 RGBA8
+renderbuffers to `GL_COLOR_ATTACHMENT0..3` and selects all four with
+`glDrawBuffers`. A full-frame draw samples a 1×1 white texture and writes
+red, green, blue and (64, 128, 192, 255) through fragment outputs 0..3.
+The oracle checks the four-attachment descriptor formats, channel masks and
+row pitches, all 64 pixels across the four attachments, the original texture
+guard, completion and acknowledged context cleanup. The shared model live
+replay matched all pixels, API `glReadPixels` readback and observed cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
