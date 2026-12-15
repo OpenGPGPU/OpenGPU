@@ -80,7 +80,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_sampler_array=False, gles_runtime_gather=False, gles_compute_i=False, gles_compute_f=False,
            gles_compute_border=False, gles_compute_msaa=False, gles_multisample_texture=False,
            gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False,
-           gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False,
+           gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False, gles_viewport_negative_draw=False,
            gles_line_draw=False, gles_point_draw=False, gles_wide_line_draw=False,
            gles_polygon_offset_draw=False, gles_polygon_offset_equal_draw=False, gles_polygon_offset_positive_draw=False, gles_facing_cull_draw=False,
            gles_base_vertex_draw=False, gles_restart_draw=False, gles_ubyte_restart_draw=False, gles_uint_restart_draw=False,
@@ -118,7 +118,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                             gles_compute_i or gles_compute_f or gles_compute_border or gles_compute_msaa or
                             gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or
                             gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or
-                            gles_viewport_draw or gles_line_draw or gles_point_draw or
+                            gles_viewport_draw or gles_viewport_negative_draw or gles_line_draw or gles_point_draw or
                             gles_wide_line_draw or gles_polygon_offset_draw or gles_polygon_offset_equal_draw or gles_polygon_offset_positive_draw or
                             gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_ubyte_restart_draw or gles_uint_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_normalized_attribute_draw or gles_offset_normalized_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_uint_index_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_depth_write_mask_draw or gles_color_mask_draw or gles_four_attachments_draw or gles_clip_draw or gles_line_clip_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_clip_varying_draw or gles_scissor_clear_draw or gles_cull_front_draw or gles_cull_front_cw_draw or gles_flat_varying_draw or gles_flat_multi_draw or gles_flat_clip_draw or gles_cull_back_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw)
     if combined_profile or any(case in CHECKED_GATHER_ATTACHMENT_CASES for case in cases):
@@ -136,7 +136,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         identities[directory / name] = digest(directory / name)
     if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f or gles_compute_border or \
             gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
-            gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or \
+            gles_scissor_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or gles_viewport_negative_draw or \
             gles_line_draw or gles_point_draw or gles_wide_line_draw or gles_polygon_offset_draw or gles_polygon_offset_equal_draw or gles_polygon_offset_positive_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_ubyte_restart_draw or gles_uint_restart_draw or gles_instanced_draw or gles_divisor_draw or gles_depth_range_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_normalized_attribute_draw or gles_offset_normalized_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_uint_index_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_depth_write_mask_draw or gles_color_mask_draw or gles_four_attachments_draw or gles_clip_draw or gles_line_clip_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_clip_varying_draw or gles_scissor_clear_draw or gles_cull_front_draw or gles_cull_front_cw_draw or gles_flat_varying_draw or gles_flat_multi_draw or gles_flat_clip_draw or gles_cull_back_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw:
         mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
@@ -228,6 +228,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles31-wide-line-draw' if gles_wide_line_draw else
                                   '--gles31-line-draw' if gles_line_draw else
                                   '--gles31-viewport-draw' if gles_viewport_draw else
+                                  '--gles31-viewport-negative-draw' if gles_viewport_negative_draw else
                                   '--gles31-scissor-draw' if gles_scissor_draw else
                                   '--gles31-compute-textures-i' if gles_compute_i else
                                   '--gles31-compute-textures-f' if gles_compute_f else
@@ -454,6 +455,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-line-draw' else
                                '--public-gles31-viewport-draw'
                                if mode == '--gles31-viewport-draw' else
+                               '--public-gles31-viewport-negative-draw'
+                               if mode == '--gles31-viewport-negative-draw' else
                                '--public-gles31-scissor-draw'
                                if mode == '--gles31-scissor-draw' else
                                '--public-gles31-combined-textures')
@@ -766,6 +769,11 @@ def main():
                        help='submit a viewport-offset draw through default GLES 3.1')
     cases.add_argument('--public-gles31-viewport-draw', action='store_true',
                        help='replay a public GLES 3.1 viewport-offset draw on the shared model')
+    cases.add_argument('--public-gles31-viewport-negative-draw-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles31-viewport-negative-draw',
+                       help='submit a negative-origin viewport draw through default GLES 3.1')
+    cases.add_argument('--public-gles31-viewport-negative-draw', action='store_true',
+                       help='replay a public GLES 3.1 negative-origin viewport draw on the shared model')
     cases.add_argument('--public-gles31-line-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-line-draw',
                        help='submit a line draw through default GLES 3.1')
@@ -1208,6 +1216,7 @@ def main():
                                   args.public_gles31_geometry_draw or
                                   args.public_gles32_geometry_draw or
                                   args.public_gles31_viewport_draw or
+                                  args.public_gles31_viewport_negative_draw or
                                   args.public_gles31_line_draw or
                                   args.public_gles31_point_draw or
                                   args.public_gles31_wide_line_draw or
@@ -1317,6 +1326,7 @@ def main():
                               args.public_gles31_geometry_draw or
                               args.public_gles32_geometry_draw or
                               args.public_gles31_viewport_draw or
+                              args.public_gles31_viewport_negative_draw or
                               args.public_gles31_line_draw or
                               args.public_gles31_point_draw or
                               args.public_gles31_wide_line_draw or
@@ -1413,6 +1423,7 @@ def main():
                    gles_geometry_draw=args.public_gles31_geometry_draw,
                    gles_es32_geometry_draw=args.public_gles32_geometry_draw,
                    gles_viewport_draw=args.public_gles31_viewport_draw,
+                   gles_viewport_negative_draw=args.public_gles31_viewport_negative_draw,
                    gles_line_draw=args.public_gles31_line_draw,
                    gles_point_draw=args.public_gles31_point_draw,
                    gles_wide_line_draw=args.public_gles31_wide_line_draw,

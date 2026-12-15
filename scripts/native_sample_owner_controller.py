@@ -36,7 +36,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
-                                        verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw,
+                                        verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw, verify_public_gles31_viewport_negative_draw,
                                         verify_public_gles31_line_draw, verify_public_gles31_point_draw, verify_public_gles31_wide_line_draw,
                                         verify_public_gles31_polygon_offset_draw,
                                         verify_public_gles31_polygon_offset_equal_draw,
@@ -877,6 +877,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-viewport-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 viewport draw',
                       help='replay a public GLES 3.1 viewport-offset draw')
+    mode.add_argument('--public-gles31-viewport-negative-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 viewport-negative draw',
+                      help='replay a public GLES 3.1 negative-origin viewport draw')
     mode.add_argument('--public-gles31-line-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line draw',
                       help='replay a public GLES 3.1 line draw')
@@ -1290,6 +1293,8 @@ def main(argv=None):
                                  'the scissored framebuffer output'),
             '3.1 viewport draw': (verify_public_gles31_viewport_draw,
                                   'the viewport-offset framebuffer output'),
+            '3.1 viewport-negative draw': (verify_public_gles31_viewport_negative_draw,
+                                          'the viewport-negative framebuffer output'),
             '3.1 line draw': (verify_public_gles31_line_draw,
                               'the horizontal line framebuffer output'),
             '3.1 wide-line draw': (verify_public_gles31_wide_line_draw,
