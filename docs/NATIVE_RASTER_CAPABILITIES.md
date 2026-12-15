@@ -499,6 +499,19 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-uint-restart-offset-draw --timeout 10800
 ```
 
+The public GLES 3.1 maximum-width line draw (`--public-gles31-wide-line-max-draw`)
+draws a horizontal line at the GRI1 maximum width 64. The wide line must cover
+all rows in the first three columns while the remaining column stays black.
+The shared model live replay matched all 4×4 RGBA8 pixels, API `glReadPixels`
+readback, the original allocation guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-wide-line-max-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-wide-line-max-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
