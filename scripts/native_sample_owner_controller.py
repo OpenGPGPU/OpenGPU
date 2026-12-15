@@ -98,6 +98,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_color_mask_draw,
                                         verify_public_gles31_four_attachments_draw,
                                         verify_public_gles31_clip_draw,
+                                        verify_public_gles31_viewport_scissor_clip_draw,
                                         verify_public_gles31_line_clip_draw,
                                         verify_public_gles31_side_clip_draw,
                                         verify_public_gles31_point_clip_draw,
@@ -1066,6 +1067,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 clip draw',
                       help='replay a public GLES 3.1 near/far clip draw')
+    mode.add_argument('--public-gles31-viewport-scissor-clip-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 viewport-scissor-clip draw',
+                      help='replay a public GLES 3.1 combined viewport/scissor/clip draw')
     mode.add_argument('--public-gles31-line-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line-clip draw',
                       help='replay a public GLES 3.1 near/far line-clip draw')
@@ -1419,6 +1423,8 @@ def main(argv=None):
                                           'the four-attachment framebuffer output'),
             '3.1 clip draw': (verify_public_gles31_clip_draw,
                               'the near/far clip framebuffer output'),
+            '3.1 viewport-scissor-clip draw': (verify_public_gles31_viewport_scissor_clip_draw,
+                                               'the viewport-scissor-clip framebuffer output'),
             '3.1 line-clip draw': (verify_public_gles31_line_clip_draw,
                                    'the near/far line-clip framebuffer output'),
             '3.1 side-clip draw': (verify_public_gles31_side_clip_draw,
