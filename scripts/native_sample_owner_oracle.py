@@ -983,12 +983,13 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                           index_count=None, position_count=None, restart=False, instances=1,
                           instance_data=None, instance_divisor=1, components=4, first_vertex=0,
                           instance_stride=16, instance_format=0, attr_format=0, attr_elem_bytes=4,
-                          first_index=0, instance_offset=None):
+                          first_index=0, instance_offset=None, attribute2_data=None,
+                          attribute2_stride=16, attribute2_format=0):
     instance_offset = vertex_offset if instance_offset is None else instance_offset
     count = vertex('INPUT_COUNT')
     index_count = count if index_count is None else index_count
     position_count = count if position_count is None else position_count
-    slots = 1 if instance_data is None else 2
+    slots = 3 if attribute2_data is not None else (1 if instance_data is None else 2)
     require(vertex('ATTRIBUTESLOTS') == slots and count == index_count and count and
             len(vertices) == (position_count - 1) * vertex_stride + attr_elem_bytes * components and
             vertex('INPUT_FIRSTVERTEX') == first_vertex and vertex('INPUT_BASEVERTEX') == base_vertex and
@@ -1008,6 +1009,14 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                 vertex('INPUT_BINDINGS1_STRIDE') == instance_stride and
                 vertex('INPUT_BINDINGS1_DIVISOR') == instance_divisor,
                 'wrong original OpenGL divisor attribute input')
+    if attribute2_data is not None:
+        require(vertex('INPUT_ATTRIBUTES2_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES2_COMPONENTS') == 4 and
+                vertex('INPUT_ATTRIBUTES2_BINDINGINDEX') == 2 and
+                vertex('INPUT_ATTRIBUTES2_FORMAT') == attribute2_format and
+                vertex('INPUT_ATTRIBUTES2_OFFSET') == 0 and
+                vertex('INPUT_BINDINGS2_STRIDE') == attribute2_stride and
+                vertex('INPUT_BINDINGS2_DIVISOR') == 0,
+                'wrong original OpenGL third attribute input')
 
     def original_read(allocation, offset, data):
         start, size = original_gem(initial, allocation)
@@ -1035,6 +1044,12 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                 space.physical(ibase, len(instance_data)) ==
                 original_read(description['bindings'][1], instance_offset, instance_data),
                 'protected draw moved the original OpenGL instance offsets or attributes')
+    if attribute2_data is not None:
+        abase = vertex('INPUT_BINDINGS2_BASE')
+        require(vertex('INPUT_BINDINGS2_LIMIT') == abase + len(attribute2_data) and
+                space.physical(abase, len(attribute2_data)) ==
+                original_read(description['bindings'][2], vertex_offset, attribute2_data),
+                'protected draw moved the original OpenGL third attribute')
 
 
 def public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, pixels):
@@ -1606,7 +1621,8 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                              instance_format=0, attr_format=0, attr_elem_bytes=4, first_index=0,
                              binding_offset=0, pad_position=None, first_vertex=0,
                              positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
-                             instance_offset=None):
+                             instance_offset=None, attribute2_data=None, attribute2_stride=16,
+                             attribute2_format=0):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, draw_height=height, draw_width=width)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1637,7 +1653,9 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                           attr_format=attr_format, attr_elem_bytes=attr_elem_bytes,
                           first_index=first_index,
                           components=components, first_vertex=first_vertex,
-                          instance_offset=instance_offset)
+                          instance_offset=instance_offset,
+                          attribute2_data=attribute2_data, attribute2_stride=attribute2_stride,
+                          attribute2_format=attribute2_format)
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     return command, space, job, get, vertex, writable, root_va, root
@@ -3924,6 +3942,47 @@ def verify_public_gles31_offset_normalized_draw(initial, returned, description, 
     return command
 
 
+
+
+def verify_public_gles31_mixed_attributes_divisor_draw(initial, returned, description, programs, capture_data,
+                                                       observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (1, -1, 0, 1), (-1, 1, 0, 1),
+                   (1, -1, 0, 1), (1, 1, 0, 1), (-1, 1, 0, 1)), instances=2,
+        instance_data=bytes((0, 255, 0, 255, 255, 0, 0, 255)),
+        instance_divisor=1, instance_stride=4, instance_format=14,
+        attribute2_data=struct.pack('<24f', *([1.0] * 24)),
+        attribute2_stride=16, attribute2_format=0)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES mixed-attributes-divisor resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES mixed-attributes-divisor selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES mixed-attributes-divisor upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES mixed-attributes-divisor lost its original allocation or texel')
+    green = bytes((0, 255, 0, 255))
+    red = bytes((255, 0, 0, 255))
+    rows = tuple(green * 2 + red * 2 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
 
 
 def verify_public_gles31_normalized_divisor_draw(initial, returned, description, programs, capture_data,
