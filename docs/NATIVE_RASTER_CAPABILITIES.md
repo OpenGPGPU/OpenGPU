@@ -321,6 +321,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-scissor-clear-draw --timeout 10800
 ```
 
+The public GLES 3.1 depth-write-mask draw
+(`--public-gles31-depth-write-mask-draw`) clears depth to 0.9, enables
+`GL_DEPTH_TEST` with `GL_LESS`, and calls `glDepthMask(GL_FALSE)`. A single
+draw first covers the frame in red at window depth 0.25, then covers the left
+half in green at window depth 0.75. Because depth writes are masked off, the
+left half must still pass `LESS` against the untouched 0.9 clear depth and
+replace the red with green while the right half stays red. The oracle also
+asserts the captured depth-enable, `LESS` function and write-off words. The
+shared model live replay matched all 4×4 RGBA8 pixels, API `glReadPixels`
+readback, the original allocation guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-depth-write-mask-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-depth-write-mask-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
