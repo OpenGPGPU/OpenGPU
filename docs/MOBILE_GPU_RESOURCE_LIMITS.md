@@ -532,7 +532,10 @@ binding limits. Indexed uniform and storage binding state is also checked:
 the same buffer aliases two binding points, the last bindings (71 for
 uniform, 3 for storage) accept aliases or ranges, and binding 72/4,
 misaligned offsets (32 against 64, 128 against 256) and zero sizes raise
-`GL_INVALID_VALUE` while preserving the previous bindings.
+`GL_INVALID_VALUE` while preserving the previous bindings. Transform
+feedback reports 4 separate components, 64 interleaved components and 4
+separate attributes; image units are 192, combined shader output resources
+are 12, and `MAX_ELEMENT_INDEX` is 4294967295.
 
 A second preflight (`--public-gles31-stage-interfaces-preflight`) links
 vertex/fragment, compute and five-stage vertex/tess-control/tess-evaluation/
