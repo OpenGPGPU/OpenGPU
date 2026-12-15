@@ -86,6 +86,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_pointcoord_draw,
                                         verify_public_gles31_index_offset_draw,
                                         verify_public_gles31_uint_index_offset_draw,
+                                        verify_public_gles31_indexed_strip_offset_draw,
                                         verify_public_gles31_lowp_draw,
                                         verify_public_gles31_frontfacing_draw,
                                         verify_public_gles31_s32_pure_draw,
@@ -1041,6 +1042,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-uint-index-offset-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 uint-index-offset draw',
                       help='replay a public GLES 3.1 uint index-offset and base-vertex draw')
+    mode.add_argument('--public-gles31-indexed-strip-offset-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 indexed-strip-offset draw',
+                      help='replay a public GLES 3.1 indexed triangle-strip offset and base-vertex draw')
     mode.add_argument('--public-gles31-lowp-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 lowp draw',
                       help='replay a public GLES 3.1 lowp draw')
@@ -1438,6 +1442,8 @@ def main(argv=None):
                                       'the index-offset framebuffer output'),
             '3.1 uint-index-offset draw': (verify_public_gles31_uint_index_offset_draw,
                                            'the uint-index-offset framebuffer output'),
+            '3.1 indexed-strip-offset draw': (verify_public_gles31_indexed_strip_offset_draw,
+                                              'the indexed-strip-offset framebuffer output'),
             '3.1 lowp draw': (verify_public_gles31_lowp_draw,
                               'the lowp framebuffer output'),
             '3.1 frontfacing draw': (verify_public_gles31_frontfacing_draw,
