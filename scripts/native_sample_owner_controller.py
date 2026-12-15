@@ -113,6 +113,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_d24_depth_quantization_draw,
                                         verify_public_gles31_color_mask_draw,
                                         verify_public_gles31_four_attachments_draw,
+                                        verify_public_gles31_four_attachments_scissor_draw,
                                         verify_public_gles31_clip_draw,
                                         verify_public_gles31_viewport_scissor_clip_draw,
                                         verify_public_gles31_clip_state_combo_draw,
@@ -1135,6 +1136,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-four-attachments-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 four-attachments draw',
                       help='replay a public GLES 3.1 four-color-attachment draw')
+    mode.add_argument('--public-gles31-four-attachments-scissor-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 four-attachments-scissor draw',
+                      help='replay a public GLES 3.1 scissored four-color-attachment draw')
     mode.add_argument('--public-gles31-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 clip draw',
                       help='replay a public GLES 3.1 near/far clip draw')
@@ -1553,6 +1557,8 @@ def main(argv=None):
                                     'the color-mask framebuffer output'),
             '3.1 four-attachments draw': (verify_public_gles31_four_attachments_draw,
                                           'the four-attachment framebuffer output'),
+            '3.1 four-attachments-scissor draw': (verify_public_gles31_four_attachments_scissor_draw,
+                                                  'the four-attachment-scissor framebuffer output'),
             '3.1 clip draw': (verify_public_gles31_clip_draw,
                               'the near/far clip framebuffer output'),
             '3.1 viewport-scissor-clip draw': (verify_public_gles31_viewport_scissor_clip_draw,
