@@ -434,6 +434,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-viewport-negative-draw --timeout 10800
 ```
 
+The public GLES 3.1 viewport-scissor-clip draw
+(`--public-gles31-viewport-scissor-clip-draw`) submits a quad spanning
+clip-space x,y = −3..+3 so all four side clip planes retain the full viewport,
+then applies `glViewport(1, 1, 2, 2)` and `glScissor(0, 0, 3, 3)`. Only their
+2×2 intersection (window columns 1–2 and rows 1–2) may turn green. The oracle
+also asserts the captured viewport and scissor descriptor words. The shared
+model live replay matched all 4×4 RGBA8 pixels, API `glReadPixels` readback,
+the original allocation guard and acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-viewport-scissor-clip-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-viewport-scissor-clip-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
