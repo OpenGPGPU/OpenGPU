@@ -121,6 +121,21 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-line-clip-draw --timeout 10800
 ```
 
+The public GLES 3.1 side-plane clip draw (`--public-gles31-side-clip-draw`)
+submits a quad spanning clip-space x,y = −3..+3 at w=1. Clipping against the
+four x/y side planes retains the full viewport, and a smooth varying encoding
+clip-space x/y must interpolate to 0.2/0.4/0.6/0.8 across columns and rows
+(51/102/153/204 channels). The shared model live replay matched all 4×4 RGBA8
+pixels, API `glReadPixels` readback, the original allocation guard and
+acknowledged context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-side-clip-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-side-clip-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
