@@ -775,6 +775,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-d24-depth-quantization-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid clip-state draw
+(`--public-gles31-invalid-clip-state-draw`) calls `glEnable(0x3008)` for
+out-of-range `GL_CLIP_DISTANCE8`, `glDisable(0x3008)` and
+`glIsEnabled(0x3008)`; each must raise `GL_INVALID_ENUM` and `glIsEnabled`
+must return `GL_FALSE`. The fixture then replays the clipped line-clip varying
+scene, asserting the clipped green/colored line pixels, API `glReadPixels`
+readback, allocation guard and acknowledged cleanup to show valid clip state
+is not polluted. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-clip-state-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-clip-state-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
