@@ -112,6 +112,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_four_attachments_draw,
                                         verify_public_gles31_clip_draw,
                                         verify_public_gles31_viewport_scissor_clip_draw,
+                                        verify_public_gles31_clip_state_combo_draw,
                                         verify_public_gles31_line_clip_draw,
                                         verify_public_gles31_clip_boundary_draw,
                                         verify_public_gles31_line_clip_varying_draw,
@@ -1127,6 +1128,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-viewport-scissor-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 viewport-scissor-clip draw',
                       help='replay a public GLES 3.1 combined viewport/scissor/clip draw')
+    mode.add_argument('--public-gles31-clip-state-combo-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 clip-state-combo draw',
+                      help='replay a public GLES 3.1 clip/viewport/scissor/depth/cull/offset combo draw')
     mode.add_argument('--public-gles31-line-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line-clip draw',
                       help='replay a public GLES 3.1 near/far line-clip draw')
@@ -1522,6 +1526,8 @@ def main(argv=None):
                               'the near/far clip framebuffer output'),
             '3.1 viewport-scissor-clip draw': (verify_public_gles31_viewport_scissor_clip_draw,
                                                'the viewport-scissor-clip framebuffer output'),
+            '3.1 clip-state-combo draw': (verify_public_gles31_clip_state_combo_draw,
+                                          'the clip-state-combo framebuffer output'),
             '3.1 line-clip draw': (verify_public_gles31_line_clip_draw,
                                    'the near/far line-clip framebuffer output'),
             '3.1 clip-boundary draw': (verify_public_gles31_clip_boundary_draw,
