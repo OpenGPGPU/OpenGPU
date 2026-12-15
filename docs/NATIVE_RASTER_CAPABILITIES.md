@@ -356,6 +356,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-flat-multi-draw --timeout 10800
 ```
 
+The public GLES 3.1 color-mask draw (`--public-gles31-color-mask-draw`)
+clears the frame black, disables green and alpha writes with
+`glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE)`, and draws a white
+full-frame triangle. Only red and blue may be updated to 255 while green and
+alpha remain 0, and the captured color descriptor must carry channel mask 5.
+The shared model live replay matched all 4×4 RGBA8 pixels, API
+`glReadPixels` readback, the original allocation guard and acknowledged
+context cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-color-mask-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-color-mask-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
