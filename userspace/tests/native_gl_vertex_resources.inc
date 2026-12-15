@@ -847,6 +847,8 @@ int main(int argc, char **argv)
         return public_es31_uint_restart(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-instanced-draw"))
         return public_es31_instanced(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-indexed-instanced-draw"))
+        return public_es31_indexed_instanced(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-divisor-draw"))
         return public_es31_divisor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-range-draw"))

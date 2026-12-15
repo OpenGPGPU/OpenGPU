@@ -46,6 +46,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_ubyte_restart_draw,
                                         verify_public_gles31_uint_restart_draw,
                                         verify_public_gles31_instanced_draw,
+                                        verify_public_gles31_indexed_instanced_draw,
                                         verify_public_gles31_divisor_draw,
                                         verify_public_gles31_depth_range_draw,
                                         verify_public_gles31_depth_range_reversed_draw,
@@ -912,6 +913,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-instanced-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 instanced draw',
                       help='replay a public GLES 3.1 instanced draw')
+    mode.add_argument('--public-gles31-indexed-instanced-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 indexed-instanced draw',
+                      help='replay a public GLES 3.1 indexed instanced draw')
     mode.add_argument('--public-gles31-divisor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 divisor draw',
                       help='replay a public GLES 3.1 divisor-attribute draw')
@@ -1323,6 +1327,8 @@ def main(argv=None):
                                       'the uint-restart framebuffer output'),
             '3.1 instanced draw': (verify_public_gles31_instanced_draw,
                                    'the instanced framebuffer output'),
+            '3.1 indexed-instanced draw': (verify_public_gles31_indexed_instanced_draw,
+                                           'the indexed-instanced framebuffer output'),
             '3.1 divisor draw': (verify_public_gles31_divisor_draw,
                                  'the divisor framebuffer output'),
             '3.1 depth-range draw': (verify_public_gles31_depth_range_draw,
