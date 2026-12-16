@@ -1022,6 +1022,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-invalid-instanced-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-vertex-binding draw
+(`--public-gles31-invalid-vertex-binding-draw`) binds a vertex array and
+issues `glBindVertexBuffer` with stride 2052 above `GL_MAX_VERTEX_ATTRIB_STRIDE`
+2048, negative stride -16 and negative offset -4; each must raise
+`GL_INVALID_VALUE` without changing the original attribute binding. The
+subsequent full-frame white triangle must still draw white pixels. The oracle
+checks the protected vertex input descriptor, all pixels, API `glReadPixels`
+readback, allocation guard and acknowledged cleanup. The shared model live
+replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-vertex-binding-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-vertex-binding-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
