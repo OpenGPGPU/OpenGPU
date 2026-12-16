@@ -824,6 +824,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-reverse-subtract-draw --timeout 10800
 ```
 
+### Public GLES 3.1 stencil test with scissored stencil clears
+
+The public GLES 3.1 stencil-test draw (`--public-gles31-stencil-test-draw`)
+attaches a D24S8 depth-stencil renderbuffer and seeds the 4×4 stencil target
+with two scissored `glClear(GL_STENCIL_BUFFER_BIT)` operations: columns 0..1
+receive value 1 and columns 2..3 receive value 2. With `GL_STENCIL_TEST`
+enabled, `glStencilFunc(GL_EQUAL, 1, 0xff)` and `GL_KEEP` stencil ops, a
+full-frame red triangle must pass only the left half and leave the right half
+black. The oracle asserts the captured `stencilEnable`, EQUAL/KEEP front and
+back state, all pixels, API `glReadPixels` readback, depth attachment guards,
+completion and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-test-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-test-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
