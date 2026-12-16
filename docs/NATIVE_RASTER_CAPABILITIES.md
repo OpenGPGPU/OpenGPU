@@ -823,6 +823,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-mixed-attributes-divisor-draw --timeout 10800
 ```
 
+The public GLES 3.1 subunit polygon-offset precision draw
+(`--public-gles31-polygon-offset-subunit-draw`) enables
+`GL_POLYGON_OFFSET_FILL` with `glPolygonOffset(0, -0.25)` on an equal-clear-depth
+`GL_LESS` triangle at window depth 0.5. Because D24 clear depth 0.5 encodes the
+rounding midpoint `0x800000`, a fractional units offset of -0.25 of the D24
+resolution lowers the extended depth enough to encode `0x7fffff` and pass
+`GL_LESS`, so all pixels must be red. The oracle asserts the captured raster v2
+offset fields (enable=1, factor=0, units=-0.25/`0xbe800000`), 4×4 RGBA8 pixels,
+API `glReadPixels` readback, allocation guard and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-polygon-offset-subunit-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-polygon-offset-subunit-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
