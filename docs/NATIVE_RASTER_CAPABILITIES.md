@@ -1104,6 +1104,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-viewport-clamp-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-stencil-state draw
+(`--public-gles31-invalid-stencil-state-draw`) enables `GL_STENCIL_TEST` with
+valid `GL_EQUAL` reference 1, mask `0xff` and `GL_KEEP` operations over a D24S8
+target whose left stencil half is 1 and right half is 2. Invalid
+`glStencilFunc(0x1234, ...)` and `glStencilOp(0x1234, ...)` calls must raise
+`GL_INVALID_ENUM` while preserving the valid EQUAL/KEEP state, so the
+full-frame red triangle keeps the left half red and right half black. The
+oracle checks the captured stencil state, all pixels, API `glReadPixels`
+readback, depth attachment guards, completion and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-invalid-stencil-state-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-invalid-stencil-state-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
