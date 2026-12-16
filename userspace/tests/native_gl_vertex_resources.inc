@@ -1005,6 +1005,8 @@ int main(int argc, char **argv)
         return public_es31_point_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-perspective-clip-draw"))
         return public_es31_perspective_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-perspective-extreme-clip-draw"))
+        return public_es31_perspective_extreme_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-clip-varying-draw"))
         return public_es31_clip_varying(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-clear-draw"))
