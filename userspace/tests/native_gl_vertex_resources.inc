@@ -981,6 +981,8 @@ int main(int argc, char **argv)
         return public_es31_d24_depth_quantization(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-color-mask-draw"))
         return public_es31_color_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-additive-blend-draw"))
+        return public_es31_additive_blend(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-draw"))
         return public_es31_four_attachments(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-scissor-draw"))
