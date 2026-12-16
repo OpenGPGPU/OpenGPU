@@ -708,6 +708,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-constant-draw --timeout 10800
 ```
 
+### Public GLES 3.1 additive blending with colour mask
+
+The public GLES 3.1 blend-mask draw (`--public-gles31-blend-mask-draw`)
+clears the 4×4 RGBA8 target to `(64, 32, 16, 255)`, enables additive
+`glBlendFunc(GL_ONE, GL_ONE)` blending with `glColorMask(TRUE, FALSE, TRUE,
+FALSE)`, and draws a full-frame source `(128, 64, 32, 255)`. The blended RGB
+value is `(192, 96, 48, 255)` but green and alpha writes are masked, so every
+pixel must become `(192, 32, 48, 255)`. The oracle asserts the captured
+indexed blend controls with channel mask 5, all pixels, API `glReadPixels`
+readback, allocation guard, completion and acknowledged cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-mask-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-mask-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
