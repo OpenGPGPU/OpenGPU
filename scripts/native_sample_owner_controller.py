@@ -41,6 +41,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_invalid_line_width_draw,
                                         verify_public_gles31_polygon_offset_draw,
                                         verify_public_gles31_polygon_offset_equal_draw,
+                                        verify_public_gles31_polygon_offset_subunit_draw,
                                         verify_public_gles31_polygon_offset_factor_draw,
                                         verify_public_gles31_polygon_offset_units_draw,
                                         verify_public_gles31_polygon_offset_positive_draw,
@@ -918,6 +919,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-polygon-offset-equal-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset-equal draw',
                       help='replay a public GLES 3.1 equal-depth polygon-offset draw')
+    mode.add_argument('--public-gles31-polygon-offset-subunit-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 polygon-offset-subunit draw',
+                      help='replay a public GLES 3.1 subunit polygon-offset precision draw')
     mode.add_argument('--public-gles31-polygon-offset-factor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset-factor draw',
                       help='replay a public GLES 3.1 factor-only polygon-offset draw')
@@ -1399,6 +1403,8 @@ def main(argv=None):
                                         'the polygon-offset framebuffer output'),
             '3.1 polygon-offset-equal draw': (verify_public_gles31_polygon_offset_equal_draw,
                                               'the polygon-offset-equal framebuffer output'),
+            '3.1 polygon-offset-subunit draw': (verify_public_gles31_polygon_offset_subunit_draw,
+                                                'the polygon-offset-subunit framebuffer output'),
             '3.1 polygon-offset-factor draw': (verify_public_gles31_polygon_offset_factor_draw,
                                                'the polygon-offset-factor framebuffer output'),
             '3.1 polygon-offset-units draw': (verify_public_gles31_polygon_offset_units_draw,
