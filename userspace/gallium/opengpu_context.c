@@ -5011,8 +5011,7 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
          !isfinite(state->offset_scale) || !isfinite(state->offset_units))) ||
         (state->point_size_per_vertex && !vertex_point_size) || state->point_smooth || state->line_smooth ||
         state->line_stipple_enable || state->poly_stipple_enable || state->poly_smooth ||
-        (!sample_planes && state->force_persample_interp) || state->no_ms_sample_mask_out || state->sprite_coord_enable ||
-        (state->scissor && !ctx->scissor_set)) {
+        (!sample_planes && state->force_persample_interp) || state->no_ms_sample_mask_out || state->sprite_coord_enable) {
         errno = ENOTSUP;
         return -1;
     }
@@ -5040,14 +5039,16 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
     };
     if (state->scissor) {
         raster->scissor = true;
-        raster->min_x = MIN2(ctx->scissor.minx, ctx->width);
-        raster->min_y = MIN2(ctx->scissor.miny, ctx->height);
-        raster->max_x = MIN2(ctx->scissor.maxx, ctx->width);
-        raster->max_y = MIN2(ctx->scissor.maxy, ctx->height);
-        if (raster->min_x >= raster->max_x || raster->min_y >= raster->max_y) {
-            if (feedback)
-                goto discard_raster;
-            return 1;
+        if (ctx->scissor_set) {
+            raster->min_x = MIN2(ctx->scissor.minx, ctx->width);
+            raster->min_y = MIN2(ctx->scissor.miny, ctx->height);
+            raster->max_x = MIN2(ctx->scissor.maxx, ctx->width);
+            raster->max_y = MIN2(ctx->scissor.maxy, ctx->height);
+        } else {
+            /* Mesa's null/empty scissor matches its zero-initialized cache and is not
+             * sent through set_scissor_states. Encode a zero-area scissor descriptor;
+             * the rasterizer treats min == max as empty without rejecting the draw. */
+            raster->min_x = raster->min_y = raster->max_x = raster->max_y = 0;
         }
     }
     return 0;
