@@ -983,6 +983,8 @@ int main(int argc, char **argv)
         return public_es31_color_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-separate-draw"))
         return public_es31_blend_separate(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-constant-draw"))
+        return public_es31_blend_constant(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-additive-blend-draw"))
         return public_es31_additive_blend(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-draw"))
