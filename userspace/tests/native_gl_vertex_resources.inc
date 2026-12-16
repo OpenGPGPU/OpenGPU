@@ -833,6 +833,8 @@ int main(int argc, char **argv)
         return public_es31_viewport_negative(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-boundary-draw"))
         return public_es31_viewport_boundary(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-min-origin-draw"))
+        return public_es31_viewport_min_origin(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-clamp-draw"))
         return public_es31_viewport_clamp(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-draw"))
