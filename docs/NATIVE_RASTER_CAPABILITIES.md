@@ -971,6 +971,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-invalid-cull-state-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-attribute-state draw
+(`--public-gles31-invalid-attribute-state-draw`) issues an out-of-range
+`glVertexAttribPointer` size 5 (expect `GL_INVALID_VALUE`), an invalid
+pointer type `0x1234` (expect `GL_INVALID_ENUM`) and
+`glEnableVertexAttribArray(16)` (expect `GL_INVALID_VALUE`). The subsequent
+full-frame white triangle must still use the original valid position
+attribute and produce white pixels. The oracle checks the protected vertex
+input descriptor, all pixels, API `glReadPixels` readback, allocation guard
+and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-attribute-state-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-attribute-state-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
