@@ -1055,6 +1055,21 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-line-endpoint-precision-draw --timeout 10800
 ```
 
+The public GLES 3.1 scissor-clamp draw
+(`--public-gles31-scissor-clamp-draw`) enables `glScissor(-3, -2, 10, 9)`
+before a full-frame red triangle. The captured scissor descriptor must clamp
+to `(0, 0, 4, 4)` and all 16 pixels must be red. The oracle checks the
+captured scissor descriptor words, all pixels, API `glReadPixels` readback,
+allocation guard and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-scissor-clamp-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-scissor-clamp-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
