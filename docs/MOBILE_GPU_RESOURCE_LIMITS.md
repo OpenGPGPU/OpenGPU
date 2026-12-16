@@ -766,6 +766,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-depth-draw --timeout 10800
 ```
 
+### Public GLES 3.1 additive blending with LESS depth and scissor
+
+The public GLES 3.1 blend-depth-scissor draw
+(`--public-gles31-blend-depth-scissor-draw`) clears the 4×4 RGBA8 target to
+`(64, 32, 16, 255)` and D24 depth to 0.5, enables centered
+`glScissor(1, 1, 2, 2)` plus `GL_LESS` depth testing and additive
+`glBlendFunc(GL_ONE, GL_ONE)` blending, and draws a full-frame triangle at
+NDC `z=-0.25` (window depth 0.375). Only the central 2×2 scissor intersection
+passes depth and blends to `(192, 96, 48, 255)`; all other pixels keep the
+clear colour. The oracle asserts the captured scissor, indexed blend and
+depth controls, all pixels, API `glReadPixels` readback, allocation guards,
+completion and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-depth-scissor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-depth-scissor-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
