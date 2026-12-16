@@ -37,7 +37,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
                                         verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw, verify_public_gles31_viewport_negative_draw,
-                                        verify_public_gles31_line_draw, verify_public_gles31_point_draw, verify_public_gles31_point_subpixel_boundary_draw, verify_public_gles31_point_size_clamp_draw, verify_public_gles31_nan_point_size_draw, verify_public_gles31_zero_point_size_draw, verify_public_gles31_point_max_draw, verify_public_gles31_point_sizes_draw, verify_public_gles31_wide_line_draw, verify_public_gles31_wide_line_max_draw,
+                                        verify_public_gles31_line_draw, verify_public_gles31_line_endpoint_precision_draw, verify_public_gles31_point_draw, verify_public_gles31_point_subpixel_boundary_draw, verify_public_gles31_point_size_clamp_draw, verify_public_gles31_nan_point_size_draw, verify_public_gles31_zero_point_size_draw, verify_public_gles31_point_max_draw, verify_public_gles31_point_sizes_draw, verify_public_gles31_wide_line_draw, verify_public_gles31_wide_line_max_draw,
                                         verify_public_gles31_invalid_line_width_draw,
                                         verify_public_gles31_polygon_offset_draw,
                                         verify_public_gles31_polygon_offset_equal_draw,
@@ -922,6 +922,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-line-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line draw',
                       help='replay a public GLES 3.1 line draw')
+    mode.add_argument('--public-gles31-line-endpoint-precision-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 line-endpoint-precision draw',
+                      help='replay a public GLES 3.1 line endpoint precision draw')
     mode.add_argument('--public-gles31-wide-line-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 wide-line draw',
                       help='replay a public GLES 3.1 wide-line draw')
@@ -1474,6 +1477,8 @@ def main(argv=None):
                                           'the viewport-negative framebuffer output'),
             '3.1 line draw': (verify_public_gles31_line_draw,
                               'the horizontal line framebuffer output'),
+            '3.1 line-endpoint-precision draw': (verify_public_gles31_line_endpoint_precision_draw,
+                                                 'the line-endpoint-precision framebuffer output'),
             '3.1 wide-line draw': (verify_public_gles31_wide_line_draw,
                                    'the wide-line framebuffer output'),
             '3.1 wide-line-max draw': (verify_public_gles31_wide_line_max_draw,

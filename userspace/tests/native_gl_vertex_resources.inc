@@ -829,6 +829,8 @@ int main(int argc, char **argv)
         return public_es31_viewport_negative(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-draw"))
         return public_es31_line(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-endpoint-precision-draw"))
+        return public_es31_line_endpoint_precision(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-wide-line-draw"))
         return public_es31_wide_line(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-line-width-draw"))
