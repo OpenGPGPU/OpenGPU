@@ -1033,6 +1033,8 @@ int main(int argc, char **argv)
         return public_es31_cull_front(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cull-front-cw-draw"))
         return public_es31_cull_front_cw(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-cull-state-draw"))
+        return public_es31_invalid_cull_state(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cull-back-draw"))
         return public_es31_cull_back(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-flat-varying-draw"))
