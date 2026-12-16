@@ -652,6 +652,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-scissor-draw --timeout 10800
 ```
 
+### Public GLES 3.1 additive blending
+
+The public GLES 3.1 additive-blend draw
+(`--public-gles31-additive-blend-draw`) clears the 4×4 RGBA8 target to
+`(64, 32, 16, 255)`, enables `GL_BLEND` with `glBlendFunc(GL_ONE, GL_ONE)`
+and `glBlendEquation(GL_FUNC_ADD)`, and draws a full-frame source
+`(128, 64, 32, 255)`. Every pixel must become `(192, 96, 48, 255)`. The
+oracle asserts the captured indexed blend buffer controls and state versions,
+all pixels, API `glReadPixels` readback, allocation guard, completion and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-additive-blend-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-additive-blend-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
