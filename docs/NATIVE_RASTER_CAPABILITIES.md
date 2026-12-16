@@ -887,6 +887,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-nan-point-size-draw --timeout 10800
 ```
 
+The public GLES 3.1 perspective-extreme-clip draw
+(`--public-gles31-perspective-extreme-clip-draw`) scales the non-unit-w
+perspective quad by 65536 in homogeneous clip space, exercising extreme clip
+coordinates (up to ±393216) and large w values (up to 196608). The four side
+planes still clip the quad to the full viewport, and the fragment
+`gl_FragCoord` red column gradient (32/96/159/223) must cover every row. The
+oracle verifies the protected attribute bytes, all 4×4 RGBA8 pixels, API
+`glReadPixels` readback, allocation guard and acknowledged cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-perspective-extreme-clip-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-perspective-extreme-clip-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
