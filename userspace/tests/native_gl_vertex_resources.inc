@@ -979,6 +979,8 @@ int main(int argc, char **argv)
         return public_es31_depth_equal(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-depth-draw"))
         return public_es31_blend_depth(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-depth-scissor-draw"))
+        return public_es31_blend_depth_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-write-mask-draw"))
         return public_es31_depth_write_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-d24-depth-quantization-draw"))
