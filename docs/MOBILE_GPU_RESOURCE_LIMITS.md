@@ -746,6 +746,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-subtract-draw --timeout 10800
 ```
 
+### Public GLES 3.1 additive blending with LESS depth testing
+
+The public GLES 3.1 blend-depth draw (`--public-gles31-blend-depth-draw`)
+clears the 4×4 RGBA8 target to `(64, 32, 16, 255)` and the D24 depth target
+to 0.5, enables `GL_DEPTH_TEST` with `GL_LESS` plus additive
+`glBlendFunc(GL_ONE, GL_ONE)` blending, and draws two full-height triangles.
+The left half at NDC `z=0` maps to window depth 0.5 and is rejected, keeping
+the clear colour; the right half at `z=-0.25` maps to 0.375, passes LESS and
+blends to `(192, 96, 48, 255)`. The oracle asserts the captured indexed blend
+and depth test controls, all pixels, API `glReadPixels` readback, allocation
+guards, completion and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-depth-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-depth-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
