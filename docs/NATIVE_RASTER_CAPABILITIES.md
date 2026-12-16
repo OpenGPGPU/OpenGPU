@@ -1039,6 +1039,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-invalid-vertex-binding-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-attribute-binding draw
+(`--public-gles31-invalid-attribute-binding-draw`) binds a vertex array and
+issues `glBindVertexBuffer(16, ...)` and `glVertexAttribBinding(0, 16)` with
+binding index 16 above `GL_MAX_VERTEX_ATTRIB_BINDINGS`, `glVertexAttribFormat(0,
+5, ...)` with size 5, and `glVertexAttribFormat(16, ...)` with attribute index
+16; each must raise `GL_INVALID_VALUE` without changing the original attribute
+0 binding. The subsequent full-frame white triangle must still draw white
+pixels. The oracle checks the protected vertex input descriptor, all pixels,
+API `glReadPixels` readback, allocation guard and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-invalid-attribute-binding-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-invalid-attribute-binding-draw --timeout 10800
+```
+
 The public GLES 3.1 line-endpoint-precision draw
 (`--public-gles31-line-endpoint-precision-draw`) submits two horizontal line
 segments with fractional endpoint coordinates. The row-1 segment spans NDC
