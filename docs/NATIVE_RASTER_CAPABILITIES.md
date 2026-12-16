@@ -921,6 +921,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-perspective-extreme-varying-draw --timeout 10800
 ```
 
+The public GLES 3.1 invalid-viewport-scissor draw
+(`--public-gles31-invalid-viewport-scissor-draw`) programs the valid full
+viewport `(0, 0, 4, 4)` and centered `glScissor(1, 1, 2, 2)`, then issues
+negative-extent `glViewport` and `glScissor` calls. Each call must raise
+`GL_INVALID_VALUE` and leave the queried viewport and scissor boxes unchanged;
+the subsequent full-frame triangle turns only the central 2×2 region red. The
+oracle checks the captured viewport and scissor descriptor fields, all
+pixels, API `glReadPixels` readback, allocation guard and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-viewport-scissor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-invalid-viewport-scissor-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
