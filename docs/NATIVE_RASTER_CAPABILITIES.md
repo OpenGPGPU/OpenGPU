@@ -904,6 +904,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-perspective-extreme-clip-draw --timeout 10800
 ```
 
+The public GLES 3.1 perspective-extreme-varying draw
+(`--public-gles31-perspective-extreme-varying-draw`) scales the non-unit-w
+perspective quad by 65536 in homogeneous clip space (x,y up to ±393216, w up
+to 196608) and supplies a float vec4 per-vertex varying attribute. After side
+clipping, perspective-correct interpolation yields red columns 24/38/55/78 and
+per-pixel green rows 43/48/54/62, 60/67/76/71, 77/86/83/79 and 94/92/90/87
+across the 4×4 target. The oracle checks the protected attribute bytes, all
+pixels, API `glReadPixels` readback, allocation guard and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-perspective-extreme-varying-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-perspective-extreme-varying-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
