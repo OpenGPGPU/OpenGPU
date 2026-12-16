@@ -989,6 +989,8 @@ int main(int argc, char **argv)
         return public_es31_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-scissor-clip-draw"))
         return public_es31_viewport_scissor_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-viewport-scissor-draw"))
+        return public_es31_invalid_viewport_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-clip-state-combo-draw"))
         return public_es31_clip_state_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-clip-draw"))
