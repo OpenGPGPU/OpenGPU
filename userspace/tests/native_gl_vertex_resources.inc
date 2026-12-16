@@ -1035,6 +1035,8 @@ int main(int argc, char **argv)
         return public_es31_facing_cull(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-draw"))
         return public_es31_point(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-subpixel-boundary-draw"))
+        return public_es31_point_subpixel_boundary(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-size-clamp-draw"))
         return public_es31_point_size_clamp(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-sizes-draw"))
