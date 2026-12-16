@@ -1155,6 +1155,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-viewport-boundary-draw --timeout 10800
 ```
 
+The public GLES 3.1 viewport-min-origin draw
+(`--public-gles31-viewport-min-origin-draw`) sets `glViewport(-32768, -32768, 1, 1)`,
+the minimum signed 16-bit viewport origin. The captured viewport descriptor
+must retain sign-extended X/Y = -32768 with a 1×1 extent, while the offscreen
+full-frame red triangle is clipped away so all 16 pixels remain transparent
+black. The oracle checks the captured viewport descriptor words, all pixels,
+API `glReadPixels` readback, allocation guard and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-viewport-min-origin-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-viewport-min-origin-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
