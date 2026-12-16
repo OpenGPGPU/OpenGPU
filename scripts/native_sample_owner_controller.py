@@ -63,6 +63,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_uint_index_draw,
                                         verify_public_gles31_ubyte_index_draw,
                                         verify_public_gles31_invalid_index_draw,
+                                        verify_public_gles31_invalid_instanced_draw,
                                         verify_public_gles31_normalized_attribute_draw,
                                         verify_public_gles31_offset_normalized_draw,
                                         verify_public_gles31_normalized_divisor_draw,
@@ -1000,6 +1001,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-invalid-index-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 invalid-index-draw draw',
                       help='replay a public GLES 3.1 invalid-index rejection draw')
+    mode.add_argument('--public-gles31-invalid-instanced-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 invalid-instanced draw',
+                      help='replay a public GLES 3.1 invalid draw offset rejection draw')
     mode.add_argument('--public-gles31-normalized-attribute-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 normalized-attribute draw',
                       help='replay a public GLES 3.1 normalized-attribute draw')
@@ -1516,6 +1520,8 @@ def main(argv=None):
                                      'the ubyte-index framebuffer output'),
             '3.1 invalid-index-draw draw': (verify_public_gles31_invalid_index_draw,
                                             'the invalid-index-draw framebuffer output'),
+            '3.1 invalid-instanced draw': (verify_public_gles31_invalid_instanced_draw,
+                                             'the invalid-instanced framebuffer output'),
             '3.1 normalized-attribute draw': (verify_public_gles31_normalized_attribute_draw,
                                               'the normalized-attribute framebuffer output'),
             '3.1 offset-normalized draw': (verify_public_gles31_offset_normalized_draw,
