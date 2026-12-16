@@ -670,6 +670,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-additive-blend-draw --timeout 10800
 ```
 
+### Public GLES 3.1 separate RGB and alpha blending
+
+The public GLES 3.1 blend-separate draw
+(`--public-gles31-blend-separate-draw`) clears the 4×4 RGBA8 target to
+`(64, 32, 16, 0)`, enables `GL_BLEND` with
+`glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE)` and
+`glBlendEquation(GL_FUNC_ADD)`, and draws a full-frame source
+`(128, 64, 32, 255)`. RGB must become `(192, 96, 48)` while alpha remains
+zero. The oracle asserts the captured indexed blend buffer controls and state
+versions, all pixels, API `glReadPixels` readback, allocation guard,
+completion and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-separate-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-separate-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
