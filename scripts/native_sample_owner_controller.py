@@ -131,6 +131,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_blend_depth_draw,
                                         verify_public_gles31_blend_depth_scissor_draw,
                                         verify_public_gles31_stencil_test_draw,
+                                        verify_public_gles31_stencil_greater_draw,
                                         verify_public_gles31_stencil_less_draw,
                                         verify_public_gles31_stencil_notequal_draw,
                                         verify_public_gles31_invalid_stencil_state_draw,
@@ -1226,6 +1227,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-stencil-test-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 stencil-test draw',
                       help='replay a public GLES 3.1 stencil test draw')
+    mode.add_argument('--public-gles31-stencil-greater-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 stencil-greater draw',
+                      help='replay a public GLES 3.1 stencil GREATER test draw')
     mode.add_argument('--public-gles31-stencil-less-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 stencil-less draw',
                       help='replay a public GLES 3.1 stencil LESS test draw')
@@ -1732,6 +1736,8 @@ def main(argv=None):
                                              'the blend-depth-scissor framebuffer output'),
             '3.1 stencil-test draw': (verify_public_gles31_stencil_test_draw,
                                      'the stencil-test framebuffer output'),
+            '3.1 stencil-greater draw': (verify_public_gles31_stencil_greater_draw,
+                                        'the stencil-greater framebuffer output'),
             '3.1 stencil-less draw': (verify_public_gles31_stencil_less_draw,
                                      'the stencil-less framebuffer output'),
             '3.1 stencil-notequal draw': (verify_public_gles31_stencil_notequal_draw,
