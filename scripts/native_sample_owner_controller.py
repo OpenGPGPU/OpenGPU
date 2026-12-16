@@ -116,6 +116,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_blend_separate_draw,
                                         verify_public_gles31_blend_constant_draw,
                                         verify_public_gles31_blend_mask_draw,
+                                        verify_public_gles31_blend_subtract_draw,
                                         verify_public_gles31_four_attachments_draw,
                                         verify_public_gles31_four_attachments_scissor_draw,
                                         verify_public_gles31_clip_draw,
@@ -403,7 +404,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-mask draw'):
+        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-mask draw', '3.1 blend-subtract draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
@@ -1152,6 +1153,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-blend-mask-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-mask draw',
                       help='replay a public GLES 3.1 blend with color mask draw')
+    mode.add_argument('--public-gles31-blend-subtract-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 blend-subtract draw',
+                      help='replay a public GLES 3.1 subtract blend draw')
     mode.add_argument('--public-gles31-four-attachments-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 four-attachments draw',
                       help='replay a public GLES 3.1 four-color-attachment draw')
@@ -1594,6 +1598,8 @@ def main(argv=None):
                                         'the blend-constant framebuffer output'),
             '3.1 blend-mask draw': (verify_public_gles31_blend_mask_draw,
                                     'the blend-mask framebuffer output'),
+            '3.1 blend-subtract draw': (verify_public_gles31_blend_subtract_draw,
+                                        'the blend-subtract framebuffer output'),
             '3.1 four-attachments draw': (verify_public_gles31_four_attachments_draw,
                                           'the four-attachment framebuffer output'),
             '3.1 four-attachments-scissor draw': (verify_public_gles31_four_attachments_scissor_draw,
