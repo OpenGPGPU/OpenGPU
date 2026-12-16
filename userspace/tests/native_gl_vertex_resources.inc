@@ -989,6 +989,8 @@ int main(int argc, char **argv)
         return public_es31_d24_depth_quantization(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-color-mask-draw"))
         return public_es31_color_mask(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-vertex-binding-draw"))
+        return public_es31_invalid_vertex_binding(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-attribute-state-draw"))
         return public_es31_invalid_attribute_state(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-mask-draw"))
