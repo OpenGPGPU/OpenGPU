@@ -1024,6 +1024,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-less-draw --timeout 10800
 ```
 
+### Public GLES 3.1 stencil GREATER test
+
+The public GLES 3.1 stencil-greater draw (`--public-gles31-stencil-greater-draw`)
+attaches a D24S8 depth-stencil renderbuffer and seeds the left stencil half
+with value 1 and the right half with value 2 using scissored clears. With
+`GL_STENCIL_TEST` enabled, `glStencilFunc(GL_GREATER, 2, 0xff)` and
+`GL_KEEP` stencil ops, the reference comparison `2 > 1` passes only the left
+half and the full-frame red triangle leaves the right half black. The oracle
+asserts the captured `stencilEnable` and GREATER/KEEP front and back state,
+all pixels, API `glReadPixels` readback, depth attachment guards, completion
+and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-greater-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-greater-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
