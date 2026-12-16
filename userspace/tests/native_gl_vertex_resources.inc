@@ -823,6 +823,8 @@ int main(int argc, char **argv)
         return public_es31_raster_query(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-draw"))
         return public_es31_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-clamp-draw"))
+        return public_es31_scissor_clamp(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-draw"))
         return public_es31_viewport(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-negative-draw"))
