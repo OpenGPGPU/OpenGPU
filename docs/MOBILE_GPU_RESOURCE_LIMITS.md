@@ -927,6 +927,28 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-stencil-draw --timeout 10800
 ```
 
+### Public GLES 3.1 two-sided stencil state separation
+
+The public GLES 3.1 stencil-two-sided draw
+(`--public-gles31-stencil-two-sided-draw`) attaches a D24S8 depth-stencil
+renderbuffer, clears the left stencil half to 1 and the right half to 0, then
+draws two CCW front-face triangles on the left and two CW back-face triangles
+on the right. It configures separate front state
+(`GL_EQUAL`, reference 1, read mask `0xff`, write mask `0x3f`,
+`KEEP/INCR/REPLACE`) and back state (`GL_NEVER`, reference 0, read mask `0x0f`,
+write mask `0xc0`, `ZERO/DECR/INVERT`). Only the left front faces pass and
+become red; the right back faces stay black. The oracle asserts both captured
+front and back function/reference/mask/op tuples, all pixels, API
+`glReadPixels` readback, depth attachment guards, completion and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-two-sided-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-two-sided-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
