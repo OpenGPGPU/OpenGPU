@@ -37,7 +37,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
                                         verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_viewport_draw, verify_public_gles31_viewport_negative_draw,
-                                        verify_public_gles31_line_draw, verify_public_gles31_point_draw, verify_public_gles31_point_size_clamp_draw, verify_public_gles31_point_max_draw, verify_public_gles31_point_sizes_draw, verify_public_gles31_wide_line_draw, verify_public_gles31_wide_line_max_draw,
+                                        verify_public_gles31_line_draw, verify_public_gles31_point_draw, verify_public_gles31_point_subpixel_boundary_draw, verify_public_gles31_point_size_clamp_draw, verify_public_gles31_point_max_draw, verify_public_gles31_point_sizes_draw, verify_public_gles31_wide_line_draw, verify_public_gles31_wide_line_max_draw,
                                         verify_public_gles31_invalid_line_width_draw,
                                         verify_public_gles31_polygon_offset_draw,
                                         verify_public_gles31_polygon_offset_equal_draw,
@@ -1213,6 +1213,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-point-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 point draw',
                       help='replay a public GLES 3.1 point draw')
+    mode.add_argument('--public-gles31-point-subpixel-boundary-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 point-subpixel-boundary draw',
+                      help='replay a public GLES 3.1 point subpixel-boundary draw')
     mode.add_argument('--public-gles31-point-size-clamp-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 point-size-clamp draw',
                       help='replay a public GLES 3.1 non-positive point-size clamp draw')
@@ -1599,6 +1602,8 @@ def main(argv=None):
                                      'the facing-cull framebuffer output'),
             '3.1 point draw': (verify_public_gles31_point_draw,
                                'the point framebuffer output'),
+            '3.1 point-subpixel-boundary draw': (verify_public_gles31_point_subpixel_boundary_draw,
+                                                 'the point-subpixel-boundary framebuffer output'),
             '3.1 point-size-clamp draw': (verify_public_gles31_point_size_clamp_draw,
                                           'the point-size-clamp framebuffer output'),
             '3.1 point-sizes draw': (verify_public_gles31_point_sizes_draw,
