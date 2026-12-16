@@ -805,6 +805,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-alpha-draw --timeout 10800
 ```
 
+### Public GLES 3.1 reverse subtract RGB blending
+
+The public GLES 3.1 blend-reverse-subtract draw
+(`--public-gles31-blend-reverse-subtract-draw`) clears the 4×4 RGBA8 target
+to `(192, 96, 48, 255)`, enables `GL_BLEND` with `glBlendFunc(GL_ONE, GL_ONE)`
+and `glBlendEquationSeparate(GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD)`, and
+draws a full-frame source `(64, 32, 16, 255)`. RGB reverse subtracts to
+`(128, 64, 32)` while alpha adds to 255. The oracle asserts the captured
+indexed blend controls `0x07842223`, all pixels, API `glReadPixels` readback,
+allocation guard, completion and acknowledged cleanup. The shared model live
+replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-reverse-subtract-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-reverse-subtract-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
