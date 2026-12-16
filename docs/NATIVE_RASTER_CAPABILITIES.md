@@ -871,6 +871,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-zero-point-size-draw --timeout 10800
 ```
 
+The public GLES 3.1 NaN point-size clamp draw
+(`--public-gles31-nan-point-size-draw`) binds a float vec4 vertex attribute
+containing NaN in its first component and writes `gl_PointSize=a1.x`; the
+rasterizer clamps NaN point sizes to 1.0, so the point at NDC `(0.25, -0.25)`
+covers only pixel `(2, 1)` of the 4×4 target. The oracle verifies the protected
+attribute bytes and single-pixel footprint together with API `glReadPixels`
+readback, allocation guard and acknowledged cleanup. The shared model live
+replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-nan-point-size-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-nan-point-size-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
