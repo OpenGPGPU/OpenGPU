@@ -708,6 +708,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-constant-draw --timeout 10800
 ```
 
+### Public GLES 3.1 constant-alpha blending
+
+The public GLES 3.1 blend-constant-alpha draw
+(`--public-gles31-blend-constant-alpha-draw`) clears the target to black, sets
+`glBlendColor(0.25, 0.5, 0.75, 0.5)`, enables `GL_BLEND` with
+`glBlendFunc(GL_CONSTANT_ALPHA, GL_ZERO)` and `GL_FUNC_ADD`, and draws a
+full-frame source `(128, 64, 32, 254)`. The 0.5 constant alpha scales every
+source channel, so each pixel must become `(64, 32, 16, 127)`. The oracle
+asserts the captured indexed blend controls `0x07801a1b`, the four blend
+constant words, all pixels, API `glReadPixels` readback, allocation guard,
+completion and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-constant-alpha-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-constant-alpha-draw --timeout 10800
+```
+
 ### Public GLES 3.1 additive blending with colour mask
 
 The public GLES 3.1 blend-mask draw (`--public-gles31-blend-mask-draw`)
