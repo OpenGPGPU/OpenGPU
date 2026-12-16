@@ -991,6 +991,8 @@ int main(int argc, char **argv)
         return public_es31_blend_depth_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-stencil-test-draw"))
         return public_es31_stencil_test(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-stencil-state-draw"))
+        return public_es31_invalid_stencil_state(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-stencil-two-sided-draw"))
         return public_es31_stencil_two_sided(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-stencil-draw"))
