@@ -1088,6 +1088,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-scissor-clamp-draw --timeout 10800
 ```
 
+The public GLES 3.1 viewport-clamp draw
+(`--public-gles31-viewport-clamp-draw`) sets `glViewport(-3, -2, 10, 9)`, which
+extends beyond the 4×4 framebuffer. The captured viewport descriptor must keep
+the signed origins `-3`/`-2` and the `10×9` extent, while rasterization clips
+the full-frame red triangle to the framebuffer so all 16 pixels are red. The
+oracle checks the captured viewport descriptor words, all pixels, API
+`glReadPixels` readback, allocation guard and acknowledged cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-viewport-clamp-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-viewport-clamp-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
