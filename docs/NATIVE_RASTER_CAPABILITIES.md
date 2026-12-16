@@ -1039,6 +1039,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-invalid-vertex-binding-draw --timeout 10800
 ```
 
+The public GLES 3.1 line-endpoint-precision draw
+(`--public-gles31-line-endpoint-precision-draw`) submits two horizontal line
+segments with fractional endpoint coordinates. The row-1 segment spans NDC
+x=-0.75..0.5 and must cover pixels x0..x1; the row-2 segment spans NDC
+x=-0.25..0.25 and must cover only pixel x1, matching the exact diamond-exit
+half-open endpoint rule. The oracle checks all 16 pixels, API `glReadPixels`
+readback, allocation guard and acknowledged cleanup. The shared model live
+replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-line-endpoint-precision-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-line-endpoint-precision-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
