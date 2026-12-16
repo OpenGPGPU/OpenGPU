@@ -124,6 +124,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_side_clip_draw,
                                         verify_public_gles31_point_clip_draw,
                                         verify_public_gles31_perspective_clip_draw,
+                                        verify_public_gles31_perspective_extreme_varying_draw,
                                         verify_public_gles31_perspective_extreme_clip_draw,
                                         verify_public_gles31_clip_varying_draw,
                                         verify_public_gles31_scissor_clear_draw,
@@ -1170,6 +1171,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-perspective-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 perspective-clip draw',
                       help='replay a public GLES 3.1 homogeneous-w clip draw')
+    mode.add_argument('--public-gles31-perspective-extreme-varying-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 perspective-extreme-varying draw',
+                      help='replay a public GLES 3.1 extreme homogeneous-w varying clip draw')
     mode.add_argument('--public-gles31-perspective-extreme-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 perspective-extreme-clip draw',
                       help='replay a public GLES 3.1 extreme homogeneous-w clip draw')
@@ -1586,6 +1590,8 @@ def main(argv=None):
                                     'the point-clip framebuffer output'),
             '3.1 perspective-clip draw': (verify_public_gles31_perspective_clip_draw,
                                           'the perspective-clip framebuffer output'),
+            '3.1 perspective-extreme-varying draw': (verify_public_gles31_perspective_extreme_varying_draw,
+                                                     'the perspective-extreme-varying framebuffer output'),
             '3.1 perspective-extreme-clip draw': (verify_public_gles31_perspective_extreme_clip_draw,
                                                   'the perspective-extreme-clip framebuffer output'),
             '3.1 clip-varying draw': (verify_public_gles31_clip_varying_draw,
