@@ -968,6 +968,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-two-sided-draw --timeout 10800
 ```
 
+### Public GLES 3.1 destination-colour blending
+
+The public GLES 3.1 blend-dst-color draw (`--public-gles31-blend-dst-color-draw`)
+clears the 4×4 RGBA8 target to `(255, 255, 0, 0)` and enables `GL_BLEND` with
+`glBlendFunc(GL_DST_COLOR, GL_ZERO)` and `GL_FUNC_ADD`. A full-frame red
+source `(255, 0, 0, 255)` is scaled by the destination colour, so RGB becomes
+`(255, 0, 0)` and alpha becomes 0, giving `(255, 0, 0, 0)` per pixel. The
+oracle asserts the captured indexed blend controls `0x07800c0d`, all pixels,
+API `glReadPixels` readback, allocation guard, completion and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-dst-color-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-dst-color-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
