@@ -36,7 +36,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_astc_draw, verify_public_gles_border_draw,
                                         verify_public_gles_texture_capacity_draw, verify_public_gles_sampler_array_draw,
                                         verify_public_gles31_multisample_draw, verify_public_gles31_cube_draw,
-                                        verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_scissor_clamp_draw, verify_public_gles31_scissor_empty_draw, verify_public_gles31_viewport_draw, verify_public_gles31_viewport_negative_draw, verify_public_gles31_viewport_clamp_draw, verify_public_gles31_viewport_boundary_draw,
+                                        verify_public_gles31_cube_array_draw, verify_public_gles31_scissor_draw, verify_public_gles31_scissor_clamp_draw, verify_public_gles31_scissor_empty_draw, verify_public_gles31_viewport_draw, verify_public_gles31_viewport_negative_draw, verify_public_gles31_viewport_clamp_draw, verify_public_gles31_viewport_boundary_draw, verify_public_gles31_viewport_min_origin_draw,
                                         verify_public_gles31_line_draw, verify_public_gles31_line_endpoint_precision_draw, verify_public_gles31_point_draw, verify_public_gles31_point_subpixel_boundary_draw, verify_public_gles31_point_size_clamp_draw, verify_public_gles31_nan_point_size_draw, verify_public_gles31_zero_point_size_draw, verify_public_gles31_point_max_draw, verify_public_gles31_point_sizes_draw, verify_public_gles31_wide_line_draw, verify_public_gles31_wide_line_max_draw,
                                         verify_public_gles31_invalid_line_width_draw,
                                         verify_public_gles31_polygon_offset_draw,
@@ -942,6 +942,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-viewport-boundary-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 viewport-boundary draw',
                       help='replay a public GLES 3.1 maximum-origin viewport boundary draw')
+    mode.add_argument('--public-gles31-viewport-min-origin-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 viewport-min-origin draw',
+                      help='replay a public GLES 3.1 minimum-origin viewport boundary draw')
     mode.add_argument('--public-gles31-viewport-clamp-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 viewport-clamp draw',
                       help='replay a public GLES 3.1 oversized viewport-clamp draw')
@@ -1549,6 +1552,8 @@ def main(argv=None):
                                           'the viewport-negative framebuffer output'),
             '3.1 viewport-boundary draw': (verify_public_gles31_viewport_boundary_draw,
                                           'the viewport-boundary framebuffer output'),
+            '3.1 viewport-min-origin draw': (verify_public_gles31_viewport_min_origin_draw,
+                                            'the viewport-min-origin framebuffer output'),
             '3.1 viewport-clamp draw': (verify_public_gles31_viewport_clamp_draw,
                                        'the viewport-clamp framebuffer output'),
             '3.1 line draw': (verify_public_gles31_line_draw,
