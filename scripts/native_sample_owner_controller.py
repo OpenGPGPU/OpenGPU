@@ -119,6 +119,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_blend_reverse_subtract_draw,
                                         verify_public_gles31_blend_alpha_draw,
                                         verify_public_gles31_invalid_vertex_binding_draw,
+                                        verify_public_gles31_invalid_attribute_binding_draw,
                                         verify_public_gles31_invalid_attribute_state_draw,
                                         verify_public_gles31_additive_blend_draw,
                                         verify_public_gles31_blend_separate_draw,
@@ -1179,6 +1180,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-invalid-vertex-binding-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 invalid-vertex-binding draw',
                       help='replay a public GLES 3.1 invalid vertex binding rejection draw')
+    mode.add_argument('--public-gles31-invalid-attribute-binding-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 invalid-attribute-binding draw',
+                      help='replay a public GLES 3.1 invalid attribute binding rejection draw')
     mode.add_argument('--public-gles31-invalid-attribute-state-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 invalid-attribute-state draw',
                       help='replay a public GLES 3.1 invalid attribute state rejection draw')
@@ -1678,6 +1682,8 @@ def main(argv=None):
                                              'the blend-alpha-subtract framebuffer output'),
             '3.1 invalid-vertex-binding draw': (verify_public_gles31_invalid_vertex_binding_draw,
                                                 'the invalid-vertex-binding framebuffer output'),
+            '3.1 invalid-attribute-binding draw': (verify_public_gles31_invalid_attribute_binding_draw,
+                                                   'the invalid-attribute-binding framebuffer output'),
             '3.1 invalid-attribute-state draw': (verify_public_gles31_invalid_attribute_state_draw,
                                                  'the invalid-attribute-state framebuffer output'),
             '3.1 additive-blend draw': (verify_public_gles31_additive_blend_draw,
