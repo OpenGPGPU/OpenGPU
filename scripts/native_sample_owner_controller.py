@@ -103,6 +103,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_u8_pure_draw,
                                         verify_public_gles31_s8_pure_draw,
                                         verify_public_gles31_depth_greater_draw,
+                                        verify_public_gles31_invalid_depth_state_draw,
                                         verify_public_gles31_depth_always_draw,
                                         verify_public_gles31_depth_never_draw,
                                         verify_public_gles31_depth_notequal_draw,
@@ -1118,6 +1119,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-depth-greater-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-greater draw',
                       help='replay a public GLES 3.1 depth-greater draw')
+    mode.add_argument('--public-gles31-invalid-depth-state-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 invalid-depth-state draw',
+                      help='replay a public GLES 3.1 invalid depth state rejection draw')
     mode.add_argument('--public-gles31-depth-always-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-always draw',
                       help='replay a public GLES 3.1 depth-always draw')
@@ -1588,6 +1592,8 @@ def main(argv=None):
                                   'the s8-pure framebuffer output'),
             '3.1 depth-greater draw': (verify_public_gles31_depth_greater_draw,
                                        'the depth-greater framebuffer output'),
+            '3.1 invalid-depth-state draw': (verify_public_gles31_invalid_depth_state_draw,
+                                             'the invalid-depth-state framebuffer output'),
             '3.1 depth-always draw': (verify_public_gles31_depth_always_draw,
                                       'the depth-always framebuffer output'),
             '3.1 depth-never draw': (verify_public_gles31_depth_never_draw,
