@@ -123,6 +123,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_additive_blend_draw,
                                         verify_public_gles31_blend_separate_draw,
                                         verify_public_gles31_blend_constant_draw,
+                                        verify_public_gles31_blend_constant_alpha_draw,
                                         verify_public_gles31_blend_mask_draw,
                                         verify_public_gles31_blend_subtract_draw,
                                         verify_public_gles31_blend_depth_draw,
@@ -420,7 +421,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-stencil draw', '3.1 blend-alpha-subtract draw'):
+        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-stencil draw', '3.1 blend-alpha-subtract draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
@@ -1190,6 +1191,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-blend-constant-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-constant draw',
                       help='replay a public GLES 3.1 constant blend draw')
+    mode.add_argument('--public-gles31-blend-constant-alpha-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 blend-constant-alpha draw',
+                      help='replay a public GLES 3.1 constant-alpha blend draw')
     mode.add_argument('--public-gles31-blend-mask-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-mask draw',
                       help='replay a public GLES 3.1 blend with color mask draw')
@@ -1682,6 +1686,8 @@ def main(argv=None):
                                         'the blend-separate framebuffer output'),
             '3.1 blend-constant draw': (verify_public_gles31_blend_constant_draw,
                                         'the blend-constant framebuffer output'),
+            '3.1 blend-constant-alpha draw': (verify_public_gles31_blend_constant_alpha_draw,
+                                              'the blend-constant-alpha framebuffer output'),
             '3.1 blend-mask draw': (verify_public_gles31_blend_mask_draw,
                                     'the blend-mask framebuffer output'),
             '3.1 blend-subtract draw': (verify_public_gles31_blend_subtract_draw,
