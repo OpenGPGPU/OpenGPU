@@ -689,6 +689,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-separate-draw --timeout 10800
 ```
 
+### Public GLES 3.1 constant-colour blending
+
+The public GLES 3.1 blend-constant draw
+(`--public-gles31-blend-constant-draw`) clears the 4×4 RGBA8 target to black,
+sets `glBlendColor(0.25, 0.5, 1.0, 1.0)`, enables `GL_BLEND` with
+`glBlendFunc(GL_CONSTANT_COLOR, GL_ZERO)` and `glBlendEquation(GL_FUNC_ADD)`,
+and draws a full-frame white source. Every pixel must become
+`(64, 128, 255, 255)`. The oracle asserts the captured indexed blend buffer
+controls, the four blend-constant words and state versions, all pixels, API
+`glReadPixels` readback, allocation guard, completion and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-constant-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-constant-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
