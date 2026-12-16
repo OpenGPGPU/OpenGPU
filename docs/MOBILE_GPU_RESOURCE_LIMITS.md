@@ -843,6 +843,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-test-draw --timeout 10800
 ```
 
+### Public GLES 3.1 separate MIN and MAX blending
+
+The public GLES 3.1 blend-minmax draw (`--public-gles31-blend-minmax-draw`)
+clears the 4×4 RGBA8 target to `(192, 96, 48, 0)` and enables
+`GL_BLEND` with `glBlendFunc(GL_ONE, GL_ONE)` and
+`glBlendEquationSeparate(GL_MIN, GL_MAX)`. A full-frame source
+`(128, 64, 32, 255)` takes the RGB minimum `(128, 64, 32)` while alpha takes
+the maximum 255, so every pixel must become `(128, 64, 32, 255)`. The oracle
+asserts the captured indexed blend controls with the MIN RGB and MAX alpha
+equations (`0x07c62223`), all pixels, API `glReadPixels` readback, allocation
+guard, completion and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-minmax-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-minmax-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
