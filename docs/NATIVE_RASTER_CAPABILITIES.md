@@ -1122,6 +1122,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-invalid-stencil-state-draw --timeout 10800
 ```
 
+The public GLES 3.1 scissor-empty draw (`--public-gles31-scissor-empty-draw`)
+enables `glScissor(1, 1, 0, 0)`. Mesa normalizes the null scissor rectangle to
+its zero cache and does not call `set_scissor_states`; the native sample
+raster path now encodes that state as an enabled zero-area scissor descriptor
+`(0, 0, 0, 0)` instead of rejecting the draw. The rasterizer treats the empty
+scissor as no coverage, so the full-frame red triangle is discarded and all 16
+pixels remain transparent black. The oracle checks the captured scissor
+descriptor words, all pixels, API `glReadPixels` readback, allocation guard
+and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-empty-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-empty-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
