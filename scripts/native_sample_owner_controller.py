@@ -175,6 +175,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_clip_varying_draw,
                                         verify_public_gles31_scissor_clear_draw,
                                         verify_public_gles31_scissor_clear_empty_draw,
+                                        verify_public_gles31_scissor_outside_clear_draw,
                                         verify_public_gles31_cull_front_draw,
                                         verify_public_gles31_cull_front_cw_draw,
                                         verify_public_gles31_invalid_cull_state_draw,
@@ -1393,6 +1394,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-scissor-clear-empty-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 scissor-clear-empty draw',
                       help='replay a public GLES 3.1 empty-scissor color clear draw')
+    mode.add_argument('--public-gles31-scissor-outside-clear-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 scissor-outside-clear draw',
+                      help='replay a public GLES 3.1 outside-scissor color clear draw')
     mode.add_argument('--public-gles31-cull-front-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 cull-front draw',
                       help='replay a public GLES 3.1 front-face cull draw')
@@ -1919,6 +1923,8 @@ def main(argv=None):
                                        'the scissor-clear framebuffer output'),
             '3.1 scissor-clear-empty draw': (verify_public_gles31_scissor_clear_empty_draw,
                                              'the scissor-clear-empty framebuffer output'),
+            '3.1 scissor-outside-clear draw': (verify_public_gles31_scissor_outside_clear_draw,
+                                               'the scissor-outside-clear framebuffer output'),
             '3.1 cull-front draw': (verify_public_gles31_cull_front_draw,
                                     'the cull-front framebuffer output'),
             '3.1 cull-front-cw draw': (verify_public_gles31_cull_front_cw_draw,
