@@ -91,6 +91,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_mediump_draw,
                                         verify_public_gles31_uniform_block_draw,
                                         verify_public_gles31_vertex_uniform_block_draw,
+                                        verify_public_gles31_full_resource_combo_draw,
                                         verify_public_gles31_ubo_alias_limit_draw,
                                         verify_public_gles31_edge_tie_draw,
                                         verify_public_gles31_fragcoord_draw,
@@ -1153,6 +1154,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-vertex-uniform-block-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 vertex-uniform-block draw',
                       help='replay a public GLES 3.1 vertex-uniform-block draw')
+    mode.add_argument('--public-gles31-full-resource-combo-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 full-resource-combo draw',
+                      help='replay a public GLES 3.1 combined ordinary-resource draw')
     mode.add_argument('--public-gles31-ubo-alias-limit-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 ubo-alias-limit draw',
                       help='replay a public GLES 3.1 uniform-buffer alias and binding-limit draw')
@@ -1789,6 +1793,8 @@ def main(argv=None):
                                        'the uniform-block framebuffer output'),
             '3.1 vertex-uniform-block draw': (verify_public_gles31_vertex_uniform_block_draw,
                                               'the vertex-uniform-block framebuffer output'),
+            '3.1 full-resource-combo draw': (verify_public_gles31_full_resource_combo_draw,
+                                             'the full-resource-combo framebuffer output'),
             '3.1 ubo-alias-limit draw': (verify_public_gles31_ubo_alias_limit_draw,
                                          'the uniform-buffer alias-limit framebuffer output'),
             '3.1 edge-tie draw': (verify_public_gles31_edge_tie_draw,

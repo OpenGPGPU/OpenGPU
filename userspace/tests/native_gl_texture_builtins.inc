@@ -4821,6 +4821,443 @@ static int public_es31_ubo_alias_limit(const char *graphics_profile, const char 
 
 
 
+/* One protected draw combines the ordinary GLES 3.1 resources that fit the
+ * 512-word stage program together: sixteen vec4 attributes and smooth vec4
+ * varyings, twelve fragment uniform blocks, a 256-vector default uniform
+ * array, sixteen sampled textures via a dynamic sampler array, and four
+ * RGBA8 color attachments. The vertex default/block/sampler interface and
+ * fifteen additional sample instructions are omitted because the shared
+ * fragment word limit cannot hold them together with all 64 varying reads. */
+enum {
+    PUBLIC_FULL_COMBO_ATTRIBUTES = 16,
+    PUBLIC_FULL_COMBO_TEXTURES = 16,
+    PUBLIC_FULL_COMBO_BLOCKS = 12,
+    PUBLIC_FULL_COMBO_UBO_STRIDE = 64,
+    PUBLIC_FULL_COMBO_UBO_BYTES = 16,
+    PUBLIC_FULL_COMBO_UBO_TOTAL = PUBLIC_FULL_COMBO_BLOCKS * PUBLIC_FULL_COMBO_UBO_STRIDE,
+    PUBLIC_FULL_COMBO_DEFAULTS = 256,
+    PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS = PUBLIC_FULL_COMBO_DEFAULTS * 4,
+    PUBLIC_FULL_COMBO_COLORS = 4,
+    PUBLIC_FULL_COMBO_SAMPLE_BYTE = 64,
+};
+
+static unsigned public_full_combo_default_word(unsigned index)
+{
+    return 1 + (5 * index + 3 * (index / 4)) % 31;
+}
+
+static unsigned public_full_combo_varying_numerator(unsigned index, unsigned component)
+{
+    if (index < PUBLIC_FULL_COMBO_ATTRIBUTES - 1)
+        return 4 * index + component + 1;
+    return ((component + 1) % 4) + 1;
+}
+
+static void public_full_combo_expected_pixel(unsigned slot, GLubyte pixel[4])
+{
+    for (unsigned component = 0; component < 4; component++) {
+        unsigned numerator = 0;
+        for (unsigned index = 4 * slot; index < 4 * slot + 4; index++)
+            numerator += public_full_combo_varying_numerator(index, component);
+        if (!slot && !component) {
+            for (unsigned block = 1; block < PUBLIC_FULL_COMBO_BLOCKS; block++)
+                numerator += 8 * block;
+            numerator += public_full_combo_default_word(0) +
+                         public_full_combo_default_word(PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS - 1);
+        }
+        assert(numerator < 1024 && (255 * numerator) % 1024 != 512);
+        unsigned pixel_byte = (255 * numerator + 512) / 1024;
+        if (!slot && !component)
+            pixel_byte += PUBLIC_FULL_COMBO_SAMPLE_BYTE;
+        assert(pixel_byte <= 255);
+        pixel[component] = (GLubyte)pixel_byte;
+    }
+}
+
+static void public_full_combo_block_bytes(unsigned block, unsigned char bytes[16])
+{
+    if (!block) {
+        const GLint values[4] = {15, 1, 2, 3};
+        memcpy(bytes, values, sizeof(values));
+    } else {
+        float values[4];
+        for (unsigned component = 0; component < 4; component++)
+            values[component] = (float)(8 * block + component) / 1024.0f;
+        memcpy(bytes, values, sizeof(values));
+    }
+}
+
+static void public_full_combo_texel(unsigned slot, GLubyte texel[4])
+{
+    /* The red byte adds 64 UNORM output levels directly, without a shader scale. */
+    texel[0] = slot == PUBLIC_FULL_COMBO_TEXTURES - 1 ? PUBLIC_FULL_COMBO_SAMPLE_BYTE : 0;
+    texel[1] = (GLubyte)(8 * slot);
+    texel[2] = (GLubyte)(16 * slot);
+    texel[3] = 255;
+}
+
+static void public_full_combo_attribute_bytes(unsigned index, float values[12])
+{
+    if (index == PUBLIC_FULL_COMBO_ATTRIBUTES - 1) {
+        const float positions[12] = {-1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f,
+                                     -1.0f, 3.0f, 0.0f, 1.0f};
+        memcpy(values, positions, sizeof(positions));
+        return;
+    }
+    for (unsigned vertex = 0; vertex < 3; vertex++)
+        for (unsigned component = 0; component < 4; component++)
+            values[4 * vertex + component] =
+                (float)public_full_combo_varying_numerator(index, component) / 1024.0f;
+}
+
+static size_t append_full_combo_source(char *source, size_t capacity, size_t at,
+    const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int added = vsnprintf(source + at, capacity - at, format, args);
+    va_end(args);
+    assert(added >= 0 && (size_t)added < capacity - at);
+    return at + (size_t)added;
+}
+
+static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == PUBLIC_FULL_COMBO_TEXTURES &&
+           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    unsigned seen_units = 0;
+    for (unsigned i = 0; i < list->count; ++i) {
+        const struct drm_opengpu_joint_texture_binding *entry = &entries[i].binding;
+        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT);
+        const unsigned unit = entry->unit;
+        assert(unit < PUBLIC_FULL_COMBO_TEXTURES && !(seen_units & (1u << unit)));
+        assert(entry->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 &&
+               entry->view.width == 1 && entry->view.height == 1 &&
+               entry->view.level_count == 1 && !entries[i].border_flags);
+        assert(entry->texels.handle && entry->texels.handle < next_bo &&
+               bos[entry->texels.handle].data && entry->texels.bytes == 4 &&
+               entry->texels.offset + 4 <= bos[entry->texels.handle].size);
+        GLubyte texel[4];
+        public_full_combo_texel(unit, texel);
+        assert(!memcmp(bos[entry->texels.handle].data + entry->texels.offset, texel, sizeof(texel)));
+        for (unsigned previous = 0; previous < unit; ++previous)
+            if (seen_units & (1u << previous))
+                assert(public_texture_views[previous].handle != entry->texels.handle);
+        public_texture_views[unit] = entry->texels;
+        seen_units |= 1u << unit;
+    }
+    assert(seen_units == 0xffffu);
+    public_texture_count = PUBLIC_FULL_COMBO_TEXTURES;
+
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    unsigned found = 0;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
+            continue;
+        const unsigned slot = images[i].index;
+        assert(slot < PUBLIC_FULL_COMBO_COLORS && !(found & (1u << slot)) && images[i].access == 3);
+        assert(images[i].gem_handle && images[i].gem_handle < next_bo && bos[images[i].gem_handle].data);
+        for (unsigned previous = 0; previous < slot; ++previous)
+            if (found & (1u << previous))
+                assert(public_mrt_colors[previous] != images[i].gem_handle);
+        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+            assert(public_texture_views[unit].handle != images[i].gem_handle);
+        public_mrt_colors[slot] = images[i].gem_handle;
+        found |= 1u << slot;
+    }
+    assert(found == 0xfu);
+
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    assert(!plan->draw.vertex_uniforms.active_mask && !plan->draw.vertex_uniforms.defaults.handle &&
+           !plan->draw.vertex_uniforms.pad);
+    const struct drm_opengpu_native_uniform_stage *u = &plan->draw.fragment_uniforms;
+    assert(!u->pad && u->active_mask == 0xfffu);
+    const unsigned ubo_handle = u->blocks[0].handle;
+    assert(ubo_handle && ubo_handle < next_bo && bos[ubo_handle].data &&
+           bos[ubo_handle].size >= PUBLIC_FULL_COMBO_UBO_TOTAL);
+    for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+        assert(ubo_handle != public_texture_views[unit].handle);
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
+        assert(ubo_handle != public_mrt_colors[slot]);
+    unsigned seen_blocks = 0;
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_BLOCKS; ++i) {
+        const struct drm_opengpu_compute_uniform_view *view = &u->blocks[i];
+        assert(view->handle == ubo_handle && view->bytes == PUBLIC_FULL_COMBO_UBO_BYTES &&
+               view->offset % PUBLIC_FULL_COMBO_UBO_STRIDE == 0);
+        const unsigned block = (unsigned)(view->offset / PUBLIC_FULL_COMBO_UBO_STRIDE);
+        assert(block < PUBLIC_FULL_COMBO_BLOCKS && !(seen_blocks & (1u << block)) &&
+               view->offset + view->bytes <= bos[ubo_handle].size);
+        unsigned char bytes[16];
+        public_full_combo_block_bytes(block, bytes);
+        assert(!memcmp(bos[ubo_handle].data + view->offset, bytes, sizeof(bytes)));
+        seen_blocks |= 1u << block;
+    }
+    assert(seen_blocks == 0xfffu);
+    assert(u->defaults.handle && u->defaults.handle < next_bo && bos[u->defaults.handle].data &&
+           !u->defaults.offset && u->defaults.bytes == 4096 &&
+           u->defaults.handle != ubo_handle && bos[u->defaults.handle].size >= 4096);
+    for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+        assert(u->defaults.handle != public_texture_views[unit].handle);
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
+        assert(u->defaults.handle != public_mrt_colors[slot]);
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS; ++i) {
+        const float expected = (float)public_full_combo_default_word(i) / 1024.0f;
+        float actual;
+        memcpy(&actual, bos[u->defaults.handle].data + i * sizeof(float), sizeof(actual));
+        assert(actual == expected);
+    }
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i) {
+        const struct drm_opengpu_compute_uniform_view *binding = &plan->draw.bindings[i];
+        assert(binding->handle && binding->handle < next_bo && bos[binding->handle].data &&
+               !binding->offset && binding->bytes == 3 * 4 * sizeof(float));
+        assert(binding->handle != ubo_handle && binding->handle != u->defaults.handle);
+        for (unsigned previous = 0; previous < i; ++previous)
+            assert(plan->draw.bindings[previous].handle != binding->handle);
+        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+            assert(public_texture_views[unit].handle != binding->handle);
+        for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
+            assert(public_mrt_colors[slot] != binding->handle);
+    }
+    sample_live_plan = plan->draw;
+    assert(!native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    sample_expected.syncobj = request->out_syncobj;
+    ++sample_expected.submits;
+    return 0;
+}
+
+static int public_es31_full_resource_combo(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_full_resource_combo, false);
+    native_sync_wait = wait_public_mrt_textures;
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MAX_VERTEX_ATTRIBS, PUBLIC_FULL_COMBO_ATTRIBUTES);
+    gl_require_integer(GL_MAX_VARYING_VECTORS, 16);
+    gl_require_integer(GL_MAX_VERTEX_UNIFORM_BLOCKS, PUBLIC_FULL_COMBO_BLOCKS);
+    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_BLOCKS, PUBLIC_FULL_COMBO_BLOCKS);
+    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_VECTORS, PUBLIC_FULL_COMBO_DEFAULTS);
+    gl_require_integer(GL_MAX_TEXTURE_IMAGE_UNITS, PUBLIC_FULL_COMBO_TEXTURES);
+    gl_require_integer(GL_MAX_DRAW_BUFFERS, PUBLIC_FULL_COMBO_COLORS);
+    gl_require_integer(GL_MAX_COLOR_ATTACHMENTS, PUBLIC_FULL_COMBO_COLORS);
+    gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, PUBLIC_FULL_COMBO_UBO_STRIDE);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
+    glDisable(GL_DITHER);
+
+    GLuint framebuffer, colors[PUBLIC_FULL_COMBO_COLORS];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
+        colors[slot] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + slot, GL_RENDERBUFFER, colors[slot]);
+    }
+    static const GLenum draw_buffers[PUBLIC_FULL_COMBO_COLORS] = {
+        GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1, GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(PUBLIC_FULL_COMBO_COLORS, draw_buffers);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    GLuint textures[PUBLIC_FULL_COMBO_TEXTURES];
+    glGenTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_TEXTURES; ++slot) {
+        GLubyte texel[4];
+        public_full_combo_texel(slot, texel);
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    glActiveTexture(GL_TEXTURE0);
+
+    unsigned char ubo_data[PUBLIC_FULL_COMBO_UBO_TOTAL];
+    memset(ubo_data, 0, sizeof(ubo_data));
+    for (unsigned block = 0; block < PUBLIC_FULL_COMBO_BLOCKS; ++block) {
+        unsigned char bytes[16];
+        public_full_combo_block_bytes(block, bytes);
+        memcpy(ubo_data + block * PUBLIC_FULL_COMBO_UBO_STRIDE, bytes, sizeof(bytes));
+    }
+    GLuint ubo;
+    glGenBuffers(1, &ubo);
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(ubo_data), ubo_data, GL_STATIC_DRAW);
+    const PFNGLBINDBUFFERRANGEPROC bind_range =
+        (PFNGLBINDBUFFERRANGEPROC)_glapi_get_proc_address("glBindBufferRange");
+    const PFNGLGETUNIFORMBLOCKINDEXPROC get_block_index =
+        (PFNGLGETUNIFORMBLOCKINDEXPROC)_glapi_get_proc_address("glGetUniformBlockIndex");
+    const PFNGLGETACTIVEUNIFORMBLOCKIVPROC get_block =
+        (PFNGLGETACTIVEUNIFORMBLOCKIVPROC)_glapi_get_proc_address("glGetActiveUniformBlockiv");
+    const PFNGLUNIFORMBLOCKBINDINGPROC set_block_binding =
+        (PFNGLUNIFORMBLOCKBINDINGPROC)_glapi_get_proc_address("glUniformBlockBinding");
+    assert(bind_range && get_block_index && get_block && set_block_binding);
+
+    char vertex[2048], fragment[4096];
+    size_t at = append_full_combo_source(vertex, sizeof(vertex), 0,
+        "#version 310 es\n precision highp float;\n");
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i)
+        at = append_full_combo_source(vertex, sizeof(vertex), at, "in vec4 a%u;\n", i);
+    at = append_full_combo_source(vertex, sizeof(vertex), at, "out vec4 v[16];\nvoid main(){\n");
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES - 1; ++i)
+        at = append_full_combo_source(vertex, sizeof(vertex), at, "v[%u]=a%u;\n", i, i);
+    append_full_combo_source(vertex, sizeof(vertex), at,
+        "v[15]=a0.yzwx;\n gl_Position=a15;\n}\n");
+
+    at = append_full_combo_source(fragment, sizeof(fragment), 0,
+        "#version 310 es\n #extension GL_EXT_gpu_shader5 : require\n"
+        "precision highp float; precision highp int;\n"
+        "in vec4 v[16];\n"
+        "uniform highp vec4 defaults[256];\n"
+        "uniform highp sampler2D textures[16];\n");
+    for (unsigned block = 0; block < PUBLIC_FULL_COMBO_BLOCKS; ++block) {
+        if (!block)
+            at = append_full_combo_source(fragment, sizeof(fragment), at,
+                "layout(std140, binding=0) uniform Block0 { ivec4 value; } block0;\n");
+        else
+            at = append_full_combo_source(fragment, sizeof(fragment), at,
+                "layout(std140, binding=%u) uniform Block%u { vec4 value; } block%u;\n", block, block, block);
+    }
+    at = append_full_combo_source(fragment, sizeof(fragment), at,
+        "layout(location=0) out vec4 color0; layout(location=1) out vec4 color1;\n"
+        "layout(location=2) out vec4 color2; layout(location=3) out vec4 color3;\n"
+        "void main(){\n"
+        "vec4 sampled=texture(textures[block0.value.x], vec2(0.5, 0.5));\n"
+        "float blocks=");
+    for (unsigned block = 1; block < PUBLIC_FULL_COMBO_BLOCKS; ++block)
+        at = append_full_combo_source(fragment, sizeof(fragment), at, "%sblock%u.value.x",
+            block == 1 ? "" : "+", block);
+    append_full_combo_source(fragment, sizeof(fragment), at,
+        ";\n float adjustments=blocks+defaults[0].x+defaults[255].w+sampled.x;\n"
+        "color0=v[0]+v[1]+v[2]+v[3];\n"
+        "color0.x+=adjustments;\n"
+        "color1=v[4]+v[5]+v[6]+v[7];\n"
+        "color2=v[8]+v[9]+v[10]+v[11];\n"
+        "color3=v[12]+v[13]+v[14]+v[15];\n}\n");
+
+    const GLuint program = link_gl_program(vertex, fragment, PUBLIC_FULL_COMBO_ATTRIBUTES, NULL);
+    glUseProgram(program);
+    GLint active_blocks = -1;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORM_BLOCKS, &active_blocks);
+    assert(glGetError() == GL_NO_ERROR && active_blocks == PUBLIC_FULL_COMBO_BLOCKS);
+    for (unsigned block = 0; block < PUBLIC_FULL_COMBO_BLOCKS; ++block) {
+        char name[16];
+        snprintf(name, sizeof(name), "Block%u", block);
+        const GLuint index = get_block_index(program, name);
+        assert(index != GL_INVALID_INDEX);
+        GLint binding = -1, size = -1, members = -1, vertex_ref = -1, fragment_ref = -1;
+        get_block(program, index, GL_UNIFORM_BLOCK_BINDING, &binding);
+        get_block(program, index, GL_UNIFORM_BLOCK_DATA_SIZE, &size);
+        get_block(program, index, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &members);
+        get_block(program, index, GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER, &vertex_ref);
+        get_block(program, index, GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER, &fragment_ref);
+        assert(glGetError() == GL_NO_ERROR && binding == (GLint)block && size == 16 &&
+               members == 1 && !vertex_ref && fragment_ref);
+        set_block_binding(program, index, block);
+        bind_range(GL_UNIFORM_BUFFER, block, ubo, (GLint)(block * PUBLIC_FULL_COMBO_UBO_STRIDE),
+                   PUBLIC_FULL_COMBO_UBO_BYTES);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+
+    float default_values[PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS];
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS; ++i)
+        default_values[i] = (float)public_full_combo_default_word(i) / 1024.0f;
+    const GLint defaults_first = glGetUniformLocation(program, "defaults[0]");
+    const GLint defaults_last = glGetUniformLocation(program, "defaults[255]");
+    const GLint textures_first = glGetUniformLocation(program, "textures[0]");
+    assert(defaults_first >= 0 && defaults_last >= 0 && textures_first >= 0 &&
+           glGetUniformLocation(program, "defaults[256]") == -1 &&
+           glGetUniformLocation(program, "textures[16]") == -1);
+    glUniform4fv(defaults_first, PUBLIC_FULL_COMBO_DEFAULTS, default_values);
+    float queried[4];
+    glGetUniformfv(program, defaults_last, queried);
+    assert(!memcmp(queried, default_values + PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS - 4, sizeof(queried)));
+    GLint active_uniforms = -1;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &active_uniforms);
+    assert(active_uniforms > 0);
+    bool found_defaults = false, found_textures = false;
+    for (GLuint i = 0; i < (GLuint)active_uniforms; ++i) {
+        char name[128];
+        GLint size = 0;
+        GLenum type = 0;
+        glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
+        if (!strcmp(name, "defaults[0]")) {
+            assert(size == PUBLIC_FULL_COMBO_DEFAULTS && type == GL_FLOAT_VEC4);
+            found_defaults = true;
+        }
+        if (!strcmp(name, "textures[0]")) {
+            assert(size == PUBLIC_FULL_COMBO_TEXTURES && type == GL_SAMPLER_2D);
+            found_textures = true;
+        }
+    }
+    assert(found_defaults && found_textures && glGetError() == GL_NO_ERROR);
+    GLint units[PUBLIC_FULL_COMBO_TEXTURES];
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_TEXTURES; ++i)
+        units[i] = (GLint)i;
+    glUniform1iv(textures_first, PUBLIC_FULL_COMBO_TEXTURES, units);
+
+    GLuint buffers[PUBLIC_FULL_COMBO_ATTRIBUTES];
+    glGenBuffers(PUBLIC_FULL_COMBO_ATTRIBUTES, buffers);
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i) {
+        char name[8];
+        snprintf(name, sizeof(name), "a%u", i);
+        assert(glGetAttribLocation(program, name) == (GLint)i);
+        float values[12];
+        public_full_combo_attribute_bytes(i, values);
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(values), values, GL_STATIC_DRAW);
+        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), NULL);
+        glEnableVertexAttribArray(i);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
+            GLubyte expected[4], pixels[4][WIDTH][4];
+            public_full_combo_expected_pixel(slot, expected);
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + slot);
+            glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            assert(glGetError() == GL_NO_ERROR);
+            for (unsigned y = 0; y < 4; ++y)
+                for (unsigned x = 0; x < WIDTH; ++x)
+                    assert(!memcmp(pixels[y][x], expected, sizeof(expected)));
+        }
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteBuffers(1, &ubo);
+    glDeleteBuffers(PUBLIC_FULL_COMBO_ATTRIBUTES, buffers);
+    glDeleteTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(PUBLIC_FULL_COMBO_COLORS, colors);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 full-resource-combo draw completed with device readback." :
+                     "Default OpenGL ES 3.1 full-resource-combo draw passed protected submission.");
+    return 0;
+}
+
 static int submit_public_es31_lowp(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
