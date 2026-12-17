@@ -1359,6 +1359,28 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-ops-wrap-draw --timeout 10800
 ```
 
+### Public GLES 3.1 additive blending with depth and stencil testing
+
+The public GLES 3.1 blend-depth-stencil draw
+(`--public-gles31-blend-depth-stencil-draw`) attaches a D24S8 target, clears
+color to `(64, 32, 16, 255)` and depth to 0.5, seeds the left and right stencil
+halves to 1 and 2, and draws four one-pixel columns under `GL_LESS` depth and
+`GL_EQUAL` reference-1 stencil testing with `GL_ONE/GL_ONE` additive blending.
+Columns alternate `z=-0.25` (depth pass) and `z=+0.25` (depth fail). Only
+column `x=0` passes both tests and blends its `(128, 64, 32, 255)` fragment to
+`(192, 96, 48, 255)`; columns `x=1..3` retain the clear color. The oracle
+asserts the captured indexed blend controls `0x07802223`, LESS depth/write and
+stencil enable with front/back EQUAL/KEEP state, all pixels, initial clear rows,
+API `glReadPixels` readback, depth attachment guards, completion and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-depth-stencil-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-depth-stencil-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
