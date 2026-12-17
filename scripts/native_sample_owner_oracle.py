@@ -2749,6 +2749,99 @@ def verify_public_gles31_vertex_uniform_block_draw(initial, returned, descriptio
 
 
 
+def verify_public_gles31_ubo_alias_limit_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                              *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES ubo-alias-limit resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES ubo-alias-limit selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES ubo-alias-limit upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    texture_source, texture_size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= texture_size and
+            space.physical(base, 4) == texture_source + view['offset'] and
+            all(end <= texture_source or start >= texture_source + texture_size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES ubo-alias-limit lost its original texture allocation or texel')
+
+    def expected_block(offset):
+        data = bytearray(16384)
+        struct.pack_into('<f', data, 16384 - 4, 1.0 if offset == 0 else 0.5)
+        return bytes(data)
+
+    stages = description['uniformBlocks']
+    require(len(stages) == 2 and all(len(stage) == 12 for stage in stages),
+            'missing GLES ubo-alias-limit uniform tables')
+    require(all(view is None for view in stages[0]),
+            'GLES ubo-alias-limit captured vertex uniform blocks')
+    fragment = stages[1]
+    require(fragment[0] is not None and fragment[1] is not None and
+            all(view is None for view in fragment[2:]),
+            'GLES ubo-alias-limit captured an unexpected active block count')
+    require(fragment[0]['allocation'] == fragment[1]['allocation'],
+            'GLES ubo-alias-limit descriptors did not alias one original GEM')
+    uniform_source, uniform_allocation = original_gem(initial, fragment[0]['allocation'])
+    offsets = sorted((uint(view['offset']), uint(view['bytes'])) for view in fragment[:2])
+    require(offsets == [(0, 16384), (16384, 16384)] and uniform_allocation >= 32768,
+            'GLES ubo-alias-limit captured ranges differ')
+    require(all(end <= uniform_source or start >= uniform_source + uniform_allocation
+                for start, end in writable),
+            'GLES ubo-alias-limit original GEM acquired write authority')
+    require(initial.read(uniform_source, 32768) == expected_block(0) + expected_block(16384),
+            'GLES ubo-alias-limit original upload bytes differ')
+    require(not description.get('defaults') or all(view is None for view in description['defaults']),
+            'GLES ubo-alias-limit retained unexpected default uniforms')
+
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    require(vertex('UNIFORMS_VERSION') == 0 and vertex('UNIFORMS_ADDRESS') == 0 and
+            field(state, sc, 'fragment.uniforms.version') == 1,
+            'GLES ubo-alias-limit did not bind only the fragment uniform root')
+    uniform_root = field(state, sc, 'fragment.uniforms.address')
+    # The two-stage snapshot reserves a 64-byte root per stage before the
+    # 24-entry binding table; stage 1's root is the second 64-byte slot.
+    table = uniform_root + 64
+    table_end = table + 24 * 64
+    require(struct.unpack('<16I', space.read(uniform_root, 64)) ==
+            (0x47555201, 64, 1, *ident, 1, 3, 32, 0, table,
+             table_end & 0xffffffff, table_end >> 32, 0, 0, 0),
+            'GLES ubo-alias-limit GUR1 root lost its two fragment block mappings')
+    private_copies = []
+    for selector, block in enumerate(fragment[:2]):
+        size, offset = uint(block['bytes']), uint(block['offset'])
+        private = gl_uniform_snapshot(space, table + selector * 64, selector, 1, size)
+        require(initial.read(private, size) == expected_block(offset) and
+                all(b <= private or a >= private + size for a, b in writable),
+                'GLES ubo-alias-limit private uniform copy differs')
+        private_copies.append(private)
+    require(len(set(private_copies)) == 2,
+            'GLES ubo-alias-limit descriptors did not retain distinct private views')
+
+    pixel = bytes((255, 128, 0, 255))
+    rows = tuple(pixel * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
+
+
+
+
 def verify_public_gles31_lowp_draw(initial, returned, description, programs, capture_data, observed_profile,
                                       *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(

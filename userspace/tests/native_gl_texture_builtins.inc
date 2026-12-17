@@ -4602,6 +4602,220 @@ static int public_es31_vertex_uniform_block(const char *graphics_profile, const 
     return 0;
 }
 
+enum {
+    PUBLIC_UBO_ALIAS_BLOCK_BYTES = 16384,
+    PUBLIC_UBO_ALIAS_BINDING = 71,
+    PUBLIC_UBO_ALIAS_TOTAL_BYTES = 2 * PUBLIC_UBO_ALIAS_BLOCK_BYTES,
+    PUBLIC_UBO_ALIAS_VECTORS = PUBLIC_UBO_ALIAS_BLOCK_BYTES / 16,
+};
+
+static unsigned public_ubo_alias_block0, public_ubo_alias_block71;
+
+static int submit_public_es31_ubo_alias_limit(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    public_texture_count = 1;
+    public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
+    /* st_bind_ubos maps linked fragment block order to stage constant slots
+     * 1..12 after resolving each block's API binding point.  The captured
+     * native stage record therefore holds one descriptor per active stage
+     * block slot; the global binding numbers 0 and 71 are not encoded in it.
+     * Both slots must resolve to disjoint 16 KiB ranges of one original GEM. */
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    const struct drm_opengpu_native_uniform_stage *u = &plan->draw.fragment_uniforms;
+    assert(!plan->draw.vertex_uniforms.active_mask && !u->pad);
+    assert(public_ubo_alias_block0 < ARRAY_SIZE(u->blocks) &&
+           public_ubo_alias_block71 < ARRAY_SIZE(u->blocks) &&
+           public_ubo_alias_block0 != public_ubo_alias_block71);
+    assert(u->active_mask == ((1u << public_ubo_alias_block0) | (1u << public_ubo_alias_block71)));
+    const struct drm_opengpu_compute_uniform_view *b0 = &u->blocks[public_ubo_alias_block0];
+    const struct drm_opengpu_compute_uniform_view *b71 = &u->blocks[public_ubo_alias_block71];
+    assert(b0->handle && b0->handle < next_bo && bos[b0->handle].data &&
+           b0->handle == b71->handle &&
+           bos[b0->handle].size >= PUBLIC_UBO_ALIAS_TOTAL_BYTES &&
+           b0->offset == 0 && b0->bytes == PUBLIC_UBO_ALIAS_BLOCK_BYTES &&
+           b71->offset == PUBLIC_UBO_ALIAS_BLOCK_BYTES &&
+           b71->bytes == PUBLIC_UBO_ALIAS_BLOCK_BYTES &&
+           b0->offset + b0->bytes <= bos[b0->handle].size &&
+           b71->offset + b71->bytes <= bos[b71->handle].size &&
+           b0->handle != public_texture_views[0].handle);
+    float b0_last = 0.0f, b71_last = 0.0f;
+    memcpy(&b0_last, bos[b0->handle].data + b0->offset + b0->bytes - sizeof(float), sizeof(float));
+    memcpy(&b71_last, bos[b71->handle].data + b71->offset + b71->bytes - sizeof(float), sizeof(float));
+    assert(b0_last == 1.0f && b71_last == 0.5f);
+    for (unsigned i = 0; i < ARRAY_SIZE(u->blocks); ++i) {
+        const bool active = i == public_ubo_alias_block0 || i == public_ubo_alias_block71;
+        assert(active ? u->blocks[i].handle != 0 :
+               (!u->blocks[i].handle && !u->blocks[i].offset && !u->blocks[i].bytes));
+    }
+    return submit_public_textured_draw(request);
+}
+
+static int public_es31_ubo_alias_limit(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_ubo_alias_limit, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MAX_UNIFORM_BUFFER_BINDINGS, 72);
+    gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+    gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 64);
+
+    const PFNGLGETUNIFORMBLOCKINDEXPROC get_block_index =
+        (PFNGLGETUNIFORMBLOCKINDEXPROC)_glapi_get_proc_address("glGetUniformBlockIndex");
+    const PFNGLGETACTIVEUNIFORMBLOCKIVPROC get_block =
+        (PFNGLGETACTIVEUNIFORMBLOCKIVPROC)_glapi_get_proc_address("glGetActiveUniformBlockiv");
+    const PFNGLUNIFORMBLOCKBINDINGPROC set_block_binding =
+        (PFNGLUNIFORMBLOCKBINDINGPROC)_glapi_get_proc_address("glUniformBlockBinding");
+    const PFNGLBINDBUFFERBASEPROC bind_base =
+        (PFNGLBINDBUFFERBASEPROC)_glapi_get_proc_address("glBindBufferBase");
+    const PFNGLBINDBUFFERRANGEPROC bind_range =
+        (PFNGLBINDBUFFERRANGEPROC)_glapi_get_proc_address("glBindBufferRange");
+    assert(get_block_index && get_block && set_block_binding && bind_base && bind_range);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    static const float ubo_alias_positions[] = {-1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f,
+                                               -1.0f, 3.0f, 0.0f, 1.0f};
+    const GLuint vertex = bind_gl_positions(ubo_alias_positions, sizeof(ubo_alias_positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(std140, binding=0) uniform Block0 { vec4 value[1024]; } block0;"
+        "layout(std140, binding=71) uniform Block71 { vec4 value[1024]; } block71;"
+        "layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5,0.5))*"
+        "vec4(block0.value[1023].w,block71.value[1023].w,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    GLint active_blocks = -1;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORM_BLOCKS, &active_blocks);
+    assert(glGetError() == GL_NO_ERROR && active_blocks == 2);
+    const GLuint block0_index = get_block_index(program, "Block0");
+    const GLuint block71_index = get_block_index(program, "Block71");
+    assert(glGetError() == GL_NO_ERROR && block0_index != GL_INVALID_INDEX &&
+           block71_index != GL_INVALID_INDEX && block0_index != block71_index &&
+           block0_index < 2 && block71_index < 2);
+    GLint block_binding = -1, block_bytes = -1, block_uniforms = -1;
+    GLint referenced_vertex = -1, referenced_fragment = -1;
+    get_block(program, block0_index, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+    get_block(program, block0_index, GL_UNIFORM_BLOCK_DATA_SIZE, &block_bytes);
+    get_block(program, block0_index, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &block_uniforms);
+    get_block(program, block0_index, GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER, &referenced_vertex);
+    get_block(program, block0_index, GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER, &referenced_fragment);
+    assert(glGetError() == GL_NO_ERROR && block_binding == 0 &&
+           block_bytes == PUBLIC_UBO_ALIAS_BLOCK_BYTES && block_uniforms == 1 &&
+           !referenced_vertex && referenced_fragment);
+    get_block(program, block71_index, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+    get_block(program, block71_index, GL_UNIFORM_BLOCK_DATA_SIZE, &block_bytes);
+    get_block(program, block71_index, GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &block_uniforms);
+    get_block(program, block71_index, GL_UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER, &referenced_vertex);
+    get_block(program, block71_index, GL_UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER, &referenced_fragment);
+    assert(glGetError() == GL_NO_ERROR && block_binding == PUBLIC_UBO_ALIAS_BINDING &&
+           block_bytes == PUBLIC_UBO_ALIAS_BLOCK_BYTES && block_uniforms == 1 &&
+           !referenced_vertex && referenced_fragment);
+    public_ubo_alias_block0 = block0_index;
+    public_ubo_alias_block71 = block71_index;
+
+    float *ubo_data = calloc(PUBLIC_UBO_ALIAS_TOTAL_BYTES / sizeof(*ubo_data), sizeof(*ubo_data));
+    assert(ubo_data);
+    ubo_data[4 * PUBLIC_UBO_ALIAS_VECTORS - 1] = 1.0f;
+    ubo_data[8 * PUBLIC_UBO_ALIAS_VECTORS - 1] = 0.5f;
+    GLuint ubo;
+    glGenBuffers(1, &ubo);
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+    glBufferData(GL_UNIFORM_BUFFER, PUBLIC_UBO_ALIAS_TOTAL_BYTES, ubo_data, GL_STATIC_DRAW);
+    free(ubo_data);
+    bind_range(GL_UNIFORM_BUFFER, 0, ubo, 0, PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+    bind_range(GL_UNIFORM_BUFFER, PUBLIC_UBO_ALIAS_BINDING, ubo,
+               PUBLIC_UBO_ALIAS_BLOCK_BYTES, PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+    assert(glGetError() == GL_NO_ERROR);
+
+    set_block_binding(program, block71_index, 72);
+    assert(glGetError() == GL_INVALID_VALUE);
+    get_block(program, block71_index, GL_UNIFORM_BLOCK_BINDING, &block_binding);
+    assert(glGetError() == GL_NO_ERROR && block_binding == PUBLIC_UBO_ALIAS_BINDING);
+    bind_base(GL_UNIFORM_BUFFER, 72, ubo);
+    assert(glGetError() == GL_INVALID_VALUE);
+    bind_range(GL_UNIFORM_BUFFER, 72, ubo, 0, PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+    assert(glGetError() == GL_INVALID_VALUE);
+    bind_range(GL_UNIFORM_BUFFER, 0, ubo, 32, PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+    assert(glGetError() == GL_INVALID_VALUE);
+    bind_range(GL_UNIFORM_BUFFER, PUBLIC_UBO_ALIAS_BINDING, ubo, 96, PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+    assert(glGetError() == GL_INVALID_VALUE);
+    /* The profile reports 64-byte UBO alignment, so 128 is aligned; check it
+     * on an unused binding and restore that slot without disturbing 0/71. */
+    bind_range(GL_UNIFORM_BUFFER, 5, ubo, 128, 128);
+    assert(glGetError() == GL_NO_ERROR);
+    bind_base(GL_UNIFORM_BUFFER, 5, 0);
+    assert(glGetError() == GL_NO_ERROR);
+    bind_range(GL_UNIFORM_BUFFER, 0, ubo, 0, 0);
+    assert(glGetError() == GL_INVALID_VALUE);
+    bind_range(GL_UNIFORM_BUFFER, PUBLIC_UBO_ALIAS_BINDING, ubo, PUBLIC_UBO_ALIAS_BLOCK_BYTES, 0);
+    assert(glGetError() == GL_INVALID_VALUE);
+    GLint bound0 = -1, start0 = -1, size0 = -1, bound71 = -1, start71 = -1, size71 = -1;
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 0, &bound0);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_START, 0, &start0);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, 0, &size0);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, PUBLIC_UBO_ALIAS_BINDING, &bound71);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_START, PUBLIC_UBO_ALIAS_BINDING, &start71);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, PUBLIC_UBO_ALIAS_BINDING, &size71);
+    assert(glGetError() == GL_NO_ERROR &&
+           bound0 == (GLint)ubo && start0 == 0 && size0 == PUBLIC_UBO_ALIAS_BLOCK_BYTES &&
+           bound71 == (GLint)ubo && start71 == PUBLIC_UBO_ALIAS_BLOCK_BYTES &&
+           size71 == PUBLIC_UBO_ALIAS_BLOCK_BYTES);
+
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                assert(pixels[y][x][0] == 255 && pixels[y][x][1] == 128 &&
+                       !pixels[y][x][2] && pixels[y][x][3] == 255);
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &ubo);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 ubo-alias-limit draw completed with device readback." :
+                     "Default OpenGL ES 3.1 ubo-alias-limit draw passed protected submission.");
+    return 0;
+}
+
 
 
 
