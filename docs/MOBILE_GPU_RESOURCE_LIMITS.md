@@ -1317,6 +1317,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-src-alpha-saturate-draw --timeout 10800
 ```
 
+### Public GLES 3.1 additive blending with back-face culling
+
+The public GLES 3.1 blend-cull draw (`--public-gles31-blend-cull-draw`) clears
+the 4×4 RGBA8 target to transparent black, enables `GL_BLEND` with
+`glBlendFunc(GL_ONE, GL_ONE)` and `GL_FUNC_ADD`, and enables `GL_CULL_FACE`
+with default `glCullFace(GL_BACK)`. Two CCW front-face triangles cover the left
+half and two CW back-face triangles cover the right half: the left half blends
+opaque red to `(255, 0, 0, 255)`, while the right half is culled and remains
+transparent black `(0, 0, 0, 0)`. The oracle asserts the captured indexed
+blend controls `0x07802223`, raster cull mode BACK and CCW front faces, all
+pixels, API `glReadPixels` readback, allocation guard, completion and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-cull-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-cull-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
