@@ -1276,6 +1276,27 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-inv-dst-color-draw --timeout 10800
 ```
 
+### Public GLES 3.1 depth, stencil and scissor combination
+
+The public GLES 3.1 depth-stencil-scissor draw
+(`--public-gles31-depth-stencil-scissor-draw`) uses a D24S8 attachment with
+depth clear 0.5, stencil column clears left=1/right=2, LESS depth testing,
+EQUAL reference 1 stencil testing and `glScissor(0, 1, 2, 2)`. Four one-pixel
+columns exercise the pass/fail combinations; the scissor limits the draw to
+column 0 (both tests pass) and column 1 (depth fails) for rows 1..2, leaving
+exactly two red pixels at `x=0, y=1..2` and transparent black elsewhere. The
+oracle asserts captured scissor descriptor `(0, 1, 2, 3)`, depth LESS/write,
+EQUAL/KEEP stencil state, all pixels, API `glReadPixels` readback, depth
+attachment guards, completion and acknowledged cleanup. The shared model live
+replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-depth-stencil-scissor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-depth-stencil-scissor-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
