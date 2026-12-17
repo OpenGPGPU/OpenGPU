@@ -1017,6 +1017,8 @@ int main(int argc, char **argv)
         return public_es31_invalid_stencil_state(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-stencil-two-sided-draw"))
         return public_es31_stencil_two_sided(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-stencil-ops-wrap-draw"))
+        return public_es31_stencil_ops_wrap(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-stencil-draw"))
         return public_es31_blend_stencil(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-depth-stencil-combo-draw"))
