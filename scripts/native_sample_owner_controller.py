@@ -151,6 +151,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_stencil_notequal_draw,
                                         verify_public_gles31_invalid_stencil_state_draw,
                                         verify_public_gles31_stencil_two_sided_draw,
+                                        verify_public_gles31_stencil_ops_wrap_draw,
                                         verify_public_gles31_blend_stencil_draw,
                                         verify_public_gles31_depth_stencil_combo_draw,
                                         verify_public_gles31_depth_stencil_scissor_draw,
@@ -1313,6 +1314,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-stencil-two-sided-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 stencil-two-sided draw',
                       help='replay a public GLES 3.1 two-sided stencil draw')
+    mode.add_argument('--public-gles31-stencil-ops-wrap-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 stencil-ops-wrap draw',
+                      help='replay a public GLES 3.1 stencil wrap-op draw')
     mode.add_argument('--public-gles31-blend-stencil-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-stencil draw',
                       help='replay a public GLES 3.1 additive blend and stencil draw')
@@ -1859,6 +1863,8 @@ def main(argv=None):
                                              'the invalid-stencil-state framebuffer output'),
             '3.1 stencil-two-sided draw': (verify_public_gles31_stencil_two_sided_draw,
                                            'the stencil-two-sided framebuffer output'),
+            '3.1 stencil-ops-wrap draw': (verify_public_gles31_stencil_ops_wrap_draw,
+                                          'the stencil-ops-wrap framebuffer output'),
             '3.1 blend-stencil draw': (verify_public_gles31_blend_stencil_draw,
                                       'the blend-stencil framebuffer output'),
             '3.1 depth-stencil-combo draw': (verify_public_gles31_depth_stencil_combo_draw,
