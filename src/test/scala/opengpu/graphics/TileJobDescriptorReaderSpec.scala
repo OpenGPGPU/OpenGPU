@@ -125,7 +125,7 @@ class TileJobDescriptorReaderSpec extends AnyFlatSpec {
     simulate(reader) { dut =>
       val h = new Driver(dut); val w = TileDescriptorTestData.words()
       w(8) = 1; w(7) = 0 // Exact 4 GiB command allocation limit.
-      w(29) |= (1L << 16) | (1L << 17) | (2L << 8) | (6L << 4)
+      w(29) |= (1L << 16) | (1L << 17) | (3L << 8) | (6L << 4)
       w(30) = 1 | (2 << 3) | (3 << 6) | (4 << 9)
       w(31) = 0x563412; w(32) = 1 | (4 << 4) | (5 << 8) | (2 << 12)
       w(33) = 0x60000; w(34) = 127 | (61 << 16)
@@ -140,7 +140,7 @@ class TileJobDescriptorReaderSpec extends AnyFlatSpec {
       p.color.loadOp.expect(1.U); p.color.store.expect(true.B); p.tileWidth.expect(8.U); p.tileLog2.expect(3.U)
       c.screenW.expect(16.U); c.screenH.expect(16.U); c.stride.expect(512.U)
       c.depthTestEnable.expect(true.B); c.depthWriteEnable.expect(true.B); c.depthFunc.expect(6.U)
-      c.cullMode.expect(2.U); c.blendEnable.expect(true.B); c.stencilTestEnable.expect(true.B)
+      c.cullMode.expect(3.U); c.blendEnable.expect(true.B); c.stencilTestEnable.expect(true.B)
       c.stencilFunc.expect(1.U); c.stencilFailOp.expect(2.U); c.stencilZFailOp.expect(3.U); c.stencilZPassOp.expect(4.U)
       c.stencilRef.expect(0x12.U); c.stencilReadMask.expect(0x34.U); c.stencilWriteMask.expect(0x56.U)
       c.blendCfgEnable.expect(true.B); c.blendSrcFactor.expect(4.U); c.blendDstFactor.expect(5.U);

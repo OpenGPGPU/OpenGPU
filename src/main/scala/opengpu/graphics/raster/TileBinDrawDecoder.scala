@@ -88,7 +88,7 @@ class TileBinDrawDecoder(config: GraphicsConfig) extends Module {
     masked(s(1), TileBinDrawLayout.flagsMask) && s(1)(0) &&
     masked(s(2), 0xf1f) && masked(s(3), 0x7ff1) && masked(s(4), 0xfff) &&
     masked(s(5), 0xffffff) && masked(s(10), 0x3fff3fff) && masked(s(11), 7) &&
-    s.drop(12).map(_ === 0.U).reduce(_ && _) && d.cullMode <= 2.U &&
+    s.drop(12).map(_ === 0.U).reduce(_ && _) && d.cullMode <= 3.U &&
     d.blendSrcFactor <= 10.U && d.blendDstFactor <= 10.U && d.blendEquation <= 4.U &&
     s(11) <= PixelFormat.bgrx.U &&
     (!d.texEnable || (s(10)(13, 0) =/= 0.U && s(10)(29, 16) =/= 0.U))

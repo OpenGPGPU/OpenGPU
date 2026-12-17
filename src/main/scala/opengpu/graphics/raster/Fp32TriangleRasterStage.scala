@@ -6,7 +6,7 @@ import chisel3.util._
 class Fp32RasterState extends Bundle {
   val version = UInt(8.W); val screenW = UInt(16.W); val screenH = UInt(16.W)
 
-  /** 0=none, 1=back, 2=front; frontFaceCCW selects the front winding. */
+  /** 0=none, 1=back, 2=front, 3=front-and-back; frontFaceCCW selects the front winding. */
   val cullMode = UInt(2.W); val frontFaceCCW = Bool(); val sampleMode = UInt(2.W)
 
   /** Optional draw size/width in FP32; zero selects1. Clamp to[1,64]. */
@@ -22,7 +22,7 @@ object Fp32RasterState {
     (s.version === 1.U && !s.polygonOffsetEnable && !s.polygonOffsetFactor.orR && !s.polygonOffsetUnits.orR) ||
       (s.version === 2.U && s.polygonOffsetFactor(30, 23) =/= 255.U && s.polygonOffsetUnits(30, 23) =/= 255.U)
   def legal(s: Fp32RasterState, g: GraphicsConfig): Bool =
-    versionLegal(s) && s.cullMode <= 2.U && s.sampleMode <= log2Ceil(g.maxSampleCount).U &&
+    versionLegal(s) && s.cullMode <= 3.U && s.sampleMode <= log2Ceil(g.maxSampleCount).U &&
       sizeLegal(s.pointSize) && sizeLegal(s.lineWidth)
   def sizeLegal(raw: UInt): Bool = raw === 0.U || (!raw(31) && !Fp32ViewportState.nan(raw))
   def size(raw: UInt): UInt =

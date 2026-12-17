@@ -436,6 +436,37 @@ class RasterizerSpec extends AnyFlatSpec {
     }
   }
 
+  it should "skip front- and back-facing triangles when cull mode is front-and-back" in {
+    val config = GraphicsConfig(screenWidth = 16, screenHeight = 16, subPixelBits = 8)
+    val ccw = Seq(
+      (config.toFixed(2), config.toFixed(2)),
+      (config.toFixed(14), config.toFixed(2)),
+      (config.toFixed(2), config.toFixed(14))
+    )
+    simulate(new TriangleRasterizer(config)) { dut =>
+      dut.reset.poke(true.B); dut.clock.step(); dut.reset.poke(false.B)
+      dut.io.sampleMode.poke(0.U)
+      dut.io.pixel.ready.poke(true.B)
+      dut.io.cullMode.poke(3.U) // cull front and back faces
+      for ((label, tri) <- Seq("CCW" -> ccw, "CW" -> ccw.reverse)) {
+        dut.io.draw.ready.expect(true.B)
+        dut.io.draw.valid.poke(true.B)
+        dut.io.draw.bits.v0.x.poke(tri(0)._1.S); dut.io.draw.bits.v0.y.poke(tri(0)._2.S)
+        dut.io.draw.bits.v1.x.poke(tri(1)._1.S); dut.io.draw.bits.v1.y.poke(tri(1)._2.S)
+        dut.io.draw.bits.v2.x.poke(tri(2)._1.S); dut.io.draw.bits.v2.y.poke(tri(2)._2.S)
+        dut.clock.step(); dut.io.draw.valid.poke(false.B)
+        var emitted = 0
+        var cycles = 0
+        while (!dut.io.draw.ready.peek().litToBoolean && cycles < 10000) {
+          if (dut.io.pixel.valid.peek().litToBoolean) emitted += 1
+          dut.clock.step(); cycles += 1
+        }
+        assert(cycles < 10000, s"$label triangle did not drain")
+        assert(emitted == 0, s"$label triangle emitted $emitted pixels despite cull front-and-back")
+      }
+    }
+  }
+
   it should "match the M3b software reference bit-exactly across randomized triangles (M4b)" in {
     val config = GraphicsConfig(screenWidth = 64, screenHeight = 64, subPixelBits = 8)
 
