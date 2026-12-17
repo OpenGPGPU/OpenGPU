@@ -56,6 +56,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_instanced_draw,
                                         verify_public_gles31_first_vertex_instanced_draw,
                                         verify_public_gles31_indexed_instanced_draw,
+                                        verify_public_gles31_combined_input_draw,
                                         verify_public_gles31_divisor_draw,
                                         verify_public_gles31_depth_range_draw,
                                         verify_public_gles31_depth_range_reversed_draw,
@@ -1045,6 +1046,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-indexed-instanced-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 indexed-instanced draw',
                       help='replay a public GLES 3.1 indexed instanced draw')
+    mode.add_argument('--public-gles31-combined-input-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 combined-input draw',
+                      help='replay a public GLES 3.1 combined index, restart and instanced input draw')
     mode.add_argument('--public-gles31-divisor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 divisor draw',
                       help='replay a public GLES 3.1 divisor-attribute draw')
@@ -1707,6 +1711,8 @@ def main(argv=None):
                                                 'the first-vertex-instanced framebuffer output'),
             '3.1 indexed-instanced draw': (verify_public_gles31_indexed_instanced_draw,
                                            'the indexed-instanced framebuffer output'),
+            '3.1 combined-input draw': (verify_public_gles31_combined_input_draw,
+                                        'the combined-input framebuffer output'),
             '3.1 divisor draw': (verify_public_gles31_divisor_draw,
                                  'the divisor framebuffer output'),
             '3.1 depth-range draw': (verify_public_gles31_depth_range_draw,
