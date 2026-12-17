@@ -503,6 +503,33 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-vertex-uniform-block-draw --timeout 10800
 ```
 
+### Public GLES 3.1 uniform-buffer alias and last-binding draw
+
+The public GLES 3.1 ubo-alias-limit draw (`--public-gles31-ubo-alias-limit-draw`)
+uploads one 32,768-byte original GEM holding two 16 KiB std140 blocks whose last
+`vec4` component `.w` is 1.0 at offset 0 and 0.5 at offset 16,384. The fragment
+shader declares blocks at API bindings 0 and 71, and `glBindBufferRange` maps
+the same GEM to binding 0 at offset 0 and to the last binding 71 at offset
+16,384 with 16 KiB ranges aligned to the reported 64-byte alignment. Reading
+`value[1023].w` from each block produces `(255, 128, 0, 255)` at every pixel.
+The API assertions check 72 maximum uniform-buffer bindings, 16,384-byte block
+size and 64-byte alignment, reject binding 72, misaligned offsets 32/96 and
+zero size with `GL_INVALID_VALUE` while preserving bindings 0/71, and accept an
+aligned 128-byte offset on an unused binding. The oracle asserts that captured
+per-stage active block descriptors share one original GEM with offsets 0 and
+16,384 and 16 KiB sizes, that the protected GUR1 root maps two fragment blocks
+and the vertex stage has none, and that two distinct private GUB1 copies hold
+the exact uploaded block bytes. It also checks all pixels, API `glReadPixels`
+readback, allocation guards, retirement and acknowledged cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-ubo-alias-limit-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-ubo-alias-limit-draw --timeout 10800
+```
+
 ### Public GLES 3.1 resource limits and stage interfaces
 
 The default GLES 3.1 context on the shared GSS6/GJP6 profile asserts the
