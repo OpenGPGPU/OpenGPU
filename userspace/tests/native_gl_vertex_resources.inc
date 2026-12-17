@@ -1121,6 +1121,8 @@ int main(int argc, char **argv)
         return public_es31_scissor_clear(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-clear-empty-draw"))
         return public_es31_scissor_clear_empty(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-outside-clear-draw"))
+        return public_es31_scissor_outside_clear(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cull-front-draw"))
         return public_es31_cull_front(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cull-front-cw-draw"))
