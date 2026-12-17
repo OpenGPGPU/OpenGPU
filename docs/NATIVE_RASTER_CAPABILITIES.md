@@ -1187,6 +1187,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-scissor-clear-empty-draw --timeout 10800
 ```
 
+The public GLES 3.1 scissor-outside draw (`--public-gles31-scissor-outside-draw`)
+enables `glScissor(4, 4, 1, 1)`, which lies completely outside the 4×4
+framebuffer. Mesa normalizes the empty intersection to its null zero cache;
+the native sample raster path encodes the zero-area scissor descriptor
+`(0, 0, 0, 0)` and the full-frame red triangle is discarded so all 16 pixels
+remain transparent black. The oracle checks the captured scissor descriptor
+words, all pixels, API `glReadPixels` readback, allocation guard and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-outside-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-outside-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
