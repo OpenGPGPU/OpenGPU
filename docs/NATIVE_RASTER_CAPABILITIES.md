@@ -1203,6 +1203,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-scissor-outside-draw --timeout 10800
 ```
 
+The public GLES 3.1 scissor-outside-clear draw
+(`--public-gles31-scissor-outside-clear-draw`) first clears the 4×4 target
+transparent black, enables scissor with the rectangle `(4, 4, 1, 1)` completely
+outside the framebuffer, requests a blue `glClear(GL_COLOR_BUFFER_BIT)` that
+must be a no-op, then disables scissor and draws a clipped triangle to force a
+single protected submission. All 16 pixels remain transparent black in stored
+rows and API `glReadPixels` readback. The oracle checks initial and returned
+rows, API readback, allocation/upload guards and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-outside-clear-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-outside-clear-draw --timeout 10800
+```
+
 The public GLES 3.1 depth-range-clamp draw
 (`--public-gles31-depth-range-clamp-draw`) calls
 `glDepthRangef(-0.25, 1.5)` to exercise the API clamp to `[0, 1]`, clears the
