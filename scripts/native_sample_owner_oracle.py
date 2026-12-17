@@ -5390,6 +5390,67 @@ def verify_public_gles31_polygon_offset_units_draw(initial, returned, descriptio
 
 
 
+def verify_public_gles31_d32f_polygon_offset_draw(initial, returned, description, programs, capture_data,
+                                                   observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                  ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+            (2, 1, 0x00000000, 0xbf800000),
+            'GLES d32f-polygon-offset did not program raster v2 offset state')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, 'tests.' + name) for name in
+                  ('depthEnable', 'depthFunction', 'depthWrite')) == (1, 0, 1),
+            'GLES d32f-polygon-offset did not program LESS depth testing with depth writes')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES d32f-polygon-offset resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES d32f-polygon-offset selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES d32f-polygon-offset upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES d32f-polygon-offset lost its original allocation or texel')
+    require(tuple(get('FRAME_IMAGE_VIEWS4_' + name) for name in
+                  ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+            (4, 4, 64, 1, 1, 1),
+            'GLES d32f-polygon-offset lost its protected D32F depth view')
+    red = bytes((255, 0, 0, 255))
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=3)
+    if returned is not None:
+        depth_physical, depth_limit = public_multisample_writable(
+            space, writable, get('FRAME_IMAGE_VIEWS4_BASE'), get('FRAME_IMAGE_VIEWS4_LIMIT'))
+        require(depth_limit - depth_physical == 208, 'GLES d32f-polygon-offset changed its depth extent')
+        expected_row = struct.pack('<I', 0x3efffffe) * 4
+        for row in range(4):
+            depth_row = returned.read(depth_physical + row * 64, 16)
+            require(depth_row == expected_row,
+                    f'GLES d32f-polygon-offset changed depth row {row}: {depth_row.hex()}')
+    return command
+
+
+
+
 def verify_public_gles31_polygon_offset_positive_draw(initial, returned, description, programs, capture_data,
                                                       observed_profile, *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(

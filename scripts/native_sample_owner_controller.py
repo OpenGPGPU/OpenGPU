@@ -44,6 +44,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_polygon_offset_subunit_draw,
                                         verify_public_gles31_polygon_offset_factor_draw,
                                         verify_public_gles31_polygon_offset_units_draw,
+                                        verify_public_gles31_d32f_polygon_offset_draw,
                                         verify_public_gles31_polygon_offset_positive_draw,
                                         verify_public_gles31_polygon_offset_slope_draw,
                                         verify_public_gles31_base_vertex_draw,
@@ -1013,6 +1014,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-polygon-offset-units-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset-units draw',
                       help='replay a public GLES 3.1 units-only polygon-offset draw')
+    mode.add_argument('--public-gles31-d32f-polygon-offset-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 d32f-polygon-offset draw',
+                      help='replay a public GLES 3.1 D32F polygon-offset draw')
     mode.add_argument('--public-gles31-polygon-offset-positive-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset-positive draw',
                       help='replay a public GLES 3.1 positive polygon-offset draw')
@@ -1699,6 +1703,8 @@ def main(argv=None):
                                                'the polygon-offset-factor framebuffer output'),
             '3.1 polygon-offset-units draw': (verify_public_gles31_polygon_offset_units_draw,
                                               'the polygon-offset-units framebuffer output'),
+            '3.1 d32f-polygon-offset draw': (verify_public_gles31_d32f_polygon_offset_draw,
+                                              'the D32F polygon-offset framebuffer and depth output'),
             '3.1 polygon-offset-positive draw': (verify_public_gles31_polygon_offset_positive_draw,
                                                  'the polygon-offset-positive framebuffer output'),
             '3.1 polygon-offset-slope draw': (verify_public_gles31_polygon_offset_slope_draw,
