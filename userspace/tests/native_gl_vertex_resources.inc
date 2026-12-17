@@ -863,6 +863,8 @@ int main(int argc, char **argv)
         return public_es31_polygon_offset_units(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-positive-draw"))
         return public_es31_polygon_offset_positive(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-slope-draw"))
+        return public_es31_polygon_offset_slope(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-base-vertex-draw"))
         return public_es31_base_vertex(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-restart-draw"))
