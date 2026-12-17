@@ -481,6 +481,27 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-indexed-instanced-draw --timeout 10800
 ```
 
+The public GLES 3.1 combined-input draw (`--public-gles31-combined-input-draw`)
+places a four-byte poison prefix `{9, 9, 9, 9}` before the
+`GL_UNSIGNED_BYTE` restart pattern `{0, 1, 2, 0xff, 3, 4, 5}`, enables
+`GL_PRIMITIVE_RESTART_FIXED_INDEX`, and calls
+`glDrawElementsInstancedBaseVertex` with offset 4, seven indices, two instances
+and `baseVertex=1`. The vertex shader moves instance 0 off-screen with
+`gl_InstanceID` while instance 1 draws the restart frame, and a normalized
+`GL_UNSIGNED_BYTE` vec4 attribute with divisor 1 supplies the visible color.
+The oracle checks the protected index bytes at offset 4 (including the poison
+prefix), captures the index view/format, restart, `baseVertex=1`, instance
+count 2 and normalized attribute/divisor binding fields, and verifies all 4×4
+pixels, API `glReadPixels` readback, allocation guards, retirement and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-combined-input-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-combined-input-draw --timeout 10800
+```
+
 The public GLES 3.1 uint-restart-offset draw
 (`--public-gles31-uint-restart-offset-draw`) combines a four-byte offset in a
 `GL_UNSIGNED_INT` index buffer (skipping sentinel 9), `baseVertex=1`, and
