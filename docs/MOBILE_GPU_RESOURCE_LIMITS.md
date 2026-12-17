@@ -1422,6 +1422,28 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-always-draw --timeout 10800
 ```
 
+### Public GLES 3.1 blend-color clamping
+
+The public GLES 3.1 blend-color-clamp draw
+(`--public-gles31-blend-color-clamp-draw`) clears the 4×4 RGBA8 target to
+transparent black, calls `glBlendColor(-0.25, 1.5, -2.0, 2.0)`, enables
+`GL_BLEND` with `glBlendFunc(GL_CONSTANT_COLOR, GL_ZERO)` and `GL_FUNC_ADD`,
+and draws a full-frame source `(128, 64, 32, 255)`. Mesa forwards unclamped
+blend color to Gallium, so the oracle asserts the captured raw FP32 constant
+words `(-0.25, 1.5, -2.0, 2.0)` together with the indexed blend control word
+`0x07801617`; hardware clamps the constants to `(0, 1, 0, 1)` for the
+normalized RGBA8 target, producing `(0, 64, 0, 255)` at every pixel. It also
+checks the initial transparent rows, API `glReadPixels` readback, texture
+guards, completion and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-color-clamp-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-color-clamp-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
