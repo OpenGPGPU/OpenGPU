@@ -1062,6 +1062,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-gequal-draw --timeout 10800
 ```
 
+### Public GLES 3.1 stencil LEQUAL test
+
+The public GLES 3.1 stencil-lequal draw (`--public-gles31-stencil-lequal-draw`)
+attaches a D24S8 depth-stencil renderbuffer and seeds the left stencil half
+with value 1 and the right half with value 2 using scissored clears. With
+`GL_STENCIL_TEST` enabled, `glStencilFunc(GL_LEQUAL, 2, 0xff)` and
+`GL_KEEP` stencil ops, the reference comparison `2 <= 2` passes the right half
+while the left half fails `2 <= 1`, so the full-frame red triangle leaves the
+left half black. The oracle asserts the captured `stencilEnable` and
+LEQUAL/KEEP front and back state, all pixels, API `glReadPixels` readback,
+depth attachment guards, completion and acknowledged cleanup. The shared model
+live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-lequal-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-lequal-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
