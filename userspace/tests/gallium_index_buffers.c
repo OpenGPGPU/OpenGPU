@@ -196,6 +196,12 @@ int main(void)
     assert(!hw_cull(&raster,true,&cull) && cull==2);
     raster.cull_face=PIPE_FACE_NONE;
     assert(!hw_cull(&raster,false,&cull) && cull==0);
+    raster.cull_face=PIPE_FACE_FRONT_AND_BACK; raster.front_ccw=1;
+    assert(!hw_cull(&raster,false,&cull) && cull==3);
+    assert(!hw_cull(&raster,true,&cull) && cull==3);
+    raster.front_ccw=0;
+    assert(!hw_cull(&raster,false,&cull) && cull==3);
+    assert(!hw_cull(&raster,true,&cull) && cull==3);
     viewport.scale[1]=4.0f; viewport.scale[2]=0.5f; viewport.translate[2]=0.5f;
     set_viewport_states(&context.base,0,1,&viewport);
     assert(context.viewport_y_positive && context.depth_range_supported);

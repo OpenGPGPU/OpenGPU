@@ -4014,15 +4014,19 @@ static int hw_cull(const struct pipe_rasterizer_state *rast,
             face = PIPE_FACE_FRONT;
     }
     if (face == PIPE_FACE_NONE) {
-        *cull = 0;
+        *cull = GPU_CULL_NONE;
         return 0;
     }
     if (face == PIPE_FACE_BACK) {
-        *cull = 1;
+        *cull = GPU_CULL_BACK;
         return 0;
     }
     if (face == PIPE_FACE_FRONT) {
-        *cull = 2;
+        *cull = GPU_CULL_FRONT;
+        return 0;
+    }
+    if (face == PIPE_FACE_FRONT_AND_BACK) {
+        *cull = GPU_CULL_FRONT_AND_BACK;
         return 0;
     }
     return -1;
@@ -4397,8 +4401,6 @@ static void draw_vbo_impl(struct pipe_context *pipe,
         reject("draw needs a triangle topology without restart or instancing");
         return;
     }
-    if (ctx->rast.cull_face == PIPE_FACE_FRONT_AND_BACK)
-        return;
     /* The hardware command is a triangle list, but does not need an index
      * buffer of its own. Expand indexed Gallium draws on the CPU while
      * packing whole triangles into the upload buffer. */
@@ -5002,7 +5004,7 @@ static int capture_joint_raster(const struct opengpu_context *ctx,
         goto discard_raster;
     if (result)
         return result;
-    if (viewport.flip_y || state->rasterizer_discard || state->cull_face > PIPE_FACE_BACK ||
+    if (viewport.flip_y || state->rasterizer_discard ||
         state->fill_front != PIPE_POLYGON_MODE_FILL || state->fill_back != PIPE_POLYGON_MODE_FILL ||
         state->clip_halfz || state->depth_clamp || state->clip_plane_enable ||
         state->flatshade_first || state->conservative_raster_mode ||
@@ -5859,7 +5861,8 @@ static int encode_sample_draw_state(const struct opengpu_context *ctx,
     /* Gallium and the native rasterizer use opposite signed-area conventions. */
     DRAW(RASTER_FRONTFACECCW) = !raster->front_ccw;
     DRAW(RASTER_CULLMODE) = raster->cull == PIPE_FACE_BACK ? GPU_CULL_BACK :
-        raster->cull == PIPE_FACE_FRONT ? GPU_CULL_FRONT : GPU_CULL_NONE;
+        raster->cull == PIPE_FACE_FRONT ? GPU_CULL_FRONT :
+        raster->cull == PIPE_FACE_FRONT_AND_BACK ? GPU_CULL_FRONT_AND_BACK : GPU_CULL_NONE;
     DRAW(RASTER_LINEWIDTH) = native_float_word(raster->line_width);
     DRAW(RASTER_POINTSIZE) = native_float_word(raster->point_size);
     DRAW(RASTER_SCISSORENABLE) = raster->scissor;

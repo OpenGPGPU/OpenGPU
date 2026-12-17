@@ -1676,7 +1676,7 @@ static int opengpu_validate_commands(struct opengpu_device *gpu,
             bool stencil = record->state & OPENGPU_DRAW_STATE_STENCIL_TEST;
 
             if (depth_func > GPU_DEPTH_FUNC_NEVER ||
-                cull > GPU_CULL_FRONT ||
+                cull > GPU_CULL_FRONT_AND_BACK ||
                 ((record->state & OPENGPU_DRAW_STATE_TEX_ENABLE) &&
                  !texture) ||
                 ((record->sampler & ~OPENGPU_DRAW_RASTER_PIXEL_CENTER) && !texture) ||
@@ -1871,7 +1871,7 @@ static int opengpu_validate_vertex_commands(
             bool stencil = record->state & OPENGPU_DRAW_STATE_STENCIL_TEST;
 
             if (depth_func > GPU_DEPTH_FUNC_NEVER ||
-                cull > GPU_CULL_FRONT ||
+                cull > GPU_CULL_FRONT_AND_BACK ||
                 ((record->state & OPENGPU_DRAW_STATE_TEX_ENABLE) &&
                  !texture) ||
                 ((record->sampler & ~OPENGPU_DRAW_RASTER_PIXEL_CENTER) && !texture) ||
