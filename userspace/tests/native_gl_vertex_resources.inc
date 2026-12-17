@@ -955,6 +955,8 @@ int main(int argc, char **argv)
         return public_es31_uniform_block(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-vertex-uniform-block-draw"))
         return public_es31_vertex_uniform_block(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-full-resource-combo-draw"))
+        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-ubo-alias-limit-draw"))
         return public_es31_ubo_alias_limit(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-edge-tie-draw"))

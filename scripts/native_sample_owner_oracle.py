@@ -1622,7 +1622,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                              binding_offset=0, pad_position=None, first_vertex=0,
                              positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
                              instance_offset=None, attribute2_data=None, attribute2_stride=16,
-                             attribute2_format=0):
+                             attribute2_format=0, full_attributes=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1, draw_height=height, draw_width=width)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -1655,7 +1655,7 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                           components=components, first_vertex=first_vertex,
                           instance_offset=instance_offset,
                           attribute2_data=attribute2_data, attribute2_stride=attribute2_stride,
-                          attribute2_format=attribute2_format)
+                          attribute2_format=attribute2_format) if not full_attributes else None
     root_va = field(state, sc, 'fragment.resources.address')
     root = struct.unpack('<32I', space.read(root_va, 128))
     return command, space, job, get, vertex, writable, root_va, root
@@ -8286,6 +8286,264 @@ def verify_public_gles31_four_attachments_draw(initial, returned, description, p
             if returned is not None:
                 require(returned.read(start, 16) == expected[slot] * 4,
                         f'wrong GLES four-attachment slot {slot} row {row}')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
+def full_combo_default_word(index):
+    return 1 + (5 * index + 3 * (index // 4)) % 31
+
+
+def full_combo_varying_numerator(index, component):
+    if index < 15:
+        return 4 * index + component + 1
+    return ((component + 1) % 4) + 1
+
+
+def full_combo_expected_pixel(slot):
+    result = bytearray(4)
+    for component in range(4):
+        numerator = sum(full_combo_varying_numerator(index, component)
+                        for index in range(4 * slot, 4 * slot + 4))
+        if slot == 0 and component == 0:
+            numerator += sum(8 * block for block in range(1, 12))
+            numerator += full_combo_default_word(0) + full_combo_default_word(1023)
+        require(0 <= numerator < 1024 and (255 * numerator) % 1024 != 512,
+                'invalid full-resource-combo expected color')
+        byte = (255 * numerator + 512) // 1024
+        if slot == 0 and component == 0:
+            byte += 64
+        require(byte <= 255, 'invalid full-resource-combo expected byte')
+        result[component] = byte
+    return bytes(result)
+
+
+def full_combo_attribute_bytes(index):
+    if index == 15:
+        return struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    values = [full_combo_varying_numerator(index, component) / 1024 for component in range(4)]
+    return struct.pack('<12f', *(value for _ in range(3) for value in values))
+
+
+def full_combo_texel(slot):
+    return bytes((64 if slot == 15 else 0, 8 * slot, 16 * slot, 255))
+
+
+def full_combo_ubo_blocks():
+    blocks = [struct.pack('<4i', 15, 1, 2, 3)]
+    for block in range(1, 12):
+        blocks.append(struct.pack('<4f', *((8 * block + component) / 1024
+                                           for component in range(4))))
+    return blocks
+
+
+def full_combo_default_bytes():
+    return struct.pack('<1024f', *(full_combo_default_word(index) / 1024
+                                   for index in range(1024)))
+
+
+def verify_public_gles31_full_resource_combo_draw(initial, returned, description, programs, capture_data,
+                                                   observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        color_mask=15,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
+        full_attributes=True)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    require(vertex('ATTRIBUTESLOTS') == 16 and vertex('INPUT_COUNT') == 3 and
+            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_INDEXFORMAT') == 0 and
+            vertex('INPUT_BASEVERTEX') == vertex('INPUT_FIRSTINDEX') == 0 and
+            vertex('INPUT_INSTANCES') == 1 and vertex('INPUT_RESTART') == 0 and
+            'indexView' not in description,
+            'GLES full-resource-combo changed its direct triangle input range')
+    require(vertex('VARYINGSLOTS') == field(state, sc, 'fragment.varyingSlots') == 16 and
+            vertex('VARYINGMASK') == (1 << 64) - 1 and
+            field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK') == 0 and
+            field(state, sc, 'fragment.centroidMask') == 0 and
+            field(state, sc, 'fragment.colorSlots') == 4 and
+            field(state, sc, 'fragment.colorMask') == 15,
+            'GLES full-resource-combo varyings or color outputs changed')
+    bindings = description['bindings']
+    require(len(bindings) == 16, 'missing original GLES full-resource-combo vertex bindings')
+    source_gems = set()
+    for index in range(16):
+        attr = f'INPUT_ATTRIBUTES{index}_'
+        buf = f'INPUT_BINDINGS{index}_'
+        require(vertex(attr + 'ENABLED') == 1 and vertex(attr + 'BINDINGINDEX') == index and
+                vertex(attr + 'COMPONENTS') == 4 and vertex(attr + 'FORMAT') == 0 and
+                vertex(attr + 'OFFSET') == 0 and vertex(buf + 'STRIDE') == 16 and
+                vertex(buf + 'DIVISOR') == 0,
+                f'GLES full-resource-combo attribute {index} changed its descriptor')
+        physical, size = original_gem(initial, bindings[index])
+        expected = full_combo_attribute_bytes(index)
+        base = vertex(buf + 'BASE')
+        require(physical not in source_gems and size >= len(expected) and
+                initial.read(physical, len(expected)) == expected and
+                vertex(buf + 'LIMIT') == base + len(expected) and
+                space.physical(base, len(expected)) == physical and
+                all(end <= physical or start >= physical + size for start, end in writable),
+                f'GLES full-resource-combo attribute {index} changed its source bytes, range, or permission')
+        source_gems.add(physical)
+    require(len(programs) == len(description['programs']) == 2,
+            'missing original GLES full-resource-combo programs')
+    for code, view, pc in zip(programs, description['programs'],
+                              (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc')), strict=True):
+        physical, size = original_gem(initial, view['allocation'])
+        offset = uint(view['offset'])
+        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == 0 and
+                view['entry'] == 0 and offset + len(code) <= size and
+                initial.read(physical + offset, len(code)) == code and
+                initial.read(space.physical(pc, len(code), executable=True), len(code)) == code and
+                all(end <= physical or start >= physical + size for start, end in writable),
+                'private RX changed an original GLES full-resource-combo shader')
+
+    views = description['textures']
+    require(len(views) == 16, 'missing original GLES full-resource-combo textures')
+    bindings_va = root_va + 128
+    images_va = bindings_va + 16 * 64
+    samplers_va = images_va + 16 * 128
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 16) and
+            root[8:18] == (bindings_va, images_va, 0, images_va, samplers_va, 0,
+                           samplers_va, 0, samplers_va + 16 * 64, 0) and
+            not any(root[18:]), 'wrong GLES full-resource-combo texture table')
+    texture_sources = set()
+    for slot, view in enumerate(views):
+        binding = struct.unpack('<16I', space.read(bindings_va + slot * 64, 64))
+        sampler = struct.unpack('<16I', space.read(samplers_va + slot * 64, 64))
+        image = struct.unpack('<32I', space.read(images_va + slot * 128, 128))
+        require(binding[:11] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, 0) and
+                not any(binding[11:]) and
+                sampler[:12] == (0x47585301, 64, 1, *ident, slot, 0, 0, 1, 1, 0) and
+                sampler[14:16] == (0, 0) and
+                image[:15] == (0x47584901, 128, 1, *ident, slot, 0, 3, 0, 0, 1, 1, 1, 1),
+                'wrong GLES full-resource-combo texture view record')
+        base = image[15]
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        source, size = original_gem(initial, view['allocation'])
+        require(image[16:18] == (base + 4, 0) and
+                level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                               base, 1, 1, 1, 1, 4, 0) and
+                level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+                view['bytes'] == 4 and view['offset'] + 4 <= size and
+                space.physical(base, 4) == source + view['offset'] and
+                source not in texture_sources and source not in source_gems and
+                all(end <= source or start >= source + size for start, end in writable) and
+                space.read(base, 4) == full_combo_texel(slot),
+                'GLES full-resource-combo lost an original texture allocation or texel')
+        texture_sources.add(source)
+    require(source_gems.isdisjoint(texture_sources),
+            'GLES full-resource-combo vertex bindings alias a texture allocation')
+    require(any(word >> 26 == 62 for word, in struct.iter_unpack('<I', programs[1])) and
+            any(word & 0xfe00007f in ((4 << 26) | (1 << 25) | 0x2b, (4 << 26) | 0x2b)
+                for word, in struct.iter_unpack('<I', programs[1])),
+            'GLES full-resource-combo fragment program lost its sampler array selector or sample')
+
+    require(vertex('UNIFORMS_VERSION') == 0 and vertex('UNIFORMS_ADDRESS') == 0 and
+            field(state, sc, 'fragment.uniforms.version') == 1,
+            'GLES full-resource-combo bound unexpected stage-uniform roots')
+    fragment_uniform_va = field(state, sc, 'fragment.uniforms.address')
+    require(fragment_uniform_va >= 64, 'missing fragment uniform root')
+    segment_base = fragment_uniform_va - 64
+    require(struct.unpack('<16I', space.read(segment_base, 64)) ==
+            (0x47555201, 64, 1, *ident, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            'inactive vertex uniform root was modified')
+    blocks_views = description['uniformBlocks']
+    defaults = description['defaults']
+    require(len(blocks_views) == 2 and all(len(stage) == 12 for stage in blocks_views) and
+            all(view is None for view in blocks_views[0]) and
+            len(defaults) == 2 and defaults[0] is None and defaults[1] is not None,
+            'GLES full-resource-combo did not bind twelve fragment blocks and fragment defaults')
+    table_va = segment_base + 128
+    table_end = table_va + 24 * 64
+    default_va = table_end + 64
+    low = sum(block << (5 * block) for block in range(6))
+    high = sum(block << (5 * (block - 6)) for block in range(6, 12))
+    require(struct.unpack('<16I', space.read(fragment_uniform_va, 64)) ==
+            (0x47555201, 64, 1, *ident, 1, 0xfff, low, high, table_va,
+             table_end & 0xffffffff, table_end >> 32, default_va, 1, 0),
+            'GLES full-resource-combo fragment GUR1 root differs')
+    require(space.read(table_va + 12 * 64, 12 * 64) == bytes(12 * 64),
+            'GLES full-resource-combo unused block table entries are nonzero')
+    expected_blocks = full_combo_ubo_blocks()
+    ubo_allocation = None
+    ubo_source = None
+    seen_offsets = set()
+    private_bases = set()
+    for slot in range(12):
+        view = blocks_views[1][slot]
+        require(view is not None, f'missing GLES full-resource-combo fragment block {slot}')
+        source, allocation = original_gem(initial, view['allocation'])
+        if ubo_allocation is None:
+            ubo_allocation, ubo_source = (source, allocation), source
+        require((source, allocation) == ubo_allocation,
+                'GLES full-resource-combo block descriptors alias different GEMs')
+        offset, size = uint(view['offset']), uint(view['bytes'])
+        require(size == 16 and offset % 64 == 0 and offset // 64 < 12 and
+                offset not in seen_offsets and offset + size <= allocation and
+                source not in texture_sources and source not in source_gems and
+                all(end <= source or start >= source + allocation for start, end in writable),
+                f'wrong GLES full-resource-combo block descriptor {slot}')
+        block = offset // 64
+        expected = expected_blocks[block]
+        require(initial.read(source + offset, size) == expected,
+                f'wrong original GLES full-resource-combo block bytes at offset {offset}')
+        seen_offsets.add(offset)
+        private = gl_uniform_snapshot(space, table_va + slot * 64, slot, 1, size)
+        require(initial.read(private, size) == expected and private not in private_bases and
+                all(end <= private or start >= private + size for start, end in writable),
+                f'wrong private GLES full-resource-combo block snapshot {slot}')
+        private_bases.add(private)
+    require(seen_offsets == {64 * block for block in range(12)} and len(private_bases) == 12,
+            'GLES full-resource-combo fragment blocks lost their distinct ranges')
+
+    default_view = defaults[1]
+    source, allocation = original_gem(initial, default_view['allocation'])
+    expected_defaults = full_combo_default_bytes()
+    require(uint(default_view['offset']) == 0 and uint(default_view['bytes']) == 4096 and
+            allocation >= 4096 and (source, allocation) != ubo_allocation and
+            source not in texture_sources and source not in source_gems and
+            all(end <= source or start >= source + allocation for start, end in writable) and
+            initial.read(source, 4096) == expected_defaults,
+            'GLES full-resource-combo fragment default upload differs')
+    private = gl_uniform_snapshot(space, default_va, 31, 1, 4096)
+    require(initial.read(private, 4096) == expected_defaults and private not in private_bases and
+            all(end <= private or start >= private + 4096 for start, end in writable),
+            'GLES full-resource-combo private default snapshot differs')
+    default_source = source
+
+    colors = description['colors']
+    require(len(colors) == 4, 'missing original GLES full-resource-combo color attachments')
+    expected = [full_combo_expected_pixel(slot) for slot in range(4)]
+    extent = 3 * 64 + 4 * 4
+    allowed = []
+    color_sources = set()
+    for slot in range(4):
+        color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+        target = f'FRAME_IMAGE_VIEWS{slot}_'
+        physical, allocation = original_gem(initial, colors[slot])
+        require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
+                (1, 3, 15, 0) and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
+                tuple(get(target + name) for name in
+                      ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+                (4, 4, 64, 1, 1, 1) and allocation >= extent and physical not in color_sources and
+                physical not in source_gems and physical not in texture_sources and
+                physical not in (ubo_source, default_source) and
+                public_multisample_writable(space, writable, get(target + 'BASE'), get(target + 'LIMIT')) ==
+                (physical, physical + extent), f'wrong original GLES full-resource-combo slot {slot}')
+        color_sources.add(physical)
+        for row in range(4):
+            start = physical + row * 64
+            allowed.append((start, start + 16))
+            require(initial.read(start, 16) == bytes(16),
+                    f'wrong initial GLES full-resource-combo slot {slot} row {row}')
+            if returned is not None:
+                require(returned.read(start, 16) == expected[slot] * 4,
+                        f'wrong GLES full-resource-combo slot {slot} row {row}: '
+                        f'{returned.read(start, 16).hex()} expected {(expected[slot] * 4).hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command
 
