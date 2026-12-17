@@ -1082,6 +1082,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stencil-lequal-draw --timeout 10800
 ```
 
+### Public GLES 3.1 stencil and scissor combination
+
+The public GLES 3.1 stencil-scissor draw (`--public-gles31-stencil-scissor-draw`)
+attaches a D24S8 depth-stencil renderbuffer and seeds the stencil columns with
+value 1 on the left half and 2 on the right half using scissored clears. It then
+enables `GL_STENCIL_TEST` with `GL_EQUAL` reference 1 and `GL_KEEP` ops plus
+`glScissor(1, 1, 2, 2)`. Only the intersection pixel column x=1 in rows 1..2
+passes both tests, so the full-frame red triangle leaves exactly two red pixels
+in the center-left column. The oracle asserts the captured scissor descriptor
+`(1, 1, 3, 3)`, `stencilEnable`, front/back EQUAL/KEEP state, all pixels, API
+`glReadPixels` readback, depth attachment guards, completion and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-scissor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-scissor-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
