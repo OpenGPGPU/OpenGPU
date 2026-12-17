@@ -703,6 +703,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-polygon-offset-factor-draw --timeout 10800
 ```
 
+The public GLES 3.1 slope polygon-offset draw
+(`--public-gles31-polygon-offset-slope-draw`) enables `GL_POLYGON_OFFSET_FILL`
+with `glPolygonOffset(-4, 0)` on two full-frame triangles whose window depth
+slopes linearly from 0.5 at the bottom edge to 0.75 at the top edge. The
+pixel-centre depth slope is 1/16 per pixel, so the factor term contributes
+−0.25 while the zero units term contributes nothing. Without the bias all four
+rows fail `GL_LESS` against depth clear 0.5; with the slope-dependent bias all
+rows pass below clear and all 16 pixels become red. The oracle asserts captured
+raster v2 offset enable=1/factor=−4/units=0, LESS depth state, initial
+transparent rows, all pixels, API `glReadPixels` readback, allocation guard,
+depth attachment guards and acknowledged cleanup. The shared model live replay
+passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-polygon-offset-slope-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-polygon-offset-slope-draw --timeout 10800
+```
+
 The public GLES 3.1 invalid-line-width draw
 (`--public-gles31-invalid-line-width-draw`) sets a valid line width of 3.0,
 then calls `glLineWidth(0)` and `glLineWidth(-2)`, observing
