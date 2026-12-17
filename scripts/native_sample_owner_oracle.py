@@ -5983,6 +5983,67 @@ def verify_public_gles31_stencil_lequal_draw(initial, returned, description, pro
 
 
 
+def verify_public_gles31_stencil_scissor_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES stencil-scissor resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES stencil-scissor selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES stencil-scissor upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES stencil-scissor lost its original allocation or texel')
+    clear = bytes((64, 32, 16, 255))
+    blended = bytes((192, 96, 48, 255))
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(field(draw, dc, 'DRAW_RASTER_SCISSORENABLE') == 1 and
+            tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name) for name in
+                  ('MINX', 'MINY', 'MAXX', 'MAXY')) == (1, 1, 3, 3),
+            'GLES stencil-scissor did not program the expected scissor rectangle')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, name) for name in
+                  ('tests.depthEnable', 'tests.depthWrite', 'tests.stencilEnable')) == (0, 0, 1),
+            'GLES stencil-scissor did not enable stencil-only testing')
+    for face in ('front', 'back'):
+        require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
+                      ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
+                (4, 1, 0xff, 0xff, 0, 0, 0),
+                f'GLES stencil-scissor wrong {face} EQUAL/KEEP state')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(b''.join((red if x == 1 and (y == 1 or y == 2) else black) for x in range(4))
+                 for y in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=4)
+    return command
+
+
+
+
+
+
+
+
 def verify_public_gles31_stencil_test_draw(initial, returned, description, programs, capture_data, observed_profile,
                                       *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
