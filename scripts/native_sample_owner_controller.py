@@ -187,6 +187,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_cull_front_cw_draw,
                                         verify_public_gles31_invalid_cull_state_draw,
                                         verify_public_gles31_cull_back_draw,
+                                        verify_public_gles31_cull_front_back_draw,
                                         verify_public_gles31_flat_varying_draw,
                                         verify_public_gles31_flat_multi_draw,
                                         verify_public_gles31_flat_clip_draw,
@@ -1437,6 +1438,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-cull-back-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 cull-back draw',
                       help='replay a public GLES 3.1 default back-face cull draw')
+    mode.add_argument('--public-gles31-cull-front-back-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 cull-front-back draw',
+                      help='replay a public GLES 3.1 front-and-back face cull draw')
     mode.add_argument('--public-gles31-flat-varying-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 flat-varying draw',
                       help='replay a public GLES 3.1 flat-varying draw')
@@ -1977,6 +1981,8 @@ def main(argv=None):
                                             'the invalid-cull-state framebuffer output'),
             '3.1 cull-back draw': (verify_public_gles31_cull_back_draw,
                                    'the cull-back framebuffer output'),
+            '3.1 cull-front-back draw': (verify_public_gles31_cull_front_back_draw,
+                                         'the cull-front-back framebuffer output'),
             '3.1 flat-varying draw': (verify_public_gles31_flat_varying_draw,
                                       'the flat-varying framebuffer output'),
             '3.1 flat-multi draw': (verify_public_gles31_flat_multi_draw,

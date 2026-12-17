@@ -9048,6 +9048,49 @@ def verify_public_gles31_cull_back_draw(initial, returned, description, programs
     return command
 
 
+def verify_public_gles31_cull_front_back_draw(initial, returned, description, programs, capture_data,
+                                              observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (0, -1, 0, 1), (0, 3, 0, 1), (-1, -1, 0, 1),
+                   (0, 3, 0, 1), (-1, 3, 0, 1), (0, -1, 0, 1), (1, 3, 0, 1),
+                   (1, -1, 0, 1), (0, -1, 0, 1), (0, 3, 0, 1), (1, 3, 0, 1)))
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(field(draw, dc, 'DRAW_RASTER_CULLMODE') == 3 and
+            field(draw, dc, 'DRAW_RASTER_FRONTFACECCW') == 1,
+            'GLES cull-front-back did not program the FRONT_AND_BACK cull mode with CCW front faces')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES cull-front-back resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES cull-front-back selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES cull-front-back upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES cull-front-back lost its original allocation or texel')
+    black = bytes(4)
+    rows = tuple(black * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4,
+                                       initial_rows=tuple(black * 4 for _ in range(4)))
+    return command
+
+
 def verify_public_gles31_invalid_cull_state_draw(initial, returned, description, programs, capture_data, observed_profile,
                                          *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
