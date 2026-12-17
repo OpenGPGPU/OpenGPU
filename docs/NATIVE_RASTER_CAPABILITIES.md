@@ -404,6 +404,24 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-flat-clip-draw --timeout 10800
 ```
 
+The public GLES 3.1 front-and-back cull draw
+(`--public-gles31-cull-front-back-draw`) clears the 4×4 target transparent
+black, enables `GL_CULL_FACE`, selects `glCullFace(GL_FRONT_AND_BACK)`, and
+draws the two-region CCW-front and CW-back geometry. Both windings are culled,
+so all 16 pixels remain transparent black. The oracle asserts captured raster
+cull mode `3` (`FRONT_AND_BACK`) with CCW front faces, all pixels, initial
+transparent rows, API `glReadPixels` readback, texture guards and acknowledged
+cleanup. The driver and Gallium encode mode 3 in the two-bit cull field, and
+the raster pipeline rejects every primitive when mode 3 is selected. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-cull-front-back-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-cull-front-back-draw --timeout 10800
+```
+
 The public GLES 3.1 CW front-face cull draw (`--public-gles31-cull-front-cw-draw`)
 sets `glFrontFace(GL_CW)` with `glCullFace(GL_FRONT)` and enables
 `GL_CULL_FACE`. The CW right half is front-facing and culled, while the CCW
