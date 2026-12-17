@@ -115,6 +115,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_depth_write_mask_draw,
                                         verify_public_gles31_d24_depth_quantization_draw,
                                         verify_public_gles31_color_mask_draw,
+                                        verify_public_gles31_color_mask_zero_draw,
                                         verify_public_gles31_blend_minmax_draw,
                                         verify_public_gles31_blend_dst_color_draw,
                                         verify_public_gles31_blend_src_color_draw,
@@ -447,7 +448,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw'):
+        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
@@ -1217,6 +1218,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-color-mask-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 color-mask draw',
                       help='replay a public GLES 3.1 masked color-write draw')
+    mode.add_argument('--public-gles31-color-mask-zero-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 color-mask-zero draw',
+                      help='replay a public GLES 3.1 zero color-write mask draw')
     mode.add_argument('--public-gles31-blend-minmax-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-minmax draw',
                       help='replay a public GLES 3.1 separate MIN/MAX blend draw')
@@ -1808,6 +1812,8 @@ def main(argv=None):
                                                 'the d24-depth-quantization framebuffer output'),
             '3.1 color-mask draw': (verify_public_gles31_color_mask_draw,
                                     'the color-mask framebuffer output'),
+            '3.1 color-mask-zero draw': (verify_public_gles31_color_mask_zero_draw,
+                                         'the color-mask-zero framebuffer output'),
             '3.1 blend-minmax draw': (verify_public_gles31_blend_minmax_draw,
                                       'the blend-minmax framebuffer output'),
             '3.1 blend-dst-color draw': (verify_public_gles31_blend_dst_color_draw,
