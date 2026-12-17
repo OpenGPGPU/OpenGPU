@@ -1171,6 +1171,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-viewport-min-origin-draw --timeout 10800
 ```
 
+The public GLES 3.1 scissor-clear-empty draw
+(`--public-gles31-scissor-clear-empty-draw`) first clears the center 2×2
+region red with `glScissor(1, 1, 2, 2)`, then issues a blue color clear with
+the empty rectangle `glScissor(1, 1, 0, 0)` that must not overwrite any pixel,
+and draws a clipped triangle to force the single protected submission. The
+oracle checks the original stored-memory rows (red center, transparent black
+elsewhere), API `glReadPixels` readback, allocation guard and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-clear-empty-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-clear-empty-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
