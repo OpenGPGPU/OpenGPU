@@ -1039,6 +1039,8 @@ int main(int argc, char **argv)
         return public_es31_blend_inv_src_color(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-inv-dst-color-draw"))
         return public_es31_blend_inv_dst_color(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-src-alpha-saturate-draw"))
+        return public_es31_blend_src_alpha_saturate(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-dst-alpha-draw"))
         return public_es31_blend_dst_alpha(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-blend-inv-dst-alpha-draw"))
