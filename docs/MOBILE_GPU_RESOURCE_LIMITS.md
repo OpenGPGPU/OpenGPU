@@ -1297,6 +1297,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-depth-stencil-scissor-draw --timeout 10800
 ```
 
+### Public GLES 3.1 source-alpha-saturate blending
+
+The public GLES 3.1 blend-src-alpha-saturate draw
+(`--public-gles31-blend-src-alpha-saturate-draw`) clears the 4×4 RGBA8 target
+to opaque blue `(0, 0, 255, 255)` and enables `GL_BLEND` with
+`glBlendFunc(GL_SRC_ALPHA_SATURATE, GL_ZERO)` and `GL_FUNC_ADD`. The
+`GL_SRC_ALPHA_SATURATE` source factor is `min(srcA, 1 - dstA) = 0` for RGB
+while its alpha factor is 1, so the opaque red source `(255, 0, 0, 255)`
+produces opaque black `(0, 0, 0, 255)` at every pixel. The oracle asserts the
+captured indexed blend controls `0x07801415`, all pixels, API `glReadPixels`
+readback, allocation guard, completion and acknowledged cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-src-alpha-saturate-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-src-alpha-saturate-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
