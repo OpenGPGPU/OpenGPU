@@ -136,6 +136,8 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_additive_blend_draw,
                                         verify_public_gles31_blend_separate_draw,
                                         verify_public_gles31_blend_constant_draw,
+                                        verify_public_gles31_blend_color_clamp_draw,
+                                        verify_public_gles31_blend_color_clamp_draw,
                                         verify_public_gles31_blend_constant_alpha_draw,
                                         verify_public_gles31_blend_inv_constant_color_draw,
                                         verify_public_gles31_blend_inv_constant_alpha_draw,
@@ -449,7 +451,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
+        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
@@ -1276,6 +1278,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-blend-constant-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-constant draw',
                       help='replay a public GLES 3.1 constant blend draw')
+    mode.add_argument('--public-gles31-blend-color-clamp-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 blend-color-clamp draw',
+                      help='replay a public GLES 3.1 clamped blend-color draw')
     mode.add_argument('--public-gles31-blend-constant-alpha-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-constant-alpha draw',
                       help='replay a public GLES 3.1 constant-alpha blend draw')
@@ -1854,6 +1859,10 @@ def main(argv=None):
                                         'the blend-separate framebuffer output'),
             '3.1 blend-constant draw': (verify_public_gles31_blend_constant_draw,
                                         'the blend-constant framebuffer output'),
+            '3.1 blend-color-clamp draw': (verify_public_gles31_blend_color_clamp_draw,
+                                           'the blend-color-clamp framebuffer output'),
+            '3.1 blend-color-clamp draw': (verify_public_gles31_blend_color_clamp_draw,
+                                           'the blend-color-clamp framebuffer output'),
             '3.1 blend-constant-alpha draw': (verify_public_gles31_blend_constant_alpha_draw,
                                               'the blend-constant-alpha framebuffer output'),
             '3.1 blend-inv-constant-color draw': (verify_public_gles31_blend_inv_constant_color_draw,
