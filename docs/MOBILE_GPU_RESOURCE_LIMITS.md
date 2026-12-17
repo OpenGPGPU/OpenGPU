@@ -1381,6 +1381,27 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-depth-stencil-draw --timeout 10800
 ```
 
+### Public GLES 3.1 zero color-mask draw
+
+The public GLES 3.1 color-mask-zero draw (`--public-gles31-color-mask-zero-draw`)
+clears the 4×4 RGBA8 target to opaque blue `(0, 0, 255, 255)`, enables
+`GL_BLEND` with `GL_ONE/GL_ONE` and `GL_FUNC_ADD`, calls
+`glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE)`, and draws a full-frame
+opaque red `(255, 0, 0, 255)` source. Every pixel remains opaque blue. The
+oracle asserts the captured frame channel mask `0`, all final pixels, initial
+blue rows, API `glReadPixels` readback, texture guards, completion and
+acknowledged cleanup. Mesa removes blending when every color channel is
+masked, so the captured blend state remains baseline (`blend.version=1`,
+`blend.enable=0`, `blend.buffers=(0, 0, 0, 0)`) rather than the indexed
+`ONE/ONE` word. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-color-mask-zero-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-color-mask-zero-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
