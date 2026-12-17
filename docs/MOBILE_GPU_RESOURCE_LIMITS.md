@@ -1337,6 +1337,28 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-cull-draw --timeout 10800
 ```
 
+### Public GLES 3.1 stencil wrap and separate two-sided operation encodings
+
+The public GLES 3.1 stencil-ops-wrap draw
+(`--public-gles31-stencil-ops-wrap-draw`) seeds a D24S8 stencil target with 1
+on the left half and 2 on the right half and enables stencil-only testing. The
+front face uses `EQUAL` reference 1, readMask `0xff`, writeMask `0x3f` and the
+`INCR_WRAP`/`DECR_WRAP`/`REPLACE` operation triple; the back face uses `NEVER`
+reference 0, readMask `0x0f`, writeMask `0xc0` and the `ZERO`/`INCR`/`KEEP`
+triple. A full-frame red draw passes on the left half and leaves the right half
+transparent black. The oracle asserts the captured front tuple
+`(4, 1, 0xff, 0x3f, 6, 7, 2)`, back tuple `(7, 0, 0x0f, 0xc0, 1, 3, 0)`,
+depth disabled with stencil enabled, all pixels, initial transparent rows, API
+`glReadPixels` readback, texel/allocation guards and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-ops-wrap-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-ops-wrap-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
