@@ -726,6 +726,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
   --public-gles31-polygon-offset-units-draw --timeout 10800
 ```
 
+The public GLES 3.1 D32F polygon-offset draw
+(`--public-gles31-d32f-polygon-offset-draw`) binds a
+`GL_DEPTH_COMPONENT32F` renderbuffer and clears it to 0.5. A full-frame triangle
+at NDC `z=0` matches the depth clear value under `GL_LESS`, so it must remain
+black without a downward bias. With `glPolygonOffset(0, -1)`, the units term
+subtracts the floating resolution of one binary32 ULP at 0.5 (`2^-24`), making
+the fragment pass and store exact depth bits `0x3efffffe`. The oracle asserts
+the captured raster v2 offset fields (enable=1, factor=0, units=-1), `LESS`
+depth testing with depth writes enabled, the D32F frame format and 4×4/64-pitch
+depth view, all 16 red pixels and all 16 stored depth texels, API
+`glReadPixels` readback, texture allocation guards and acknowledged cleanup.
+The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-d32f-polygon-offset-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \\
+  --public-gles31-d32f-polygon-offset-draw --timeout 10800
+```
+
 The public GLES 3.1 factor-only polygon-offset draw
 (`--public-gles31-polygon-offset-factor-draw`) enables `GL_POLYGON_OFFSET_FILL`
 with `glPolygonOffset(-1, 0)` on a flat triangle at window depth 0.5 matching
