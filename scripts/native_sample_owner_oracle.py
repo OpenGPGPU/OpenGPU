@@ -4936,6 +4936,74 @@ def verify_public_gles31_ubyte_restart_offset_draw(initial, returned, descriptio
 
 
 
+def verify_public_gles31_combined_input_draw(initial, returned, description, programs, capture_data,
+                                             observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((3, 3, 0, 1), (-1, -1, 0, 1), (0, -1, 0, 1), (-1, 3, 0, 1),
+                   (0, -1, 0, 1), (1, 3, 0, 1), (1, -1, 0, 1)),
+        index_format=1, base_vertex=1, index_count=7, position_count=7, restart=True, instances=2,
+        instance_data=bytes((0, 255, 0, 255, 128, 0, 0, 255)),
+        instance_divisor=1, instance_stride=4, instance_format=14)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    index_view = description.get('indexView')
+    index_bytes = bytes((0, 1, 2, 0xff, 3, 4, 5))
+    index_source, index_size = (original_gem(initial, index_view['allocation'])
+                                if index_view is not None else (0, 0))
+    require(index_view is not None and uint(index_view['offset']) == 4 and uint(index_view['bytes']) == 7 and
+            index_size >= 11 and
+            initial.read(index_source, 11) == bytes((9, 9, 9, 9)) + index_bytes and
+            vertex('INPUT_INDICES_LIMIT') - vertex('INPUT_INDICES_BASE') == 7 and
+            space.physical(vertex('INPUT_INDICES_BASE'), 7) == index_source + 4 and
+            space.read(vertex('INPUT_INDICES_BASE'), 7) == index_bytes and
+            all(end <= index_source or start >= index_source + index_size for start, end in writable),
+            'GLES combined-input lost its offset index bytes, poison prefix or guard')
+    require(vertex('INPUT_COUNT') == 7 and vertex('INPUT_INDEXFORMAT') == 1 and
+            vertex('INPUT_BASEVERTEX') == 1 and vertex('INPUT_RESTART') == 1 and
+            vertex('INPUT_INSTANCES') == 2 and vertex('INPUT_FIRSTINDEX') == 0 and
+            vertex('INPUT_FIRSTVERTEX') == 0 and vertex('INPUT_BASEINSTANCE') == 0 and
+            vertex('INPUT_ATTRIBUTES0_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES0_COMPONENTS') == 4 and
+            vertex('INPUT_ATTRIBUTES0_BINDINGINDEX') == 0 and vertex('INPUT_ATTRIBUTES0_FORMAT') == 0 and
+            vertex('INPUT_ATTRIBUTES0_OFFSET') == 0 and vertex('INPUT_BINDINGS0_STRIDE') == 16 and
+            vertex('INPUT_BINDINGS0_DIVISOR') == 0 and
+            vertex('INPUT_BINDINGS0_LIMIT') - vertex('INPUT_BINDINGS0_BASE') == 112 and
+            vertex('INPUT_ATTRIBUTES1_ENABLED') == 1 and vertex('INPUT_ATTRIBUTES1_COMPONENTS') == 4 and
+            vertex('INPUT_ATTRIBUTES1_BINDINGINDEX') == 1 and vertex('INPUT_ATTRIBUTES1_FORMAT') == 14 and
+            vertex('INPUT_ATTRIBUTES1_OFFSET') == 0 and vertex('INPUT_BINDINGS1_STRIDE') == 4 and
+            vertex('INPUT_BINDINGS1_DIVISOR') == 1 and
+            vertex('INPUT_BINDINGS1_LIMIT') - vertex('INPUT_BINDINGS1_BASE') == 8,
+            'GLES combined-input changed a captured draw descriptor')
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES combined-input resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES combined-input selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES combined-input upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES combined-input lost its original allocation or texel')
+    red = bytes((128, 0, 0, 255))
+    black = bytes(4)
+    rows = (red * 4, red * 4, red + black + black + red, red + black + black + red)
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4)
+    return command
+
+
+
 def verify_public_gles31_uint_restart_draw(initial, returned, description, programs, capture_data,
                                            observed_profile, *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
