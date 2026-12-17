@@ -827,6 +827,8 @@ int main(int argc, char **argv)
         return public_es31_scissor_clamp(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-empty-draw"))
         return public_es31_scissor_empty(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-outside-draw"))
+        return public_es31_scissor_outside(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-draw"))
         return public_es31_viewport(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-viewport-negative-draw"))
