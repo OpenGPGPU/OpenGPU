@@ -10357,6 +10357,312 @@ static int public_es31_d32f_polygon_offset(const char *graphics_profile, const c
     return 0;
 }
 
+static int public_es31_polygon_offset_point_bypass(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_polygon_offset, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH_COMPONENT24, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* The point writes window depth 0.5 below the 0.75 clear. A huge positive
+     * polygon offset would clamp a biased fragment above the clear and reject
+     * it under LESS; point rasterization bypasses the bias and draws red. */
+    static const float point_positions[] = {0.25f, -0.25f, 0.0f, 1.0f};
+    const GLuint vertex = bind_gl_positions(point_positions, sizeof(point_positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClearDepthf(0.75f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(0.0f, 16777216.0f);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0; gl_PointSize=3.0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_POINTS, 0, 1);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const bool inside = x >= 1 && x <= 3 && y <= 2;
+                assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
+                       pixels[y][x][3] == (inside ? 255 : 0));
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteRenderbuffers(1, &depth);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 polygon-offset-point-bypass draw completed with device readback." :
+                     "Default OpenGL ES 3.1 polygon-offset-point-bypass draw passed protected submission.");
+    return 0;
+}
+
+static int public_es31_polygon_offset_line_bypass(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_polygon_offset, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH_COMPONENT24, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* The line passes LESS at window depth 0.5 against the 0.75 clear only
+     * when the positive polygon offset is bypassed by line rasterization. */
+    static const float line_positions[] = {-0.75f, -0.25f, 0.0f, 1.0f, 0.75f, -0.25f, 0.0f, 1.0f};
+    const GLuint vertex = bind_gl_positions(line_positions, sizeof(line_positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClearDepthf(0.75f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(0.0f, 16777216.0f);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_LINES, 0, 2);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const bool inside = y == 1 && x < 3;
+                assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
+                       pixels[y][x][3] == (inside ? 255 : 0));
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteRenderbuffers(1, &depth);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 polygon-offset-line-bypass draw completed with device readback." :
+                     "Default OpenGL ES 3.1 polygon-offset-line-bypass draw passed protected submission.");
+    return 0;
+}
+
+static int public_es31_polygon_offset_no_depth_bypass(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_polygon_offset, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* With no depth attachment the bound depth resolution is unavailable, so
+     * triangle polygon offset has no effect and the full frame draws red. */
+    static const float positions[] = {-1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f,
+                                      -1.0f, 3.0f, 0.0f, 1.0f};
+    const GLuint vertex = bind_gl_positions(positions, sizeof(positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(0.0f, 16777216.0f);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x)
+                assert(pixels[y][x][0] == 255 && !pixels[y][x][1] && !pixels[y][x][2] &&
+                       pixels[y][x][3] == 255);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 polygon-offset-no-depth-bypass draw completed with device readback." :
+                     "Default OpenGL ES 3.1 polygon-offset-no-depth-bypass draw passed protected submission.");
+    return 0;
+}
+
+static int public_es31_polygon_offset_frag_depth_bypass(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_polygon_offset, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH_COMPONENT24, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* The shader writes gl_FragDepth 0.5 on the left half and 0.9 on the right
+     * against a 0.75 clear. LESS retains only the left half. A huge positive
+     * polygon offset would clamp a biased override above the clear; shader
+     * depth overrides replace the biased default and bypass the offset. */
+    static const float positions[] = {-1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f,
+                                      -1.0f, 3.0f, 0.0f, 1.0f};
+    const GLuint vertex = bind_gl_positions(positions, sizeof(positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClearDepthf(0.75f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(0.0f, 16777216.0f);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color;"
+        "void main(){gl_FragDepth=(gl_FragCoord.x<2.0)?0.5:0.9;"
+        "color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const bool inside = x < 2;
+                assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
+                       pixels[y][x][3] == (inside ? 255 : 0));
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    glDeleteRenderbuffers(1, &depth);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 polygon-offset-frag-depth-bypass draw completed with device readback." :
+                     "Default OpenGL ES 3.1 polygon-offset-frag-depth-bypass draw passed protected submission.");
+    return 0;
+}
+
 static int public_es31_polygon_offset_positive(const char *graphics_profile, const char *compute_profile,
     const char *directory)
 {

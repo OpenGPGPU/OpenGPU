@@ -5451,6 +5451,202 @@ def verify_public_gles31_d32f_polygon_offset_draw(initial, returned, description
 
 
 
+def verify_public_gles31_polygon_offset_point_bypass_draw(initial, returned, description, programs, capture_data,
+                                                          observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((0.25, -0.25, 0, 1),), index_format=2)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                  ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+            (2, 1, 0x00000000, 0x4b800000),
+            'GLES polygon-offset-point-bypass did not program raster v2 offset state')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, 'tests.' + name) for name in
+                  ('depthEnable', 'depthFunction', 'depthWrite')) == (1, 0, 1),
+            'GLES polygon-offset-point-bypass did not program LESS depth testing with depth writes')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES polygon-offset-point-bypass resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES polygon-offset-point-bypass selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES polygon-offset-point-bypass upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES polygon-offset-point-bypass lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(b''.join((red if 1 <= x <= 3 and y <= 2 else black) for x in range(4)) for y in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=2)
+    return command
+
+
+
+
+def verify_public_gles31_polygon_offset_line_bypass_draw(initial, returned, description, programs, capture_data,
+                                                         observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-0.75, -0.25, 0, 1), (0.75, -0.25, 0, 1)), index_format=2)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                  ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+            (2, 1, 0x00000000, 0x4b800000),
+            'GLES polygon-offset-line-bypass did not program raster v2 offset state')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, 'tests.' + name) for name in
+                  ('depthEnable', 'depthFunction', 'depthWrite')) == (1, 0, 1),
+            'GLES polygon-offset-line-bypass did not program LESS depth testing with depth writes')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES polygon-offset-line-bypass resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES polygon-offset-line-bypass selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES polygon-offset-line-bypass upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES polygon-offset-line-bypass lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(b''.join((red if y == 1 and x < 3 else black) for x in range(4)) for y in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=2)
+    return command
+
+
+
+
+def verify_public_gles31_polygon_offset_no_depth_bypass_draw(initial, returned, description, programs, capture_data,
+                                                             observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                  ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+            (2, 1, 0x00000000, 0x4b800000),
+            'GLES polygon-offset-no-depth-bypass did not program raster v2 offset state')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, 'tests.' + name) for name in
+                  ('depthEnable', 'depthFunction', 'depthWrite')) == (0, 0, 0),
+            'GLES polygon-offset-no-depth-bypass unexpectedly enabled depth testing')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES polygon-offset-no-depth-bypass resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES polygon-offset-no-depth-bypass selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES polygon-offset-no-depth-bypass upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES polygon-offset-no-depth-bypass lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    rows = tuple(red * 4 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=0)
+    return command
+
+
+
+
+def verify_public_gles31_polygon_offset_frag_depth_bypass_draw(initial, returned, description, programs, capture_data,
+                                                               observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                  ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+            (2, 1, 0x00000000, 0x4b800000),
+            'GLES polygon-offset-frag-depth-bypass did not program raster v2 offset state')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, name) for name in
+                  ('fragment.allowDepthOverride', 'tests.depthEnable', 'tests.depthFunction',
+                   'tests.depthWrite')) == (1, 1, 0, 1),
+            'GLES polygon-offset-frag-depth-bypass did not program shader depth override and LESS')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES polygon-offset-frag-depth-bypass resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES polygon-offset-frag-depth-bypass selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES polygon-offset-frag-depth-bypass upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES polygon-offset-frag-depth-bypass lost its original allocation or texel')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    rows = tuple(red * 2 + black * 2 for _ in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       rows, height=4, width=4, depth_format=2)
+    return command
+
+
+
+
 def verify_public_gles31_polygon_offset_positive_draw(initial, returned, description, programs, capture_data,
                                                       observed_profile, *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(

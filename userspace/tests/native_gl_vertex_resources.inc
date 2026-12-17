@@ -863,6 +863,14 @@ int main(int argc, char **argv)
         return public_es31_polygon_offset_units(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-d32f-polygon-offset-draw"))
         return public_es31_d32f_polygon_offset(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-point-bypass-draw"))
+        return public_es31_polygon_offset_point_bypass(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-line-bypass-draw"))
+        return public_es31_polygon_offset_line_bypass(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-no-depth-bypass-draw"))
+        return public_es31_polygon_offset_no_depth_bypass(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-frag-depth-bypass-draw"))
+        return public_es31_polygon_offset_frag_depth_bypass(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-positive-draw"))
         return public_es31_polygon_offset_positive(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-polygon-offset-slope-draw"))
