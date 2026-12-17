@@ -1402,6 +1402,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-color-mask-zero-draw --timeout 10800
 ```
 
+### Public GLES 3.1 stencil ALWAYS testing
+
+The public GLES 3.1 stencil-always draw (`--public-gles31-stencil-always-draw`)
+uses a D24S8 target seeded with stencil 1 on the left half and 2 on the right
+half, enables stencil-only testing with depth disabled, and calls
+`glStencilFunc(GL_ALWAYS, 0, 0xff)`, `glStencilMask(0xff)` and
+`glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP)`. The full-frame red triangle passes
+both halves, producing `(255, 0, 0, 255)` at all 16 pixels. The oracle asserts
+depth disabled/write 0 with stencil enabled and exact front/back tuples
+`(6, 0, 0xff, 0xff, 0, 0, 0)`, initial transparent rows, all pixels, API
+`glReadPixels` readback, texel and depth attachment guards, completion and
+acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-always-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-stencil-always-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
