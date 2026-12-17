@@ -530,6 +530,38 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-ubo-alias-limit-draw --timeout 10800
 ```
 
+### Public GLES 3.1 full ordinary-resource combination draw
+
+The public GLES 3.1 full-resource-combo draw
+(`--public-gles31-full-resource-combo-draw`) combines the ordinary resources
+that fit the shared 512-word stage program in one protected 4×4 draw: sixteen
+float `vec4` vertex attributes from sixteen original buffers feed sixteen smooth
+`vec4` varyings (all 64 components active, flat mask 0); twelve fragment
+std140 uniform blocks are captured as 64-byte-aligned 16-byte ranges in one
+768-byte original GEM with twelve distinct private GUB1 snapshots; 256 fragment
+default `vec4` uniforms provide the full 1024 components (4096-byte snapshot);
+sixteen distinct RGBA8 sampler views are active through a dynamically indexed
+`sampler2D textures[16]` array (all 16 units and texels captured; the 512-word
+limit leaves one executed TEX at unit 15); and four RGBA8 MRT attachments are
+written through `glDrawBuffers(4)` with exact colors `(208, 8, 9, 10)`,
+`(23, 24, 25, 26)`, `(39, 40, 41, 42)` and `(40, 41, 42, 42)`. The oracle
+asserts the captured attribute/binding descriptors, 64-component varying mask,
+twelve UBO descriptors and GUR1/GUB1 roots, full default uniform upload and
+snapshot, all sixteen texture view records/texels and sampler-array selector
+instruction, four attachment descriptors and pixels, API `glReadPixels`
+readback, allocation guards, retirement and acknowledged cleanup. Vertex-stage
+uniform blocks/default uniforms/texture samplers, fifteen additional TEX
+instructions, depth/stencil and mixed formats are intentionally omitted because
+the shared per-stage word budget cannot hold them together. The shared model
+live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-full-resource-combo-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-full-resource-combo-draw --timeout 10800
+```
+
 ### Public GLES 3.1 resource limits and stage interfaces
 
 The default GLES 3.1 context on the shared GSS6/GJP6 profile asserts the
