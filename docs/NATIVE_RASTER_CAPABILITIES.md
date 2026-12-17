@@ -1220,6 +1220,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-scissor-outside-clear-draw --timeout 10800
 ```
 
+The public GLES 3.1 scissor-negative-origin draw
+(`--public-gles31-scissor-negative-origin-draw`) enables
+`glScissor(-1, -1, 2, 2)` on a cleared 4×4 target, intersecting the framebuffer
+only at pixel `(0, 0)`. The captured scissor descriptor must be clipped to
+`(0, 0, 1, 1)`, and the full-frame red triangle must leave red
+`(255, 0, 0, 255)` only at `(0, 0)` while the other 15 pixels remain transparent
+black. The oracle checks the captured scissor enable and rectangle words, all
+pixels, API `glReadPixels` readback, allocation/upload guards and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-negative-origin-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-scissor-negative-origin-draw --timeout 10800
+```
+
 The public GLES 3.1 depth-range-clamp draw
 (`--public-gles31-depth-range-clamp-draw`) calls
 `glDepthRangef(-0.25, 1.5)` to exercise the API clamp to `[0, 1]`, clears the
