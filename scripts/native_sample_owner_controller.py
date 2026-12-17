@@ -151,6 +151,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_stencil_two_sided_draw,
                                         verify_public_gles31_blend_stencil_draw,
                                         verify_public_gles31_depth_stencil_combo_draw,
+                                        verify_public_gles31_depth_stencil_scissor_draw,
                                         verify_public_gles31_invalid_blend_state_draw,
                                         verify_public_gles31_four_attachments_draw,
                                         verify_public_gles31_four_attachments_scissor_draw,
@@ -1310,6 +1311,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-depth-stencil-combo-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-stencil-combo draw',
                       help='replay a public GLES 3.1 depth and stencil test combo draw')
+    mode.add_argument('--public-gles31-depth-stencil-scissor-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 depth-stencil-scissor draw',
+                      help='replay a public GLES 3.1 depth, stencil and scissor combo draw')
     mode.add_argument('--public-gles31-blend-alpha-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 blend-alpha draw',
                       help='replay a public GLES 3.1 source-alpha blend draw')
@@ -1847,6 +1851,8 @@ def main(argv=None):
                                       'the blend-stencil framebuffer output'),
             '3.1 depth-stencil-combo draw': (verify_public_gles31_depth_stencil_combo_draw,
                                             'the depth-stencil-combo framebuffer output'),
+            '3.1 depth-stencil-scissor draw': (verify_public_gles31_depth_stencil_scissor_draw,
+                                              'the depth-stencil-scissor framebuffer output'),
             '3.1 blend-alpha draw': (verify_public_gles31_blend_alpha_draw,
                                      'the blend-alpha framebuffer output'),
             '3.1 blend-reverse-subtract draw': (verify_public_gles31_blend_reverse_subtract_draw,
