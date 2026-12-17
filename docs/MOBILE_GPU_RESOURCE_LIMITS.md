@@ -1218,6 +1218,26 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-inv-dst-alpha-draw --timeout 10800
 ```
 
+### Public GLES 3.1 fractional source-alpha blending
+
+The public GLES 3.1 blend-src-alpha-fract draw
+(`--public-gles31-blend-src-alpha-fract-draw`) clears the 4×4 RGBA8 target to
+opaque blue `(0, 0, 255, 255)` and enables `GL_BLEND` with
+`glBlendFuncSeparate(GL_SRC_ALPHA, GL_ZERO, GL_ONE, GL_ZERO)` and `GL_FUNC_ADD`.
+A full-frame source `(255, 0, 0, 128)` scales RGB by source alpha
+`128/255`, giving red `128`, while the alpha channel uses source factor ONE
+and stays `128`. Every pixel must become `(128, 0, 0, 128)`. The oracle asserts
+the captured indexed blend controls `0x07800209`, all pixels, API
+`glReadPixels` readback, allocation guard, completion and acknowledged
+cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-src-alpha-fract-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-src-alpha-fract-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
