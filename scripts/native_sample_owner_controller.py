@@ -58,6 +58,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_divisor_draw,
                                         verify_public_gles31_depth_range_draw,
                                         verify_public_gles31_depth_range_reversed_draw,
+                                        verify_public_gles31_depth_range_clamp_draw,
                                         verify_public_gles31_vec3_attribute_draw,
                                         verify_public_gles31_vec2_attribute_draw,
                                         verify_public_gles31_uint_index_draw,
@@ -1034,6 +1035,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-depth-range-reversed-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-range-reversed draw',
                       help='replay a public GLES 3.1 reversed depth-range draw')
+    mode.add_argument('--public-gles31-depth-range-clamp-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 depth-range-clamp draw',
+                      help='replay a public GLES 3.1 clamped depth-range draw')
     mode.add_argument('--public-gles31-vec3-attribute-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 vec3-attribute draw',
                       help='replay a public GLES 3.1 vec3-attribute draw')
@@ -1653,6 +1657,8 @@ def main(argv=None):
                                      'the depth-range framebuffer output'),
             '3.1 depth-range-reversed draw': (verify_public_gles31_depth_range_reversed_draw,
                                               'the depth-range-reversed framebuffer output'),
+            '3.1 depth-range-clamp draw': (verify_public_gles31_depth_range_clamp_draw,
+                                           'the depth-range-clamp framebuffer output'),
             '3.1 vec3-attribute draw': (verify_public_gles31_vec3_attribute_draw,
                                         'the vec3-attribute framebuffer output'),
             '3.1 vec2-attribute draw': (verify_public_gles31_vec2_attribute_draw,
