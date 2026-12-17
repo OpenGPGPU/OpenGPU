@@ -45,6 +45,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_polygon_offset_factor_draw,
                                         verify_public_gles31_polygon_offset_units_draw,
                                         verify_public_gles31_polygon_offset_positive_draw,
+                                        verify_public_gles31_polygon_offset_slope_draw,
                                         verify_public_gles31_base_vertex_draw,
                                         verify_public_gles31_restart_draw,
                                         verify_public_gles31_ubyte_restart_draw,
@@ -1011,6 +1012,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-polygon-offset-positive-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset-positive draw',
                       help='replay a public GLES 3.1 positive polygon-offset draw')
+    mode.add_argument('--public-gles31-polygon-offset-slope-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 polygon-offset-slope draw',
+                      help='replay a public GLES 3.1 slope-only polygon-offset draw')
     mode.add_argument('--public-gles31-base-vertex-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 base-vertex draw',
                       help='replay a public GLES 3.1 base-vertex draw')
@@ -1681,6 +1685,8 @@ def main(argv=None):
                                               'the polygon-offset-units framebuffer output'),
             '3.1 polygon-offset-positive draw': (verify_public_gles31_polygon_offset_positive_draw,
                                                  'the polygon-offset-positive framebuffer output'),
+            '3.1 polygon-offset-slope draw': (verify_public_gles31_polygon_offset_slope_draw,
+                                              'the polygon-offset-slope framebuffer output'),
             '3.1 base-vertex draw': (verify_public_gles31_base_vertex_draw,
                                      'the base-vertex framebuffer output'),
             '3.1 restart draw': (verify_public_gles31_restart_draw,
