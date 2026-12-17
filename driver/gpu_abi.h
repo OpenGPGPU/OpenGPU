@@ -494,6 +494,7 @@ struct gpu_tile_clear_payload {
 #define GPU_CULL_NONE          0u
 #define GPU_CULL_BACK          1u
 #define GPU_CULL_FRONT         2u
+#define GPU_CULL_FRONT_AND_BACK 3u
 
 /* Full depth-func / stencil-func encoding (0=LESS .. 7=NEVER); the stencil
  * func shares the hardware depth-func comparator. */
