@@ -42,7 +42,7 @@ private[graphics] object TriangleRasterReference {
     val h = if (s.height == 0 || s.height > g.screenHeight) g.screenHeight else s.height
     val area = edgeAt(t, 0, t.coords(0)._1, t.coords(0)._2)
     val front = (area > 0) == s.ccw
-    if (area == 0 || (s.cull == 1 && !front) || (s.cull == 2 && front)) return Vector.empty
+    if (area == 0 || s.cull == 3 || (s.cull == 1 && !front) || (s.cull == 2 && front)) return Vector.empty
     val sign = if (area > 0) 1 else -1
     val topLeft = Vector.tabulate(3) { j =>
       val (a, b) = (t.coords((j + 1) % 3), t.coords((j + 2) % 3));
@@ -181,7 +181,7 @@ class Fp32TriangleRasterStageSpec extends AnyFlatSpec {
   it should "own exact pixel-center quads through culling scissor sample modes winding and runtime extents" in {
     simulate(new Fp32TriangleRasterStage(p, g)) { d =>
       val t = new Driver(d)
-      for (mode <- 0 to 2; reverse <- Seq(false, true); ccw <- Seq(false, true); cull <- 0 to 2) {
+      for (mode <- 0 to 2; reverse <- Seq(false, true); ccw <- Seq(false, true); cull <- 0 to 3) {
         val tri = if (reverse) base.copy(coords = Vector(base.coords(0), base.coords(2), base.coords(1))) else base
         t.run(tri, Settings(mode = mode, ccw = ccw, cull = cull))
       }
@@ -190,7 +190,7 @@ class Fp32TriangleRasterStageSpec extends AnyFlatSpec {
       t.run(s = Settings(scissor = true, minX = 5, maxX = 2));
       t.run(base.copy(coords = Vector.fill(3)((BigInt(0), BigInt(0)))))
       info(
-        "TRIANGLE_RASTER directedDraws=41 cullModes=3 frontConventions=2 windings=2 sampleModes=3 exactQuads=true facing=true scissor=true runtimeExtent=true snapshots=true"
+        "TRIANGLE_RASTER directedDraws=53 cullModes=4 frontConventions=2 windings=2 sampleModes=3 exactQuads=true facing=true scissor=true runtimeExtent=true snapshots=true"
       )
     }
   }
@@ -236,7 +236,6 @@ class Fp32TriangleRasterStageSpec extends AnyFlatSpec {
       val changes = Seq[() => Unit](
         () => q.state.version.poke(0.U),
         () => q.state.sampleMode.poke(3.U),
-        () => q.state.cullMode.poke(3.U),
         () => q.primitive.clipped.primitive.kind.poke(1.U),
         () => q.primitive.clipped.partCount.poke(0.U),
         () => q.primitive.vertices(0).fixedValid.poke(false.B),

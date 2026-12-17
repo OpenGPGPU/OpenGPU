@@ -19,7 +19,7 @@ class TileBinDrawDecoderSpec extends AnyFlatSpec {
         Some((3, 5, 17, 23))
       )
       val s = state
-        .updated(1, flags | (2L << 8) | (1L << 10) | (1L << 11) | (7L << 12) | (37L << 19) | (9L << 25))
+        .updated(1, flags | (3L << 8) | (1L << 10) | (1L << 11) | (7L << 12) | (37L << 19) | (9L << 25))
         .updated(2, 0x0000051dL)
         .updated(6, 0x80000100L)
         .updated(7, 0xf0000000L)
@@ -53,7 +53,7 @@ class TileBinDrawDecoderSpec extends AnyFlatSpec {
       b.draw.stencilReadMask.expect(255.U); b.draw.stencilWriteMask.expect(15.U)
       b.draw.texEnable.expect(true.B); b.draw.texWrapClamp.expect(true.B)
       b.draw.texLodBias.expect((-3).S); b.draw.texMinLevel.expect(5.U)
-      b.draw.texMaxLevel.expect(7.U); b.draw.cullMode.expect(2.U)
+      b.draw.texMaxLevel.expect(7.U); b.draw.cullMode.expect(3.U)
       b.draw.fragInputSkip.expect(37.U); b.draw.fragOutputSkip.expect(9.U)
       b.draw.shaderPc.expect(0x80000100L.U); b.draw.shaderKernarg.expect(0xf0000000L.U)
       b.draw.kernargBankStride.expect(0x10000.U)
@@ -81,7 +81,6 @@ class TileBinDrawDecoderSpec extends AnyFlatSpec {
         (p, s.updated(0, s(0) + 1)),
         (p, s.updated(1, s(1) & ~1L)),
         (p, s.updated(1, s(1) | (1L << 18))),
-        (p, s.updated(1, s(1) | (3L << 8))),
         (p, s.updated(2, 32L)),
         (p, s.updated(3, 0xb1L)),
         (p, s.updated(3, 5L << 12)),

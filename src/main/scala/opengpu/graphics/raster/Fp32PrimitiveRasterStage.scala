@@ -128,9 +128,10 @@ class Fp32PrimitiveRasterStage(
     v.y := descriptor.primitive.vertices(i).screenY(31, 0).asSInt
   }
   raster.io.cullMode := Mux(
-    settings.frontFaceCCW || settings.cullMode === 0.U,
-    settings.cullMode,
-    3.U - settings.cullMode
+    !settings.frontFaceCCW &&
+      (settings.cullMode === 1.U || settings.cullMode === 2.U),
+    3.U - settings.cullMode,
+    settings.cullMode
   )
   raster.io.sampleMode := settings.sampleMode; raster.io.screenW := settings.screenW;
   raster.io.screenH := settings.screenH

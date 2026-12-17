@@ -760,7 +760,9 @@ class TriangleRasterizer(
     val frontN = areaReg >= 0.S
     val degenerate = areaReg === 0.S
     val culledFinal =
-      Mux(cullReg === 0.U, false.B, Mux(cullReg === 1.U, areaReg < 0.S, areaReg >= 0.S))
+      Mux(cullReg === 0.U, false.B,
+        Mux(cullReg === 1.U, areaReg < 0.S,
+          Mux(cullReg === 2.U, areaReg >= 0.S, true.B)))
     val emptyScissor = scissorEnableReg &&
       (scissorMinXReg >= scissorMaxXReg || scissorMinYReg >= scissorMaxYReg)
     active := !(culledFinal || degenerate || emptyScissor || minX > maxX || minY > maxY)

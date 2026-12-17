@@ -25,7 +25,7 @@ class PipelinedRasterizerSpec extends AnyFlatSpec {
           }
         dut.io.draw.valid.poke(true.B); dut.clock.step(); dut.io.draw.valid.poke(false.B)
       }
-      val rejected = Seq((Seq((2, 2), (4, 4), (6, 6)), 0), (triangle, 2), (triangle.reverse, 1))
+      val rejected = Seq((Seq((2, 2), (4, 4), (6, 6)), 0), (triangle, 2), (triangle.reverse, 1), (triangle, 3))
       val expected = (for (
         y <- 0 until 16; x <- 0 until 16
         if x > 0 && y > 0 && x + y <= 16
