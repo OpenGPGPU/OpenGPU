@@ -1257,6 +1257,25 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-blend-reverse-alpha-draw --timeout 10800
 ```
 
+### Public GLES 3.1 inverse destination-colour blend factor
+
+The public GLES 3.1 blend-inv-dst-color draw
+(`--public-gles31-blend-inv-dst-color-draw`) clears the 4×4 RGBA8 target to
+opaque white `(255, 255, 255, 255)` and enables `GL_BLEND` with
+`glBlendFunc(GL_ONE_MINUS_DST_COLOR, GL_ZERO)` and `GL_FUNC_ADD`. An opaque red
+full-frame source `(255, 0, 0, 255)` uses the inverse destination colour
+`(0, 0, 0, 0)` as its factor, so every pixel becomes transparent black
+`(0, 0, 0, 0)`. The oracle asserts the captured indexed blend controls
+`0x07800e0f`, all pixels, API `glReadPixels` readback, allocation guard,
+completion and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-inv-dst-color-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-blend-inv-dst-color-draw --timeout 10800
+```
+
 ### Public GLES instanced draws
 
 Mesa 22.3.6 exposed `GL_EXT_draw_instanced` on the modeled GSS1–GSS5
