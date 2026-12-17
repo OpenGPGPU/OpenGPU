@@ -1203,6 +1203,23 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-scissor-outside-draw --timeout 10800
 ```
 
+The public GLES 3.1 depth-range-clamp draw
+(`--public-gles31-depth-range-clamp-draw`) calls
+`glDepthRangef(-0.25, 1.5)` to exercise the API clamp to `[0, 1]`, clears the
+D24 depth target to 0.99 and draws a full-frame clip-space `z=0.9` red triangle
+under `GL_LESS`. The captured viewport depth-range words must be exactly
+near `0.0` and far `1.0` (`0` and `0x3f800000`); z=0.9 maps to 0.95 and passes
+LESS so all 16 pixels become red. The oracle checks the captured depth-range
+descriptor words, all pixels, API `glReadPixels` readback, depth attachment
+guards and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-depth-range-clamp-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-depth-range-clamp-draw --timeout 10800
+```
+
 Run the kernel-free decoder and ioctl tests with `python3 scripts/test_driver.py`
 and `python3 scripts/test_compute_feature_query.py`. The complete driver suite
 passed on the integrated branch at `88103a567`, including raster discovery,
