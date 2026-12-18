@@ -6,7 +6,10 @@ The legacy hardware profile retains four CUs, sixteen lanes, eight resident warp
 
 ## Two-CU VGA target
 
-The mandatory alignment target is two CUs at 640×480 and 60 FPS. Select
+The mandatory alignment target is two CUs at 640×480 and 60 FPS. The complete
+six-scene 640×480 product qualification is deferred as a final acceptance gate
+until simulator throughput is optimized and is not required for feature PRs;
+feature work uses focused small frames and resource boundary checks. Select
 `--two-cu-vga` with either `--smoke` or `--product` in the compiled or FlashSim
 runner. This explicit profile uses two CUs with sixteen lanes and eight warps
 per CU, four native tile/fragment engines, one shared texture cluster, 128 KiB
