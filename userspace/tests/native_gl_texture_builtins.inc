@@ -10304,7 +10304,8 @@ static int public_es31_polygon_offset_stencil_only_bypass(const char *graphics_p
     const GLuint vertex = bind_gl_positions(positions, sizeof(positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_STENCIL_TEST);
     glStencilFunc(GL_EQUAL, 0, 0xff);
