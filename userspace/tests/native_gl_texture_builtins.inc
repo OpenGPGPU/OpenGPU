@@ -14039,6 +14039,124 @@ static int public_es31_four_attachments_blend_depth(const char *graphics_profile
     return 0;
 }
 
+static int public_es31_four_attachments_blend_depth_stencil(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_four_attachments_depth, false);
+    native_sync_wait = wait_public_mrt_textures;
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLuint colors[4];
+    for (unsigned slot = 0; slot < ARRAY_SIZE(colors); ++slot) {
+        colors[slot] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + slot, GL_RENDERBUFFER, colors[slot]);
+    }
+    static const GLenum draw_buffers[4] = {
+        GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1,
+        GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(ARRAY_SIZE(draw_buffers), draw_buffers);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH24_STENCIL8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* The left half writes window depth 0.375 and passes LESS against the 0.5
+     * clear; the right half writes 0.625 and is rejected. The left half also
+     * carries stencil 1 and the right half stencil 2 under EQUAL reference 1,
+     * so both depth and stencil must pass. Additive indexed blending applies
+     * to all four attachments while the green channel mask preserves the
+     * cleared green value. */
+    static const float positions[] = {
+        -1.0f, -1.0f, -0.25f, 1.0f,  0.0f, -1.0f, -0.25f, 1.0f, -1.0f, 1.0f, -0.25f, 1.0f,
+         0.0f, -1.0f, -0.25f, 1.0f,  0.0f,  1.0f, -0.25f, 1.0f, -1.0f, 1.0f, -0.25f, 1.0f,
+         0.0f, -1.0f,  0.25f, 1.0f,  1.0f, -1.0f,  0.25f, 1.0f,  0.0f, 1.0f,  0.25f, 1.0f,
+         1.0f, -1.0f,  0.25f, 1.0f,  1.0f,  1.0f,  0.25f, 1.0f,  0.0f, 1.0f,  0.25f, 1.0f};
+    const GLuint vertex = bind_gl_positions(positions, sizeof(positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(64.0f / 255.0f, 32.0f / 255.0f, 16.0f / 255.0f, 1.0f);
+    glClearDepthf(0.5f);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glClearStencil(1);
+    glScissor(0, 0, 2, 4);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glClearStencil(2);
+    glScissor(2, 0, 2, 4);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 1, 0xff);
+    glStencilMask(0xff);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color0;layout(location=1) out vec4 color1;"
+        "layout(location=2) out vec4 color2;layout(location=3) out vec4 color3;"
+        "void main(){vec4 base=texture(tex,vec2(0.5,0.5));"
+        "color0=base*vec4(128.0/255.0,64.0/255.0,32.0/255.0,128.0/255.0);"
+        "color1=base*vec4(0.0,128.0/255.0,64.0/255.0,0.0);"
+        "color2=base*vec4(32.0/255.0,0.0,128.0/255.0,64.0/255.0);"
+        "color3=base*vec4(192.0/255.0,128.0/255.0,0.0,192.0/255.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        static const GLubyte expected[4][4] = {
+            {192, 32, 48, 255}, {64, 32, 80, 255},
+            {96, 32, 144, 255}, {255, 32, 16, 255}};
+        static const GLubyte clear[4] = {64, 32, 16, 255};
+        for (unsigned slot = 0; slot < ARRAY_SIZE(colors); ++slot) {
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + slot);
+            GLubyte pixels[4][WIDTH][4];
+            glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            assert(glGetError() == GL_NO_ERROR);
+            for (unsigned y = 0; y < 4; ++y)
+                for (unsigned x = 0; x < WIDTH; ++x)
+                    assert(!memcmp(pixels[y][x], x < 2 ? expected[slot] : clear, 4));
+        }
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(ARRAY_SIZE(colors), colors);
+    glDeleteRenderbuffers(1, &depth);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 four-attachments-blend-depth-stencil draw completed with device readback." :
+                     "Default OpenGL ES 3.1 four-attachments-blend-depth-stencil draw passed protected submission.");
+    return 0;
+}
+
 static int public_es31_four_attachments_blend_depth_scissor(const char *graphics_profile, const char *compute_profile,
     const char *directory)
 {
