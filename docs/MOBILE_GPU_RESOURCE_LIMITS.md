@@ -766,6 +766,38 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-blend-depth-scissor-draw --timeout 10800
 ```
 
+### Public GLES 3.1 four-attachment blend, depth and stencil
+
+The public GLES 3.1 four-attachment blend-depth-stencil draw
+(`--public-gles31-four-attachments-blend-depth-stencil-draw`) binds four
+separate 4×4 RGBA8 renderbuffers to `GL_COLOR_ATTACHMENT0..3` and a shared 4×4
+`GL_DEPTH24_STENCIL8` renderbuffer to `GL_DEPTH_STENCIL_ATTACHMENT`, selects
+all four color targets with `glDrawBuffers`, clears color to
+`(64, 32, 16, 255)`, depth to 0.5 and stencil to 0, and uses scissored stencil
+clears to write stencil 1 on the left half (columns 0–1) and stencil 2 on the
+right half (columns 2–3). The draw enables `GL_LESS` depth testing with depth
+writes, `GL_EQUAL` stencil testing with reference 1, masks 0xff and KEEP
+operations, indexed additive `GL_ONE/GL_ONE` blending on all four attachments,
+and a green color mask (channel mask 13). The left half writes window depth
+0.375 and carries stencil 1, passes both tests and blends to
+`(192, 32, 48, 255)`, `(64, 32, 80, 255)`, `(96, 32, 144, 255)` and
+`(255, 32, 16, 255)`; the right half writes depth 0.625 with stencil 2, fails
+both tests and retains the clear color. The oracle asserts fragment state
+version, indexed blend version, the four `0x06802223` blend buffer words with
+channel mask 13, LESS depth testing with depth writes, EQUAL front/back
+stencil state with reference 1 and KEEP operations, the D24S8 frame depth
+format and 4×4/16-pitch/64-byte depth-stencil view, all 64 color pixels across
+the four attachments, API `glReadPixels` readback, texture and attachment
+allocation guards, completion and acknowledged cleanup. The shared model live
+replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-blend-depth-stencil-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-blend-depth-stencil-draw --timeout 10800
+```
+
 ### Public GLES 3.1 four-attachment independent indexed blend
 
 The public GLES 3.1 four-attachment independent-blend draw
