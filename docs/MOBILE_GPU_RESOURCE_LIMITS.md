@@ -738,6 +738,34 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-blend-depth-draw --timeout 10800
 ```
 
+### Public GLES 3.1 four-attachment blend, depth and scissor
+
+The public GLES 3.1 four-attachment blend-depth-scissor draw
+(`--public-gles31-four-attachments-blend-depth-scissor-draw`) combines the
+four RGBA8 color attachments and shared D24S8 depth-stencil attachment of the
+blend-depth draw with `glScissor(0, 0, 1, 4)`. The frame is cleared to
+`(64, 32, 16, 255)` with depth 0.5, then the scissor is enabled before the two
+half-frame triangles are drawn under `GL_LESS` depth testing with depth writes
+and indexed additive `GL_ONE/GL_ONE` blending with the green channel masked
+out. The left half writes window depth 0.375 and passes the depth test, but
+only column 0 lies inside the scissor, so only column 0 blends in every
+attachment; columns 1–3 remain the clear color even though column 1 would pass
+the depth test, and the right half fails the depth test at 0.625. The oracle
+asserts the captured scissor enable and `(minX, minY, maxX, maxY) =
+(0, 0, 1, 4)` words, fragment state version, indexed blend version, the four
+`0x06802223` blend buffer words with channel mask 13, LESS depth testing with
+depth writes, the D24S8 frame depth format and depth-stencil view, all 64
+color pixels across the four attachments, API `glReadPixels` readback,
+texture and attachment allocation guards, completion and acknowledged cleanup.
+The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-blend-depth-scissor-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-blend-depth-scissor-draw --timeout 10800
+```
+
 ### Public GLES 3.1 additive blending
 
 The public GLES 3.1 additive-blend draw
