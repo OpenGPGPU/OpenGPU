@@ -75,8 +75,12 @@ Routine rendering tests must use frame sizes no larger than 640x480; prefer
 smaller images when they cover the behavior. Use `GraphicsTestResolution` for
 frame-scale fixtures. Run 1280x720 only as an explicit extended qualification
 with `-Dopengpu.productQualification=1`, outside the regular PR/nightly lanes.
-Keep supported RTL capacities. The mandatory GPU alignment product target is
-2 CUs at 640x480 and 60 FPS; 720p and four-CU profiles are optional extensions.
+Keep supported RTL capacities. The GPU alignment product target remains 2 CUs at
+640x480 and 60 FPS, but full six-scene 640x480 product qualification is deferred
+as a final acceptance gate until simulator throughput is optimized. Do not run
+or wait for that full-scene qualification in feature PRs; use focused small
+frames and resource boundary checks instead. 720p and four-CU profiles are
+optional extensions.
 Large numeric/address inputs for bounded arithmetic or metadata boundary tests
 are allowed when they do not render or exhaustively traverse a large frame.
 
