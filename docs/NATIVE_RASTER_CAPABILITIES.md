@@ -834,6 +834,21 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-polygon-offset-stencil-only-bypass-draw --timeout 10800
 ```
 
+The public GLES multisample polygon-offset draws
+(`--public-gl-multisample-polygon-offset --samples 2` and `4`) exercise the
+same fill offset on 2×/4× four-RGBA8-plus-D24S8 attachments. They clear depth
+to 0.5 and stencil to 0x5a, disable depth writes, enable
+`GL_POLYGON_OFFSET_FILL` with `glPolygonOffset(-1, -1)`, and draw a full-frame
+triangle at window depth 0.5 that would fail `GL_LESS` without the bias. Every
+sample in the four color attachments receives the shader constants while the
+packed D24S8 bytes remain unchanged; the equal-rectangle resolve and API
+readback return the red attachment. The oracle asserts raster v2 offset
+enable=1/factor=-1/units=-1, sample mode, depth test state, resolve views,
+allocation guards, both GNY2 completions and acknowledged cleanup. The shared
+model live replays passed at 2× and 4×; see [sample-rate
+shading](SAMPLE_RATE_SHADING.md#public-gles-multisample-polygon-offset) for
+the producer bridge command.
+
 The public GLES 3.1 invalid-line-width draw
 (`--public-gles31-invalid-line-width-draw`) sets a valid line width of 3.0,
 then calls `glLineWidth(0)` and `glLineWidth(-2)`, observing

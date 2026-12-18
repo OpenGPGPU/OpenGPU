@@ -1138,6 +1138,38 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-cen
   --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
 ```
 
+### Public GLES multisample polygon offset
+
+The public GLES producer's multisample fixture also replays a polygon-offset
+draw into 2× or 4× attachments. The 4×4 frame has four RGBA8 color attachments
+and a packed D24S8 attachment cleared to depth 0.5 and stencil 0x5a. A
+full-frame triangle at window depth 0.5 would fail `GL_LESS` without a bias,
+so the fixture disables depth writes, enables `GL_POLYGON_OFFSET_FILL`, and
+calls `glPolygonOffset(-1, -1)`. Every sample of all four color attachments
+must receive the shader's constant red, green, blue and white outputs while
+the packed depth/stencil bytes remain at their clear value. The independent
+oracle also checks the captured raster v2 offset state (enable=1, factor=-1,
+units=-1), the fragment sample mode and depth-test state, the equal-rectangle
+resolve, API readback, allocation guards, both GNY2 completions and
+acknowledged cleanup. The shared dual-CU GSS6/GJP6 model live replays passed
+at 2× and 4×.
+
+Use the assertion-enabled GSS6 owner and pinned Mesa producer above. Configure
+`BRIDGE` and `BRIDGE_NAME` to launch
+`native-gl-vertex --multisample-polygon-offset-gles COUNT {ipc}/profile.bin {ipc}`.
+
+```sh
+for samples in 2 4; do
+  python3 -B scripts/native_sample_owner_controller.py --public-gl-multisample-polygon-offset \
+    --samples "$samples" \
+    --executor "$GSS6/executors/native-sample/executor" \
+    --executor-qualification "$GSS6/executors/native-sample/qualification.json" \
+    --executor-checker "$PWD/scripts/prepare_owner_executor.py" \
+    --executor-checker-python "$(command -v python3)" \
+    --bridge-command "$BRIDGE" --bridge-container-name "$BRIDGE_NAME" --timeout 10800
+done
+```
+
 Public sample-rate shader interfaces and 640×480 at 60 FPS remain open.
 
 ### Public OpenGL 2D fragment textures
