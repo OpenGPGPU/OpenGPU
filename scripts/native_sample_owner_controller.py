@@ -448,7 +448,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
         if (attachmentless or shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
-                gallium_textures or (indexed_blend and depth_bits == 32)):
+                public_multisample == 'polygon-offset' or gallium_textures or (indexed_blend and depth_bits == 32)):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
             if gallium_textures in ('sampler-array', 'special-textures') or rendered_msaa:
@@ -574,8 +574,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     verify_second = partial(verify_public_multisample_resolve, source_allocation=description['colors'][0],
                         stencil=public_multisample == 'stencil', center=public_multisample == 'center',
                         textured=public_multisample == 'textures',
+                        polygon_offset=public_multisample == 'polygon-offset',
                         sample_test=public_multisample if public_multisample in PUBLIC_SAMPLE_TESTS else None,
-                        samples=args.samples or 4, same_rect=gles_sample_rate)
+                        samples=args.samples or 4,
+                        same_rect=gles_sample_rate or public_multisample == 'polygon-offset')
                 gl_color = continued_gl_job(directory, results, bridge, running, observed, args.timeout,
                     command_id, registers[0x14c], draw_image, draw_image_digest, owner_profile=owner_profile,
                     verify_case=verify_second, draw=two_draws, read_textures=rendered_msaa)
@@ -629,7 +631,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 elif rendered_cube:
                     confirmation = 'Gallium cube-array face draw and sampling retired with observed GPU mapping cleanup.'
                 else:
-                    api = 'OpenGL ES' if gles_sample_rate else 'OpenGL'
+                    api = 'OpenGL ES' if gles_sample_rate or public_multisample == 'polygon-offset' else 'OpenGL'
                     confirmation = f'Public {api} {args.samples or 4}x draw and resolve completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'OpenGL producer did not confirm device replay')
@@ -913,6 +915,9 @@ def main(argv=None):
     mode.add_argument('--public-gl-multisample-center', dest='public_gl_multisample',
                       action='store_const', const='center',
                       help='replay OpenGL center rasterization into 2x or 4x attachments and resolve them')
+    mode.add_argument('--public-gl-multisample-polygon-offset', dest='public_gl_multisample',
+                      action='store_const', const='polygon-offset',
+                      help='replay GLES 2x or 4x polygon-offset depth testing and resolve the attachments')
     mode.add_argument('--public-gl-multisample-textures', dest='public_gl_multisample',
                       action='store_const', const='textures',
                       help='replay a 4x OpenGL draw using the original color and depth textures')
@@ -2148,8 +2153,9 @@ def main(argv=None):
 
     if args.public_gl_multisample:
         center = args.public_gl_multisample == 'center'
-        if args.program or (args.samples and (not center or args.samples == 1)):
-            parser.error('public GL multisample uses its own programs and only the center case accepts 2 or 4 samples')
+        polygon_offset = args.public_gl_multisample == 'polygon-offset'
+        if args.program or (args.samples and ((not center and not polygon_offset) or args.samples == 1)):
+            parser.error('public GL multisample uses its own programs and only the center and polygon-offset cases accept 2 or 4 samples')
         stencil = args.public_gl_multisample == 'stencil'
         textured = args.public_gl_multisample == 'textures'
         sample_count = args.samples or 4
@@ -2162,10 +2168,11 @@ def main(argv=None):
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_public_multisample_draw, stencil=stencil, center=center, textured=textured,
-                                samples=sample_count, owner_profile=profile), context=GALLIUM_SAMPLE_IDENTITY,
-            public_multisample=args.public_gl_multisample)
+                                polygon_offset=polygon_offset, samples=sample_count, owner_profile=profile),
+            context=GALLIUM_SAMPLE_IDENTITY, public_multisample=args.public_gl_multisample)
         checked = 'color/depth/stencil samples' if stencil or center else 'color/depth samples'
-        print(f'Public OpenGL {sample_count}x {args.public_gl_multisample} draw and resolve matched coverage, '
+        api = 'OpenGL ES' if polygon_offset else 'OpenGL'
+        print(f'Public {api} {sample_count}x {args.public_gl_multisample} draw and resolve matched coverage, '
               f'{checked}, pixel readback, '
               f'both GNY2 completions and observed context cleanup on one DUT: PASS')
         return
