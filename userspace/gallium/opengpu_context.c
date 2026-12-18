@@ -3455,13 +3455,14 @@ static void clear_depth_stencil(struct pipe_context *pipe,
     format = dst->texture->format;
     const bool native_only = format == dst->format &&
         (format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(format));
+    const bool stencil_only = format == PIPE_FORMAT_S8_UINT && dst->format == PIPE_FORMAT_S8_UINT;
     flags &= PIPE_CLEAR_DEPTHSTENCIL;
     if (!util_format_has_stencil(util_format_description(dst->format)) ||
         !util_format_has_stencil(util_format_description(format)))
         flags &= ~PIPE_CLEAR_STENCIL;
     if (!flags)
         return;
-    if ((!native_only &&
+    if ((!native_only && !stencil_only &&
          ((format != PIPE_FORMAT_Z24_UNORM_S8_UINT && format != PIPE_FORMAT_Z24X8_UNORM) ||
           (dst->format != PIPE_FORMAT_Z24_UNORM_S8_UINT && dst->format != PIPE_FORMAT_Z24X8_UNORM))) ||
         dst->u.tex.first_layer != dst->u.tex.last_layer ||
@@ -3492,11 +3493,13 @@ static void clear_depth_stencil(struct pipe_context *pipe,
     if (!x && !y && width == dst->texture->width0 &&
         height == dst->texture->height0 &&
         (flags == PIPE_CLEAR_DEPTHSTENCIL ||
-         (format == PIPE_FORMAT_Z24X8_UNORM && flags == PIPE_CLEAR_DEPTH))) {
+         (format == PIPE_FORMAT_Z24X8_UNORM && flags == PIPE_CLEAR_DEPTH) ||
+         (stencil_only && flags == PIPE_CLEAR_STENCIL))) {
         struct opengpu_resource *res = opengpu_resource(dst->texture);
         struct pipe_opengpu_fence *fence = NULL;
         uint64_t bytes = pipe_opengpu_resource_size(res->gpu);
-        uint32_t pattern = util_pack_z_stencil(format, depth, (uint8_t)stencil);
+        uint32_t pattern = stencil_only ? (uint32_t)(uint8_t)stencil * 0x01010101u :
+            util_pack_z_stencil(format, depth, (uint8_t)stencil);
 
         if (pipe_opengpu_fill(ctx->gpu, res->gpu, 0, bytes, pattern, &fence) ||
             pipe_opengpu_fence_finish(ctx->gpu, fence, ctx->fence_timeout_ms))
