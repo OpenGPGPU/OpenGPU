@@ -782,6 +782,36 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-polygon-offset-slope-draw --timeout 10800
 ```
 
+The public GLES 3.1 polygon-offset bypass draws
+(`--public-gles31-polygon-offset-point-bypass-draw`,
+`--public-gles31-polygon-offset-line-bypass-draw`,
+`--public-gles31-polygon-offset-no-depth-bypass-draw` and
+`--public-gles31-polygon-offset-frag-depth-bypass-draw`) enable
+`GL_POLYGON_OFFSET_FILL` with `glPolygonOffset(0, 16777216)` so an applied
+positive bias would reject the primitive against its clear value under
+`GL_LESS`. Point and line rasterization must ignore the fill polygon-offset
+state; a triangle with no depth attachment has no bound depth resolution and
+must ignore the offset; and a shader `gl_FragDepth` override must replace the
+biased default depth. The point, line and shader-depth fixtures clear a D24
+depth attachment to 0.75: the point and line write window depth 0.5 and the
+shader override writes 0.5 on the left half and 0.9 on the right half, so only
+the expected 3×3 point region, line row or left half respectively become red.
+The no-depth fixture disables depth testing and must leave the whole 4×4 frame
+red. Each oracle asserts the captured raster v2 offset words (enable=1, factor=0,
+units=0x4b800000), the captured depth test and shader-depth override state, the
+frame depth format, all pixels, API `glReadPixels` readback, texture and depth
+allocation guards and acknowledged context cleanup. All four shared model live
+replays passed.
+
+```sh
+for mode in point-bypass line-bypass no-depth-bypass frag-depth-bypass; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    --public-gles31-polygon-offset-$mode-draw-preflight --timeout 10800
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    --public-gles31-polygon-offset-$mode-draw --timeout 10800
+done
+```
+
 The public GLES 3.1 invalid-line-width draw
 (`--public-gles31-invalid-line-width-draw`) sets a valid line width of 3.0,
 then calls `glLineWidth(0)` and `glLineWidth(-2)`, observing
