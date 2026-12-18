@@ -467,7 +467,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-stencil draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 four-attachments-independent-blend draw', '3.1 four-attachments-independent-blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
+        if blend_draws or public_gles_textures in ('3.1 dual-stage-indexed draw',
+                '3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-stencil draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 four-attachments-independent-blend draw', '3.1 four-attachments-independent-blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
@@ -1188,6 +1189,12 @@ def main(argv=None):
     mode.add_argument('--public-gles31-vertex-uniform-block-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 vertex-uniform-block draw',
                       help='replay a public GLES 3.1 vertex-uniform-block draw')
+    mode.add_argument('--public-gles31-dual-stage-indexed-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 dual-stage-indexed draw',
+                      help='replay both stages with independent MRT blending and scissored depth and stencil tests')
+    mode.add_argument('--public-gles31-dual-stage-resources-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 dual-stage-resources draw',
+                      help='replay a public GLES 3.1 draw using both stages at their resource limits')
     mode.add_argument('--public-gles31-full-resource-combo-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 full-resource-combo draw',
                       help='replay a public GLES 3.1 combined ordinary-resource draw')
@@ -1855,6 +1862,11 @@ def main(argv=None):
                                        'the uniform-block framebuffer output'),
             '3.1 vertex-uniform-block draw': (verify_public_gles31_vertex_uniform_block_draw,
                                               'the vertex-uniform-block framebuffer output'),
+            '3.1 dual-stage-indexed draw': (partial(verify_public_gles31_full_resource_combo_draw,
+                                                      dual_stage=True, indexed=True),
+                                              'both stages, indexed blending and D24S8 writeback'),
+            '3.1 dual-stage-resources draw': (partial(verify_public_gles31_full_resource_combo_draw, dual_stage=True),
+                                               'both stages, all 32 samples and 24 uniform blocks'),
             '3.1 full-resource-combo draw': (verify_public_gles31_full_resource_combo_draw,
                                              'the full-resource-combo framebuffer output'),
             '3.1 ubo-alias-limit draw': (verify_public_gles31_ubo_alias_limit_draw,

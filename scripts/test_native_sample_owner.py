@@ -83,6 +83,41 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual(resolve_rgba8_pixel(center, 4), bytes((4, 4, 64, 255)))
         self.assertEqual(resolve_rgba8_pixel(per_sample, 4), bytes((5, 5, 64, 255)))
 
+    def test_dual_stage_targets_and_indexed_masks(self):
+        from native_sample_owner_oracle import dual_stage_indexed_pixel, dual_stage_pixel
+
+        self.assertEqual([tuple(dual_stage_pixel(i)) for i in range(4)],
+                         [(210, 8, 45, 238), (218, 24, 125, 190), (39, 40, 41, 42), (40, 41, 42, 42)])
+        self.assertEqual([tuple(dual_stage_indexed_pixel(i)) for i in range(4)],
+                         [(242, 72, 117, 238), (186, 64, 53, 9), (0, 24, 31, 51), (40, 41, 42, 9)])
+
+    def test_dual_stage_program_rejects_wrong_offsets_units_and_parameter_pairs(self):
+        from native_sample_owner_oracle import verify_dual_stage_program
+
+        # Minimal sequences observed by the oracle, not an executable shader.
+        words = [0x01f00593, 0x00000613, 0x0ec5868b,  # defaults[0].x
+                 0x01f00593, 0x00001637, 0xffc60613, 0x0ec5868b]  # defaults[255].w
+        for block in range(12):
+            words.extend((block << 20 | 0x593, 0x4637, 0xffc60613, 0x0ec5868b))
+        for unit in range(16):
+            if unit % 8 == 0:
+                words.extend(0x0e00002b | pair << 12 for pair in range(8))
+            words.extend((0x5e003d57 | unit << 15, 0x13bd0b2b))
+
+        def check(sequence):
+            verify_dual_stage_program(struct.pack(f'<{len(sequence)}I', *sequence))
+
+        check(words)
+        for label, index, mask in (('default offset', 5, 4 << 20), ('block offset', 9, 4 << 20),
+                                   ('block selector', 7, 1 << 20), ('second parameter tuple', -17, 1 << 12),
+                                   ('unit', -2, 1 << 15), ('component', -1, 1 << 12)):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                changed = words.copy()
+                changed[index] ^= mask
+                check(changed)
+        with self.assertRaises(ValueError):
+            check(words[:-2])
+
     def test_shared_bridge_binds_both_observations(self):
         for joint_sample_inputs, magic in ((False, 0x474a5005), (True, 0x474a5006)):
             with self.subTest(joint_sample_inputs=joint_sample_inputs):
