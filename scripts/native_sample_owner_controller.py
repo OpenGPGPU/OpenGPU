@@ -174,6 +174,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_four_attachments_scissor_draw,
                                         verify_public_gles31_four_attachments_blend_depth_draw,
                                         verify_public_gles31_four_attachments_blend_depth_scissor_draw,
+                                        verify_public_gles31_four_attachments_independent_blend_draw,
                                         verify_public_gles31_clip_draw,
                                         verify_public_gles31_viewport_scissor_clip_draw,
                                         verify_public_gles31_invalid_viewport_scissor_draw,
@@ -463,7 +464,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
+        if blend_draws or public_gles_textures in ('3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 four-attachments-independent-blend draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
         atomic(directory / 'profile.bin', packet)
@@ -1407,6 +1408,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-four-attachments-blend-depth-scissor-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 four-attachments-blend-depth-scissor draw',
                       help='replay a public GLES 3.1 four-attachment blend, depth and scissor draw')
+    mode.add_argument('--public-gles31-four-attachments-independent-blend-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 four-attachments-independent-blend draw',
+                      help='replay a public GLES 3.1 four-attachment independent indexed blend draw')
     mode.add_argument('--public-gles31-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 clip draw',
                       help='replay a public GLES 3.1 near/far clip draw')
@@ -1987,6 +1991,8 @@ def main(argv=None):
                                                        'the four-attachment blend and depth framebuffer output'),
             '3.1 four-attachments-blend-depth-scissor draw': (verify_public_gles31_four_attachments_blend_depth_scissor_draw,
                                                               'the four-attachment blend-depth-scissor framebuffer output'),
+            '3.1 four-attachments-independent-blend draw': (verify_public_gles31_four_attachments_independent_blend_draw,
+                                                             'the four-attachment independent-blend framebuffer output'),
             '3.1 clip draw': (verify_public_gles31_clip_draw,
                               'the near/far clip framebuffer output'),
             '3.1 viewport-scissor-clip draw': (verify_public_gles31_viewport_scissor_clip_draw,
