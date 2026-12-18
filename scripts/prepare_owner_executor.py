@@ -140,7 +140,7 @@ SAMPLE_CHECKERS = (
     'scripts/qualify_native_sample_owner.py', 'scripts/native_sample_compiler_inputs.py',
     'scripts/native_sample_owner_protocol.py', 'scripts/native_sample_owner_controller.py',
     'scripts/native_sample_owner_oracle.py', 'scripts/native_sample_gny2_oracle.py',
-    'scripts/native_sample_owner_recipe.py',
+    'scripts/native_sample_owner_recipe.py', 'scripts/native_vertex_fetch_oracle.py',
     'docs/abi/native-layered-graphics-v2.json', 'scripts/owner_process_lifetime.py',
     'scripts/test_native_sample_submit_bridge.py',
     'scripts/test_native_submit.py', 'scripts/test_native_mmio_capture.py',
@@ -203,6 +203,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-es-texture-formats.patch',
     'scripts/patches/mesa-22.3.6-depth-cube-capability.patch',
     'scripts/patches/mesa-22.3.6-es-vertex-feedback.patch',
+    'scripts/patches/mesa-22.3.6-es-vertex-attrib-format.patch',
     'scripts/patches/mesa-22.3.6-es-gpu-shader5.patch',
     'scripts/patches/mesa-22.3.6-es-cube-array.patch',
     'scripts/patches/mesa-22.3.6-es-geometry-shader.patch',
@@ -213,6 +214,7 @@ INTERPOLATION_CHECKERS = (
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
+    'userspace/tests/native_gl_vertex_fetch.inc', 'userspace/tests/native_gl_texture_builtins.inc',
     'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc',
     'userspace/tests/native_gl_visibility.inc')
 BLIT_CHECKERS = (

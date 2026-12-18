@@ -576,6 +576,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_texture_builtins.inc"
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "native_gl_compute_textures.inc"
+#include "native_gl_vertex_fetch.inc"
 #endif
 #include "native_gl_debug.inc"
 
@@ -908,6 +909,14 @@ int main(int argc, char **argv)
         return public_es31_first_vertex_instanced(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-indexed-instanced-draw"))
         return public_es31_indexed_instanced(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if (argc == 4 || argc == 5) {
+        for (unsigned i = 0; i < ARRAY_SIZE(fetch_draws); ++i) {
+            char option[64];
+            snprintf(option, sizeof(option), "--gles31-%s-draw", fetch_draws[i].name);
+            if (!strcmp(argv[1], option))
+                return public_es31_full_input(argv[2], argv[3], argc == 5 ? argv[4] : NULL, &fetch_draws[i]);
+        }
+    }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-combined-input-draw"))
         return public_es31_combined_input(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-divisor-draw"))

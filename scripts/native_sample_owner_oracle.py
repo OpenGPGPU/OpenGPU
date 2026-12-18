@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 
+import native_vertex_fetch_oracle as fetch
 from compute_owner_cases import NORMALIZED_PACKING_FORMATS
 from compute_owner_oracle import SparseMemory, bitfield_results
 from compute_owner_protocol import required_flags, uint
@@ -8586,14 +8587,96 @@ def verify_public_gles31_blend_mask_draw(initial, returned, description, program
     return command
 
 
+def verify_gl_program_sources(initial, space, writable, description, programs, vertex_pc, fragment_pc):
+    require(len(programs) == len(description['programs']) == 2,
+            'missing original GLES programs')
+    for code, view, pc in zip(programs, description['programs'],
+                              (vertex_pc, fragment_pc), strict=True):
+        physical, size = original_gem(initial, view['allocation'])
+        offset = uint(view['offset'])
+        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == 0 and
+                view['entry'] == 0 and offset + len(code) <= size and
+                initial.read(physical + offset, len(code)) == code and
+                initial.read(space.physical(pc, len(code), executable=True), len(code)) == code and
+                all(end <= physical or start >= physical + size for start, end in writable),
+                'private RX changed an original GLES shader')
+
+
+def verify_public_gles31_full_input_draw(initial, returned, description, programs, capture_data,
+                                         observed_profile, *, owner_profile, index_width):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile,
+        color_mask=15, full_attributes=True)
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    width = index_width
+    require(vertex('ATTRIBUTESLOTS') == len(description['bindings']) == 16 and
+            vertex('INPUT_COUNT') == 9 and vertex('INPUT_INSTANCES') == 4 and vertex('INPUT_RESTART') == 1 and
+            vertex('INPUT_FIRSTVERTEX') == vertex('INPUT_FIRSTINDEX') == 0 and
+            vertex('INPUT_INDEXFORMAT') == width.bit_length() and
+            vertex('INPUT_BASEVERTEX') == (1 << 32) - (1 << (8 * width - 1)) and
+            field(draw, dc, 'DRAW_VERTEX_GEOMETRY_TOPOLOGY') == {1: 4, 2: 5, 4: 6}[width],
+            'wrong indexed instanced GLES input range, restart, base vertex or topology')
+    require(vertex('VARYINGSLOTS') == field(state, sc, 'fragment.varyingSlots') == 16 and
+            vertex('VARYINGMASK') == (1 << 64) - 1 and
+            field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK') == ((1 << 20) - 1) << 36 and
+            field(state, sc, 'fragment.centroidMask') == 0xff << 56 and
+            field(state, sc, 'fragment.colorSlots') == 4,
+            'wrong GLES full-input interpolation masks or outputs')
+    verify_gl_program_sources(initial, space, writable, description, programs,
+                              vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc'))
+
+    sources = set()
+
+    def checked_buffer(allocation, prefix, offset, expected):
+        start, size = original_gem(initial, allocation)
+        base, length = vertex(prefix + 'BASE'), len(expected) - offset
+        require(start not in sources and size >= len(expected) and
+                vertex(prefix + 'LIMIT') == base + length and space.physical(base, length) == start + offset and
+                all(end <= start or begin >= start + size for begin, end in writable),
+                f'wrong GLES full-input {prefix} allocation, range or permission')
+        sources.add(start)
+        data = initial.read(start, len(expected))
+        require(data == expected, f'wrong GLES full-input {prefix} bytes or padding')
+        return data
+
+    view = description.get('indexView')
+    offset = 64 - width
+    require(view is not None and uint(view['offset']) == offset and uint(view['bytes']) == 9 * width,
+            'wrong GLES full-input element view')
+    indices = checked_buffer(view['allocation'], 'INPUT_INDICES_', offset,
+                             b'\xd3' * offset + fetch.index_stream(width))[offset:]
+    buffers = []
+    for slot, allocation in enumerate(description['bindings']):
+        attr = f'INPUT_ATTRIBUTES{slot}_'
+        buf = f'INPUT_BINDINGS{slot}_'
+        origin, relative, stride = fetch.layout(slot)
+        require(vertex(attr + 'ENABLED') == 1 and vertex(attr + 'BINDINGINDEX') == slot and
+                vertex(attr + 'FORMAT') == fetch.FORMATS[width][slot] and
+                vertex(attr + 'COMPONENTS') == fetch.COMPONENTS[slot] and vertex(attr + 'OFFSET') == relative and
+                vertex(buf + 'STRIDE') == stride and vertex(buf + 'DIVISOR') == fetch.DIVISORS[slot],
+                f'wrong GLES full-input attribute or binding {slot}')
+        buffers.append(checked_buffer(allocation, buf, origin, fetch.binding_bytes(width, slot)))
+    return verify_gles_four_color_images(initial, returned, description, command, space, job, get, vertex,
+                                         writable, root, fetch.images(width, indices, buffers))
 
 
 def verify_public_gles31_four_attachments_draw(initial, returned, description, programs, capture_data,
                                                 observed_profile, *, owner_profile):
-    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
         color_mask=15,
         positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    expected = (bytes((255, 0, 0, 255)), bytes((0, 255, 0, 255)),
+                bytes((0, 0, 255, 255)), bytes((64, 128, 192, 255)))
+    return verify_gles_four_color_images(initial, returned, description, command, space, job, get, vertex,
+                                         writable, root, tuple(pixel * 16 for pixel in expected))
+
+
+def verify_gles_four_color_images(initial, returned, description, command, space, job, get, vertex,
+                                   writable, root, expected):
     ident = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
     colors = description['colors']
@@ -8620,14 +8703,15 @@ def verify_public_gles31_four_attachments_draw(initial, returned, description, p
             all(end <= source or start >= source + size for start, end in writable) and
             space.read(base, 4) == bytes((255, 255, 255, 255)),
             'GLES four-attachment lost its original allocation or texel')
-    expected = (bytes((255, 0, 0, 255)), bytes((0, 255, 0, 255)),
-                bytes((0, 0, 255, 255)), bytes((64, 128, 192, 255)))
     extent = 3 * 64 + 4 * 4
     allowed = []
+    destinations = set()
     for slot in range(4):
         color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
         target = f'FRAME_IMAGE_VIEWS{slot}_'
         physical, allocation = original_gem(initial, colors[slot])
+        require(physical not in destinations, 'aliased GLES four-attachment outputs')
+        destinations.add(physical)
         require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
                 (1, 3, 15, 0) and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and
                 tuple(get(target + name) for name in
@@ -8641,8 +8725,10 @@ def verify_public_gles31_four_attachments_draw(initial, returned, description, p
             require(initial.read(start, 16) == bytes(16),
                     f'wrong initial GLES four-attachment slot {slot} row {row}')
             if returned is not None:
-                require(returned.read(start, 16) == expected[slot] * 4,
-                        f'wrong GLES four-attachment slot {slot} row {row}')
+                actual = returned.read(start, 16)
+                wanted = expected[slot][16 * row:16 * (row + 1)]
+                require(actual == wanted, f'wrong GLES four-attachment slot {slot} row {row}: '
+                                         f'{actual.hex()} expected {wanted.hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command
 
@@ -9418,18 +9504,8 @@ def verify_public_gles31_full_resource_combo_draw(initial, returned, description
                 all(end <= physical or start >= physical + size for start, end in writable),
                 f'GLES full-resource-combo attribute {index} changed its source bytes, range, or permission')
         source_gems.add(physical)
-    require(len(programs) == len(description['programs']) == 2,
-            'missing original GLES full-resource-combo programs')
-    for code, view, pc in zip(programs, description['programs'],
-                              (vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc')), strict=True):
-        physical, size = original_gem(initial, view['allocation'])
-        offset = uint(view['offset'])
-        require(0 < len(code) == view['codeBytes'] <= 2048 and len(code) % 4 == 0 and
-                view['entry'] == 0 and offset + len(code) <= size and
-                initial.read(physical + offset, len(code)) == code and
-                initial.read(space.physical(pc, len(code), executable=True), len(code)) == code and
-                all(end <= physical or start >= physical + size for start, end in writable),
-                'private RX changed an original GLES full-resource-combo shader')
+    verify_gl_program_sources(initial, space, writable, description, programs,
+                              vertex('SHADERPC'), field(state, sc, 'fragment.shaderPc'))
 
     views = description['textures']
     texture_sources = verify_combo_texture_table(initial, space, writable, source_gems, views, 1,
