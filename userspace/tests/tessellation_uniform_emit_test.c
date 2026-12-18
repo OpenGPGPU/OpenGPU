@@ -359,6 +359,55 @@ static void check_linked_patch_slot_capacity(void)
     assert(opengpu_native_tess_pack(&map, &packed) && !memcmp(&packed, &saved, sizeof(packed)));
 }
 
+/* Decode the x10 loads used by vmv.v.x. A small signed vmv.v.i must not
+ * disturb the cached value. Changing only low bits must still reload it. */
+static void check_ordinary_repeated_literals(void)
+{
+    struct builder b = {0};
+    b.h = (void *)b.t;
+    *b.h = tgsi_build_header();
+    struct tgsi_processor p = tgsi_build_processor(PIPE_SHADER_VERTEX, b.h);
+    memcpy(b.t + 1, &p, sizeof(p));
+    property(&b, TGSI_PROPERTY_NEXT_SHADER, PIPE_SHADER_FRAGMENT);
+    declaration(&b, TGSI_FILE_OUTPUT, 0, TGSI_SEMANTIC_POSITION, 0);
+    struct tgsi_full_immediate v = tgsi_default_full_immediate();
+    v.Immediate.DataType = TGSI_IMM_UINT32;
+    v.Immediate.NrTokens = 5;
+    v.u[0].Uint = 0x3b808081; /* 1/255 */
+    v.u[1].Uint = 0x3b808082;
+    v.u[2].Uint = 0x42c00000; /* 96 */
+    v.u[3].Uint = UINT32_MAX;
+    APPEND(&b, tgsi_build_full_immediate, v);
+    tes_move(&b, TGSI_FILE_OUTPUT, 0, 3, TGSI_FILE_IMMEDIATE, 0, 0);
+    tes_move(&b, TGSI_FILE_OUTPUT, 0, 4, TGSI_FILE_IMMEDIATE, 0, 3);
+    tes_move(&b, TGSI_FILE_OUTPUT, 0, 8, TGSI_FILE_IMMEDIATE, 0, 0);
+    tes_move(&b, TGSI_FILE_OUTPUT, 0, 3, TGSI_FILE_IMMEDIATE, 0, 1);
+    tes_move(&b, TGSI_FILE_OUTPUT, 0, 4, TGSI_FILE_IMMEDIATE, 0, 2);
+    tes_move(&b, TGSI_FILE_OUTPUT, 0, 8, TGSI_FILE_IMMEDIATE, 0, 0);
+    tes_program_end(&b);
+    struct opengpu_native_uniform_layout layout;
+    struct opengpu_native_uniform_program program;
+    assert(!opengpu_native_vertex_uniform_compile_direct_textures(b.t, 128, &layout, &program));
+    const unsigned channels[] = {0, 0, 0, 1, 1, 2, 0};
+    unsigned upper = 0, lower = 0, uses = 0;
+    uint32_t value = 0;
+    for (unsigned i = 0; i < program.words; ++i) {
+        uint32_t word = program.code[i];
+        if ((word & 0xfff) == 0x537) {
+            value = word & 0xfffff000;
+            ++upper;
+        } else if ((word & 0xfffff) == 0x50513) {
+            value += (int32_t)word >> 20;
+            ++lower;
+        } else if ((word & 0xfffff07f) == 0x5e054057) {
+            assert(uses < sizeof(channels) / sizeof(channels[0]));
+            assert(value == v.u[channels[uses]].Uint);
+            ++uses;
+        }
+    }
+    assert(upper == 4 && lower == 3 && uses == 7);
+}
+
 /* Only identical immediate parameters can survive between ordinary samples.
  * A later valid position write must not hide an invalid sampler or an
  * instruction overflow. */
@@ -443,6 +492,7 @@ static void check_ordinary_texture_parameters(void)
 
 int main(void)
 {
+    check_ordinary_repeated_literals();
     check_ordinary_texture_parameters();
     check_tes_temporary_reuse();
     check_tes_compact_operands();

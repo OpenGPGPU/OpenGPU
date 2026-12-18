@@ -43,7 +43,8 @@ struct build {
     bool broadcast_color;
     uint32_t address_decl;
     bool sampler_address_defined;
-    bool direct_textures;
+    bool direct_textures, scalar_x10_valid;
+    uint32_t scalar_x10;
     unsigned uniform_address, uniform_selector;
     unsigned temp_decl[32], temp[32][4], next;
     unsigned constants[13], first[13], last[13];
@@ -63,6 +64,15 @@ static void copy(struct build *b, unsigned to, unsigned from)
 { word(b, vec(0, 4, to, 0, from)); }
 static void scalar(struct build *b, unsigned reg, uint32_t value)
 {
+    /* This straight-line emitter writes x10 only here. Track every write,
+     * including indirect uniform bounds, so adjacent vector components
+     * can share the same literal without reloading its upper/lower bits. */
+    if (b->direct_textures && reg == 10) {
+        if (b->scalar_x10_valid && b->scalar_x10 == value)
+            return;
+        b->scalar_x10 = value;
+        b->scalar_x10_valid = true;
+    }
     uint32_t high = (value + 0x800u) & 0xfffff000u, low = value & 4095;
     if (high) word(b, high | reg << 7 | 0x37u);
     if (low || !high) word(b, low << 20 | (high ? reg : 0) << 15 | reg << 7 | 0x13u);
