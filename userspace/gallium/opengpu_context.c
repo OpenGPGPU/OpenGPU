@@ -2844,7 +2844,8 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
                templ->nr_samples > 1 ||
                (opengpu_format(templ->format) < 0 &&
                 templ->format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
-                templ->format != PIPE_FORMAT_Z24X8_UNORM)) {
+                templ->format != PIPE_FORMAT_Z24X8_UNORM &&
+                templ->format != PIPE_FORMAT_S8_UINT)) {
         return NULL;
     }
 
