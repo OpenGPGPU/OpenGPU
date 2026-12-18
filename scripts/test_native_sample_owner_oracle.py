@@ -74,6 +74,17 @@ class VertexFetchOracleTests(unittest.TestCase):
 
 
 class ScreenLinearOracleTests(unittest.TestCase):
+    def test_six_plane_clip_preserves_shared_edge_owner_at_both_scales(self):
+        for clockwise, alpha in ((False, 64), (True, 32)):
+            rows = oracle.shared_edge_clip_rows(clockwise)
+            for y, row in enumerate(rows):
+                for x, rgba in enumerate(struct.iter_unpack('<4B', row)):
+                    if abs(x - y) == 3:
+                        self.assertEqual(rgba, (0, 0, 0, 0))
+                    else:
+                        self.assertEqual(rgba, ((44, 49, 56, 65)[x], 20 if x + y <= 3 else 60,
+                                                50 + (x - y) * 20, alpha))
+
     def test_clipped_triangle_mixes_window_and_perspective_weights(self):
         clear = bytes(16)
         self.assertEqual(oracle.qualifier_draw_sample(1, 0, 0, 0, 4, clear, screen_linear=True),

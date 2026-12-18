@@ -180,6 +180,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_four_attachments_independent_blend_draw,
                                         verify_public_gles31_four_attachments_independent_blend_depth_stencil_draw,
                                         verify_public_gles31_polygon_offset_stencil_only_bypass_draw,
+                                        verify_public_gles31_shared_edge_clip_draw,
                                         verify_public_gles31_clip_draw,
                                         verify_public_gles31_viewport_scissor_clip_draw,
                                         verify_public_gles31_invalid_viewport_scissor_draw,
@@ -470,6 +471,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
         if blend_draws or public_gles_textures in ('3.1 dual-stage-indexed draw',
+                '3.1 shared-edge-clip draw', '3.1 shared-edge-clip-cw draw',
                 '3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-stencil draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 four-attachments-independent-blend draw', '3.1 four-attachments-independent-blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='indexed-blend')
@@ -1442,6 +1444,12 @@ def main(argv=None):
                       dest='public_gles_textures',
                       action='store_const', const='3.1 four-attachments-independent-blend-depth-stencil draw',
                       help='replay a public GLES 3.1 four-attachment independent indexed blend, depth and stencil draw')
+    mode.add_argument('--public-gles31-shared-edge-clip-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 shared-edge-clip draw',
+                      help='replay two clipped triangles sharing an edge at large W')
+    mode.add_argument('--public-gles31-shared-edge-clip-cw-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 shared-edge-clip-cw draw',
+                      help='replay clockwise clipped triangles sharing an edge at small W')
     mode.add_argument('--public-gles31-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 clip draw',
                       help='replay a public GLES 3.1 near/far clip draw')
@@ -2039,6 +2047,10 @@ def main(argv=None):
             '3.1 four-attachments-independent-blend-depth-stencil draw':
                 (verify_public_gles31_four_attachments_independent_blend_depth_stencil_draw,
                  'the four-attachment independent-blend-depth-stencil framebuffer output'),
+            '3.1 shared-edge-clip draw': (verify_public_gles31_shared_edge_clip_draw,
+                                          'six-plane clipping and shared-edge coverage at large W'),
+            '3.1 shared-edge-clip-cw draw': (partial(verify_public_gles31_shared_edge_clip_draw, clockwise=True),
+                                             'clockwise shared-edge coverage at small W'),
             '3.1 clip draw': (verify_public_gles31_clip_draw,
                               'the near/far clip framebuffer output'),
             '3.1 viewport-scissor-clip draw': (verify_public_gles31_viewport_scissor_clip_draw,

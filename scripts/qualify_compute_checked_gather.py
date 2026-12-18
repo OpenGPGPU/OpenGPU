@@ -33,9 +33,14 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
-GLES_RESOURCE_DRAWS = {
-    '--gles31-dual-stage-resources-draw': 'both stages at their resource limits',
+GLES_BLEND_DRAWS = {
     '--gles31-dual-stage-indexed-draw': 'both stages with indexed blending, depth, stencil and scissor',
+    '--gles31-shared-edge-clip-draw': 'two clipped triangles sharing an edge at large W',
+    '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
+}
+GLES_RESOURCE_DRAWS = {
+    **GLES_BLEND_DRAWS,
+    '--gles31-dual-stage-resources-draw': 'both stages at their resource limits',
     **{f'--gles31-full-input-{name}-draw': f'16 attributes, {8 * width}-bit restart indices and four instances'
        for name, width in INDEX_WIDTHS.items()},
 }
@@ -120,7 +125,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     texture = (b'' if plain_compute else
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     extra = (observe_graphics_capabilities(build, directory, identities, kind='indexed-blend')
-             if (gles_preflight or gles_resource_draw) == '--gles31-dual-stage-indexed-draw' or
+             if (gles_preflight or gles_resource_draw) in GLES_BLEND_DRAWS or
              gles_color_mask_zero_draw or gles_additive_blend_draw or gles_blend_separate_draw or gles_blend_constant_draw or gles_blend_color_clamp_draw or gles_blend_constant_alpha_draw or gles_blend_inv_constant_color_draw or gles_blend_inv_constant_alpha_draw or gles_blend_dst_color_draw or gles_blend_src_color_draw or gles_blend_inv_src_color_draw or gles_blend_dst_alpha_draw or gles_blend_inv_dst_alpha_draw or gles_blend_src_alpha_fract_draw or
              gles_blend_mask_draw or gles_blend_subtract_draw or gles_blend_depth_draw or gles_blend_depth_scissor_draw or
              gles_invalid_blend_state_draw or
