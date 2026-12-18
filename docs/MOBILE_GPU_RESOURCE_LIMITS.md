@@ -766,6 +766,38 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-blend-depth-scissor-draw --timeout 10800
 ```
 
+### Public GLES 3.1 four-attachment independent indexed blend
+
+The public GLES 3.1 four-attachment independent-blend draw
+(`--public-gles31-four-attachments-independent-blend-draw`) binds four
+separate 4×4 RGBA8 renderbuffers plus a shared 4×4 D24S8 depth-stencil
+attachment and uses `GL_EXT_draw_buffers_indexed` entry points to program a
+different blend state and channel mask for each color attachment. The frame is
+cleared to `(64, 32, 16, 255)` with depth 0.5 and draws two half-frame
+triangles with fragment outputs `(128, 64, 32, 255)`, `(192, 128, 64, 128)`,
+`(16, 0, 8, 64)` and `(192, 128, 0, 64)`. Attachment 0 enables `GL_FUNC_ADD`
+with RGB `GL_ONE/GL_ONE` and alpha `GL_ONE/GL_ZERO` and mask 15; attachment 1
+enables RGB `GL_FUNC_SUBTRACT`, alpha `GL_FUNC_ADD`, RGB `GL_ONE/GL_ONE` and
+alpha `GL_ZERO/GL_ONE` with green masked out (mask 13); attachment 2 enables
+RGB `GL_FUNC_REVERSE_SUBTRACT`, alpha `GL_FUNC_ADD`, all `GL_ONE/GL_ONE` and
+mask 15; attachment 3 has blending disabled with alpha masked out (mask 7).
+The left half writes window depth 0.375, passes `GL_LESS` and produces
+`(192, 96, 48, 255)`, `(128, 32, 48, 255)`, `(48, 32, 8, 255)` and
+`(192, 128, 0, 255)` respectively; the right half writes 0.625, fails the
+depth test and retains the clear color in all four attachments. The oracle
+asserts the captured fragment/blend/depth state, blend buffer words
+`(0x07800223, 0x06822023, 0x07842223, 0x03800000)`, frame channel masks
+`(15, 13, 15, 7)`, the D24S8 depth format and depth-stencil view, all 64 color
+pixels, API `glReadPixels` readback, texture and attachment allocation guards,
+completion and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-independent-blend-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-independent-blend-draw --timeout 10800
+```
+
 ### Public GLES 3.1 additive blending
 
 The public GLES 3.1 additive-blend draw
