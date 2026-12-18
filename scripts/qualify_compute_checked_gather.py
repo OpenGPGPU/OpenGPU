@@ -76,7 +76,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, gles_preflight=None, gles_live=False, gles_compute=False,
+           public_gl_indirect=False, *, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=False,
            gles_sampler_array=False, gles_runtime_gather=False, gles_compute_i=False, gles_compute_f=False,
            gles_compute_border=False, gles_compute_msaa=False, gles_multisample_texture=False,
            gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False, gles_scissor_clamp_draw=False, gles_scissor_empty_draw=False, gles_scissor_outside_draw=False, gles_scissor_negative_origin_draw=False,
@@ -113,7 +113,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     texture = (b'' if plain_compute else
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
     extra = (observe_graphics_capabilities(build, directory, identities, kind='indexed-blend')
-             if gles_color_mask_zero_draw or gles_additive_blend_draw or gles_blend_separate_draw or gles_blend_constant_draw or gles_blend_color_clamp_draw or gles_blend_constant_alpha_draw or gles_blend_inv_constant_color_draw or gles_blend_inv_constant_alpha_draw or gles_blend_dst_color_draw or gles_blend_src_color_draw or gles_blend_inv_src_color_draw or gles_blend_dst_alpha_draw or gles_blend_inv_dst_alpha_draw or gles_blend_src_alpha_fract_draw or
+             if (gles_preflight or gles_resource_draw) == '--gles31-dual-stage-indexed-draw' or
+             gles_color_mask_zero_draw or gles_additive_blend_draw or gles_blend_separate_draw or gles_blend_constant_draw or gles_blend_color_clamp_draw or gles_blend_constant_alpha_draw or gles_blend_inv_constant_color_draw or gles_blend_inv_constant_alpha_draw or gles_blend_dst_color_draw or gles_blend_src_color_draw or gles_blend_inv_src_color_draw or gles_blend_dst_alpha_draw or gles_blend_inv_dst_alpha_draw or gles_blend_src_alpha_fract_draw or
              gles_blend_mask_draw or gles_blend_subtract_draw or gles_blend_depth_draw or gles_blend_depth_scissor_draw or
              gles_invalid_blend_state_draw or
              gles_blend_stencil_draw or gles_blend_alpha_subtract_draw or gles_blend_reverse_alpha_draw or gles_blend_inv_dst_color_draw or gles_blend_src_alpha_saturate_draw or gles_blend_cull_draw or gles_blend_depth_stencil_draw or gles_blend_minmax_draw or gles_blend_alpha_draw or gles_four_attachments_blend_depth_draw or gles_four_attachments_blend_depth_stencil_draw or gles_four_attachments_blend_depth_scissor_draw or gles_four_attachments_independent_blend_draw or gles_four_attachments_independent_blend_depth_stencil_draw or gles_preflight in ('--gles31-additive-blend-draw', '--gles31-blend-separate-draw',
@@ -146,7 +147,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
             gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
             gles_scissor_draw or gles_scissor_clamp_draw or gles_scissor_empty_draw or gles_scissor_outside_draw or gles_scissor_negative_origin_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or gles_viewport_negative_draw or gles_viewport_boundary_draw or gles_viewport_min_origin_draw or gles_viewport_clamp_draw or \
             gles_line_draw or gles_line_endpoint_precision_draw or gles_point_draw or gles_point_subpixel_boundary_draw or gles_point_size_clamp_draw or gles_nan_point_size_draw or gles_zero_point_size_draw or gles_point_max_draw or gles_point_sizes_draw or gles_wide_line_draw or gles_invalid_line_width_draw or gles_wide_line_max_draw or gles_polygon_offset_draw or gles_polygon_offset_equal_draw or gles_polygon_offset_subunit_draw or gles_polygon_offset_factor_draw or gles_polygon_offset_units_draw or gles_polygon_offset_stencil_only_bypass_draw or gles_d32f_polygon_offset_draw or gles_polygon_offset_point_bypass_draw or gles_polygon_offset_line_bypass_draw or gles_polygon_offset_no_depth_bypass_draw or gles_polygon_offset_frag_depth_bypass_draw or gles_polygon_offset_positive_draw or gles_polygon_offset_slope_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_ubyte_restart_draw or gles_ubyte_restart_offset_draw or gles_instanced_restart_draw or gles_uint_restart_draw or gles_uint_restart_offset_draw or gles_instanced_draw or gles_first_vertex_instanced_draw or gles_indexed_instanced_draw or gles_combined_input_draw or gles_divisor_draw or gles_depth_range_draw or gles_depth_range_reversed_draw or gles_depth_range_clamp_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_invalid_index_draw or gles_invalid_instanced_draw or gles_normalized_attribute_draw or gles_offset_normalized_draw or gles_normalized_divisor_draw or gles_mixed_attributes_divisor_draw or gles_offset_normalized_divisor_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_uint_index_offset_draw or gles_indexed_strip_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_invalid_depth_state_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_depth_write_mask_draw or gles_d24_depth_quantization_draw or gles_color_mask_draw or gles_color_mask_zero_draw or gles_blend_minmax_draw or gles_blend_dst_color_draw or gles_blend_src_color_draw or gles_blend_inv_src_color_draw or gles_blend_dst_alpha_draw or gles_blend_inv_dst_alpha_draw or gles_blend_src_alpha_fract_draw or gles_blend_alpha_subtract_draw or gles_blend_reverse_subtract_draw or gles_blend_reverse_alpha_draw or gles_blend_inv_dst_color_draw or gles_blend_src_alpha_saturate_draw or gles_blend_cull_draw or gles_blend_depth_stencil_draw or gles_blend_alpha_draw or gles_invalid_vertex_binding_draw or gles_invalid_attribute_binding_draw or gles_invalid_attribute_state_draw or gles_additive_blend_draw or gles_blend_separate_draw or gles_blend_constant_draw or gles_blend_color_clamp_draw or gles_blend_constant_alpha_draw or gles_blend_inv_constant_color_draw or gles_blend_inv_constant_alpha_draw or gles_blend_mask_draw or gles_blend_subtract_draw or gles_blend_depth_draw or gles_blend_depth_scissor_draw or gles_stencil_test_draw or gles_stencil_always_draw or gles_stencil_scissor_draw or gles_stencil_lequal_draw or gles_stencil_gequal_draw or gles_stencil_greater_draw or gles_stencil_less_draw or gles_stencil_notequal_draw or gles_invalid_stencil_state_draw or gles_stencil_two_sided_draw or gles_stencil_ops_wrap_draw or gles_blend_stencil_draw or gles_depth_stencil_combo_draw or gles_depth_stencil_scissor_draw or gles_invalid_blend_state_draw or gles_four_attachments_draw or gles_four_attachments_scissor_draw or gles_clip_draw or gles_viewport_scissor_clip_draw or gles_invalid_viewport_scissor_draw or gles_clip_state_combo_draw or gles_line_clip_draw or gles_clip_boundary_draw or gles_line_clip_varying_draw or gles_invalid_clip_state_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_perspective_extreme_varying_draw or gles_perspective_extreme_clip_draw or gles_clip_varying_draw or gles_scissor_clear_draw or gles_scissor_clear_empty_draw or gles_scissor_outside_clear_draw or gles_cull_front_draw or gles_cull_front_cw_draw or gles_invalid_cull_state_draw or gles_flat_varying_draw or gles_flat_multi_draw or gles_flat_clip_draw or gles_cull_back_draw or gles_cull_front_back_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw or gles_ubo_alias_limit_draw or gles_full_resource_combo_draw or gles_four_attachments_blend_depth_draw or gles_four_attachments_blend_depth_stencil_draw or gles_four_attachments_blend_depth_scissor_draw or gles_four_attachments_independent_blend_draw or gles_four_attachments_independent_blend_depth_stencil_draw:
-        mode = gles_preflight or ('--gles31-sampler-array' if gles_sampler_array else
+        mode = gles_preflight or gles_resource_draw or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-multisample-texture-fetch' if gles_multisample_texture else
                                   '--gles31-cube-texture-fetch' if gles_cube_texture else
@@ -432,6 +433,10 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-triangle-fan-draw' else
                                '--public-gles31-vertex-uniform-block-draw'
                                if mode == '--gles31-vertex-uniform-block-draw' else
+                               '--public-gles31-dual-stage-resources-draw'
+                               if mode == '--gles31-dual-stage-resources-draw' else
+                               '--public-gles31-dual-stage-indexed-draw'
+                               if mode == '--gles31-dual-stage-indexed-draw' else
                                '--public-gles31-full-resource-combo-draw'
                                if mode == '--gles31-full-resource-combo-draw' else
                                '--public-gles31-ubo-alias-limit-draw'
@@ -1493,6 +1498,13 @@ def main():
                        help='submit a vertex-uniform-block draw through default GLES 3.1')
     cases.add_argument('--public-gles31-vertex-uniform-block-draw', action='store_true',
                        help='replay a public GLES 3.1 vertex-uniform-block draw on the shared model')
+    for name, description in (('resources', 'both stages at their resource limits'),
+                              ('indexed', 'both stages with indexed blending, depth, stencil and scissor')):
+        option = f'gles31-dual-stage-{name}-draw'
+        cases.add_argument(f'--public-{option}-preflight', dest='gles_preflight',
+                           action='store_const', const='--' + option, help=f'submit a GLES 3.1 draw with {description}')
+        cases.add_argument(f'--public-{option}', dest='gles_resource_draw',
+                           action='store_const', const='--' + option, help=f'replay a GLES 3.1 draw with {description}')
     cases.add_argument('--public-gles31-full-resource-combo-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-full-resource-combo-draw',
                        help='submit a combined ordinary-resource draw through default GLES 3.1')
@@ -2239,6 +2251,7 @@ def main():
                                   args.public_gles31_uniform_block_draw or
                                   args.public_gles31_vertex_uniform_block_draw or
                                   args.public_gles31_ubo_alias_limit_draw or
+                                  args.gles_resource_draw is not None or
                                   args.public_gles31_full_resource_combo_draw)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
@@ -2271,7 +2284,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
-                   gles_preflight=args.gles_preflight,
+                   gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
                    gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array or
                               args.public_gles31_runtime_gather or args.public_gles31_multisample_texture_fetch or
                               args.public_gles31_cube_texture_fetch or
@@ -2458,6 +2471,7 @@ def main():
                               args.public_gles31_uniform_block_draw or
                               args.public_gles31_vertex_uniform_block_draw or
                               args.public_gles31_ubo_alias_limit_draw or
+                              args.gles_resource_draw is not None or
                               args.public_gles31_full_resource_combo_draw),
                    gles_compute=args.public_gles31_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,

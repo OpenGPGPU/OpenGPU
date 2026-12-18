@@ -4816,18 +4816,10 @@ static int public_es31_ubo_alias_limit(const char *graphics_profile, const char 
     return 0;
 }
 
-
-
-
-
-
-/* One protected draw combines the ordinary GLES 3.1 resources that fit the
- * 512-word stage program together: sixteen vec4 attributes and smooth vec4
- * varyings, twelve fragment uniform blocks, a 256-vector default uniform
- * array, sixteen sampled textures via a dynamic sampler array, and four
- * RGBA8 color attachments. The vertex default/block/sampler interface and
- * fifteen additional sample instructions are omitted because the shared
- * fragment word limit cannot hold them together with all 64 varying reads. */
+/* Each 4x4 draw links the full attribute and varying interface to four
+ * RGBA8 outputs. The fragment-only case selects one sampler dynamically.
+ * The dual-stage cases sample every slot and access the last word of each
+ * uniform block in both stages, within the same 512-word limit per stage. */
 enum {
     PUBLIC_FULL_COMBO_ATTRIBUTES = 16,
     PUBLIC_FULL_COMBO_TEXTURES = 16,
@@ -4921,17 +4913,214 @@ static size_t append_full_combo_source(char *source, size_t capacity, size_t at,
     return at + (size_t)added;
 }
 
-static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *argument)
+static void enable_independent_blend(void)
 {
-    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
-    struct drm_opengpu_submit_native_binned *request = argument;
-    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
-    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    assert(list && list->count == PUBLIC_FULL_COMBO_TEXTURES &&
-           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
-    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    typedef void (GL_APIENTRYP public_es31_indexed_toggle_fn)(GLenum, GLuint);
+    typedef void (GL_APIENTRYP public_es31_indexed_color_mask_fn)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean);
+    typedef void (GL_APIENTRYP public_es31_indexed_blend_func_fn)(GLuint, GLenum, GLenum, GLenum, GLenum);
+    typedef void (GL_APIENTRYP public_es31_indexed_blend_equation_fn)(GLuint, GLenum, GLenum);
+    public_es31_indexed_toggle_fn enable = (public_es31_indexed_toggle_fn)
+        _glapi_get_proc_address("glEnableiEXT");
+    if (!enable)
+        enable = (public_es31_indexed_toggle_fn)_glapi_get_proc_address("glEnablei");
+    public_es31_indexed_color_mask_fn color_mask = (public_es31_indexed_color_mask_fn)
+        _glapi_get_proc_address("glColorMaskiEXT");
+    if (!color_mask)
+        color_mask = (public_es31_indexed_color_mask_fn)_glapi_get_proc_address("glColorMaski");
+    public_es31_indexed_blend_func_fn blend_func = (public_es31_indexed_blend_func_fn)
+        _glapi_get_proc_address("glBlendFuncSeparateiEXT");
+    if (!blend_func)
+        blend_func = (public_es31_indexed_blend_func_fn)_glapi_get_proc_address("glBlendFuncSeparatei");
+    public_es31_indexed_blend_equation_fn equation = (public_es31_indexed_blend_equation_fn)
+        _glapi_get_proc_address("glBlendEquationSeparateiEXT");
+    if (!equation)
+        equation = (public_es31_indexed_blend_equation_fn)_glapi_get_proc_address("glBlendEquationSeparatei");
+    assert(enable && color_mask && blend_func && equation);
+    enable(GL_BLEND, 0);
+    enable(GL_BLEND, 1);
+    enable(GL_BLEND, 2);
+    equation(0, GL_FUNC_ADD, GL_FUNC_ADD);
+    blend_func(0, GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
+    equation(1, GL_FUNC_SUBTRACT, GL_FUNC_ADD);
+    blend_func(1, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+    equation(2, GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD);
+    blend_func(2, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+    color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    color_mask(1, GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
+    color_mask(2, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    color_mask(3, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+}
+
+enum public_combo_mode { COMBO_FRAGMENT, COMBO_DUAL, COMBO_DUAL_INDEXED };
+
+static const GLubyte dual_stage_clear[4] = {32, 64, 72, 9};
+
+static void prepare_dual_stage_tests(void)
+{
+    const GLubyte *clear = dual_stage_clear;
+    glClearColor(clear[0] / 255.0f, clear[1] / 255.0f, clear[2] / 255.0f, clear[3] / 255.0f);
+    glClearDepthf(1.0f);
+    glClearStencil(1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    /* Rows 1 and 2 encounter all four combinations of LESS and EQUAL.
+     * Clear depth on odd columns and stencil on the right half only. */
+    glEnable(GL_SCISSOR_TEST);
+    glClearDepthf(0.25f);
+    for (unsigned x = 1; x < 4; x += 2) {
+        glScissor(x, 0, 1, 4);
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
+    glScissor(2, 0, 2, 4);
+    glClearStencil(2);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glScissor(0, 1, 4, 2);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_EQUAL, 1, 0xff);
+    glStencilMask(0xff);
+    glStencilOp(GL_INCR, GL_ZERO, GL_INVERT);
+    enable_independent_blend();
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+/* The two stages share the same sixteen images in opposite orders. The
+ * coordinate changes halfway through each array, so stale parameter pairs
+ * and swapped stage tables change different channels of the result. */
+enum { DUAL_STAGE_TEXTURE_BASE = 112 - PUBLIC_FULL_COMBO_TEXTURES };
+
+static void dual_stage_texels(unsigned index, GLubyte texels[8])
+{
+    for (unsigned x = 0; x < 2; x++) {
+        texels[4 * x] = 1 + index + 16 * x;
+        texels[4 * x + 1] = 128 + index;
+        texels[4 * x + 2] = 224 + x;
+        texels[4 * x + 3] = 255;
+    }
+}
+
+static void dual_stage_shader(char source[GL_BLOCK_SHADER_BYTES], unsigned stage)
+{
+    const char *name = stage ? "fragment" : "vertex";
+    const char prefix = stage ? 'F' : 'V';
+    size_t at = append_block_source(source, 0,
+        "#version 310 es\nprecision highp float;\n"
+        "uniform vec4 %sDefaults[256];\nuniform highp sampler2D %sImages[16];\n"
+        "%s vec4 v[16];\n", name, name, stage ? "in" : "out");
+    if (stage) {
+        at = append_block_source(source, at, "layout(location=0) out vec4 color[4];\n");
+    } else {
+        for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i)
+            at = append_block_source(source, at, "in vec4 a%u;\n", i);
+    }
+    for (unsigned i = 0; i < GL_BLOCKS_PER_STAGE; ++i)
+        at = append_block_source(source, at,
+            "layout(std140) uniform %c%u {vec4 u%c%u[1024];};\n", prefix, i, prefix, i);
+    at = append_block_source(source, at, "void main(){\nfloat u=%sDefaults[0].x+%sDefaults[255].w", name, name);
+    for (unsigned i = 0; i < GL_BLOCKS_PER_STAGE; ++i)
+        at = append_block_source(source, at, "+u%c%u[1023].w", prefix, i);
+    at = append_block_source(source, at, ";\n");
+    for (unsigned group = 0; group < 2; ++group) {
+        at = append_block_source(source, at, "float samples%u=", group);
+        for (unsigned i = 0; i < 8; ++i)
+            at = append_block_source(source, at, "%s%s(%sImages[%u],vec2(%s,0.5)%s).r",
+                i ? "+" : "", stage ? "texture" : "textureLod", name, group * 8 + i,
+                group ? "0.75" : "0.25", stage ? "" : ",0.0");
+        at = append_block_source(source, at, ";\n");
+    }
+    if (stage) {
+        for (unsigned i = 0; i < PUBLIC_FULL_COMBO_COLORS; ++i)
+            at = append_block_source(source, at, "color[%u]=v[%u]+v[%u]+v[%u]+v[%u];\n",
+                                     i, 4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 3);
+        append_block_source(source, at, "color[1].x+=u; color[1].z+=samples0; color[1].w+=samples1;\n}\n");
+    } else {
+        for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES - 1; ++i)
+            at = append_block_source(source, at, "v[%u]=a%u;\n", i, i);
+        append_block_source(source, at,
+            "v[0].x+=u; v[0].z+=samples0; v[0].w+=samples1;\n"
+            "v[15]=a0.yzwx; gl_Position=a15;\n}\n");
+    }
+}
+
+static GLuint bind_dual_stage_resources(GLuint *ubo)
+{
+    gl_require_integer(GL_MAX_VERTEX_UNIFORM_VECTORS, GL_DEFAULT_VECTORS);
+    gl_require_integer(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, PUBLIC_FULL_COMBO_TEXTURES);
+    gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112);
+    gl_require_integer(GL_MAX_UNIFORM_BUFFER_BINDINGS, 72);
+    gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, UBO_BYTES);
+    gl_require_integer(GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, 50176);
+    gl_require_integer(GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, 50176);
+    char vertex[GL_BLOCK_SHADER_BYTES], fragment[GL_BLOCK_SHADER_BYTES];
+    dual_stage_shader(vertex, 0);
+    dual_stage_shader(fragment, 1);
+    const GLuint program = link_gl_program(vertex, fragment, PUBLIC_FULL_COMBO_ATTRIBUTES, NULL);
+    glUseProgram(program);
+    *ubo = bind_gl_block_ranges(program, 72);
+    upload_gl_default_arrays(program);
+    const char *images[] = {"vertexImages[0]", "fragmentImages[0]"};
+    for (unsigned stage = 0; stage < ARRAY_SIZE(images); ++stage) {
+        GLint units[PUBLIC_FULL_COMBO_TEXTURES];
+        for (unsigned i = 0; i < PUBLIC_FULL_COMBO_TEXTURES; ++i)
+            units[i] = DUAL_STAGE_TEXTURE_BASE + (stage ? 15 - i : i);
+        GLint first = glGetUniformLocation(program, images[stage]);
+        assert(first >= 0);
+        glUniform1iv(first, PUBLIC_FULL_COMBO_TEXTURES, units);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    return program;
+}
+
+static void dual_stage_expected_pixel(unsigned slot, GLubyte pixel[4])
+{
+    for (unsigned c = 0; c < 4; ++c) {
+        unsigned numerator = 0;
+        for (unsigned i = slot * 4; i < slot * 4 + 4; ++i)
+            numerator += public_full_combo_varying_numerator(i, c);
+        if (slot < 2 && c == 0) {
+            numerator += 4 * (default_uniform_word(slot, 0) + default_uniform_word(slot, 1023));
+            for (unsigned block = 0; block < GL_BLOCKS_PER_STAGE; ++block)
+                numerator += 4 * gl_block_word(slot, block, 4095);
+        }
+        unsigned value = (255 * numerator + 512) / 1024;
+        if (slot < 2 && c >= 2) {
+            unsigned x = c - 2;
+            for (unsigned i = x * 8; i < x * 8 + 8; ++i)
+                value += 1 + (slot ? 15 - i : i) + 16 * x;
+        }
+        assert(value <= 255);
+        pixel[c] = value;
+    }
+}
+
+static void verify_dual_stage_textures(const struct drm_opengpu_joint_texture_binding_v2 *entries)
+{
+    for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit) {
+        const struct drm_opengpu_joint_texture_binding_v2 *v = &entries[unit];
+        const struct drm_opengpu_joint_texture_binding_v2 *f = &entries[31 - unit];
+        const struct drm_opengpu_compute_uniform_view *view = &v->binding.texels;
+        assert(v->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX && v->binding.unit == unit &&
+               f->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && f->binding.unit == 15 - unit &&
+               !v->border_flags && !f->border_flags && !memcmp(view, &f->binding.texels, sizeof(*view)) &&
+               !memcmp(&v->binding.view, &f->binding.view, sizeof(v->binding.view)));
+        assert(v->binding.view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && v->binding.view.width == 2 &&
+               v->binding.view.height == 1 && v->binding.view.level_count == 1);
+        GLubyte texels[8];
+        dual_stage_texels(unit, texels);
+        assert(view->handle && view->handle < next_bo && bos[view->handle].data &&
+               view->bytes == sizeof(texels) && view->offset + sizeof(texels) <= bos[view->handle].size &&
+               !memcmp(bos[view->handle].data + view->offset, texels, sizeof(texels)));
+        for (unsigned i = 0; i < unit; ++i)
+            assert(public_texture_views[i].handle != view->handle);
+        public_texture_views[unit] = *view;
+    }
+}
+
+static void verify_full_combo_textures(const struct drm_opengpu_joint_texture_binding_v2 *entries)
+{
     unsigned seen_units = 0;
-    for (unsigned i = 0; i < list->count; ++i) {
+    for (unsigned i = 0; i < PUBLIC_FULL_COMBO_TEXTURES; ++i) {
         const struct drm_opengpu_joint_texture_binding *entry = &entries[i].binding;
         assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT);
         const unsigned unit = entry->unit;
@@ -4952,27 +5141,10 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
         seen_units |= 1u << unit;
     }
     assert(seen_units == 0xffffu);
-    public_texture_count = PUBLIC_FULL_COMBO_TEXTURES;
+}
 
-    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
-    unsigned found = 0;
-    for (unsigned i = 0; i < request->resource_count; ++i) {
-        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
-            continue;
-        const unsigned slot = images[i].index;
-        assert(slot < PUBLIC_FULL_COMBO_COLORS && !(found & (1u << slot)) && images[i].access == 3);
-        assert(images[i].gem_handle && images[i].gem_handle < next_bo && bos[images[i].gem_handle].data);
-        for (unsigned previous = 0; previous < slot; ++previous)
-            if (found & (1u << previous))
-                assert(public_mrt_colors[previous] != images[i].gem_handle);
-        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
-            assert(public_texture_views[unit].handle != images[i].gem_handle);
-        public_mrt_colors[slot] = images[i].gem_handle;
-        found |= 1u << slot;
-    }
-    assert(found == 0xfu);
-
-    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+static void verify_full_combo_uniforms(const struct drm_opengpu_native_layered_draw_plan *plan)
+{
     assert(!plan->draw.vertex_uniforms.active_mask && !plan->draw.vertex_uniforms.defaults.handle &&
            !plan->draw.vertex_uniforms.pad);
     const struct drm_opengpu_native_uniform_stage *u = &plan->draw.fragment_uniforms;
@@ -4980,10 +5152,6 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
     const unsigned ubo_handle = u->blocks[0].handle;
     assert(ubo_handle && ubo_handle < next_bo && bos[ubo_handle].data &&
            bos[ubo_handle].size >= PUBLIC_FULL_COMBO_UBO_TOTAL);
-    for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
-        assert(ubo_handle != public_texture_views[unit].handle);
-    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
-        assert(ubo_handle != public_mrt_colors[slot]);
     unsigned seen_blocks = 0;
     for (unsigned i = 0; i < PUBLIC_FULL_COMBO_BLOCKS; ++i) {
         const struct drm_opengpu_compute_uniform_view *view = &u->blocks[i];
@@ -5001,21 +5169,81 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
     assert(u->defaults.handle && u->defaults.handle < next_bo && bos[u->defaults.handle].data &&
            !u->defaults.offset && u->defaults.bytes == 4096 &&
            u->defaults.handle != ubo_handle && bos[u->defaults.handle].size >= 4096);
-    for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
-        assert(u->defaults.handle != public_texture_views[unit].handle);
-    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
-        assert(u->defaults.handle != public_mrt_colors[slot]);
     for (unsigned i = 0; i < PUBLIC_FULL_COMBO_DEFAULT_COMPONENTS; ++i) {
         const float expected = (float)public_full_combo_default_word(i) / 1024.0f;
         float actual;
         memcpy(&actual, bos[u->defaults.handle].data + i * sizeof(float), sizeof(actual));
         assert(actual == expected);
     }
+}
+
+static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *argument, enum public_combo_mode mode)
+{
+    const bool dual_stage = mode != COMBO_FRAGMENT;
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == (dual_stage ? 2 : 1) * PUBLIC_FULL_COMBO_TEXTURES &&
+           list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    if (dual_stage)
+        verify_dual_stage_textures(entries);
+    else
+        verify_full_combo_textures(entries);
+    public_texture_count = PUBLIC_FULL_COMBO_TEXTURES;
+
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    unsigned found = 0, depth_handle = 0;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
+            continue;
+        const unsigned slot = images[i].index;
+        assert(images[i].access == 3 && images[i].gem_handle &&
+               images[i].gem_handle < next_bo && bos[images[i].gem_handle].data);
+        if (slot == PUBLIC_FULL_COMBO_COLORS) {
+            assert(!depth_handle && mode == COMBO_DUAL_INDEXED);
+            depth_handle = images[i].gem_handle;
+            continue;
+        }
+        assert(slot < PUBLIC_FULL_COMBO_COLORS && !(found & (1u << slot)));
+        for (unsigned previous = 0; previous < slot; ++previous)
+            if (found & (1u << previous))
+                assert(public_mrt_colors[previous] != images[i].gem_handle);
+        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+            assert(public_texture_views[unit].handle != images[i].gem_handle);
+        public_mrt_colors[slot] = images[i].gem_handle;
+        found |= 1u << slot;
+    }
+    assert(found == 0xfu && !!depth_handle == (mode == COMBO_DUAL_INDEXED));
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
+        assert(public_mrt_colors[slot] != depth_handle);
+
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    if (dual_stage) {
+        verify_gl_block_submit(&plan->draw, false);
+        verify_gl_default_upload(&plan->draw);
+        assert(!plan->draw.vertex_uniforms.pad && !plan->draw.fragment_uniforms.pad);
+    } else {
+        verify_full_combo_uniforms(plan);
+    }
+    const unsigned ubo_handle = plan->draw.fragment_uniforms.blocks[0].handle;
+    const unsigned defaults[] = {plan->draw.fragment_uniforms.defaults.handle,
+                                 plan->draw.vertex_uniforms.defaults.handle};
+    for (unsigned stage = 0; stage < (dual_stage ? 2 : 1); ++stage) {
+        assert(defaults[stage] != ubo_handle);
+        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+            assert(ubo_handle != public_texture_views[unit].handle &&
+                   defaults[stage] != public_texture_views[unit].handle);
+        for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
+            assert(ubo_handle != public_mrt_colors[slot] && defaults[stage] != public_mrt_colors[slot]);
+    }
     for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i) {
         const struct drm_opengpu_compute_uniform_view *binding = &plan->draw.bindings[i];
         assert(binding->handle && binding->handle < next_bo && bos[binding->handle].data &&
                !binding->offset && binding->bytes == 3 * 4 * sizeof(float));
-        assert(binding->handle != ubo_handle && binding->handle != u->defaults.handle);
+        assert(binding->handle != ubo_handle && binding->handle != defaults[0] &&
+               binding->handle != defaults[1]);
         for (unsigned previous = 0; previous < i; ++previous)
             assert(plan->draw.bindings[previous].handle != binding->handle);
         for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
@@ -5036,60 +5264,23 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
     return 0;
 }
 
-static int public_es31_full_resource_combo(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+static int submit_fragment_combo(unsigned long ioctl, void *argument)
 {
-    rendered_compute.host = native_rendered_compute_open(compute_profile);
-    native_compute_ioctl = rendered_compute_request;
-    struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_full_resource_combo, false);
-    native_sync_wait = wait_public_mrt_textures;
-    gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
-    gl_require_integer(GL_MAX_VERTEX_ATTRIBS, PUBLIC_FULL_COMBO_ATTRIBUTES);
-    gl_require_integer(GL_MAX_VARYING_VECTORS, 16);
-    gl_require_integer(GL_MAX_VERTEX_UNIFORM_BLOCKS, PUBLIC_FULL_COMBO_BLOCKS);
-    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_BLOCKS, PUBLIC_FULL_COMBO_BLOCKS);
-    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_VECTORS, PUBLIC_FULL_COMBO_DEFAULTS);
-    gl_require_integer(GL_MAX_TEXTURE_IMAGE_UNITS, PUBLIC_FULL_COMBO_TEXTURES);
-    gl_require_integer(GL_MAX_DRAW_BUFFERS, PUBLIC_FULL_COMBO_COLORS);
-    gl_require_integer(GL_MAX_COLOR_ATTACHMENTS, PUBLIC_FULL_COMBO_COLORS);
-    gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, PUBLIC_FULL_COMBO_UBO_STRIDE);
-    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
-    assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
-    glDisable(GL_DITHER);
+    return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_FRAGMENT);
+}
 
-    GLuint framebuffer, colors[PUBLIC_FULL_COMBO_COLORS];
-    glGenFramebuffers(1, &framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
-        colors[slot] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + slot, GL_RENDERBUFFER, colors[slot]);
-    }
-    static const GLenum draw_buffers[PUBLIC_FULL_COMBO_COLORS] = {
-        GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1, GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
-    glDrawBuffers(PUBLIC_FULL_COMBO_COLORS, draw_buffers);
-    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    glViewport(0, 0, WIDTH, 4);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+static int submit_dual_stage_combo(unsigned long ioctl, void *argument)
+{
+    return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_DUAL);
+}
 
-    GLuint textures[PUBLIC_FULL_COMBO_TEXTURES];
-    glGenTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
-    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_TEXTURES; ++slot) {
-        GLubyte texel[4];
-        public_full_combo_texel(slot, texel);
-        glActiveTexture(GL_TEXTURE0 + slot);
-        glBindTexture(GL_TEXTURE_2D, textures[slot]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    }
-    glActiveTexture(GL_TEXTURE0);
+static int submit_dual_stage_indexed(unsigned long ioctl, void *argument)
+{
+    return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_DUAL_INDEXED);
+}
 
+static GLuint bind_fragment_combo_resources(GLuint *buffer)
+{
     unsigned char ubo_data[PUBLIC_FULL_COMBO_UBO_TOTAL];
     memset(ubo_data, 0, sizeof(ubo_data));
     for (unsigned block = 0; block < PUBLIC_FULL_COMBO_BLOCKS; ++block) {
@@ -5213,7 +5404,80 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     for (unsigned i = 0; i < PUBLIC_FULL_COMBO_TEXTURES; ++i)
         units[i] = (GLint)i;
     glUniform1iv(textures_first, PUBLIC_FULL_COMBO_TEXTURES, units);
+    *buffer = ubo;
+    return program;
+}
 
+static int public_es31_full_resource_combo(const char *graphics_profile, const char *compute_profile,
+    const char *directory, enum public_combo_mode mode)
+{
+    const bool dual_stage = mode != COMBO_FRAGMENT;
+    const bool indexed = mode == COMBO_DUAL_INDEXED;
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+        indexed ? submit_dual_stage_indexed : dual_stage ? submit_dual_stage_combo : submit_fragment_combo, false);
+    native_sync_wait = wait_public_mrt_textures;
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MAX_VERTEX_ATTRIBS, PUBLIC_FULL_COMBO_ATTRIBUTES);
+    gl_require_integer(GL_MAX_VARYING_VECTORS, 16);
+    gl_require_integer(GL_MAX_VERTEX_UNIFORM_BLOCKS, PUBLIC_FULL_COMBO_BLOCKS);
+    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_BLOCKS, PUBLIC_FULL_COMBO_BLOCKS);
+    gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_VECTORS, PUBLIC_FULL_COMBO_DEFAULTS);
+    gl_require_integer(GL_MAX_TEXTURE_IMAGE_UNITS, PUBLIC_FULL_COMBO_TEXTURES);
+    gl_require_integer(GL_MAX_DRAW_BUFFERS, PUBLIC_FULL_COMBO_COLORS);
+    gl_require_integer(GL_MAX_COLOR_ATTACHMENTS, PUBLIC_FULL_COMBO_COLORS);
+    gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, PUBLIC_FULL_COMBO_UBO_STRIDE);
+    const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
+    glDisable(GL_DITHER);
+
+    GLuint framebuffer, colors[PUBLIC_FULL_COMBO_COLORS];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
+        colors[slot] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + slot, GL_RENDERBUFFER, colors[slot]);
+    }
+    static const GLenum draw_buffers[PUBLIC_FULL_COMBO_COLORS] = {
+        GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1, GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(PUBLIC_FULL_COMBO_COLORS, draw_buffers);
+    GLuint depth = 0;
+    if (indexed) {
+        depth = new_sample_renderbuffer(NULL, GL_DEPTH24_STENCIL8, 1, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+    }
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, WIDTH, 4);
+    if (indexed) {
+        prepare_dual_stage_tests();
+    } else {
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+
+    GLuint textures[PUBLIC_FULL_COMBO_TEXTURES];
+    glGenTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
+    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_TEXTURES; ++slot) {
+        GLubyte texel[8];
+        if (dual_stage)
+            dual_stage_texels(slot, texel);
+        else
+            public_full_combo_texel(slot, texel);
+        glActiveTexture(GL_TEXTURE0 + (dual_stage ? DUAL_STAGE_TEXTURE_BASE : 0) + slot);
+        glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, dual_stage ? 2 : 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    glActiveTexture(GL_TEXTURE0);
+
+    GLuint ubo;
+    const GLuint program = dual_stage ? bind_dual_stage_resources(&ubo) : bind_fragment_combo_resources(&ubo);
     GLuint buffers[PUBLIC_FULL_COMBO_ATTRIBUTES];
     glGenBuffers(PUBLIC_FULL_COMBO_ATTRIBUTES, buffers);
     for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i) {
@@ -5234,13 +5498,23 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     if (directory) {
         for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
             GLubyte expected[4], pixels[4][WIDTH][4];
-            public_full_combo_expected_pixel(slot, expected);
+            if (indexed) {
+                static const GLubyte blended[4][4] = {
+                    {242, 72, 117, 238}, {186, 64, 53, 9}, {0, 24, 31, 51}, {40, 41, 42, 9}};
+                memcpy(expected, blended[slot], sizeof(expected));
+            } else if (dual_stage) {
+                dual_stage_expected_pixel(slot, expected);
+            } else {
+                public_full_combo_expected_pixel(slot, expected);
+            }
             glReadBuffer(GL_COLOR_ATTACHMENT0 + slot);
             glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             assert(glGetError() == GL_NO_ERROR);
             for (unsigned y = 0; y < 4; ++y)
-                for (unsigned x = 0; x < WIDTH; ++x)
-                    assert(!memcmp(pixels[y][x], expected, sizeof(expected)));
+                for (unsigned x = 0; x < WIDTH; ++x) {
+                    const bool skipped = indexed && (x || y == 0 || y == 3);
+                    assert(!memcmp(pixels[y][x], skipped ? dual_stage_clear : expected, sizeof(expected)));
+                }
         }
         glReadBuffer(GL_COLOR_ATTACHMENT0);
     }
@@ -5251,10 +5525,13 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     glDeleteTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(PUBLIC_FULL_COMBO_COLORS, colors);
+    if (depth)
+        glDeleteRenderbuffers(1, &depth);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 full-resource-combo draw completed with device readback." :
-                     "Default OpenGL ES 3.1 full-resource-combo draw passed protected submission.");
+    printf("Default OpenGL ES 3.1 %s draw %s.\n",
+           indexed ? "dual-stage-indexed" : dual_stage ? "dual-stage-resources" : "full-resource-combo",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 
@@ -14307,40 +14584,7 @@ static int public_es31_four_attachments_independent_blend(const char *graphics_p
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
-    typedef void (GL_APIENTRYP public_es31_indexed_toggle_fn)(GLenum, GLuint);
-    typedef void (GL_APIENTRYP public_es31_indexed_color_mask_fn)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean);
-    typedef void (GL_APIENTRYP public_es31_indexed_blend_func_fn)(GLuint, GLenum, GLenum, GLenum, GLenum);
-    typedef void (GL_APIENTRYP public_es31_indexed_blend_equation_fn)(GLuint, GLenum, GLenum);
-    public_es31_indexed_toggle_fn enable = (public_es31_indexed_toggle_fn)
-        _glapi_get_proc_address("glEnableiEXT");
-    if (!enable)
-        enable = (public_es31_indexed_toggle_fn)_glapi_get_proc_address("glEnablei");
-    public_es31_indexed_color_mask_fn color_mask = (public_es31_indexed_color_mask_fn)
-        _glapi_get_proc_address("glColorMaskiEXT");
-    if (!color_mask)
-        color_mask = (public_es31_indexed_color_mask_fn)_glapi_get_proc_address("glColorMaski");
-    public_es31_indexed_blend_func_fn blend_func = (public_es31_indexed_blend_func_fn)
-        _glapi_get_proc_address("glBlendFuncSeparateiEXT");
-    if (!blend_func)
-        blend_func = (public_es31_indexed_blend_func_fn)_glapi_get_proc_address("glBlendFuncSeparatei");
-    public_es31_indexed_blend_equation_fn equation = (public_es31_indexed_blend_equation_fn)
-        _glapi_get_proc_address("glBlendEquationSeparateiEXT");
-    if (!equation)
-        equation = (public_es31_indexed_blend_equation_fn)_glapi_get_proc_address("glBlendEquationSeparatei");
-    assert(enable && color_mask && blend_func && equation);
-    enable(GL_BLEND, 0);
-    enable(GL_BLEND, 1);
-    enable(GL_BLEND, 2);
-    equation(0, GL_FUNC_ADD, GL_FUNC_ADD);
-    blend_func(0, GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
-    equation(1, GL_FUNC_SUBTRACT, GL_FUNC_ADD);
-    blend_func(1, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-    equation(2, GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD);
-    blend_func(2, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
-    color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    color_mask(1, GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
-    color_mask(2, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    color_mask(3, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    enable_independent_blend();
     GLuint texture;
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
@@ -14459,40 +14703,7 @@ static int public_es31_four_attachments_independent_blend_depth_stencil(const ch
     glStencilFunc(GL_EQUAL, 1, 0xff);
     glStencilMask(0xff);
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-    typedef void (GL_APIENTRYP public_es31_indexed_toggle_fn)(GLenum, GLuint);
-    typedef void (GL_APIENTRYP public_es31_indexed_color_mask_fn)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean);
-    typedef void (GL_APIENTRYP public_es31_indexed_blend_func_fn)(GLuint, GLenum, GLenum, GLenum, GLenum);
-    typedef void (GL_APIENTRYP public_es31_indexed_blend_equation_fn)(GLuint, GLenum, GLenum);
-    public_es31_indexed_toggle_fn enable = (public_es31_indexed_toggle_fn)
-        _glapi_get_proc_address("glEnableiEXT");
-    if (!enable)
-        enable = (public_es31_indexed_toggle_fn)_glapi_get_proc_address("glEnablei");
-    public_es31_indexed_color_mask_fn color_mask = (public_es31_indexed_color_mask_fn)
-        _glapi_get_proc_address("glColorMaskiEXT");
-    if (!color_mask)
-        color_mask = (public_es31_indexed_color_mask_fn)_glapi_get_proc_address("glColorMaski");
-    public_es31_indexed_blend_func_fn blend_func = (public_es31_indexed_blend_func_fn)
-        _glapi_get_proc_address("glBlendFuncSeparateiEXT");
-    if (!blend_func)
-        blend_func = (public_es31_indexed_blend_func_fn)_glapi_get_proc_address("glBlendFuncSeparatei");
-    public_es31_indexed_blend_equation_fn equation = (public_es31_indexed_blend_equation_fn)
-        _glapi_get_proc_address("glBlendEquationSeparateiEXT");
-    if (!equation)
-        equation = (public_es31_indexed_blend_equation_fn)_glapi_get_proc_address("glBlendEquationSeparatei");
-    assert(enable && color_mask && blend_func && equation);
-    enable(GL_BLEND, 0);
-    enable(GL_BLEND, 1);
-    enable(GL_BLEND, 2);
-    equation(0, GL_FUNC_ADD, GL_FUNC_ADD);
-    blend_func(0, GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
-    equation(1, GL_FUNC_SUBTRACT, GL_FUNC_ADD);
-    blend_func(1, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-    equation(2, GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD);
-    blend_func(2, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
-    color_mask(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    color_mask(1, GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
-    color_mask(2, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    color_mask(3, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    enable_independent_blend();
     GLuint texture;
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);

@@ -13,7 +13,7 @@ static unsigned gl_block_word(unsigned stage, unsigned block, unsigned word)
     return 3 + (5 * stage + 3 * block + 7 * word + word / 4) % 13;
 }
 
-static void verify_gl_block_submit(const struct drm_opengpu_native_draw_plan *plan)
+static void verify_gl_block_submit(const struct drm_opengpu_native_draw_plan *plan, bool dynamic_index)
 {
     const struct drm_opengpu_native_uniform_stage *stages[] = {&plan->vertex_uniforms, &plan->fragment_uniforms};
     unsigned handle = stages[0]->blocks[0].handle;
@@ -22,14 +22,16 @@ static void verify_gl_block_submit(const struct drm_opengpu_native_draw_plan *pl
         const unsigned full_mask = (1u << GL_BLOCKS_PER_STAGE) - 1;
         unsigned seen = 0;
         assert(stages[stage]->active_mask == full_mask);
-        const struct drm_opengpu_compute_uniform_view *defaults = &stages[stage]->defaults;
-        assert(defaults->handle && defaults->handle < next_bo && defaults->bytes >= sizeof(uint32_t));
-        assert(bos[defaults->handle].data &&
-               defaults->offset <= bos[defaults->handle].size &&
-               defaults->bytes <= bos[defaults->handle].size - defaults->offset);
-        uint32_t relative_index;
-        memcpy(&relative_index, bos[defaults->handle].data + defaults->offset, sizeof(relative_index));
-        assert(relative_index == GL_BLOCK_VECTORS - 1);
+        if (dynamic_index) {
+            const struct drm_opengpu_compute_uniform_view *defaults = &stages[stage]->defaults;
+            assert(defaults->handle && defaults->handle < next_bo && defaults->bytes >= sizeof(uint32_t));
+            assert(bos[defaults->handle].data &&
+                   defaults->offset <= bos[defaults->handle].size &&
+                   defaults->bytes <= bos[defaults->handle].size - defaults->offset);
+            uint32_t relative_index;
+            memcpy(&relative_index, bos[defaults->handle].data + defaults->offset, sizeof(relative_index));
+            assert(relative_index == GL_BLOCK_VECTORS - 1);
+        }
         for (unsigned slot = 0; slot < GL_BLOCKS_PER_STAGE; slot++) {
             const struct drm_opengpu_compute_uniform_view *view = &stages[stage]->blocks[slot];
             assert(view->handle == handle && view->bytes == UBO_BYTES &&
@@ -128,7 +130,7 @@ static void check_gl_uniform_block_limits(bool protected_profile)
            GL_BLOCKS_PER_STAGE, GL_BLOCK_BINDINGS, UBO_BYTES, UBO_STRIDE - UBO_BYTES);
 }
 
-static GLuint bind_gl_uniform_blocks(GLuint program)
+static GLuint bind_gl_block_ranges(GLuint program, unsigned binding_count)
 {
     PFNGLGETUNIFORMBLOCKINDEXPROC get_index = (PFNGLGETUNIFORMBLOCKINDEXPROC)_glapi_get_proc_address("glGetUniformBlockIndex");
     PFNGLGETACTIVEUNIFORMBLOCKIVPROC get_block = (PFNGLGETACTIVEUNIFORMBLOCKIVPROC)_glapi_get_proc_address("glGetActiveUniformBlockiv");
@@ -142,11 +144,7 @@ static GLuint bind_gl_uniform_blocks(GLuint program)
     GLint value;
     glGetProgramiv(program, GL_ACTIVE_UNIFORM_BLOCKS, &value);
     assert(value == GL_BLOCK_BINDINGS && glGetError() == GL_NO_ERROR);
-    const GLint vertex_index = glGetUniformLocation(program, "VIndex");
-    const GLint fragment_index = glGetUniformLocation(program, "FIndex");
-    assert(vertex_index >= 0 && fragment_index >= 0);
-    glUniform1i(vertex_index, GL_BLOCK_VECTORS - 1);
-    glUniform1i(fragment_index, GL_BLOCK_VECTORS - 1);
+    assert(binding_count >= GL_BLOCK_BINDINGS);
     const unsigned backing_bytes = GL_BLOCK_BINDINGS * UBO_STRIDE;
     float *data = calloc(backing_bytes / sizeof(*data), sizeof(*data));
     assert(data);
@@ -163,7 +161,7 @@ static GLuint bind_gl_uniform_blocks(GLuint program)
 
     for (unsigned index = 0; index < GL_BLOCK_BINDINGS; index++) {
         const unsigned stage = index / GL_BLOCKS_PER_STAGE;
-        const unsigned unit = (7 * index + 5) % GL_BLOCK_BINDINGS;
+        const unsigned unit = binding_count - GL_BLOCK_BINDINGS + (7 * index + 5) % GL_BLOCK_BINDINGS;
         const GLint offset = index * UBO_STRIDE;
         const GLint size = UBO_BYTES + (index == GL_BLOCK_BINDINGS - 1);
         char name[12];
@@ -198,7 +196,7 @@ static GLuint bind_gl_uniform_blocks(GLuint program)
         if (index == GL_BLOCK_BINDINGS - 1) {
             bind_range(GL_UNIFORM_BUFFER, unit, buffer, offset + 1, size);
             assert(glGetError() == GL_INVALID_VALUE);
-            set_unit(program, block, GL_BLOCK_BINDINGS);
+            set_unit(program, block, binding_count);
             assert(glGetError() == GL_INVALID_VALUE);
             get_block(program, block, GL_UNIFORM_BLOCK_BINDING, &value);
             assert(value == (GLint)unit);
@@ -214,6 +212,16 @@ static GLuint bind_gl_uniform_blocks(GLuint program)
         assert(glGetError() == GL_NO_ERROR);
     }
     return buffer;
+}
+
+static GLuint bind_gl_uniform_blocks(GLuint program)
+{
+    const GLint vertex_index = glGetUniformLocation(program, "VIndex");
+    const GLint fragment_index = glGetUniformLocation(program, "FIndex");
+    assert(vertex_index >= 0 && fragment_index >= 0);
+    glUniform1i(vertex_index, GL_BLOCK_VECTORS - 1);
+    glUniform1i(fragment_index, GL_BLOCK_VECTORS - 1);
+    return bind_gl_block_ranges(program, GL_BLOCK_BINDINGS);
 }
 
 static void gl_uniform_block_pixel(unsigned target, GLubyte pixel[4])

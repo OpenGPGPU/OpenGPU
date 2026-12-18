@@ -93,6 +93,23 @@ static int gl_manager_param(struct st_manager *manager, enum st_manager_param pa
     return 0;
 }
 
+static void verify_gl_default_upload(const struct drm_opengpu_native_draw_plan *plan)
+{
+    const struct drm_opengpu_native_uniform_stage *stages[] = {&plan->vertex_uniforms, &plan->fragment_uniforms};
+    assert(stages[0]->defaults.handle != stages[1]->defaults.handle);
+    for (unsigned s = 0; s < ARRAY_SIZE(stages); s++) {
+        const struct drm_opengpu_compute_uniform_view *view = &stages[s]->defaults;
+        assert(view->handle > 0 && view->handle < next_bo);
+        assert(!view->offset && view->bytes == GL_DEFAULT_VECTORS * 4 * sizeof(float));
+        assert(bos[view->handle].data && bos[view->handle].size >= view->bytes);
+        for (unsigned i = 0; i < GL_DEFAULT_VECTORS * 4; i++) {
+            float actual;
+            memcpy(&actual, bos[view->handle].data + i * sizeof(float), sizeof(float));
+            assert(actual == default_uniform_word(s, i) / 256.0f);
+        }
+    }
+}
+
 static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
@@ -110,21 +127,10 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
     else
         assert(!plan->indices.handle);
     if (gl_case == GL_UNIFORM_BLOCK_CAPACITY)
-        verify_gl_block_submit(plan);
+        verify_gl_block_submit(plan, true);
     if (gl_case == GL_DEFAULT_UNIFORM_CAPACITY) {
-        const struct drm_opengpu_native_uniform_stage *stages[] = {&plan->vertex_uniforms, &plan->fragment_uniforms};
-        assert(stages[0]->defaults.handle != stages[1]->defaults.handle);
-        for (unsigned s = 0; s < ARRAY_SIZE(stages); s++) {
-            const struct drm_opengpu_compute_uniform_view *view = &stages[s]->defaults;
-            assert(!stages[s]->active_mask && view->handle > 0 && view->handle < next_bo);
-            assert(!view->offset && view->bytes == GL_DEFAULT_VECTORS * 4 * sizeof(float));
-            assert(bos[view->handle].data && bos[view->handle].size >= view->bytes);
-            for (unsigned i = 0; i < GL_DEFAULT_VECTORS * 4; i++) {
-                float actual;
-                memcpy(&actual, bos[view->handle].data + i * sizeof(float), sizeof(float));
-                assert(actual == default_uniform_word(s, i) / 256.0f);
-            }
-        }
+        assert(!plan->vertex_uniforms.active_mask && !plan->fragment_uniforms.active_mask);
+        verify_gl_default_upload(plan);
     }
     if (gl_case == GL_VARYING_CAPACITY) {
         const unsigned mask = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VARYINGMASK_WORD;
@@ -289,22 +295,12 @@ static void default_uniform_shaders(char vertex[1024], char fragment[1024], int 
     assert(length > 0 && length < 1024);
 }
 
-static void upload_gl_default_uniforms(GLuint program)
+static void upload_gl_default_arrays(GLuint program)
 {
     const char *elements[][3] = {
         {"vertexDefaults[0]", "vertexDefaults[255]", "vertexDefaults[256]"},
         {"fragmentDefaults[0]", "fragmentDefaults[255]", "fragmentDefaults[256]"},
     };
-    GLint count;
-    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
-    assert(count == 2);
-    for (GLuint i = 0; i < (GLuint)count; i++) {
-        char name[64];
-        GLint size;
-        GLenum type;
-        glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
-        assert(size == GL_DEFAULT_VECTORS && type == GL_FLOAT_VEC4);
-    }
     for (unsigned s = 0; s < ARRAY_SIZE(elements); s++) {
         GLint first = glGetUniformLocation(program, elements[s][0]);
         GLint last = glGetUniformLocation(program, elements[s][1]);
@@ -317,6 +313,21 @@ static void upload_gl_default_uniforms(GLuint program)
         assert(!memcmp(query, values + ARRAY_SIZE(values) - 4, sizeof(query)));
     }
     assert(glGetError() == GL_NO_ERROR);
+}
+
+static void upload_gl_default_uniforms(GLuint program)
+{
+    GLint count;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
+    assert(count == 2);
+    for (GLuint i = 0; i < (GLuint)count; i++) {
+        char name[64];
+        GLint size;
+        GLenum type;
+        glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
+        assert(size == GL_DEFAULT_VECTORS && type == GL_FLOAT_VEC4);
+    }
+    upload_gl_default_arrays(program);
 }
 
 static void gl_expected_pixel(unsigned slot, unsigned x, unsigned y, GLubyte pixel[4])
@@ -968,7 +979,11 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-vertex-uniform-block-draw"))
         return public_es31_vertex_uniform_block(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-full-resource-combo-draw"))
-        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_FRAGMENT);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-resources-draw"))
+        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_DUAL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-indexed-draw"))
+        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_DUAL_INDEXED);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-ubo-alias-limit-draw"))
         return public_es31_ubo_alias_limit(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-edge-tie-draw"))
