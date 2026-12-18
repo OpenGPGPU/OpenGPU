@@ -17,7 +17,7 @@ from apply_mesa_gles_uniform_patch import (
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
-    CSO_OBJECT, CSO_POSTIMAGE,
+    CSO_OBJECT, CSO_POSTIMAGE, VERTEX_ARRAY_OBJECT, VERTEX_ARRAY_POSTIMAGE,
 )
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
 
@@ -69,6 +69,7 @@ def main():
     assert first[str(QUERY_OBJECT)] == QUERY_POSTIMAGE
     assert first[str(TEXTURE_OBJECT)] == TEXTURE_POSTIMAGE
     assert first[str(CSO_OBJECT)] == CSO_POSTIMAGE
+    assert first[str(VERTEX_ARRAY_OBJECT)] == VERTEX_ARRAY_POSTIMAGE
     for name, (_, after) in SOURCES.items():
         assert first[str(STATE_TRACKER / name)] == after
     run(check)
@@ -137,7 +138,8 @@ def main():
     run(stage)
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
-    for path in (source, context, extensions, mesa / QUERY_OBJECT, mesa / TEXTURE_OBJECT, mesa / CSO_OBJECT):
+    for path in (source, context, extensions, mesa / QUERY_OBJECT, mesa / TEXTURE_OBJECT, mesa / CSO_OBJECT,
+                 mesa / VERTEX_ARRAY_OBJECT):
         patched = path.read_bytes()
         edited = patched + b"\n/* local unknown change */\n"
         path.write_bytes(edited)
