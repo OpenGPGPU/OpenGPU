@@ -50,7 +50,9 @@ struct build {
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
     uint32_t immediate[16][4];
     unsigned immediates, position, point_size_output;
-    int64_t payload_offset;
+    int64_t payload_offset, output_offset;
+    unsigned immediate_sample_op;
+    struct tgsi_src_register immediate_coords;
     int failed;
 };
 static void word(struct build *b, uint32_t v)
@@ -66,7 +68,16 @@ static void scalar(struct build *b, unsigned reg, uint32_t value)
     if (low || !high) word(b, low << 20 | (high ? reg : 0) << 15 | reg << 7 | 0x13u);
 }
 static void splat(struct build *b, unsigned to, uint32_t value)
-{ scalar(b, 10, value); word(b, vec(0x17, 4, to, 10, 0)); }
+{
+    /* vmv.v.i sign-extends a five-bit immediate. This covers the ordinary
+     * sampler slots (0..15) and the common sampling controls. */
+    if (b->direct_textures && (value <= 15u || value >= 0xfffffff0u))
+        word(b, vec(0x17, 3, to, value & 31u, 0));
+    else {
+        scalar(b, 10, value);
+        word(b, vec(0x17, 4, to, 10, 0));
+    }
+}
 static void custom1_vector(struct build *b, unsigned function, unsigned field, unsigned destination,
     unsigned left, unsigned right)
 {
@@ -78,35 +89,41 @@ static void interpolate(struct build *b, unsigned mode, unsigned component, unsi
     custom1_vector(b,34,mode,to,to,location);
     b->interpolation_version=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
 }
-static void address(struct build *b, unsigned array)
+static void address(struct build *b, unsigned array, unsigned reg)
 {
     uint32_t offset = array * b->layout.capacity * 4u;
-    /* The emitted code is straight-line and only this routine changes x6.
-     * Reuse its proven warp-relative base for nearby payload accesses. */
-    const int64_t previous = b->payload_offset;
+    /* Keep the input and output cursors separate for ordinary texture
+     * programs. A vertex MOV can cross the whole payload on every store
+     * while both streams advance by just one component at a time. */
+    int64_t *cursor = reg == 6 ? &b->payload_offset : &b->output_offset;
+    const int64_t previous = *cursor;
     const int64_t delta = (int64_t)offset - previous;
-    b->payload_offset = offset;
+    *cursor = offset;
     if (previous >= 0 && delta >= -2048 && delta <= 2047) {
         if (delta)
-            word(b, ((uint32_t)delta & 0xfffu) << 20 | 6u << 15 | 6u << 7 | 0x13u);
+            word(b, ((uint32_t)delta & 0xfffu) << 20 | reg << 15 | reg << 7 | 0x13u);
         return;
     }
     /* Keep the validator's bounded x1/warp-relative pointer provenance.
      * LUI is a data value, never an ordinary-memory address authority. */
     if (offset <= 4088) {
         unsigned step = offset > 2044 ? 2044 : offset;
-        word(b, step << 20 | 7u << 15 | 6u << 7 | 0x13u);
-        if (offset > step) word(b, (offset-step) << 20 | 6u << 15 | 6u << 7 | 0x13u);
+        word(b, step << 20 | 7u << 15 | reg << 7 | 0x13u);
+        if (offset > step) word(b, (offset-step) << 20 | reg << 15 | reg << 7 | 0x13u);
     } else {
-        scalar(b, 6, array);
-        word(b, 1u << 25 | 6u << 20 | 5u << 15 | 6u << 7 | 0x33u);
-        word(b, 6u << 20 | 7u << 15 | 6u << 7 | 0x33u);
+        scalar(b, reg, array);
+        word(b, 1u << 25 | reg << 20 | 5u << 15 | reg << 7 | 0x33u);
+        word(b, reg << 20 | 7u << 15 | reg << 7 | 0x33u);
     }
 }
 static void load(struct build *b, unsigned to, unsigned array)
-{ address(b, array); word(b, 1u << 25 | 6u << 15 | 6u << 12 | to << 7 | 7u); }
+{ address(b, array, 6); word(b, 1u << 25 | 6u << 15 | 6u << 12 | to << 7 | 7u); }
 static void store(struct build *b, unsigned from, unsigned array)
-{ address(b, array); word(b, 1u << 25 | 6u << 15 | 6u << 12 | from << 7 | 0x27u); }
+{
+    const unsigned reg = b->direct_textures ? 14 : 6;
+    address(b, array, reg);
+    word(b, 1u << 25 | reg << 15 | 6u << 12 | from << 7 | 0x27u);
+}
 
 struct comparison {
     unsigned function, format;
@@ -662,7 +679,7 @@ static unsigned alu_source(struct build *b, const struct tgsi_full_src_register 
     unsigned channel, unsigned scratch, bool centroid)
 {
     unsigned reg = scratch;
-    if ((b->geometry_pixel_mask || (b->tessellation_vertex && b->texture)) &&
+    if ((b->direct_textures || b->geometry_pixel_mask || (b->tessellation_vertex && b->texture)) &&
         s->Register.File == TGSI_FILE_TEMPORARY) {
         /* ALU results stay in scratch until all source channels have been read. */
         const int i = s->Register.Index;
@@ -788,7 +805,20 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
     const bool array = opengpu_checked_texture_array(target);
-    if (gather) {
+    /* All lanes in this straight-line program retain the eight parameter
+     * pairs until another texture operation writes them. Only reuse an
+     * identical immediate (including its swizzle and explicit LOD). The
+     * sampler and control registers still have to be set for every use. */
+    const bool immediate = b->direct_textures && target == TGSI_TEXTURE_2D &&
+        (operation == TGSI_OPCODE_TEX || operation == TGSI_OPCODE_TXL) &&
+        coord->Register.File == TGSI_FILE_IMMEDIATE;
+    const bool reuse = immediate && b->immediate_sample_op == operation &&
+        !memcmp(&b->immediate_coords, &coord->Register, sizeof(b->immediate_coords));
+    b->immediate_sample_op = immediate ? operation : 0;
+    b->immediate_coords = coord->Register;
+    if (reuse) {
+        splat(b, 27, operation == TGSI_OPCODE_TXL);
+    } else if (gather) {
         if (gather_parameters(b, in))
             return -1;
     } else if (function == 6) {
@@ -1074,7 +1104,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
             if(interpolation_source(b,&in->Src[0].Register,c,22+c,interpolation))return -1;
             continue;
         }
-        if ((b->geometry_vertex || b->geometry_pixel_mask) && op == TGSI_OPCODE_MOV &&
+        if ((b->direct_textures || b->geometry_vertex || b->geometry_pixel_mask) && op == TGSI_OPCODE_MOV &&
             !in->Src[0].Register.Absolute && !in->Src[0].Register.Negate) {
             if (source(b, &in->Src[0], c, 22 + c, false)) return -1;
             continue;
@@ -1163,7 +1193,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
     struct opengpu_native_ordinary_fragment *ordinary, unsigned advanced_blend_modes,
     uint32_t *interpolation_version, bool force_joint_sample_interpolation)
 {
-    struct build b = {.payload_offset = -1}; struct tgsi_parse_context parse; int ended = 0;
+    struct build b = {.payload_offset = -1, .output_offset = -1}; struct tgsi_parse_context parse; int ended = 0;
     uint8_t observed[native_token_limit + 2] = {0};
     unsigned observed_blend_modes = 0;
     if (!tokens || !layout || !out || layout->stage > 1 || !layout->capacity ||
@@ -1217,6 +1247,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
             if (ret == 1) { ended = 1; ret = 0; } break;
         default: ret = -1;
         }
+        if (ret < 0) { b.failed = 1; break; }
     }
     tgsi_parse_free(&parse);
     if(v2){
