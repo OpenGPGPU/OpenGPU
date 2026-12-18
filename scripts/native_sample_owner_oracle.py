@@ -5466,8 +5466,9 @@ def verify_public_gles31_polygon_offset_stencil_only_bypass_draw(initial, return
         require(initial.read(start, 16) == black * 4,
                 f'wrong initial GLES polygon-offset-stencil-only-bypass color row {row}')
         if returned is not None:
-            require(returned.read(start, 16) == red * 4,
-                    f'wrong GLES polygon-offset-stencil-only-bypass color row {row}')
+            actual = returned.read(start, 16)
+            require(actual == red * 4,
+                    f'wrong GLES polygon-offset-stencil-only-bypass color row {row}: {actual.hex()}')
     allowed.append(stencil_range)
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command
