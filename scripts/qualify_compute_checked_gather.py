@@ -25,6 +25,7 @@ from compute_owner_controller import atomic, finish_compute_session, input_diges
 from compute_owner_oracle import SparseMemory, verify as verify_compute
 from compute_owner_protocol import profile_bytes, strict_json
 from native_sample_owner_protocol import bridge_profile_bytes, profile_bytes as sample_profile_bytes
+from native_vertex_fetch_oracle import INDEX_WIDTHS
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
 from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest, link_verilator_program,
@@ -32,6 +33,12 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
+GLES_RESOURCE_DRAWS = {
+    '--gles31-dual-stage-resources-draw': 'both stages at their resource limits',
+    '--gles31-dual-stage-indexed-draw': 'both stages with indexed blending, depth, stencil and scissor',
+    **{f'--gles31-full-input-{name}-draw': f'16 attributes, {8 * width}-bit restart indices and four instances'
+       for name, width in INDEX_WIDTHS.items()},
+}
 PLAIN_COMPUTE_SCHEMAS = {
     'indirect-draw-args': 'opengpu-compute-indirect-draw-args-oracle-v1',
     FP32_CASE: FP32_SCHEMA,
@@ -433,10 +440,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-triangle-fan-draw' else
                                '--public-gles31-vertex-uniform-block-draw'
                                if mode == '--gles31-vertex-uniform-block-draw' else
-                               '--public-gles31-dual-stage-resources-draw'
-                               if mode == '--gles31-dual-stage-resources-draw' else
-                               '--public-gles31-dual-stage-indexed-draw'
-                               if mode == '--gles31-dual-stage-indexed-draw' else
+                               '--public-' + mode[2:] if mode in GLES_RESOURCE_DRAWS else
                                '--public-gles31-full-resource-combo-draw'
                                if mode == '--gles31-full-resource-combo-draw' else
                                '--public-gles31-ubo-alias-limit-draw'
@@ -1498,13 +1502,12 @@ def main():
                        help='submit a vertex-uniform-block draw through default GLES 3.1')
     cases.add_argument('--public-gles31-vertex-uniform-block-draw', action='store_true',
                        help='replay a public GLES 3.1 vertex-uniform-block draw on the shared model')
-    for name, description in (('resources', 'both stages at their resource limits'),
-                              ('indexed', 'both stages with indexed blending, depth, stencil and scissor')):
-        option = f'gles31-dual-stage-{name}-draw'
-        cases.add_argument(f'--public-{option}-preflight', dest='gles_preflight',
-                           action='store_const', const='--' + option, help=f'submit a GLES 3.1 draw with {description}')
-        cases.add_argument(f'--public-{option}', dest='gles_resource_draw',
-                           action='store_const', const='--' + option, help=f'replay a GLES 3.1 draw with {description}')
+    for option, description in GLES_RESOURCE_DRAWS.items():
+        public = '--public-' + option[2:]
+        cases.add_argument(public + '-preflight', dest='gles_preflight',
+                           action='store_const', const=option, help=f'submit a GLES 3.1 draw with {description}')
+        cases.add_argument(public, dest='gles_resource_draw',
+                           action='store_const', const=option, help=f'replay a GLES 3.1 draw with {description}')
     cases.add_argument('--public-gles31-full-resource-combo-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-full-resource-combo-draw',
                        help='submit a combined ordinary-resource draw through default GLES 3.1')

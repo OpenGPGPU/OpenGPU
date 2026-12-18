@@ -29,6 +29,50 @@ from test_native_sample_gny2_oracle import fixture as completion_fixture
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class VertexFetchOracleTests(unittest.TestCase):
+    def test_restart_precedes_signed_bias_and_resets_topology(self):
+        from native_vertex_fetch_oracle import FORMATS, index_stream, triangles
+
+        self.assertEqual(set().union(*FORMATS.values()), set(range(25)))
+        for width, expected in (
+            (1, [(2, 0, 3), (5, 7, 4)]),
+            (2, [(2, 0, 3), (3, 0, 1), (5, 7, 4), (4, 7, 6)]),
+            (4, [(2, 0, 3), (2, 3, 1), (5, 7, 4), (5, 4, 6)]),
+        ):
+            with self.subTest(width=width):
+                self.assertEqual(list(triangles(width, index_stream(width))), expected)
+
+    def test_signed_fixed_point_packed_alpha_defaults_and_last_byte(self):
+        from native_vertex_fetch_oracle import attribute, binding_bytes, images, index_stream
+
+        buffers = [binding_bytes(2, slot) for slot in range(16)]
+        self.assertEqual(attribute(2, buffers, 14, 3, 1), (10/16, -13/16, 1, -19/16))
+        self.assertEqual(attribute(2, buffers, 14, 3, 2), (-15/16, 18/16, -2/16, 5/16))
+        self.assertEqual(attribute(2, buffers, 11, 3, 0)[3], -1)
+        self.assertEqual(attribute(2, buffers, 3, 3, 0)[2:], (0, 1))
+        self.assertEqual(len(buffers[15]), 16 + 8 * 2048)
+        self.assertEqual(attribute(2, buffers, 15, 7, 0), (buffers[15][-1], 0, 0, 1))
+        # The right strip uses vertex 4 as provoking vertex. A one-byte
+        # change there must affect only the red channel of the last attachment.
+        before = images(2, index_stream(2), buffers)
+        buffers[15] = bytearray(buffers[15])
+        buffers[15][16 + 5 * 2048 - 1] += 1
+        after = images(2, index_stream(2), buffers)
+        self.assertEqual(before[:3], after[:3])
+        self.assertEqual([b-a for a, b in zip(before[3], after[3])], ([0]*12 + [1, 0, 0, 0])*4)
+
+    def test_center_coverage_gap_and_provoking_vertex(self):
+        from native_vertex_fetch_oracle import binding_bytes, images, index_stream
+
+        for width, red in ((1, [81, 0, 0, 111]), (2, [81, 96, 0, 111]), (4, [88, 89, 0, 123])):
+            with self.subTest(width=width):
+                outputs = images(width, index_stream(width), [binding_bytes(width, i) for i in range(16)])
+                self.assertEqual(list(outputs[0][:16:4]), red)
+                for rgba in outputs:
+                    for row in range(4):
+                        self.assertEqual(rgba[row*16+8:row*16+12], bytes(4))
+
+
 class ScreenLinearOracleTests(unittest.TestCase):
     def test_clipped_triangle_mixes_window_and_perspective_weights(self):
         clear = bytes(16)

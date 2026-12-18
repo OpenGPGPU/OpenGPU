@@ -670,7 +670,7 @@ class ExecutorTests(unittest.TestCase):
         q.builder.validate_driver_includes([q.ROOT/n for n in
             [files[0],*q.DEFAULT_DEPENDENCIES,*files[1:]]],self.out/'flashsim-dut/dut.h',self.out/'flashsim-dut')
         for name in ('scripts/native_sample_owner_controller.py','scripts/native_sample_owner_oracle.py',
-                     'scripts/native_sample_gny2_oracle.py',
+                     'scripts/native_sample_gny2_oracle.py', 'scripts/native_vertex_fetch_oracle.py',
                      'scripts/native_sample_owner_recipe.py', 'scripts/qualify_native_sample_owner.py',
                      'scripts/native_sample_compiler_inputs.py',
                      'userspace/opengpu_native_sample_graphics.c','userspace/opengpu_native_sample_graphics.h',

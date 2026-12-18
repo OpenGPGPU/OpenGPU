@@ -20,6 +20,7 @@ import tempfile
 import time
 
 from compute_owner_cases import GRAPHICS_BITFIELD_CASES, NORMALIZED_PACKING_FORMATS
+from native_vertex_fetch_oracle import INDEX_WIDTHS
 from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
@@ -96,6 +97,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_mediump_draw,
                                         verify_public_gles31_uniform_block_draw,
                                         verify_public_gles31_vertex_uniform_block_draw,
+                                        verify_public_gles31_full_input_draw,
                                         verify_public_gles31_full_resource_combo_draw,
                                         verify_public_gles31_ubo_alias_limit_draw,
                                         verify_public_gles31_edge_tie_draw,
@@ -1189,6 +1191,10 @@ def main(argv=None):
     mode.add_argument('--public-gles31-vertex-uniform-block-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 vertex-uniform-block draw',
                       help='replay a public GLES 3.1 vertex-uniform-block draw')
+    for name, width in INDEX_WIDTHS.items():
+        mode.add_argument(f'--public-gles31-full-input-{name}-draw', dest='public_gles_textures',
+                          action='store_const', const=f'3.1 full-input-{name} draw',
+                          help=f'replay all 16 attributes with {8 * width}-bit restart indices and signed base vertex')
     mode.add_argument('--public-gles31-dual-stage-indexed-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 dual-stage-indexed draw',
                       help='replay both stages with independent MRT blending and scissored depth and stencil tests')
@@ -1862,6 +1868,9 @@ def main(argv=None):
                                        'the uniform-block framebuffer output'),
             '3.1 vertex-uniform-block draw': (verify_public_gles31_vertex_uniform_block_draw,
                                               'the vertex-uniform-block framebuffer output'),
+            **{f'3.1 full-input-{name} draw': (partial(verify_public_gles31_full_input_draw, index_width=width),
+                                               f'{8 * width}-bit indexed fetch, interpolation and all four images')
+               for name, width in INDEX_WIDTHS.items()},
             '3.1 dual-stage-indexed draw': (partial(verify_public_gles31_full_resource_combo_draw,
                                                       dual_stage=True, indexed=True),
                                               'both stages, indexed blending and D24S8 writeback'),
