@@ -13822,6 +13822,143 @@ static int public_es31_four_attachments(const char *graphics_profile, const char
     return 0;
 }
 
+static int submit_public_es31_four_attachments_depth(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    public_texture_count = 1;
+    public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
+    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
+    unsigned found = 0;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE || images[i].index == 4)
+            continue;
+        const unsigned slot = images[i].index;
+        assert(slot < ARRAY_SIZE(public_mrt_colors) && !(found & (1u << slot)) && images[i].access == 3);
+        public_mrt_colors[slot] = images[i].gem_handle;
+        found |= 1u << slot;
+    }
+    assert(found == 15);
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    sample_live_plan = plan->draw;
+    assert(!native_kernel_syncobj_register(session, request->out_syncobj));
+    const int error = native_kernel_submit(session, request, NULL, NULL);
+    if (error) {
+        errno = -error;
+        return -1;
+    }
+    assert(request->fence_seqno);
+    sample_expected.syncobj = request->out_syncobj;
+    ++sample_expected.submits;
+    return 0;
+}
+
+static int public_es31_four_attachments_blend_depth(const char *graphics_profile, const char *compute_profile,
+    const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_four_attachments_depth, false);
+    native_sync_wait = wait_public_mrt_textures;
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLuint colors[4];
+    for (unsigned slot = 0; slot < ARRAY_SIZE(colors); ++slot) {
+        colors[slot] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + slot, GL_RENDERBUFFER, colors[slot]);
+    }
+    static const GLenum draw_buffers[4] = {
+        GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1,
+        GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(ARRAY_SIZE(draw_buffers), draw_buffers);
+    const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH24_STENCIL8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    /* The left half writes window depth 0.375 and passes LESS against the 0.5
+     * clear; the right half writes 0.625 and is rejected. Additive indexed
+     * blending applies to all four attachments while the green channel mask
+     * preserves the cleared green value. */
+    static const float positions[] = {
+        -1.0f, -1.0f, -0.25f, 1.0f,  0.0f, -1.0f, -0.25f, 1.0f, -1.0f, 1.0f, -0.25f, 1.0f,
+         0.0f, -1.0f, -0.25f, 1.0f,  0.0f,  1.0f, -0.25f, 1.0f, -1.0f, 1.0f, -0.25f, 1.0f,
+         0.0f, -1.0f,  0.25f, 1.0f,  1.0f, -1.0f,  0.25f, 1.0f,  0.0f, 1.0f,  0.25f, 1.0f,
+         1.0f, -1.0f,  0.25f, 1.0f,  1.0f,  1.0f,  0.25f, 1.0f,  0.0f, 1.0f,  0.25f, 1.0f};
+    const GLuint vertex = bind_gl_positions(positions, sizeof(positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glClearColor(64.0f / 255.0f, 32.0f / 255.0f, 16.0f / 255.0f, 1.0f);
+    glClearDepthf(0.5f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "layout(location=0) out vec4 color0;layout(location=1) out vec4 color1;"
+        "layout(location=2) out vec4 color2;layout(location=3) out vec4 color3;"
+        "void main(){vec4 base=texture(tex,vec2(0.5,0.5));"
+        "color0=base*vec4(128.0/255.0,64.0/255.0,32.0/255.0,128.0/255.0);"
+        "color1=base*vec4(0.0,128.0/255.0,64.0/255.0,0.0);"
+        "color2=base*vec4(32.0/255.0,0.0,128.0/255.0,64.0/255.0);"
+        "color3=base*vec4(192.0/255.0,128.0/255.0,0.0,192.0/255.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        static const GLubyte expected[4][4] = {
+            {192, 32, 48, 255}, {64, 32, 80, 255},
+            {96, 32, 144, 255}, {255, 32, 16, 255}};
+        static const GLubyte clear[4] = {64, 32, 16, 255};
+        for (unsigned slot = 0; slot < ARRAY_SIZE(colors); ++slot) {
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + slot);
+            GLubyte pixels[4][WIDTH][4];
+            glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            assert(glGetError() == GL_NO_ERROR);
+            for (unsigned y = 0; y < 4; ++y)
+                for (unsigned x = 0; x < WIDTH; ++x)
+                    assert(!memcmp(pixels[y][x], x < 2 ? expected[slot] : clear, 4));
+        }
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(ARRAY_SIZE(colors), colors);
+    glDeleteRenderbuffers(1, &depth);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.1 four-attachments-blend-depth draw completed with device readback." :
+                     "Default OpenGL ES 3.1 four-attachments-blend-depth draw passed protected submission.");
+    return 0;
+}
+
 static int public_es31_viewport_scissor_clip(const char *graphics_profile, const char *compute_profile,
     const char *directory)
 {
