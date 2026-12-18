@@ -12,6 +12,7 @@ enum public_multisample_case {
     GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
     GL_SAMPLE_RATE_DRAW, GLES_SAMPLE_RATE_DRAW, GLES_SAMPLE_INTERPOLATION_DRAW,
     GLES_SAMPLE_MINIMUM_ZERO_DRAW, GLES_SAMPLE_MINIMUM_HALF_DRAW,
+    GLES_SAMPLE_POLYGON_OFFSET_DRAW,
 };
 
 static bool public_sample_minimum_case(enum public_multisample_case test)
@@ -23,6 +24,11 @@ static bool public_gles_sample_case(enum public_multisample_case test)
 {
     return test == GLES_SAMPLE_RATE_DRAW || test == GLES_SAMPLE_INTERPOLATION_DRAW ||
            public_sample_minimum_case(test);
+}
+
+static bool public_gles_context_case(enum public_multisample_case test)
+{
+    return public_gles_sample_case(test) || test == GLES_SAMPLE_POLYGON_OFFSET_DRAW;
 }
 
 static bool public_sample_rate_case(enum public_multisample_case test)
@@ -60,6 +66,13 @@ static const float gl_interpolation_positions[] = {
     -0.6875f, -1, 0, 1,   1, -1, 0, 1,   -0.6875f, 1, 0, 1,
 };
 
+/* The triangle writes NDC z=0 (window depth 0.5), matching the depth
+ * clear. LESS rejects equal depth unless the negative polygon offset lowers
+ * it first. */
+static const float gl_polygon_offset_positions[] = {
+    -1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f, -1.0f, 3.0f, 0.0f, 1.0f,
+};
+
 static const float *public_multisample_vertices(size_t *bytes)
 {
     if (public_sample_case == GL_SAMPLE_STENCIL_DRAW) {
@@ -73,6 +86,10 @@ static const float *public_multisample_vertices(size_t *bytes)
     if (public_sample_case == GLES_SAMPLE_INTERPOLATION_DRAW) {
         *bytes = sizeof(gl_interpolation_positions);
         return gl_interpolation_positions;
+    }
+    if (public_sample_case == GLES_SAMPLE_POLYGON_OFFSET_DRAW) {
+        *bytes = sizeof(gl_polygon_offset_positions);
+        return gl_polygon_offset_positions;
     }
     *bytes = sizeof(gl_positions);
     return gl_positions;
@@ -113,7 +130,7 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
                 public_resolve_source = images[i].gem_handle;
             } else if (images[i].role == OPENGPU_NATIVE_FRAME_RESOURCE_RESOLVE) {
                 assert(!public_resolve_destination && !images[i].index && images[i].access == 2);
-                const unsigned offset = public_gles_sample_case(public_sample_case) ? 0 : 68;
+                const unsigned offset = public_gles_context_case(public_sample_case) ? 0 : 68;
                 assert(images[i].offset == offset && images[i].bytes == 144);
                 public_resolve_destination = images[i].gem_handle;
             }
@@ -122,13 +139,14 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
     } else {
         const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
         const bool rate = public_sample_rate_case(public_sample_case);
+        const bool polygon_offset = public_sample_case == GLES_SAMPLE_POLYGON_OFFSET_DRAW;
         const unsigned raster_mask = center ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_WORD :
-            !textured && !rate && public_sample_count == 4 ? 0x1e : 0;
+            !textured && !rate && !polygon_offset && public_sample_count == 4 ? 0x1e : 0;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
                (center || public_sample_case == GL_SAMPLE_STENCIL_DRAW));
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
-               (!center && !textured && !rate && public_sample_count > 1 ? 2u : 1u));
+               (!center && !textured && !rate && !polygon_offset && public_sample_count > 1 ? 2u : 1u));
         if (rate) {
             const unsigned version = public_sample_case == GLES_SAMPLE_MINIMUM_ZERO_DRAW ?
                 OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD :
@@ -267,9 +285,10 @@ static void public_coverage_draw(void)
     const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
     const bool textured = public_sample_case == GL_SAMPLE_TEXTURE_DRAW;
     const bool interpolation = public_sample_case == GLES_SAMPLE_INTERPOLATION_DRAW;
-    const bool gles = public_gles_sample_case(public_sample_case);
+    const bool gles = public_gles_context_case(public_sample_case);
     const bool rate = public_sample_rate_case(public_sample_case);
-    const bool coverage = !textured && !rate;
+    const bool polygon_offset = public_sample_case == GLES_SAMPLE_POLYGON_OFFSET_DRAW;
+    const bool coverage = !textured && !rate && !polygon_offset;
     const char *vertex = interpolation ?
         "#version 300 es\n#extension GL_OES_shader_multisample_interpolation : require\n"
         "in vec4 a0; out vec4 centerValue; sample out vec4 sampleValue; centroid out vec4 centroidValue;"
@@ -299,6 +318,12 @@ static void public_coverage_draw(void)
         "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
         "void main(){vec2 p=gl_FragCoord.xy*0.25;vec4 c=vec4(p*p,0.25,1.0);"
         "c0=c;c1=c.zxyw;c2=c.yzxw;c3=c.wxyz;}" :
+        polygon_offset ?
+        "#version 300 es\nprecision highp float;\n"
+        "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
+        "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
+        "void main(){c0=vec4(1.0,0.0,0.0,1.0);c1=vec4(0.0,1.0,0.0,1.0);"
+        "c2=vec4(0.0,0.0,1.0,1.0);c3=vec4(1.0,1.0,1.0,1.0);}" :
         gles ?
         "#version 300 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\n"
         "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
@@ -400,6 +425,11 @@ static void public_coverage_draw(void)
            glIsEnabled(GL_SAMPLE_COVERAGE) == coverage && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == coverage);
     glDisable(GL_DITHER);
     glEnable(GL_DEPTH_TEST);
+    if (polygon_offset) {
+        glDepthMask(GL_FALSE);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-1.0f, -1.0f);
+    }
     glViewport(0, 0, WIDTH, HEIGHT);
     glDrawArrays(GL_TRIANGLES, 0, bytes / (4 * sizeof(float)));
     glFinish();
@@ -498,6 +528,7 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
         glBindFramebuffer(GL_READ_FRAMEBUFFER, destination);
         GLubyte pixels[GL_RESOLVE_SIZE * GL_RESOLVE_SIZE][4];
         const GLubyte untouched[] = {0, 255, 0, 255}, dark[] = {0, 0, 0, 0}, covered[] = {128, 0, 0, 96};
+        const GLubyte polygon_covered[] = {255, 0, 0, 255};
         const GLubyte sample_rate_colors[][4] = {{32, 32, 32, 128}, {32, 64, 80, 128}};
         const GLubyte center_colors[][4] = {{96, 0, 0, 64}, {159, 0, 0, 64}};
         glReadPixels(0, 0, GL_RESOLVE_SIZE, GL_RESOLVE_SIZE, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
@@ -520,6 +551,8 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
                         expected = computed;
                     } else if (public_sample_rate_case(public_sample_case))
                         expected = sample_rate_colors[public_sample_count == 4];
+                    else if (public_sample_case == GLES_SAMPLE_POLYGON_OFFSET_DRAW)
+                        expected = polygon_covered;
                     else
                         expected = x < first_covered_column ? dark : covered;
                 }
@@ -634,11 +667,13 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     public_sample_count = minimum ? 4 : argv[1][0] - '0';
     public_sample_case = test;
     const bool center = test == GL_SAMPLE_CENTER_DRAW;
-    const bool gles = public_gles_sample_case(test);
+    const bool gles = public_gles_context_case(test);
     const bool rate = public_sample_rate_case(test);
+    const bool polygon_offset = test == GLES_SAMPLE_POLYGON_OFFSET_DRAW;
     assert(!gles || argc >= 3);
     assert(test != GL_SAMPLE_TEXTURE_DRAW || (argc >= 3 && public_sample_count == 4));
-    assert(center ? argc >= 3 && public_sample_count > 1 : rate || argc < 4 || public_sample_count == 4);
+    assert(center ? argc >= 3 && public_sample_count > 1 :
+           rate || polygon_offset || argc < 4 || public_sample_count == 4);
     if (argc >= 3) {
         sample_preflight_load(argv[2]);
         assert(!center || opengpu_native_sample_center_coverage(&sample_profile.limits));
@@ -725,12 +760,14 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
                samples == (public_sample_count > 1 ? (GLint)public_sample_count : 0));
         glClearColor(0, 0, 0, 0);
         glClearStencil(0x5a);
+        if (polygon_offset)
+            glClearDepthf(0.5f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         if (test == GL_SAMPLE_STENCIL_DRAW)
             public_stencil_setup();
         public_coverage_draw();
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
-        if (public_sample_count == 4 || center || (rate && public_sample_count == 2)) {
+        if (public_sample_count == 4 || center || polygon_offset || (rate && public_sample_count == 2)) {
             public_sample_resolve = true;
             resolve_public_samples(framebuffer, gles);
             assert(sample_expected.submits == 2 && sample_expected.waits == 2);

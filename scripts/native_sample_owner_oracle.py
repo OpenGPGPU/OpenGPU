@@ -11348,7 +11348,8 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
 
 
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                   *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
+                                   *, stencil=False, center=False, textured=False, polygon_offset=False,
+                                   sample_test=None, samples=4,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
                                                              owner_profile=owner_profile, samples=samples)
@@ -11360,15 +11361,27 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     def vertex(name):
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
-    version = 4 if sample_test == 'minimum-zero' else 6
-    expected_state = ((version, samples.bit_length() - 1, 15, 0, 1, 1, 0, 1, 0) if sample_test else
-                      (4, 2, 15, 0, 1, 1, 0, 1, 0) if textured else
-                      (4, samples.bit_length() - 1, 15, 1, 1, 1, 6, 1, 1) if center else
-                      (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)))
-    require(tuple(field(state, sc, name) for name in (
-        'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
-        'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')) ==
-        expected_state, 'OpenGL coverage, fragment rate or test state changed')
+    if polygon_offset:
+        require(tuple(field(state, sc, name) for name in
+                      ('fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
+                       'tests.version', 'tests.depthEnable', 'tests.depthFunction',
+                       'tests.depthWrite', 'tests.stencilEnable')) ==
+                (samples.bit_length() - 1, 15, 0, 1, 1, 0, 0, 0),
+                'OpenGL ES polygon-offset multisample test state changed')
+        require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                      ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+                (2, 1, 0xbf800000, 0xbf800000),
+                'OpenGL ES polygon-offset multisample did not program raster v2 offset state')
+    else:
+        version = 4 if sample_test == 'minimum-zero' else 6
+        expected_state = ((version, samples.bit_length() - 1, 15, 0, 1, 1, 0, 1, 0) if sample_test else
+                          (4, 2, 15, 0, 1, 1, 0, 1, 0) if textured else
+                          (4, samples.bit_length() - 1, 15, 1, 1, 1, 6, 1, 1) if center else
+                          (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)))
+        require(tuple(field(state, sc, name) for name in (
+            'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
+            'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')) ==
+            expected_state, 'OpenGL coverage, fragment rate or test state changed')
     if textured:
         verify_public_gl_texture_inputs(initial, space, writable, state, sc, description.get('textures'))
     if sample_test in ('rate', 'interpolation'):
@@ -11401,6 +11414,10 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     allowed = []
     shades = tuple(bytes(color) for color in ((255, 0, 0, 191), (0, 255, 0, 64), (0, 0, 255, 128),
                                              (255, 255, 255, 255))) + (struct.pack('<I', 0x5a800000),)
+    polygon_shades = tuple(bytes(color) for color in ((255, 0, 0, 255), (0, 255, 0, 255),
+                                                      (0, 0, 255, 255), (255, 255, 255, 255))) + (
+        struct.pack('<I', 0x5a800000),)
+    polygon_clear = (bytes(4),) * 4 + (struct.pack('<I', 0x5a800000),)
     for slot, allocation, shade in zip(range(5), description['colors'], shades, strict=True):
         if slot == 4:
             require(get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 4, 'wrong GL D24S8 depth target')
@@ -11421,13 +11438,17 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         require(span == (physical, physical + extent) and size >= (extent if sample_test else 256) and
                 tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'STORE')) ==
                 (4, 4, pitch, 1, 1), f'wrong original GL multisample image at slot {slot}')
-        before = public_multisample_stencil(False) if stencil_slot else clear * (16 * samples)
-        expected = (b''.join(public_gl_textured_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
-                    if textured else
-                    b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
-                    if center else public_multisample_stencil(True) if stencil_slot else
-                    public_gl_sample_test_image(slot, samples, sample_test) if sample_test else
-                    public_multisample_pixels(clear, shade, stencil))
+        if polygon_offset:
+            before = polygon_clear[slot] * (16 * samples)
+            expected = polygon_shades[slot] * (16 * samples)
+        else:
+            before = public_multisample_stencil(False) if stencil_slot else clear * (16 * samples)
+            expected = (b''.join(public_gl_textured_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
+                        if textured else
+                        b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
+                        if center else public_multisample_stencil(True) if stencil_slot else
+                        public_gl_sample_test_image(slot, samples, sample_test) if sample_test else
+                        public_multisample_pixels(clear, shade, stencil))
         for y in range(4):
             start = physical + y * pitch
             row = slice(y * row_bytes, (y + 1) * row_bytes)
@@ -11747,7 +11768,8 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
-                                      *, stencil=False, center=False, textured=False, sample_test=None, samples=4,
+                                      *, stencil=False, center=False, textured=False, polygon_offset=False,
+                                      sample_test=None, samples=4,
                                       owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
@@ -11770,7 +11792,8 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
                 space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
         if write:
             public_multisample_writable(space, writable, base, limit)
-    expected_source = (public_gl_sample_test_image(0, samples, sample_test) if sample_test else
+    expected_source = ((bytes((255, 0, 0, 255)) * (16 * samples)) if polygon_offset else
+                       public_gl_sample_test_image(0, samples, sample_test) if sample_test else
                        b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
                        if textured else
                        b''.join(public_center_pixel(0, x, y) * samples for y in range(4) for x in range(4))
@@ -11789,7 +11812,9 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
     if returned is not None:
         first = 3 if stencil else 1
         for y, (start, end) in enumerate(pixels):
-            if sample_test:
+            if polygon_offset:
+                expected = bytes((255, 0, 0, 255)) * 4
+            elif sample_test:
                 row = expected_source[y * row_bytes:(y + 1) * row_bytes]
                 expected = b''.join(resolve_rgba8_pixel(row[x:x + 4 * samples], samples)
                                     for x in range(0, row_bytes, 4 * samples))

@@ -1323,6 +1323,8 @@ int main(int argc, char **argv)
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_STENCIL_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-center"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_CENTER_DRAW);
+    if (argc >= 2 && !strcmp(argv[1], "--multisample-polygon-offset-gles"))
+        return public_gl_multisample(argc - 1, argv + 1, GLES_SAMPLE_POLYGON_OFFSET_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-textures"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_TEXTURE_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-rate"))
