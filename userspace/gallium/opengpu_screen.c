@@ -227,6 +227,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     case PIPE_CAP_GLSL_TESS_LEVELS_AS_INPUTS:
         return opengpu_screen_joint_frame_limits(screen) != NULL;
+    case PIPE_CAP_MAX_VERTEX_ELEMENT_SRC_OFFSET:
+        /* Mesa validates glVertexAttribFormat against this separate limit.
+         * Native input v2 keeps the relative byte offset in its own word. */
+        return opengpu_screen_sample_runtime(screen) || opengpu_screen_joint_frame_limits(screen) ? 2047 : 0;
     case PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT:
         return opengpu_screen_sample_runtime(screen) ? OPENGPU_UNIFORM_BLOCK_BYTES : 0;
     case PIPE_CAP_MAX_GEOMETRY_OUTPUT_VERTICES:
