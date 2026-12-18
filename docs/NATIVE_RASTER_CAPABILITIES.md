@@ -812,6 +812,28 @@ for mode in point-bypass line-bypass no-depth-bypass frag-depth-bypass; do
 done
 ```
 
+The public GLES 3.1 stencil-only polygon-offset bypass draw
+(`--public-gles31-polygon-offset-stencil-only-bypass-draw`) binds an RGBA8
+color renderbuffer and an S8 stencil-only renderbuffer, clears color and
+stencil to zero, enables `GL_STENCIL_TEST` with `GL_EQUAL` reference and mask
+0, and enables `GL_POLYGON_OFFSET_FILL` with `glPolygonOffset(0, 16777216)`.
+The stencil-only attachment provides no depth resolution, so the positive fill
+offset must be bypassed and the full-frame triangle must pass the stencil test
+and leave all 16 pixels red. The oracle asserts the captured raster v2 offset
+words (enable=1, factor=0, units=0x4b800000), depth test disabled, stencil test
+enabled with matching front/back state, frame depth format 0 and stencil
+format 6, the 4×4/16-pitch slot 5 S8 stencil view covering 52 guarded bytes
+initially zero, transparent initial color rows, all red result rows, API
+`glReadPixels` readback, allocation guards and acknowledged cleanup. The shared
+model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-polygon-offset-stencil-only-bypass-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-polygon-offset-stencil-only-bypass-draw --timeout 10800
+```
+
 The public GLES 3.1 invalid-line-width draw
 (`--public-gles31-invalid-line-width-draw`) sets a valid line width of 3.0,
 then calls `glLineWidth(0)` and `glLineWidth(-2)`, observing
