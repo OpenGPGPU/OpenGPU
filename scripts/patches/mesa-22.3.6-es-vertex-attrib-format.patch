@@ -1,0 +1,9 @@
+--- a/src/mesa/main/varray.c
++++ b/src/mesa/main/varray.c
+@@ -75,5 +75,5 @@
+                                   INT_BIT | UNSIGNED_INT_BIT | \
+                                   HALF_BIT | FLOAT_BIT | DOUBLE_BIT | \
+-                                  FIXED_GL_BIT | \
++                                  FIXED_ES_BIT | FIXED_GL_BIT | \
+                                   UNSIGNED_INT_2_10_10_10_REV_BIT | \
+                                   INT_2_10_10_10_REV_BIT | \
