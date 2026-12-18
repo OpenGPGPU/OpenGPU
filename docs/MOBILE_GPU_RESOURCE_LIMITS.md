@@ -830,6 +830,39 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-independent-blend-draw --timeout 10800
 ```
 
+### Public GLES 3.1 four-attachment independent blend, depth and stencil
+
+The public GLES 3.1 four-attachment independent-blend depth-stencil draw
+(`--public-gles31-four-attachments-independent-blend-depth-stencil-draw`)
+binds four separate 4×4 RGBA8 renderbuffers plus a shared 4×4 D24S8
+depth-stencil attachment. It clears color to `(64, 32, 16, 255)`, depth to 0.5
+and stencil to 0, then uses scissored stencil clears to write stencil 1 on
+columns 0–1 and stencil 2 on columns 2–3. Four one-pixel-wide triangle pairs
+write window depth 0.375 (columns 0 and 2) or 0.625 (columns 1 and 3) under
+`GL_LESS`; `GL_EQUAL` reference 1 tests stencil, so column 0 passes both tests,
+column 1 fails depth, column 2 fails stencil and column 3 fails both. The
+per-attachment indexed blend state matches the independent-blend draw:
+attachment 0 uses additive `GL_ONE/GL_ONE` (alpha `GL_ONE/GL_ZERO`) with mask
+15, attachment 1 uses RGB `GL_FUNC_SUBTRACT` with `GL_ONE/GL_ONE` (alpha
+`GL_ZERO/GL_ONE`) and mask 13, attachment 2 uses RGB
+`GL_FUNC_REVERSE_SUBTRACT` with `GL_ONE/GL_ONE` and mask 15, and attachment 3
+has blending disabled with mask 7. Only column 0 produces `(192, 96, 48, 255)`,
+`(128, 32, 48, 255)`, `(48, 32, 8, 255)` and `(192, 128, 0, 255)`; columns 1–3
+retain the clear color in all four attachments. The oracle asserts captured
+fragment/blend/depth/stencil state, blend buffer words
+`(0x07800223, 0x06822023, 0x07842223, 0x03800000)`, frame channel masks
+`(15, 13, 15, 7)`, EQUAL front/back stencil state, D24S8 frame depth format and
+depth-stencil view, all 64 color pixels, API `glReadPixels` readback, texture
+and attachment allocation guards, completion and acknowledged cleanup. The
+shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-independent-blend-depth-stencil-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-independent-blend-depth-stencil-draw --timeout 10800
+```
+
 ### Public GLES 3.1 additive blending
 
 The public GLES 3.1 additive-blend draw
