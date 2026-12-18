@@ -676,6 +676,73 @@ class VertexInputFetcherSpec extends AnyFlatSpec {
     }
   }
 
+  it should "isolate final binding faults after restart at the maximum relative offset and stride" in {
+    val p = VertexInputFetchConfig()
+    simulate(new VertexInputFetcher(p = p)) { d =>
+      val t = new Driver(d, p)
+      val end = BigInt(1) << 32
+      val last = Buffer(view(end - 4096, 4096), 2048)
+      val buffers = Vector.fill(14)(Buffer(view(0x2000), 4)) ++ Vector(Buffer(view(0x3000), 4, 1), last)
+      val fields = Vector.fill(14)(Attribute(enabled = false)) ++ Vector(
+        Attribute(14, 1, VertexInputFormat.fixed16_16),
+        Attribute(15, 1, VertexInputFormat.uint8, 2047)
+      )
+      t.put(0x3000, -32768)
+      t.put(0x3004, 81920)
+      t.put(end - 2049, 0x51, 1)
+      t.put(end - 1, 0xad, 1)
+      for (format <- 1 to 3) {
+        val bytes = 1 << (format - 1)
+        val high = BigInt(1) << (8 * bytes - 1)
+        val indices = View(0x1000, 0x1080, 0x1040 - bytes, 0x1040 + 2 * bytes)
+        t.put(indices.base, high, bytes)
+        t.put(0x1040, 2 * high - 1, bytes)
+        t.put(0x1040 + bytes, high + 1, bytes)
+        val draw = Draw(
+          count = 3,
+          instances = 2,
+          indexFormat = format,
+          indices = indices,
+          restart = true,
+          baseVertex = -high,
+          buffers = buffers,
+          attributes = fields,
+          version = 2
+        )
+        val expected = t.expected(draw)
+        t.start(draw.copy(indices = indices.copy(limit = indices.limit - 1)))
+        val shortIndex = t.summary(VertexInputStatus.bounds)
+        assert(!shortIndex.attributeValid && shortIndex.address == indices.base)
+        assert(t.requests.isEmpty && t.outputs.isEmpty)
+        t.consume()
+
+        t.start(draw)
+        t.faultLine = Some(0x1040)
+        val indexFault = t.summary(VertexInputStatus.memoryFault)
+        assert(!indexFault.attributeValid && indexFault.address == 0x1040)
+        assert(t.outputs.toVector == expected.take(1))
+        t.consume()
+
+        val short = last.copy(view = last.view.copy(limit = end - 1))
+        for (fault <- Seq(false, true)) {
+          t.start(if (fault) draw else draw.copy(buffers = buffers.updated(15, short)))
+          if (fault) t.faultLine = Some(end - 64)
+          val result = t.summary(if (fault) VertexInputStatus.memoryFault else VertexInputStatus.bounds)
+          assert(result.attributeValid && result.attribute == 15 && result.address == end - 1)
+          assert(result.vertices == 1 && result.restarts == 1 && t.outputs.toVector == expected.take(2))
+          assert(t.requests.contains(end - 64) == fault)
+          t.consume()
+        }
+
+        t.start(draw.copy(generation = 12))
+        val ok = t.summary(VertexInputStatus.success)
+        assert(ok.vertices == 4 && ok.restarts == 2 && t.requests.contains(end - 64))
+        assert(t.outputs.toVector == expected.map(_.copy(generation = 12)))
+        t.consume()
+      }
+    }
+  }
+
   it should "retain a 4 GiB exclusive bound and the final naturally aligned byte or word" in {
     val p = VertexInputFetchConfig(2, 2)
     simulate(new VertexInputFetcher(p = p)) { d =>
