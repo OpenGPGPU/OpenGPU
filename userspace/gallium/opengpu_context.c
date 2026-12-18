@@ -5697,7 +5697,9 @@ static int capture_sample_attachment(const struct opengpu_context *ctx, struct p
     bool depth, unsigned *frame_samples, struct opengpu_native_frame_attachment *attachment)
 {
     struct pipe_resource *texture = surface->texture;
-    const int format = depth ? opengpu_native_depth_format(surface->format) : opengpu_native_color_format(surface->format);
+    const bool stencil_only = depth && surface->format == PIPE_FORMAT_S8_UINT;
+    const int format = stencil_only ? 6 : depth ? opengpu_native_depth_format(surface->format) :
+                                                opengpu_native_color_format(surface->format);
     if (!texture || texture->screen != ctx->base.screen || format < 0 ||
         ctx->width > surface->width || ctx->height > surface->height) {
         errno = ENOTSUP;
@@ -5730,6 +5732,7 @@ static int plan_sample_frame(struct opengpu_native_frame_request *frame, struct 
     struct opengpu_native_tile_request plan = {
         .width = frame->width, .height = frame->height, .samples = frame->samples,
         .color_mask = frame->color_mask, .depth_format = frame->attachments[4].format,
+        .stencil_format = frame->attachments[5].format,
     };
     for (unsigned i = 0; i < ARRAY_SIZE(plan.color_format); ++i)
         plan.color_format[i] = frame->attachments[i].format;
@@ -5786,9 +5789,10 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         frame->color_mask |= 1u << i;
     }
     if (ctx->zsbuf) {
-        if (capture_sample_attachment(ctx, ctx->zsbuf, true, &frame->samples, &frame->attachments[4]))
+        const unsigned slot = ctx->zsbuf->format == PIPE_FORMAT_S8_UINT ? 5 : 4;
+        if (capture_sample_attachment(ctx, ctx->zsbuf, true, &frame->samples, &frame->attachments[slot]))
             return -1;
-        request->source_pitch[4] = frame->attachments[4].image.gem.bytes;
+        request->source_pitch[slot] = frame->attachments[slot].image.gem.bytes;
     }
     if (!frame->samples) {
         frame->samples = attachmentless_frame_samples(ctx, OPENGPU_GALLIUM_TEXTURE_ARRAY_LAYERS);

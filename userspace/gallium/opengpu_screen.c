@@ -652,6 +652,11 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
                 storage_sample_count, bindings) &&
             opengpu_screen_joint_textures(screen) &&
             pipe_opengpu_screen_native_packed_stencil(oscreen(screen)->gpu);
+    if (format == PIPE_FORMAT_S8_UINT && (bindings & PIPE_BIND_DEPTH_STENCIL) &&
+        !(bindings & PIPE_BIND_SAMPLER_VIEW))
+        return target == PIPE_TEXTURE_2D && sample_count <= 1 && storage_sample_count <= 1 &&
+            !(bindings & ~(PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_LINEAR)) &&
+            opengpu_screen_sample_runtime(screen) != NULL;
     const bool joint_textures = opengpu_screen_joint_textures(screen);
     const bool compute_sampler = (bindings & PIPE_BIND_SAMPLER_VIEW) &&
         !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
@@ -866,7 +871,8 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
             return NULL;
         if (opengpu_format(templ->format) < 0 &&
             templ->format != PIPE_FORMAT_Z24_UNORM_S8_UINT &&
-            templ->format != PIPE_FORMAT_Z24X8_UNORM)
+            templ->format != PIPE_FORMAT_Z24X8_UNORM &&
+            templ->format != PIPE_FORMAT_S8_UINT)
             return NULL;
         bytes = align_cacheline((uint32_t)templ->width0 * (uint32_t)templ->height0 * 4u);
     } else {
@@ -885,10 +891,10 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     if (image.levels || templ->target == PIPE_BUFFER) {
         res->gpu = pipe_opengpu_resource_create(opengpu_screen_gpu(screen), bytes);
     } else if (templ->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
-               templ->format == PIPE_FORMAT_Z24X8_UNORM) {
-        /* Depth storage is tightly packed, but checked image commands still
-         * need its logical dimensions and pitch. A generic buffer loses that
-         * metadata and silently prevents native depth blit admission. */
+               templ->format == PIPE_FORMAT_Z24X8_UNORM ||
+               templ->format == PIPE_FORMAT_S8_UINT) {
+        /* Depth/stencil storage stays addressable through a linear logical
+         * view; stencil-only S8 attachments use the separate frame slot. */
         res->gpu = pipe_opengpu_resource_create_linear(
             opengpu_screen_gpu(screen), (uint32_t)templ->width0,
             (uint32_t)templ->height0);

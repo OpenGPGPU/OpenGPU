@@ -5390,6 +5390,89 @@ def verify_public_gles31_polygon_offset_units_draw(initial, returned, descriptio
 
 
 
+def verify_public_gles31_polygon_offset_stencil_only_bypass_draw(initial, returned, description, programs,
+                                                                  capture_data, observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(tuple(field(draw, dc, 'DRAW_RASTER_' + name) for name in
+                  ('VERSION', 'POLYGONOFFSETENABLE', 'POLYGONOFFSETFACTOR', 'POLYGONOFFSETUNITS')) ==
+            (2, 1, 0x00000000, 0x4b800000),
+            'GLES polygon-offset-stencil-only-bypass did not program raster v2 offset state')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, 'tests.' + name) for name in
+                  ('depthEnable', 'depthFunction', 'depthWrite', 'stencilEnable')) == (0, 0, 0, 1),
+            'GLES polygon-offset-stencil-only-bypass did not program the stencil-only test state')
+    for face in ('front', 'back'):
+        require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
+                      ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
+                (4, 0, 0xff, 0xff, 0, 0, 0),
+                f'GLES polygon-offset-stencil-only-bypass wrong {face} stencil state')
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    colors = description['colors']
+    require(len(views) == 1 and len(colors) == 1 and
+            root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and
+            get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0 and get('FRAME_IMAGE_PIXELS_STENCIL_FORMAT') == 6,
+            'wrong GLES polygon-offset-stencil-only-bypass resource table or frame formats')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES polygon-offset-stencil-only-bypass selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES polygon-offset-stencil-only-bypass upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES polygon-offset-stencil-only-bypass lost its original allocation or texel')
+    require(tuple(get('FRAME_IMAGE_VIEWS5_' + name) for name in
+                  ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+            (4, 4, 16, 1, 1, 1),
+            'GLES polygon-offset-stencil-only-bypass lost its protected S8 stencil view')
+    stencil_range = public_multisample_writable(space, writable, get('FRAME_IMAGE_VIEWS5_BASE'),
+                                                get('FRAME_IMAGE_VIEWS5_LIMIT'))
+    require(stencil_range[1] - stencil_range[0] == 52,
+            'GLES polygon-offset-stencil-only-bypass changed its protected S8 stencil extent')
+    color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
+    target = 'FRAME_IMAGE_VIEWS0_'
+    physical, allocation = original_gem(initial, colors[0])
+    extent = 3 * 64 + 4 * 4
+    require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
+            (1, 3, 15, 0) and
+            tuple(get(target + name) for name in
+                  ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+            (4, 4, 64, 1, 1, 1) and allocation >= extent and
+            public_multisample_writable(space, writable, get(target + 'BASE'), get(target + 'LIMIT')) ==
+            (physical, physical + extent),
+            'wrong original GLES polygon-offset-stencil-only-bypass color attachment')
+    red = bytes((255, 0, 0, 255))
+    black = bytes(4)
+    allowed = []
+    for row in range(4):
+        start = physical + row * 64
+        allowed.append((start, start + 16))
+        require(initial.read(start, 16) == black * 4,
+                f'wrong initial GLES polygon-offset-stencil-only-bypass color row {row}')
+        if returned is not None:
+            require(returned.read(start, 16) == red * 4,
+                    f'wrong GLES polygon-offset-stencil-only-bypass color row {row}')
+    allowed.append(stencil_range)
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
 def verify_public_gles31_d32f_polygon_offset_draw(initial, returned, description, programs, capture_data,
                                                    observed_profile, *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(

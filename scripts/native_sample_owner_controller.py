@@ -175,6 +175,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_four_attachments_blend_depth_draw,
                                         verify_public_gles31_four_attachments_blend_depth_scissor_draw,
                                         verify_public_gles31_four_attachments_independent_blend_draw,
+                                        verify_public_gles31_polygon_offset_stencil_only_bypass_draw,
                                         verify_public_gles31_clip_draw,
                                         verify_public_gles31_viewport_scissor_clip_draw,
                                         verify_public_gles31_invalid_viewport_scissor_draw,
@@ -1021,6 +1022,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-polygon-offset-units-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 polygon-offset-units draw',
                       help='replay a public GLES 3.1 units-only polygon-offset draw')
+    mode.add_argument('--public-gles31-polygon-offset-stencil-only-bypass-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 polygon-offset-stencil-only-bypass draw',
+                      help='replay a public GLES 3.1 stencil-only polygon-offset bypass draw')
     mode.add_argument('--public-gles31-d32f-polygon-offset-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 d32f-polygon-offset draw',
                       help='replay a public GLES 3.1 D32F polygon-offset draw')
@@ -1731,6 +1735,8 @@ def main(argv=None):
                                                'the polygon-offset-factor framebuffer output'),
             '3.1 polygon-offset-units draw': (verify_public_gles31_polygon_offset_units_draw,
                                               'the polygon-offset-units framebuffer output'),
+            '3.1 polygon-offset-stencil-only-bypass draw': (verify_public_gles31_polygon_offset_stencil_only_bypass_draw,
+                                                             'the polygon-offset-stencil-only-bypass framebuffer output'),
             '3.1 d32f-polygon-offset draw': (verify_public_gles31_d32f_polygon_offset_draw,
                                               'the D32F polygon-offset framebuffer and depth output'),
             '3.1 polygon-offset-point-bypass draw': (verify_public_gles31_polygon_offset_point_bypass_draw,
