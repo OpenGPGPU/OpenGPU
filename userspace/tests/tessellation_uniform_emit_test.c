@@ -359,8 +359,91 @@ static void check_linked_patch_slot_capacity(void)
     assert(opengpu_native_tess_pack(&map, &packed) && !memcmp(&packed, &saved, sizeof(packed)));
 }
 
+/* Only identical immediate parameters can survive between ordinary samples.
+ * A later valid position write must not hide an invalid sampler or an
+ * instruction overflow. */
+static void check_ordinary_texture_parameters(void)
+{
+    enum { VALID, UNDECLARED, TOO_LONG };
+    for (unsigned mode = VALID; mode <= TOO_LONG; ++mode) {
+        struct builder b = {0};
+        b.h = (void *)b.t;
+        *b.h = tgsi_build_header();
+        struct tgsi_processor p = tgsi_build_processor(PIPE_SHADER_VERTEX, b.h);
+        memcpy(b.t + 1, &p, sizeof(p));
+        property(&b, TGSI_PROPERTY_NEXT_SHADER, PIPE_SHADER_FRAGMENT);
+        declaration(&b, TGSI_FILE_OUTPUT, 0, TGSI_SEMANTIC_POSITION, 0);
+        struct tgsi_full_declaration d = tgsi_default_full_declaration();
+        d.Declaration.File = TGSI_FILE_TEMPORARY;
+        APPEND(&b, tgsi_build_full_declaration, d);
+        d.Declaration.File = TGSI_FILE_SAMPLER;
+        d.Range.Last = 15;
+        APPEND(&b, tgsi_build_full_declaration, d);
+        struct tgsi_full_immediate v = tgsi_default_full_immediate();
+        v.Immediate.DataType = TGSI_IMM_FLOAT32;
+        v.Immediate.NrTokens = 5;
+        v.u[0].Float = 0.25f;
+        v.u[1].Float = 0.5f;
+        v.u[2].Float = 0.75f;
+        APPEND(&b, tgsi_build_full_immediate, v);
+        /* Reuse on the second and eighth samples. In between change S,
+         * LOD, opcode, then the coordinate source from a literal to a
+         * temporary and back. Alternate S for the overflow case. */
+        const unsigned count = mode == TOO_LONG ? 48 : 8;
+        for (unsigned i = 0; i < count; ++i) {
+            struct tgsi_full_instruction sample = tgsi_default_full_instruction();
+            sample.Instruction.Opcode = i < 4 ? TGSI_OPCODE_TXL : TGSI_OPCODE_TEX;
+            sample.Instruction.Texture = 1;
+            sample.Instruction.NumDstRegs = 1;
+            sample.Instruction.NumSrcRegs = 2;
+            sample.Texture.Texture = TGSI_TEXTURE_2D;
+            sample.Texture.ReturnType = TGSI_RETURN_TYPE_FLOAT;
+            sample.Dst[0].Register.File = TGSI_FILE_TEMPORARY;
+            sample.Dst[0].Register.WriteMask = 1;
+            struct tgsi_src_register *coord = &sample.Src[0].Register;
+            coord->File = i == 5 ? TGSI_FILE_TEMPORARY : TGSI_FILE_IMMEDIATE;
+            coord->SwizzleX = i < 2 || i == 5 || (i >= 8 && !(i & 1)) ? 0 : 2;
+            coord->SwizzleY = i == 5 ? 0 : 1;
+            coord->SwizzleW = i < 3 ? 3 : 0;
+            sample.Src[1].Register.File = TGSI_FILE_SAMPLER;
+            sample.Src[1].Register.Index = mode == UNDECLARED && i == 7 ? 16 : (i & 1) * 15;
+            APPEND(&b, tgsi_build_full_instruction, sample);
+        }
+        tes_move(&b, TGSI_FILE_OUTPUT, 0, 15, TGSI_FILE_IMMEDIATE, 0, 0);
+        tes_program_end(&b);
+        struct opengpu_native_uniform_program program, saved;
+        struct opengpu_native_uniform_layout layout, saved_layout;
+        memset(&program, 0xa5, sizeof(program));
+        memset(&layout, 0x5a, sizeof(layout));
+        saved = program;
+        saved_layout = layout;
+        int result = opengpu_native_vertex_uniform_compile_direct_textures(b.t, 128, &layout, &program);
+        if (mode != VALID) {
+            assert(result && !memcmp(&program, &saved, sizeof(program)) &&
+                   !memcmp(&layout, &saved_layout, sizeof(layout)));
+            continue;
+        }
+        assert(!result && program.samplers.used == 0x8001 && program.samplers.required == 0x8001);
+        unsigned samples = 0, pairs = 0;
+        for (unsigned i = 0; i < program.words; ++i) {
+            uint32_t word = program.code[i];
+            if ((word & 0x0200007f) != 0x0200002b) continue;
+            if ((word >> 26) == 3) {
+                assert(((word >> 12) & 7) == pairs);
+                ++pairs;
+            } else if ((word >> 26) == 4) {
+                assert(pairs == (samples == 1 || samples == 7 ? 0 : 8));
+                ++samples;
+                pairs = 0;
+            }
+        }
+        assert(samples == count && !pairs);
+    }
+}
+
 int main(void)
 {
+    check_ordinary_texture_parameters();
     check_tes_temporary_reuse();
     check_tes_compact_operands();
     check_linked_patch_slot_capacity();
