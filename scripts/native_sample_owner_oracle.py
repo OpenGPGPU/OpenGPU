@@ -5445,6 +5445,9 @@ def verify_public_gles31_polygon_offset_stencil_only_bypass_draw(initial, return
                                                 get('FRAME_IMAGE_VIEWS5_LIMIT'))
     require(stencil_range[1] - stencil_range[0] == 52,
             'GLES polygon-offset-stencil-only-bypass changed its protected S8 stencil extent')
+    stencil_initial = initial.read(stencil_range[0], 52)
+    require(stencil_initial == bytes(52),
+            f'GLES polygon-offset-stencil-only-bypass initial S8 bytes: {stencil_initial.hex()}')
     color = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     target = 'FRAME_IMAGE_VIEWS0_'
     physical, allocation = original_gem(initial, colors[0])
