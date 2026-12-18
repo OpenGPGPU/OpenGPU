@@ -8630,6 +8630,96 @@ def verify_public_gles31_four_attachments_blend_depth_draw(initial, returned, de
     return command
 
 
+
+def verify_public_gles31_four_attachments_blend_depth_scissor_draw(initial, returned, description, programs, capture_data,
+                                                           observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        color_mask=15,
+        positions=((-1, -1, -0.25, 1), (0, -1, -0.25, 1), (-1, 1, -0.25, 1),
+                   (0, -1, -0.25, 1), (0, 1, -0.25, 1), (-1, 1, -0.25, 1),
+                   (0, -1, 0.25, 1), (1, -1, 0.25, 1), (0, 1, 0.25, 1),
+                   (1, -1, 0.25, 1), (1, 1, 0.25, 1), (0, 1, 0.25, 1)))
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    colors = description['colors']
+    require(len(views) == 1 and len(colors) == 4,
+            'wrong GLES four-attachment-blend-depth-scissor resource count')
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
+            'wrong GLES four-attachment-blend-depth-scissor resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
+            'GLES four-attachment-blend-depth-scissor selected a different protected texture')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
+            'GLES four-attachment-blend-depth-scissor upload lost the native format or extent')
+    base = image[15]
+    view = views[0]
+    source, size = original_gem(initial, view['allocation'])
+    level = struct.unpack('<32I', space.read(image[19], 128))
+    require(image[16:18] == (base + 4, 0) and
+            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
+                           base, 1, 1, 1, 1, 4, 0) and
+            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
+            view['bytes'] == 4 and view['offset'] + 4 <= size and
+            space.physical(base, 4) == source + view['offset'] and
+            all(end <= source or start >= source + size for start, end in writable) and
+            space.read(base, 4) == bytes((255, 255, 255, 255)),
+            'GLES four-attachment-blend-depth-scissor lost its original allocation or texel')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+    require(tuple(field(state, sc, name) for name in
+                  ('version', 'blend.version', 'blend.enable', 'fragment.version',
+                   'fragment.sampleMode', 'fragment.colorMask', 'tests.depthEnable',
+                   'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')) ==
+            (2, 2, 0, 4, 0, 15, 1, 0, 1, 0) and
+            tuple(field(state, sc, f'blend.buffers[{i}]') for i in range(4)) ==
+            (0x06802223, 0x06802223, 0x06802223, 0x06802223),
+            'GLES four-attachment-blend-depth-scissor did not program indexed additive blend and LESS depth')
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(field(draw, dc, 'DRAW_RASTER_SCISSORENABLE') == 1 and
+            tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name) for name in
+                  ('MINX', 'MINY', 'MAXX', 'MAXY')) == (0, 0, 1, 4),
+            'GLES four-attachment-blend-depth-scissor did not program the expected scissor')
+    expected = (bytes((192, 32, 48, 255)), bytes((64, 32, 80, 255)),
+                bytes((96, 32, 144, 255)), bytes((255, 32, 16, 255)))
+    clear = bytes((64, 32, 16, 255))
+    extent = 3 * 64 + 4 * 4
+    allowed = []
+    for slot in range(4):
+        color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+        target = f'FRAME_IMAGE_VIEWS{slot}_'
+        physical, allocation = original_gem(initial, colors[slot])
+        require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
+                (1, 3, 13, 0) and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 4 and
+                tuple(get(target + name) for name in
+                      ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+                (4, 4, 64, 1, 1, 1) and allocation >= extent and
+                public_multisample_writable(space, writable, get(target + 'BASE'), get(target + 'LIMIT')) ==
+                (physical, physical + extent),
+                f'wrong original GLES four-attachment-blend-depth-scissor slot {slot}')
+        for row in range(4):
+            start = physical + row * 64
+            allowed.append((start, start + 16))
+            require(initial.read(start, 16) == clear * 4,
+                    f'wrong initial GLES four-attachment-blend-depth-scissor slot {slot} row {row}')
+            if returned is not None:
+                require(returned.read(start, 16) == expected[slot] + clear * 3,
+                        f'wrong GLES four-attachment-blend-depth-scissor slot {slot} row {row}')
+    require(tuple(get('FRAME_IMAGE_VIEWS4_' + name) for name in
+                  ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+            (4, 4, 16, 1, 1, 1),
+            'GLES four-attachment-blend-depth-scissor lost its protected depth-stencil view')
+    depth_range = public_multisample_writable(space, writable, get('FRAME_IMAGE_VIEWS4_BASE'),
+                                               get('FRAME_IMAGE_VIEWS4_LIMIT'))
+    require(depth_range[1] - depth_range[0] == 64,
+            'GLES four-attachment-blend-depth-scissor changed its protected depth-stencil extent')
+    allowed.append(depth_range)
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
 def full_combo_default_word(index):
     return 1 + (5 * index + 3 * (index // 4)) % 31
 

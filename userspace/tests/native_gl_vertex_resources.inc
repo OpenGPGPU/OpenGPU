@@ -1115,6 +1115,8 @@ int main(int argc, char **argv)
         return public_es31_four_attachments(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-blend-depth-draw"))
         return public_es31_four_attachments_blend_depth(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-blend-depth-scissor-draw"))
+        return public_es31_four_attachments_blend_depth_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-scissor-draw"))
         return public_es31_four_attachments_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-clip-draw"))
