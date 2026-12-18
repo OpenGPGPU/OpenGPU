@@ -533,33 +533,90 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
 ### Public GLES 3.1 full ordinary-resource combination draw
 
 The public GLES 3.1 full-resource-combo draw
-(`--public-gles31-full-resource-combo-draw`) combines the ordinary resources
-that fit the shared 512-word stage program in one protected 4×4 draw: sixteen
-float `vec4` vertex attributes from sixteen original buffers feed sixteen smooth
-`vec4` varyings (all 64 components active, flat mask 0); twelve fragment
-std140 uniform blocks are captured as 64-byte-aligned 16-byte ranges in one
-768-byte original GEM with twelve distinct private GUB1 snapshots; 256 fragment
-default `vec4` uniforms provide the full 1024 components (4096-byte snapshot);
-sixteen distinct RGBA8 sampler views are active through a dynamically indexed
-`sampler2D textures[16]` array (all 16 units and texels captured; the 512-word
-limit leaves one executed TEX at unit 15); and four RGBA8 MRT attachments are
-written through `glDrawBuffers(4)` with exact colors `(208, 8, 9, 10)`,
+(`--public-gles31-full-resource-combo-draw`) uses dynamic fragment sampling
+in one protected 4×4 draw. Sixteen float `vec4` vertex attributes from
+sixteen original buffers feed sixteen smooth `vec4` varyings (all 64
+components active, flat mask 0). Twelve fragment std140 uniform blocks
+occupy 64-byte-aligned 16-byte ranges in one 768-byte original GEM with
+twelve distinct private GUB1 snapshots. The 256 fragment default `vec4`
+uniforms provide all 1024 components in a 4096-byte snapshot. A dynamically
+indexed `sampler2D textures[16]` array captures sixteen distinct RGBA8
+views and texels and selects unit 15 for one TEX. The four RGBA8 targets
+selected by `glDrawBuffers(4)` receive the colors `(208, 8, 9, 10)`,
 `(23, 24, 25, 26)`, `(39, 40, 41, 42)` and `(40, 41, 42, 42)`. The oracle
 asserts the captured attribute/binding descriptors, 64-component varying mask,
 twelve UBO descriptors and GUR1/GUB1 roots, full default uniform upload and
 snapshot, all sixteen texture view records/texels and sampler-array selector
 instruction, four attachment descriptors and pixels, API `glReadPixels`
-readback, allocation guards, retirement and acknowledged cleanup. Vertex-stage
-uniform blocks/default uniforms/texture samplers, fifteen additional TEX
-instructions, depth/stencil and mixed formats are intentionally omitted because
-the shared per-stage word budget cannot hold them together. The shared model
-live replay passed.
+readback, allocation guards, retirement and acknowledged cleanup. This
+fragment-only resource configuration passed live replay on the shared
+model. The [dual-stage draws](#public-gles-31-dual-stage-resource-draws)
+below cover all sixteen sampling instructions per stage.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-full-resource-combo-draw-preflight --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-full-resource-combo-draw --timeout 10800
+```
+
+### Public GLES 3.1 dual-stage resource draws
+
+Two 4×4 single-sample draws passed protected submission and live replay on
+the assertion-enabled dual-CU GSS6/GJP6 model. Both link 16 vertex buffers
+and 16 `vec4` attributes to 64 smooth varying components and four RGBA8
+outputs. Each stage reads the first and last components of its own 4 KiB
+default array and the final word at byte offset 16380 in each of twelve
+16 KiB std140 blocks. The 24 disjoint windows share one buffer and use
+bindings 48–71 in permuted order. Mesa rejects a misaligned offset and
+binding 72 while preserving the valid bindings.
+
+The vertex and fragment programs sample the same sixteen 2×1 textures
+on units 96–111 in opposite orders. Each stage samples slots 0–7 at
+`s = 0.25` and 8–15 at `s = 0.75`. The emitter reuses texture parameters
+only for matching immediate 2D coordinates, swizzles and TEX or TXL
+operations, including explicit LOD. Separate input and output cursors,
+direct temporary operands and five-bit vector immediates keep these
+programs at 502 vertex words and 510 fragment words within the existing
+512-word limit per stage. The emitter also rejects undeclared samplers
+and oversized shaders without publishing a partial program.
+
+| RGBA8 target | Full-frame draw | Indexed operation | Mask | Indexed draw at (0,1) and (0,2) |
+|---|---|---|---|---|
+| 0 | (210,8,45,238) | ADD | 15 | (242,72,117,238) |
+| 1 | (218,24,125,190) | SUBTRACT | 13 | (186,64,53,9) |
+| 2 | (39,40,41,42) | REVERSE_SUBTRACT | 15 | (0,24,31,51) |
+| 3 | (40,41,42,42) | Disabled | 7 | (40,41,42,9) |
+
+The operations in the table apply to RGB. Target 0 takes source alpha,
+target 1 retains destination alpha, target 2 adds alpha and target 3
+masks alpha writes. The scissor admits rows 1 and 2. Only column 0 passes
+both depth LESS and stencil EQUAL. All other pixels retain the clear
+color `(32,64,72,9)`. Stencil inverts on pass, zeros on depth failure and
+increments on stencil failure. The oracle checks the resulting D24S8 rows
+`fe800000 00400000 03ffffff 03400000` and both untouched outer rows.
+
+Both draws check original and private uniform bytes, read-only mappings,
+shader offsets, all 32 sample instructions, 64 color pixels, API readback,
+allocation guards, retirement and acknowledged cleanup. The draws use
+two shader stages, constant sampler indices and a single color format.
+Other stage and render-state combinations remain open.
+
+Use the [shared model and pinned Mesa setup](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+Set `DUT` to the model output directory. Run the emitter test on Linux
+with `OPENGPU_MESA_DIR` pointing to Mesa 22.3.6.
+
+```sh
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-dual-stage-resources-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-dual-stage-resources-draw --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-dual-stage-indexed-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-dual-stage-indexed-draw --timeout 10800
 ```
 
 ### Public GLES 3.1 resource limits and stage interfaces
