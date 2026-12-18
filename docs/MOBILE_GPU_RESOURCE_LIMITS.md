@@ -711,6 +711,33 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-four-attachments-scissor-draw --timeout 10800
 ```
 
+### Public GLES 3.1 four-attachment blend and depth
+
+The public GLES 3.1 four-attachment blend and depth draw
+(`--public-gles31-four-attachments-blend-depth-draw`) binds four separate 4×4
+RGBA8 renderbuffers to `GL_COLOR_ATTACHMENT0..3` plus a shared 4×4
+`GL_DEPTH24_STENCIL8` renderbuffer to `GL_DEPTH_STENCIL_ATTACHMENT`, selects
+all four color targets with `glDrawBuffers`, clears color to
+`(64, 32, 16, 255)` and depth to 0.5, and enables `GL_LESS` depth testing with
+depth writes plus indexed additive `GL_ONE/GL_ONE` blending with the green
+channel masked out. The left half of the frame writes window depth 0.375,
+passes the depth test and adds each attachment's source color while
+preserving the cleared green value; the right half writes 0.625, fails and
+retains the clear color. The oracle asserts the captured fragment state
+version, indexed blend version, blend buffers (channel mask 13 and
+ONE/ONE/ADD in all four buffers), LESS depth test with depth writes enabled,
+the D24S8 frame depth format, the tightly-packed 4×4/16-pitch/64-byte
+depth-stencil view, all 64 color pixels across the four attachments, API
+`glReadPixels` readback, texture and attachment allocation guards, completion
+and acknowledged cleanup. The shared model live replay passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-blend-depth-draw-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-four-attachments-blend-depth-draw --timeout 10800
+```
+
 ### Public GLES 3.1 additive blending
 
 The public GLES 3.1 additive-blend draw
