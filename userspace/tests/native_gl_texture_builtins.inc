@@ -17403,6 +17403,96 @@ static int submit_public_es31_clip(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
+/* The same diagonal traverses the near and far planes in opposite directions.
+ * The clipped quad crosses all six planes. Alpha accumulates once per hit. */
+static int public_es31_shared_edge_clip(const char *graphics_profile, const char *compute_profile,
+                                        const char *directory, bool clockwise)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_es31_clip, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+    /* NDC z = 4/5 (x-y). The third vertex is preserved when reversing
+     * winding. Its flat tag identifies the owner of the center samples. */
+    static const GLfloat corners[][4] = {
+        {-10, -10, 0, 5}, {30, -30, 48, 15}, {-10, 10, -16, 5}, {30, 30, 0, 15}
+    };
+    static const unsigned order[][6] = {{0, 1, 2, 2, 1, 3}, {1, 0, 2, 1, 2, 3}};
+    const float scale = clockwise ? 0x1p-40f : 0x1p40f;
+    GLfloat positions[6][4];
+    for (unsigned i = 0; i < 6; ++i)
+        for (unsigned c = 0; c < 4; ++c)
+            positions[i][c] = corners[order[clockwise][i]][c] * scale;
+    const GLuint vertex = bind_gl_positions(&positions[0][0], sizeof(positions), 0, 4);
+    glViewport(0, 0, WIDTH, 4);
+    glDisable(GL_DITHER);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glBlendEquation(GL_FUNC_ADD);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    const GLubyte white[4] = {255, 255, 255, 255};
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    char vs[512];
+    const int n = snprintf(vs, sizeof(vs),
+        "#version 310 es\nin vec4 a0; out float weight; flat out float tag;"
+        "void main(){gl_Position=a0; float w=a0.w*%.9e; weight=w*7.0; tag=w*4.0;}", 1.0 / scale);
+    assert(n > 0 && (size_t)n < sizeof(vs));
+    const GLuint program = link_gl_program(vs,
+        "#version 310 es\nprecision highp float; uniform highp sampler2D tex;"
+        "in float weight; flat in float tag; layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5))*vec4(weight,tag,gl_FragCoord.z*100.0,"
+        "32.0+32.0*float(gl_FrontFacing))*(1.0/255.0);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[4][WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        const GLubyte red[] = {44, 49, 56, 65};
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < WIDTH; ++x) {
+                const GLubyte *p = pixels[y][x];
+                if (abs(x - y) == 3)
+                    assert(!p[0] && !p[1] && !p[2] && !p[3]);
+                else
+                    assert(p[0] == red[x] && p[1] == (x + y <= 3 ? 20 : 60) &&
+                           p[2] == 50 + 20 * (x - y) && p[3] == (clockwise ? 32 : 64));
+            }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    printf("Default OpenGL ES 3.1 shared-edge-clip%s draw %s.\n", clockwise ? "-cw" : "",
+           directory ? "completed with device readback" : "passed protected submission");
+    return 0;
+}
+
 static int public_es31_clip(const char *graphics_profile, const char *compute_profile,
     const char *directory)
 {

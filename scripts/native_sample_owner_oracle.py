@@ -8451,12 +8451,7 @@ def verify_public_gles31_invalid_blend_state_draw(initial, returned, description
 
 
 
-def verify_public_gles31_additive_blend_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                          *, owner_profile):
-    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
-        color_mask=1)
+def verify_gles_additive_state(initial, space, writable, description, get, root):
     ident = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
@@ -8488,6 +8483,68 @@ def verify_public_gles31_additive_blend_draw(initial, returned, description, pro
             tuple(field(state, sc, f'blend.buffers[{i}]') for i in range(4)) ==
             (0x07802223, 0, 0, 0),
             'GLES additive-blend did not program the expected indexed blend controls')
+
+
+def shared_edge_clip_positions(clockwise):
+    scale = 2.0 ** (-40 if clockwise else 40)
+    corners = []
+    for x, y in ((-2, -2), (2, -2), (-2, 2), (2, 2)):
+        w = 5 if x < 0 else 15
+        corners.append(tuple(scale * value for value in (x * w, y * w, (x - y) * (4 * w // 5), w)))
+    order = (1, 0, 2, 1, 2, 3) if clockwise else (0, 1, 2, 2, 1, 3)
+    return tuple(corners[i] for i in order)
+
+
+def shared_edge_clip_rows(clockwise):
+    """Evaluate the two original triangles at window sample centers, without triangulating a clipped fan."""
+    positions = shared_edge_clip_positions(clockwise)
+    scale = Fraction(2) ** (-40 if clockwise else 40)
+
+    def pixel(x, y):
+        center = (Fraction(2*x-3, 4), Fraction(2*y-3, 4))
+        # The bottom-left triangle owns exact ties on its descending diagonal.
+        start = 0 if sum(center) <= 0 else 3
+        clip = [tuple(map(Fraction, p)) for p in positions[start:start+3]]
+        ndc = [(a/w, b/w, z/w) for a, b, z, w in clip]
+        area = fetch.edge(*ndc)
+        weights = [fetch.edge(ndc[i-2], ndc[i-1], center) / area for i in range(3)]
+        require(min(weights) >= 0 and sum(weights) == 1, 'sample outside the selected triangle')
+        depth = sum(weights[i] * ndc[i][2] for i in range(3))
+        if abs(depth) > 1:
+            return bytes(4)
+        inverse_w = sum(weights[i] / clip[i][3] for i in range(3))
+        smooth = 7 / (scale * inverse_w)
+        flat = 4 * clip[-1][3] / scale
+        return bytes((round(smooth), round(flat), round((depth + 1) * 50), 64 if area > 0 else 32))
+
+    return tuple(b''.join(pixel(x, y) for x in range(4)) for y in range(4))
+
+
+def verify_public_gles31_shared_edge_clip_draw(initial, returned, description, programs, capture_data,
+                                               observed_profile, *, owner_profile, clockwise=False):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile,
+        positions=shared_edge_clip_positions(clockwise), index_count=6)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    require(field(draw, dc, 'DRAW_VERTEX_GEOMETRY_TOPOLOGY') == 4 and
+            field(draw, dc, 'DRAW_RASTER_FRONTFACECCW') == 1 and field(draw, dc, 'DRAW_RASTER_CULLMODE') == 0 and
+            vertex('INPUT_BINDINGS0_DIVISOR') == 0 and 'indexView' not in description and
+            vertex('VARYINGMASK') == 0x11 and field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK') == 0x10,
+            'wrong shared-edge triangle order, facing state or interpolation')
+    verify_gles_additive_state(initial, space, writable, description, get, root)
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       shared_edge_clip_rows(clockwise))
+    return command
+
+
+def verify_public_gles31_additive_blend_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                          *, owner_profile):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
+        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
+        color_mask=1)
+    verify_gles_additive_state(initial, space, writable, description, get, root)
     clear = bytes((64, 32, 16, 255))
     blended = bytes((192, 96, 48, 255))
     rows = tuple(blended * 4 for _ in range(4))
