@@ -925,7 +925,7 @@ int native_kernel_finish_observed(struct native_kernel_session *s,unsigned index
     for(struct native_kernel_record *other=s->records;other;other=other->next)
         if(!other->verified)return -EBUSY;
 #ifdef OPENGPU_NATIVE_MMIO
-    if(!native_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
+    if(!native_mmio_state(&s->gpu)->cleanup_active || opengpu_hw_execution_busy(&s->gpu))return -EBUSY;
     if(r->companion_owner && (!r->companion_drained || !r->companion_hardware ||
         !dma_fence_is_signaled(r->companion_hardware) ||
         r->companion_hardware->error!=r->companion_error))return -EBUSY;
