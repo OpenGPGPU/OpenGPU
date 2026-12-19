@@ -44,7 +44,7 @@ static const uint32_t first_array_colors[] = {
 static struct native_kernel_session *session;
 static struct native_kernel_profile *profile;
 static const char *ordinary_session;
-static bool ordinary_preflight, ordinary_indexed_blend;
+static bool ordinary_preflight, ordinary_indexed_blend, signed_indexed_blend;
 static unsigned ordinary_advanced_blend;
 static unsigned ordinary_minimum_sample_fragment;
 static bool ordinary_blend_barrier;
@@ -156,7 +156,7 @@ static void check_indexed_blend(const struct drm_opengpu_submit_tessellation_joi
         1u | (1u << 5) | (1u << 13) | (3u << 23),
         12u << 23,
     };
-    const uint32_t types[] = {0, 0, 1, 1};
+    const uint32_t types[] = {0, 0, 1, signed_indexed_blend ? 2 : 1};
 #define GFS(field) OPENGPU_TYPED_FRAGMENT_STATE_##field##_WORD
     assert(draw->state_count == 1 && state[GFS(VERSION)] == 2 && state[GFS(BLEND_VERSION)] == 2);
     assert(state[GFS(FRAGMENT_COLORMASK)] == 15);
@@ -1719,7 +1719,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     mipmapped.last_level = 1;
     assert(!screen->resource_create(screen, &mipmapped));
     const enum pipe_format blended_formats[] = {PIPE_FORMAT_R32G32B32A32_FLOAT, PIPE_FORMAT_R8G8B8A8_SRGB,
-        PIPE_FORMAT_R32G32B32A32_UINT, PIPE_FORMAT_R32G32B32A32_UINT};
+        PIPE_FORMAT_R32G32B32A32_UINT, signed_indexed_blend ? PIPE_FORMAT_R32G32B32A32_SINT : PIPE_FORMAT_R32G32B32A32_UINT};
     const bool attachmentless = attachmentless_patch_sample_mode >= 0;
     struct pipe_framebuffer_state framebuffers[2];
     const unsigned framebuffer_count = ordinary_read_recovery ? 2 : 1;
@@ -4277,6 +4277,9 @@ int main(int argc, char **argv)
     const int ordinary_shadow = draw_option_domain(option, "--ordinary-shadow-gather-textures-");
     const int ordinary_border = draw_option_domain(option, "--ordinary-border-textures-");
     const int blend_domain = draw_option_domain(option, "--ordinary-indexed-blend-");
+    signed_indexed_blend = getenv("OPENGPU_TEST_JOINT_SIGNED_MRT") != NULL;
+    if (signed_indexed_blend && blend_domain < 0)
+        return 2;
     const int advanced_domain = draw_option_domain(option, "--ordinary-advanced-blend-");
     const bool advanced_blend = advanced_domain >= 0;
     if (ordinary_arrays >= 0 || varying_capacity) texture_recipe = JOINT_GEOMETRY_TEXTURE_ARRAY_SELECT;
@@ -4461,7 +4464,7 @@ int main(int argc, char **argv)
     else if (mixed_patch_run)
         patch = PATCH_MIXED;
     const bool abi10 = pixel_mask || gjp3_profile || gjp4_profile;
-    const unsigned version = sample_recipe ? OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION :
+    const unsigned version = sample_recipe || signed_indexed_blend ? OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION :
         gjp5_profile ? OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_VERSION :
         gjp4_profile || feedback ? OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_VERSION :
         abi10 ? OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION : 1;
