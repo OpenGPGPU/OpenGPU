@@ -34,7 +34,8 @@ class VertexViewportPipeline(
     payload: Option[ShaderPayloadConfig] = None,
     payloadOwner: Int = 0,
     groupedTexture: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    rasterGuard: Boolean = false
 ) extends Module {
   private val sharedConfig = shared; private val payloadConfig = payload
   val io = IO(new Bundle {
@@ -57,7 +58,8 @@ class VertexViewportPipeline(
       payload,
       payloadOwner,
       groupedTexture = groupedTexture,
-      transformFeedback = transformFeedback
+      transformFeedback = transformFeedback,
+      rasterGuard = rasterGuard
     )
   )
   if (transformFeedback) {
@@ -102,6 +104,7 @@ class VertexViewportPipeline(
   when(source.io.draw.fire) { offered := false.B; started := true.B }
   source.io.cancel := active && started && stop; preparation.io.cancel := active && stop
   preparation.io.in.valid := active && !stop && source.io.out.valid && preparation.io.in.ready
+  source.io.guard.foreach(_ := RasterGuardBand(descriptor.viewport, viewport))
   preparation.io.in.bits.clipped := source.io.out.bits; preparation.io.in.bits.viewport := descriptor.viewport
   source.io.out.ready := active && (stop || preparation.io.in.ready)
   when(source.io.out.fire) { received := received + 1.U }

@@ -29,12 +29,14 @@ class VertexClipPipeline(
     payload: Option[ShaderPayloadConfig] = None,
     payloadOwner: Int = 0,
     groupedTexture: Boolean = false,
-    transformFeedback: Boolean = false
+    transformFeedback: Boolean = false,
+    rasterGuard: Boolean = false
 ) extends Module {
   private val sharedConfig = shared; private val payloadConfig = payload
   val io = IO(new Bundle {
     val feedback = if (transformFeedback) Some(new TransformFeedbackPipelineIO(config)) else None
     val grouped = if (groupedTexture) Some(new NativeRgba8TextureClientIO) else None
+    val guard = Option.when(rasterGuard)(Input(new RasterGuardBand))
     val draw = Flipped(Decoupled(new VertexGeometryDraw(p)))
     val out = Decoupled(new ClippedPrimitive(p)); val completion = Decoupled(new VertexClipCompletion)
     val shared = Flipped(new SharedCuGraphicsPort(config, sharedConfig.taskIdWidth, sharedConfig.numComputeUnits))
@@ -66,7 +68,8 @@ class VertexClipPipeline(
     )
   }
   if (groupedTexture) io.grouped.get <> source.io.grouped.get
-  private val clipper = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
+  private val clipper = Module(new PrimitiveClipStage(p, useSramBlackBoxes, rasterGuard))
+  clipper.io.guard.foreach(_ := io.guard.get)
   private val active = RegInit(false.B); private val sourceOffered = RegInit(false.B);
   private val sourceStarted = RegInit(false.B)
   private val descriptor = Reg(new VertexGeometryDraw(p)); private val sourceDone = RegInit(false.B)

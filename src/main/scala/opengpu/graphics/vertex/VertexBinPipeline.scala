@@ -128,7 +128,8 @@ class VertexBinPipeline(
       payload,
       payloadOwner,
       groupedTexture = groupedTexture,
-      transformFeedback = transformFeedback
+      transformFeedback = transformFeedback,
+      rasterGuard = true
     )
   )
   if (transformFeedback) {

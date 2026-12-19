@@ -111,7 +111,7 @@ class TessellationSystemQuadViewport(
   )
   protected val mapper = Module(new TessellationQuadPrimitiveMapper(p, flatShading = !transformFeedback))
   private val feedback = if (transformFeedback) Some(Module(new TransformFeedbackExport(config, p))) else None
-  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
+  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes, rasterGuard = true, guardLines = false))
   private val prep = Module(new Fp32ViewportStage(p, viewport))
   private val active = RegInit(false.B); private val sourceDone = RegInit(false.B);
   private val mapBusy = RegInit(false.B)
@@ -143,6 +143,7 @@ class TessellationSystemQuadViewport(
   private val stop = cancelled || result.status =/= 0.U || mapFault || clipFault || prepFault || feedbackFault
   source.io.cancel := active && stop; clip.io.cancel := active && stop; prep.io.cancel := active && stop
   clip.io.linearMask := 0.U
+  clip.io.guard.get := RasterGuardBand(task.viewport, viewport)
   private val sequence = task.firstSequence +& source.io.out.bits.sequence
   private val primitiveId = task.firstPrimitiveId +& source.io.out.bits.sequence
   private val overflow = sequence(64) || primitiveId(32)
