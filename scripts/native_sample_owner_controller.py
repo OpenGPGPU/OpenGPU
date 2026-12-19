@@ -469,7 +469,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
         if public_gles_textures in ('3.1 line-guard-band draw', '3.1 point-guard-band draw',
-                                    '3.2 helper-derivatives draw', '3.2 fused-rounding draw'):
+                                    '3.2 helper-derivatives draw', '3.2 fused-rounding draw',
+                                    '3.2 stage-precision draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
@@ -1247,6 +1248,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-fused-rounding-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 fused-rounding draw',
                       help='replay a GLES 3.2 draw with precise fused and separate operations')
+    mode.add_argument('--public-gles32-stage-precision-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 stage-precision draw',
+                      help='replay precise consumers of VS and FS products across a linked block')
     mode.add_argument('--public-gles31-pointcoord-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 pointcoord draw',
                       help='replay a public GLES 3.1 pointcoord draw')
@@ -1943,6 +1947,8 @@ def main(argv=None):
                                              'quad gathers, helper derivatives and discard'),
             '3.2 fused-rounding draw': (partial(verify_public_gles32_fragment_draw, helpers=False),
                                          'signed fused cancellation and precise separate rounding'),
+            '3.2 stage-precision draw': (partial(verify_public_gles32_fragment_draw, helpers=False, staged=True),
+                                          'vertex and fragment precision across a linked block'),
             '3.1 pointcoord draw': (verify_public_gles31_pointcoord_draw,
                                     'the pointcoord framebuffer output'),
             '3.1 index-offset draw': (verify_public_gles31_index_offset_draw,

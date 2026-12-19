@@ -2599,7 +2599,30 @@ def gles32_fragment_pixel(x, y, *, helpers):
     return bytes(round(value * 255) for value in values)
 
 
-def verify_fragment_rounding_operands(words):
+def gles32_stage_precision_pixel(x, y):
+    # The triangle spans eight pixels in each direction. W is constant,
+    # so clipping preserves the plane evaluated at these sample centers.
+    def cancellation(d, sign):
+        product = sign * (1 + d) * (1 - d)
+        require(abs(product - sign) < Fraction(1, 1 << 25), 'expected separate product to round to unity')
+        return (product - sign) * -sign * (1 << 26), (sign - sign) * (1 << 26)
+
+    def vertex(coord, sign):
+        return cancellation(Fraction(coord + 1, 32768), sign)
+
+    def interpolate(i, sign):
+        t = Fraction(2 * i + 1, 16)
+        return tuple((1 - t) * a + t * b for a, b in zip(vertex(-1, sign), vertex(3, sign)))
+
+    vx, sx = interpolate(x, 1)
+    vy, sy = interpolate(y, -1)
+    red, fx = cancellation(vy / 4096, -1)
+    green, fy = cancellation(vx / 4096, 1)
+    values = (red, green, Fraction(1, 2) + sx + fx, Fraction(1, 2) + sy + fy)
+    return bytes(round(value * 255) for value in values)
+
+
+def verify_rounding_operands(words):
     # Track definitions through the emitter's vadd.vx copies with x0.
     # Output scaling may also use vfmacc. Only match fused operations whose
     # two multipliers and bias also reach a separate multiply followed by add.
@@ -2634,7 +2657,7 @@ def verify_gles32_fragment_program(code, *, helpers):
     # Check the original RX words independently of the expected pixel math.
     words = [w for w, in struct.iter_unpack('<I', code)]
     if not helpers:
-        return verify_fragment_rounding_operands(words)
+        return verify_rounding_operands(words)
     ops = [word & 0xfe00707f for word in words]
     axes = []
     for i, op in enumerate(ops):
@@ -2653,23 +2676,29 @@ def verify_gles32_fragment_program(code, *, helpers):
 
 
 def verify_public_gles32_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                      *, owner_profile, helpers):
+                                      *, owner_profile, helpers, staged=False):
     extent = 1 if helpers else 3
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile,
         positions=((-1, -1, 0, 1), (extent, -1, 0, 1), (-1, extent, 0, 1)))
     verify_fragment_white_texture(initial, description, space, writable, root)
     verify_gles32_fragment_program(programs[1], helpers=helpers)
+    if staged:
+        verify_rounding_operands([word for word, in struct.iter_unpack('<I', programs[0])])
     if not helpers:
         draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
         dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
         flat = field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK')
         mask = vertex('VARYINGMASK')
         # The linker may allocate either member first. The scalar is flat,
-        # and the smooth xy pair must occupy a different slot.
-        require((mask, flat) in ((0x13, 0x10), (0x31, 0x01)),
-                f'wrong Operands block interpolation: mask={mask:#x}, flat={flat:#x}')
-    rows = tuple(b''.join(gles32_fragment_pixel(x, y, helpers=helpers) for x in range(4)) for y in range(4))
+        # and the smooth vector must occupy a different slot.
+        smooth = 0xf if staged else 0x3
+        require((mask, flat) in ((0x10 | smooth, 0x10), ((smooth << 4) | 1, 1)),
+                f'wrong block interpolation: mask={mask:#x}, flat={flat:#x}')
+    def pixel(x, y):
+        return gles32_stage_precision_pixel(x, y) if staged else gles32_fragment_pixel(x, y, helpers=helpers)
+
+    rows = tuple(b''.join(pixel(x, y) for x in range(4)) for y in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable, rows)
     return command
 
