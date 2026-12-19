@@ -582,6 +582,28 @@ python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/test_native_sample_owner.py
 ```
 
+#### Five-stage signed and unsigned outputs
+
+One original Gallium isoline patch draw passed on the two-CU GSS7/GJP6
+model. The four 4×4 targets were RGBA32F, SRGB8_ALPHA8, RGBA32UI and
+RGBA32I at 4×. The driver matches the fragment export to each format's
+numeric type before submission. The checker compared the protected
+blend state, all samples, allocation guards and acknowledged retirement.
+Only samples 0 and 2 at (1,1) changed. The floating target used reverse
+subtract with a constant factor, the sRGB target blended in linear light
+and the unsigned target bypassed blend arithmetic. The signed target
+wrote −1781622370 to blue and alpha while preserving red and green.
+
+Use the [GSS7 model](COLOR_DITHERING.md#public-gles-readback) for this
+case. The original GJP5 indexed blend recipe retains two unsigned outputs.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+  --ordinary-signed-indexed-blend isoline --timeout 10800
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
+
 ### GLES pixel buffer layouts
 
 On the two-CU GSS6/GJP6 model, the public GLES 3.1 projected-offset draw
