@@ -22,7 +22,7 @@ int compute_host_enable_sample_profile(struct compute_host_session *,
 /* Explicit GCI1 platform declaration, using the same complete112-word factory
  * and ten auxiliary observations. Legacy opens never enable this transport. */
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *,size_t count);
-struct compute_host_session *compute_host_open_draw_arguments(const struct compute_host_profile_word *,size_t count);
+struct compute_host_session *compute_host_open_buffer_publication(const struct compute_host_profile_word *,size_t count);
 /* Select a private CPU allocator namespace before any owner allocation. Actual
  * GEM/MMU addresses still come from the original buffer-allocation primitive. */
 int compute_host_allocation_base(uint64_t physical);
@@ -127,7 +127,7 @@ int compute_host_end_cleanup(struct compute_host_session *);
  * must name every live original exactly, preserving all read-only bytes. */
 int compute_host_export_originals(struct compute_host_session *,const char *path);
 int compute_host_import_originals(struct compute_host_session *,const char *path);
-int compute_host_publish_draw_arguments(struct compute_host_session *,const struct drm_opengpu_invalidate *);
+int compute_host_publish_buffer(struct compute_host_session *,const struct drm_opengpu_invalidate *);
 int compute_host_sync_status(struct compute_host_session *,uint32_t handle,int32_t *status);
 /* A distinct phase protocol: temporary-job retirement, ordinary caller-side
  * publication/context destruction, then native ACK. Whole-session cleanup

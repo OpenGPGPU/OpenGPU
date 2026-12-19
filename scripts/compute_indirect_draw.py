@@ -44,13 +44,9 @@ def run_indirect_draw(bridge, executor, session, timeout, layout, sample_profile
         compute_retired, response = checked_retirement(
             dispatch, live_json, command, compute.held_bytes, compute.retired_bytes)
         actual_originals = (output / 'compute/record-0.originals').read_bytes()
-        returned = Originals(actual_originals)
         with SparseMemory(memory) as before, SparseMemory(output / 'compute/record-0.memory') as after:
             verify(before, after, description)
-            returned.verify(after, 0, 0, command)
-        require({handle: obj.extent for handle, obj in original.objects.items()} ==
-                {handle: obj.extent for handle, obj in returned.objects.items()},
-                'device argument transfer changed original GEM identities')
+            original.verify_returned(actual_originals, after)
         atomic(dispatch / 'returned.bytes', actual_originals)
         atomic(dispatch / 'record-0.retired.response', response)
         atomic(dispatch / 'IMPORT_ARGUMENTS', b'OGCDA001')
