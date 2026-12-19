@@ -159,7 +159,9 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
             (!shape.shadow || texture->ReturnType == TGSI_RETURN_TYPE_FLOAT) &&
             (!texture->NumOffsets || (!shape.cube && (texture->NumOffsets == 1 || texture->NumOffsets == 4)));
     }
-    if (texture->NumOffsets)
+    if (texture->NumOffsets && (texture->NumOffsets != 1 || (function != 4 && function != 5) ||
+        texture->Texture == TGSI_TEXTURE_BUFFER || opengpu_checked_texture_cube(texture->Texture) ||
+        opengpu_checked_texture_multisample(texture->Texture)))
         return false;
     if (function == 6)
         return opengpu_checked_texture_size_mask(texture->Texture) != 0;
@@ -206,6 +208,33 @@ static inline bool opengpu_checked_texture_offsets(const struct tgsi_token *toke
                offset.File != TGSI_FILE_CONSTANT && offset.File != TGSI_FILE_SYSTEM_VALUE))))
             return false;
     }
+    return true;
+}
+
+/* Ordinary samples and integer fetches use one signed nibble per spatial
+ * axis in captured word 13. A layer or shadow reference is never an axis.
+ * Gather has separate runtime and four-offset forms below. */
+static inline bool opengpu_checked_texel_offset(const struct tgsi_full_instruction *in,
+    const uint32_t (*immediates)[4], unsigned immediate_count, uint32_t *packed)
+{
+    *packed = 0;
+    if (!in->Texture.NumOffsets)
+        return true;
+    const struct tgsi_texture_offset *offset = in->TexOffsets;
+    if (in->Texture.NumOffsets != 1 || offset->File != TGSI_FILE_IMMEDIATE ||
+        (unsigned)offset->Index >= immediate_count || offset->Padding)
+        return false;
+    const unsigned target = in->Texture.Texture;
+    const unsigned axes = opengpu_checked_texture_single_row(target) ? 1 : target == TGSI_TEXTURE_3D ? 3 : 2;
+    const unsigned channels[] = {offset->SwizzleX, offset->SwizzleY, offset->SwizzleZ};
+    uint32_t word = 0;
+    for (unsigned axis = 0; axis < axes; ++axis) {
+        const uint32_t value = immediates[offset->Index][channels[axis]];
+        if (value + 8u > 15u)
+            return false;
+        word |= (value & 15u) << (4 * axis);
+    }
+    *packed = word;
     return true;
 }
 

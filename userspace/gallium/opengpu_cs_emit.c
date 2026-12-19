@@ -910,8 +910,12 @@ static int filtered_texture_parameters(struct build *b, const struct tgsi_full_i
     if (explicit_lod && source(b, coord + separate_lod, separate_lod ? 0 : 3, 22))
         return -1;
     resource_word(b, 3, 2, 0, 25, explicit_lod ? 22 : 25);
+    uint32_t offset;
+    if (!opengpu_checked_texel_offset(in, b->imm, b->nimm, &offset))
+        return -1;
+    if (offset) splat(b, 22, offset);
     for (unsigned pair = 3; pair < 8; ++pair)
-        resource_word(b, 3, pair, 0, 25, 25);
+        resource_word(b, 3, pair, 0, 25, pair == 6 && offset ? 22 : 25);
     b->texture_coordinate_temp = -1;
     splat(b, 23, explicit_lod ? 1u : 0u);
     return 0;
