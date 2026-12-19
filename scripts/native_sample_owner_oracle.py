@@ -41,6 +41,7 @@ GALLIUM_RESOLVE_CASES = {
     'rgba32f': (0, 35, 2, 16),
     'rgba32f-sample0': (0, 26, 2, 16),
     'd24s8': (4, 4, 4, 4),
+    's8': (5, 6, 4, 1),
     'd16': (4, 1, 4, 2),
     'd24': (4, 2, 2, 4),
     'd32f': (4, 3, 2, 4),
@@ -340,6 +341,8 @@ def resolve_source_sample(case, x, y, sample):
                                index + 1, 0xbc00 + index)[:size]
         return struct.pack('<4I', (index & 1) << 31, 0x7fc00000 | index, 1 + 31 * index, 0xbf800000 + index)[:size]
     stencil = (0x53 + 5 * x + 7 * y + 11 * sample) & 255
+    if case == 's8':
+        return bytes((stencil,))
     if case == 'd16':
         return struct.pack('<H', 0x2900 + 257 * x + 109 * y + 7 * sample)
     if case in ('d32f', 'd32fs8'):
@@ -367,7 +370,7 @@ def resolved_pixel(case, x, y):
 def resolve_dimensions(case):
     if case in RGB_COLUMN_RESOLVES:
         return 1, 17
-    return (3, 2) if case.startswith('color-') or case in ('d16', 'd24', 'd32f', 'd32fs8') else (17, 17)
+    return (3, 2) if case.startswith('color-') or case in ('s8', 'd16', 'd24', 'd32f', 'd32fs8') else (17, 17)
 
 
 def resolve_load_bytes(case):
@@ -375,7 +378,7 @@ def resolve_load_bytes(case):
     width, height = resolve_dimensions(case)
     if case in RGB_COLUMN_RESOLVES:
         samples = 1
-    selected_samples = 1 if slot == 4 or 9 <= fmt <= 27 else samples
+    selected_samples = 1 if slot >= 4 or 9 <= fmt <= 27 else samples
     # Resolve reads each distinct local 64-bit word once in scan order.
     # A refill credits only bytes within the active width of this tile.
     stride = samples * sample_bytes
@@ -417,7 +420,8 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     def get(name):
         return field(frame, fc, name)
 
-    attachment = 'FRAME_IMAGE_PIXELS_DEPTH_' if slot == 4 else 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
+    attachment = {0: 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_', 4: 'FRAME_IMAGE_PIXELS_DEPTH_',
+                  5: 'FRAME_IMAGE_PIXELS_STENCIL_'}[slot]
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and get('LAYERED_LAYERS') == 1 and
             get('FRAME_BINS_BINS_TILECOUNT') == tiles and get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == mode and
             get(attachment + 'FORMAT') == fmt and get(attachment + 'LOADOP') == 0 and
@@ -439,8 +443,10 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
 
     source_pixel = samples * sample_bytes
     source_pitch = (20 * source_pixel + 63) & ~63
-    destination_pitch = 22 * sample_bytes
-    if slot != 4 or case in ('d16', 'd32f', 'd32fs8'):
+    # The single-sample S8 target shares the linear 32-bit allocation
+    # pitch with D24. Only one byte per stencil pixel is addressable.
+    destination_pitch = 22 * (4 if slot == 5 else sample_bytes)
+    if slot == 0 or case in ('d16', 'd32f', 'd32fs8'):
         destination_pitch = (destination_pitch + 63) & ~63
     destination_offset = 3 * destination_pitch + (3 + index) * sample_bytes
     destination_row = width * sample_bytes

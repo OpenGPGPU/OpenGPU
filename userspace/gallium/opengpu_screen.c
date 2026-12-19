@@ -116,6 +116,8 @@ int opengpu_native_color_format(enum pipe_format format)
 
 int opengpu_native_depth_format(enum pipe_format format)
 {
+    if (format == PIPE_FORMAT_S8_UINT)
+        return 6; /* Separate stencil slot in the sample frame. */
     const unsigned joint = opengpu_joint_depth_format(format);
     return joint ? (int)joint : -1;
 }
@@ -666,10 +668,13 @@ static bool screen_is_format_supported(struct pipe_screen *screen,
             opengpu_screen_joint_textures(screen) &&
             pipe_opengpu_screen_native_packed_stencil(oscreen(screen)->gpu);
     if (format == PIPE_FORMAT_S8_UINT && (bindings & PIPE_BIND_DEPTH_STENCIL) &&
-        !(bindings & PIPE_BIND_SAMPLER_VIEW))
-        return target == PIPE_TEXTURE_2D && sample_count <= 1 && storage_sample_count <= 1 &&
-            !(bindings & ~(PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_LINEAR)) &&
-            opengpu_screen_sample_runtime(screen) != NULL;
+        !(bindings & PIPE_BIND_SAMPLER_VIEW)) {
+        const unsigned samples = sample_count ? sample_count : 1;
+        const unsigned storage = storage_sample_count ? storage_sample_count : 1;
+        return target == PIPE_TEXTURE_2D && !(bindings & ~(PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_LINEAR)) &&
+            opengpu_screen_sample_runtime(screen) && samples == storage && (samples == 1 || samples == 2 || samples == 4) &&
+            samples <= oscreen(screen)->sample_frame.samples;
+    }
     const bool joint_textures = opengpu_screen_joint_textures(screen);
     const bool compute_sampler = (bindings & PIPE_BIND_SAMPLER_VIEW) &&
         !(bindings & ~(PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR)) &&
