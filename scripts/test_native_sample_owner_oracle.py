@@ -5,7 +5,7 @@ The CEASE packets and hand-filled memory below are CPU unit inputs. No ESSL
 compiler, shader DUT, genuine completion or successful owner cleanup executes.
 """
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -399,6 +399,24 @@ class SampleByteOracleTests(unittest.TestCase):
 
 
 class SampleControllerGuardTests(unittest.TestCase):
+    def test_gles_dither_controller_selects_gss7_for_both_variants(self):
+        args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
+                '--bridge-command', 'bridge', '--public-gles-multisample-dither']
+        for case in ('dither-on', 'dither-off'):
+            with patch.object(controller, 'run') as run, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit):
+                    controller.main([*args, case])
+                with self.assertRaises(SystemExit):
+                    controller.main([*args, case, '--joint-verilator-rtl', 'rtl', '--samples', '2'])
+                run.assert_not_called()
+                controller.main([*args, case, '--joint-verilator-rtl', 'rtl'])
+                run.assert_called_once()
+                selected = run.call_args.kwargs
+                self.assertEqual(selected['owner_profile'], controller.SAMPLE_JOINT_DITHER_PROFILE)
+                self.assertEqual(selected['public_multisample'], case)
+                self.assertIs(selected['verify_case'].keywords['dither'], case == 'dither-on')
+                self.assertEqual(selected['verify_case'].keywords['samples'], 4)
+
     def test_missing_model_qualification_and_copied_checker_never_probe(self):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='sample-controller-unit-', dir=parent) as temp:
