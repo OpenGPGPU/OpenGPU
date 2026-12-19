@@ -1405,8 +1405,10 @@ int main(int argc, char **argv)
                                     half ? GLES_SAMPLE_MINIMUM_HALF_DRAW : GLES_SAMPLE_MINIMUM_ZERO_DRAW);
     }
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
-        return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, GL_SAMPLE_D16, false, false);
-    if (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") || !strcmp(argv[1], "--depth-texture-public"))) {
+        return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, GL_SAMPLE_D16, false, false, false);
+    const bool gles_depth = argc >= 4 && !strcmp(argv[1], "--gles31-depth-texture");
+    if (gles_depth || (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") ||
+                                   !strcmp(argv[1], "--depth-texture-public")))) {
         const bool filter = !strcmp(argv[2], "none");
         assert(filter || !strcmp(argv[2], "lequal") || !strcmp(argv[2], "gequal"));
         enum public_depth_case depth = GL_SAMPLE_D16;
@@ -1422,7 +1424,7 @@ int main(int argc, char **argv)
         return public_gl_depth_texture(argc - start, argv + start,
             !strcmp(argv[1], "--depth-texture-public-1d") ? GL_TEXTURE_1D : GL_TEXTURE_2D,
             filter ? GL_NONE : !strcmp(argv[2], "lequal") ? GL_LEQUAL : GL_GEQUAL,
-            depth, legacy_clamp, filter);
+            depth, legacy_clamp, filter, gles_depth);
     }
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
         gl_case = GL_DRAW_BUFFERS;
