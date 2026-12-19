@@ -601,17 +601,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
 
 ### Public GLES 3.1 dual-stage resource draws
 
-Two 4×4 single-sample draws passed protected submission and live replay on
-the assertion-enabled dual-CU GSS6/GJP6 model. Both link 16 vertex buffers
+Three 4×4 single-sample draws passed protected submission and live replay on
+the assertion-enabled dual-CU GSS6/GJP6 model. They link 16 vertex buffers
 and 16 `vec4` attributes to 64 smooth varying components and four RGBA8
 outputs. Each stage reads the first and last components of its own 4 KiB
 default array and the final word at byte offset 16380 in each of twelve
 16 KiB std140 blocks. The 24 disjoint windows share one buffer and use
 bindings 48–71 in permuted order. Mesa rejects a misaligned offset and
-binding 72 while preserving the valid bindings.
+binding 72 while preserving the valid bindings. The independent check reserves
+the complete original allocation, including each 64-byte gap, against writable
+views, other inputs and private snapshots. CPU tests reject even a four-byte
+desktop GL index snapshot aliased into the padding.
 
-The vertex and fragment programs sample the same sixteen 2×1 textures
-on units 96–111 in opposite orders. Each stage samples slots 0–7 at
+The `resources` and `indexed` draws sample the same sixteen 2×1 textures
+on units 96–111 in opposite orders. The `split` draw binds 32 distinct
+texture allocations. The vertex shader reads units 0–15 and the fragment
+shader reads units 111–96. Each stage samples slots 0–7 at
 `s = 0.25` and 8–15 at `s = 0.75`. The emitter reuses texture parameters
 only for matching immediate 2D coordinates, swizzles and TEX or TXL
 operations, including explicit LOD. Separate input and output cursors,
@@ -620,12 +625,12 @@ programs at 502 vertex words and 510 fragment words within the existing
 512-word limit per stage. The emitter also rejects undeclared samplers
 and oversized shaders without publishing a partial program.
 
-| RGBA8 target | Full-frame draw | Indexed operation | Mask | Indexed draw at (0,1) and (0,2) |
-|---|---|---|---|---|
-| 0 | (210,8,45,238) | ADD | 15 | (242,72,117,238) |
-| 1 | (218,24,125,190) | SUBTRACT | 13 | (186,64,53,9) |
-| 2 | (39,40,41,42) | REVERSE_SUBTRACT | 15 | (0,24,31,51) |
-| 3 | (40,41,42,42) | Disabled | 7 | (40,41,42,9) |
+| RGBA8 target | Shared textures | Split textures | Indexed operation | Mask | Indexed draw at (0,1) and (0,2) |
+|---|---|---|---|---|---|
+| 0 | (210,8,45,238) | (210,8,45,238) | ADD | 15 | (242,72,117,238) |
+| 1 | (218,24,125,190) | (218,24,157,222) | SUBTRACT | 13 | (186,64,53,9) |
+| 2 | (39,40,41,42) | (39,40,41,42) | REVERSE_SUBTRACT | 15 | (0,24,31,51) |
+| 3 | (40,41,42,42) | (40,41,42,42) | Disabled | 7 | (40,41,42,9) |
 
 The operations in the table apply to RGB. Target 0 takes source alpha,
 target 1 retains destination alpha, target 2 adds alpha and target 3
@@ -635,11 +640,13 @@ color `(32,64,72,9)`. Stencil inverts on pass, zeros on depth failure and
 increments on stencil failure. The oracle checks the resulting D24S8 rows
 `fe800000 00400000 03ffffff 03400000` and both untouched outer rows.
 
-Both draws check original and private uniform bytes, read-only mappings,
+All three draws check original and private uniform bytes, read-only mappings,
 shader offsets, all 32 sample instructions, 64 color pixels, API readback,
-allocation guards, retirement and acknowledged cleanup. The draws use
-two shader stages, constant sampler indices and a single color format.
-Other stage and render-state combinations remain open.
+allocation guards, retirement and acknowledged cleanup. The split inputs
+add four to each fragment texture's red byte. Two sums of eight samples
+therefore increase blue and alpha on target 1 by 32. The independent
+texture check rejects missing, reordered, offset, aliased and writable
+allocations, including writable bytes beyond the sampled texels.
 
 Use the [shared model and pinned Mesa setup](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
 Set `DUT` to the model output directory. Run the emitter test on Linux
@@ -648,14 +655,12 @@ with `OPENGPU_MESA_DIR` pointing to Mesa 22.3.6.
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
 python3 -B scripts/test_native_sample_owner.py
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
-  --public-gles31-dual-stage-resources-draw-preflight --timeout 10800
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
-  --public-gles31-dual-stage-resources-draw --timeout 10800
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
-  --public-gles31-dual-stage-indexed-draw-preflight --timeout 10800
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
-  --public-gles31-dual-stage-indexed-draw --timeout 10800
+for variant in resources indexed split; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-gles31-dual-stage-$variant-draw-preflight" --timeout 10800 || exit
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-gles31-dual-stage-$variant-draw" --timeout 10800 || exit
+done
 ```
 
 ### Public GLES 3.1 resource limits and stage interfaces
@@ -735,11 +740,35 @@ All 15 rejections passed. These programs exercise Mesa 22.3.6 linking
 and reflection. The five-stage device results above use the original
 Gallium programs.
 
+### Public tessellation and geometry output limits
+
+The pinned Mesa linker checks assigned OpenGPU outputs before varying
+packing. It counts scalars, including built-ins. The outer TCS array
+dimension is the invocation count and the tessellation levels have
+separate storage. The GS total uses the declared `max_vertices` even
+when the program emits a single point. The ES 3.1 extension profile
+and ES 3.2 profile passed these link checks with matching ESSL constants.
+
+| Stage | Accepted | Rejected |
+|---|---|---|
+| TCS | 32 × 64, 32 × 60 + 120, 32 × 61 + 96 | 3 × 65, 32 × 60 + 121, 32 × 64 + 1, 32 × 61 + 97 |
+| TCS with `gl_BoundingBox` (ES 3.2) | 112 user patch components + 8 | 113 + 8 |
+| GS | 256 × 4, 16 × 64, 41 × 24 | 1 × 65, 41 × 25 including `gl_Layer` |
+
+Each failing link must identify the exceeded limit. The scalar tail
+cases distinguish a 2048-word store from one that rounds each vertex
+to a multiple of four components. The [focused RTL tests](#focused-rtl-resource-boundaries)
+exercise physical storage and admission separately.
+
 ```sh
+python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
+  --out "$(mktemp -d "$PWD/.artifacts/p25-mesa.XXXXXX")/staging"
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-resource-limits-preflight --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stage-interfaces-preflight --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles32-geometry-draw-preflight --timeout 10800
 ```
 
 ### Public OpenGL uniform blocks
