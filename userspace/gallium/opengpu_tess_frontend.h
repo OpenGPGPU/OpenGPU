@@ -3,6 +3,8 @@
 #define OPENGPU_TESS_FRONTEND_H
 /* Linked graphics program limit per shader stage. */
 #define OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE 16u
+/* Counted per-patch values exclude the six tessellation levels. */
+#define OPENGPU_TESS_PATCH_COMPONENTS 120u
 #ifdef __cplusplus
 extern "C" {
 #endif

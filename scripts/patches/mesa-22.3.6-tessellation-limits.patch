@@ -1,0 +1,14 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -431,6 +431,11 @@
+    c->MaxTessPatchComponents =
+       MIN2(screen->get_param(screen, PIPE_CAP_MAX_SHADER_PATCH_VARYINGS),
+            MAX_VARYING) * 4;
++   /* OpenGPU shares 2048 words between per-vertex and per-patch outputs.
++    * Gallium has no separate cap for this combined limit.
++    */
++   if (c->MaxTessPatchComponents && !strcmp(screen->get_name(screen), "opengpu"))
++      c->MaxTessControlTotalOutputComponents = 2048;
+
+    c->MinProgramTexelOffset =
+       screen->get_param(screen, PIPE_CAP_MIN_TEXEL_OFFSET);

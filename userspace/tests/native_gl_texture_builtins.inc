@@ -2363,9 +2363,10 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         {GL_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS_OES, 1024, "MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS_OES"},
         {GL_MAX_GEOMETRY_SHADER_INVOCATIONS_OES, 32, "MAX_GEOMETRY_SHADER_INVOCATIONS_OES"},
         {GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS_OES, 16, "MAX_GEOMETRY_TEXTURE_IMAGE_UNITS_OES"},
+        {GL_MAX_PATCH_VERTICES_OES, 32, "MAX_PATCH_VERTICES_OES"},
         {GL_MAX_TESS_GEN_LEVEL_OES, 64, "MAX_TESS_GEN_LEVEL_OES"},
-        {GL_MAX_TESS_PATCH_COMPONENTS_OES, 128, "MAX_TESS_PATCH_COMPONENTS_OES"},
-        {GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES, 4096, "MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES"},
+        {GL_MAX_TESS_PATCH_COMPONENTS_OES, 120, "MAX_TESS_PATCH_COMPONENTS_OES"},
+        {GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES, 2048, "MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES"},
         {GL_MAX_TESS_CONTROL_UNIFORM_BLOCKS_OES, 12, "MAX_TESS_CONTROL_UNIFORM_BLOCKS_OES"},
         {GL_MAX_TESS_CONTROL_UNIFORM_COMPONENTS_OES, 1024, "MAX_TESS_CONTROL_UNIFORM_COMPONENTS_OES"},
         {GL_MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS_OES, 50176, "MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS_OES"},
@@ -2546,7 +2547,10 @@ static const struct {
 } capacity_stages[] = {
     {GL_VERTEX_SHADER, "vertex", "in vec4 a0;", "gl_Position=a0+v;"},
     {GL_TESS_CONTROL_SHADER, "tessellation control",
-     "#extension GL_OES_tessellation_shader : require\nlayout(vertices=3) out;",
+     "#extension GL_OES_tessellation_shader : require\nlayout(vertices=3) out;"
+     "const int validLimits = gl_MaxPatchVertices == 32 && gl_MaxTessPatchComponents == 120 && "
+     "gl_MaxTessControlTotalOutputComponents == 2048 ? 1 : -1;"
+     "int checkLimits[validLimits];",
      "gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position+v;"},
     {GL_TESS_EVALUATION_SHADER, "tessellation evaluation",
      "#extension GL_OES_tessellation_shader : require\nlayout(triangles) in;",

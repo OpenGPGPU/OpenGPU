@@ -240,7 +240,7 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_MAX_GS_INVOCATIONS:
         return opengpu_screen_joint_frame_limits(screen) ? 32 : 0;
     case PIPE_CAP_MAX_SHADER_PATCH_VARYINGS:
-        return opengpu_screen_joint_frame_limits(screen) ? 32 : 0;
+        return opengpu_screen_joint_frame_limits(screen) ? OPENGPU_TESS_PATCH_COMPONENTS / 4 : 0;
     case PIPE_CAP_MAX_STREAM_OUTPUT_BUFFERS:
         return opengpu_screen_vertex_feedback(screen) ? OPENGPU_JOINT_FEEDBACK_BINDINGS : 0;
     case PIPE_CAP_MAX_STREAM_OUTPUT_SEPARATE_COMPONENTS:
