@@ -9,7 +9,8 @@ typedef void (GL_APIENTRYP gl_min_sample_shading_fn)(GLfloat);
 
 enum { GL_RESOLVE_SIZE = 6, GL_PROTECTED_DEPTH_SLOT = 4 };
 enum public_multisample_case {
-    GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
+    GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_DITHER_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW,
+    GL_SAMPLE_TEXTURE_DRAW,
     GL_SAMPLE_RATE_DRAW, GLES_SAMPLE_RATE_DRAW, GLES_SAMPLE_INTERPOLATION_DRAW,
     GLES_SAMPLE_MINIMUM_ZERO_DRAW, GLES_SAMPLE_MINIMUM_HALF_DRAW,
     GLES_SAMPLE_POLYGON_OFFSET_DRAW, GLES_SAMPLE_DUAL_STAGE_DRAW,
@@ -147,8 +148,11 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
                (center || public_sample_case == GL_SAMPLE_STENCIL_DRAW));
+        const bool dither = public_sample_case == GL_SAMPLE_DITHER_DRAW &&
+            sample_profile.limits.sample_words[0] == 0x47535307;
+        const bool coverage = !center && !textured && !rate && !polygon_offset && public_sample_count > 1;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
-               (!center && !textured && !rate && !polygon_offset && public_sample_count > 1 ? 2u : 1u));
+               (dither ? (coverage ? 4u : 3u) : (coverage ? 2u : 1u)));
         if (rate) {
             const unsigned version = public_sample_case == GLES_SAMPLE_MINIMUM_ZERO_DRAW ?
                 OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD :
@@ -426,6 +430,9 @@ static void public_coverage_draw(void)
     assert(fraction == (center ? 0.0f : 0.25f) && invert == (center ? GL_FALSE : GL_TRUE) &&
            glIsEnabled(GL_SAMPLE_COVERAGE) == coverage && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == coverage);
     glDisable(GL_DITHER);
+    if (public_sample_case == GL_SAMPLE_DITHER_DRAW)
+        glEnable(GL_DITHER);
+    assert(glIsEnabled(GL_DITHER) == (public_sample_case == GL_SAMPLE_DITHER_DRAW));
     glEnable(GL_DEPTH_TEST);
     if (polygon_offset) {
         glDepthMask(GL_FALSE);
@@ -689,6 +696,8 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
         sample_live_directory = argv[3];
     struct pipe_screen *screen = sample_preflight_screen();
     assert(screen && (!!opengpu_screen_sample_runtime(screen) == (argc >= 3)));
+    assert(!!screen->get_param(screen, PIPE_CAP_DITHERING) ==
+           (argc >= 3 && sample_profile.limits.sample_words[0] == 0x47535307));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     struct st_context_attribs attribs = {
         .profile = gles ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT, .major = gles ? 2 : 1,

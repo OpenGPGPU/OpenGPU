@@ -2071,6 +2071,14 @@ static void *create_shader(struct pipe_context *pipe,
     }
     if (shader) {
         shader->joint = joint;
+        /* A sample host can expose the protected shader path without
+         * the legacy vertex or fragment core. Binding a lowered copy
+         * to a missing core would fail even for a valid native draw. */
+        if (native_sample && state && state->type == PIPE_SHADER_IR_TGSI && state->tokens) {
+            uint64_t caps = pipe_opengpu_screen_capabilities(opengpu_screen_gpu(pipe->screen));
+            if (!(caps & (want_fs ? OPENGPU_CAP_FRAGMENT_CORE : OPENGPU_CAP_VERTEX_CORE)))
+                shader->joint_only = true;
+        }
         if (!joint && native_sample && state && state->type == PIPE_SHADER_IR_TGSI && state->tokens) {
             shader->sample_tokens = tgsi_dup_tokens(state->tokens);
             if (!shader->sample_tokens) {
@@ -6125,6 +6133,17 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
     if (opengpu_native_sample_draw_encode(&request, &encoding) ||
         encode_sample_draw_state(ctx, &raster, frame->samples, &blend, &encoding))
         goto done;
+    if (ctx->blend.dither && opengpu_native_sample_ordered_dither(&runtime->limits)) {
+        uint32_t *tests = &encoding.state.words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD];
+        if (*tests == OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE)
+            *tests = OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE;
+        else if (*tests == 1)
+            *tests = OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER;
+        else {
+            errno = EINVAL;
+            goto done;
+        }
+    }
     int error = opengpu_native_sample_ordinary_plan(runtime, &encoding.plan, &plan);
     if (error) {
         errno = -error;
@@ -6155,8 +6174,11 @@ done:
 
 static bool uses_native_sample_draw(struct opengpu_context *ctx, const struct pipe_draw_info *info)
 {
-    if (!ctx->native_sample_cache || !opengpu_screen_sample_runtime(ctx->base.screen))
+    const struct opengpu_native_sample_runtime *runtime = opengpu_screen_sample_runtime(ctx->base.screen);
+    if (!ctx->native_sample_cache || !runtime)
         return false;
+    if (ctx->blend.dither && opengpu_native_sample_ordered_dither(&runtime->limits))
+        return true;
     /* The protected sample draw carries advanced blend state and the visibility counter identity. */
     if (ctx->blend.advanced_blend_func || ctx->active_visibility_query || ctx->attachmentless_samples)
         return true;
