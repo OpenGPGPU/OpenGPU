@@ -998,6 +998,119 @@ static int wait_public_attachmentless(unsigned handle, int *status)
     return 0;
 }
 
+static unsigned held_waits;
+static bool release_wait;
+static bool interrupt_wait;
+static bool fail_wait;
+
+static int wait_public_sync(unsigned handle, int *status)
+{
+    assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
+    if (fail_wait)
+        return -EIO;
+    if (!release_wait) {
+        ++held_waits;
+        return -ETIME;
+    }
+    if (interrupt_wait) {
+        interrupt_wait = false;
+        return -EINTR;
+    }
+    return sample_fixture_wait(handle, status);
+}
+
+static struct st_context_iface *shared_gl_context(struct st_manager *manager,
+    struct st_context_iface *issuer)
+{
+    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *peer = st_api_create_context(manager, &attribs, &error, issuer);
+    assert(peer && error == ST_CONTEXT_SUCCESS &&
+           opengpu_gallium_context_id(peer->pipe) != opengpu_gallium_context_id(issuer->pipe));
+    return peer;
+}
+
+/* The CPU peer deliberately times out the issuing context's ordinary draw.
+ * Keep its real syncobj pending until a second GL context waits for it. */
+static void public_pending_sync(struct st_manager *manager, struct st_context_iface *issuer)
+{
+    struct st_context_iface *peer = shared_gl_context(manager, issuer);
+    const unsigned before = sample_expected.submits;
+    release_wait = false;
+    held_waits = 0;
+    native_sync_wait = wait_public_sync;
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    const unsigned handle = sample_expected.syncobj;
+    assert(sample_expected.submits == before + 1 && held_waits == 1 && live_sync[handle]);
+    GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    assert(sync && glIsSync(sync) && glGetError() == GL_NO_ERROR);
+    assert(st_api_make_current(peer, NULL, NULL) && glIsSync(sync));
+    GLint value = -1;
+    glGetSynciv(sync, GL_SYNC_STATUS, 1, NULL, &value);
+    assert(value == GL_UNSIGNALED);
+    assert(glClientWaitSync(sync, 0, 0) == GL_TIMEOUT_EXPIRED);
+    assert(glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 1) == GL_TIMEOUT_EXPIRED);
+    assert(held_waits >= 4 && !sync_status[handle] && !native_kernel_syncobj_status(session, handle));
+
+    /* A failed wait ioctl must not make dependent resource maps visible.
+     * Unlike an execution error, this failure has no completion receipt. */
+    struct pipe_screen *screen = manager->screen;
+    struct pipe_context *failed = screen->context_create(screen, NULL, 0);
+    struct pipe_fence_handle *held = NULL;
+    issuer->pipe->flush(issuer->pipe, &held, 0);
+    assert(failed && held && held->syncobj == handle);
+    struct opengpu_native_joint_view bytes = view(screen, 64, 0);
+    const struct pipe_box box = {.width = 1, .height = 1, .depth = 1};
+    struct pipe_transfer *transfer = NULL;
+    fail_wait = true;
+    failed->fence_server_sync(failed, held);
+    fail_wait = false;
+    errno = 0;
+    assert(!failed->buffer_map(failed, bytes.resource, 0, PIPE_MAP_READ, &box, &transfer) &&
+           !transfer && errno == EIO && !sync_status[handle]);
+    screen->fence_reference(screen, &held, NULL);
+    failed->destroy(failed);
+
+    release_wait = true;
+    interrupt_wait = true;
+    glWaitSync(sync, 0, GL_TIMEOUT_IGNORED);
+    assert(glGetError() == GL_NO_ERROR && !interrupt_wait && sync_status[handle] == 1 &&
+           native_kernel_syncobj_status(session, handle) == 1);
+    assert(glClientWaitSync(sync, 0, 0) == GL_ALREADY_SIGNALED);
+    const uint8_t *ptr = peer->pipe->buffer_map(peer->pipe, bytes.resource, 0, PIPE_MAP_READ, &box, &transfer);
+    assert(ptr && transfer && *ptr == 0xa5);
+    peer->pipe->buffer_unmap(peer->pipe, transfer);
+    pipe_resource_reference(&bytes.resource, NULL);
+    glDeleteSync(sync);
+    assert(!glIsSync(sync) && live_sync[handle] && glGetError() == GL_NO_ERROR);
+    assert(st_api_make_current(issuer, NULL, NULL));
+    peer->destroy(peer);
+    native_sync_wait = sample_fixture_wait;
+    puts("Shared GL sync passed pending polls, interrupted server wait and failed-wait isolation.");
+}
+
+static void finish_shared_visibility(struct st_manager *manager, struct st_context_iface *issuer)
+{
+    const unsigned handle = sample_expected.syncobj;
+    assert(live_sync[handle] && sync_status[handle] == 1);
+    struct st_context_iface *peer = shared_gl_context(manager, issuer);
+    GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    assert(sync && glIsSync(sync) && glGetError() == GL_NO_ERROR);
+    assert(st_api_make_current(peer, NULL, NULL));
+    issuer->destroy(issuer);
+    assert(glIsSync(sync) && live_sync[handle]);
+    glWaitSync(sync, 0, GL_TIMEOUT_IGNORED);
+    assert(glClientWaitSync(sync, 0, 0) == GL_ALREADY_SIGNALED);
+    GLint value = -1;
+    glGetSynciv(sync, GL_SYNC_STATUS, 1, NULL, &value);
+    assert(value == GL_SIGNALED && !live_sync[handle]);
+    glDeleteSync(sync);
+    assert(!glIsSync(sync) && glGetError() == GL_NO_ERROR);
+    assert(st_api_make_current(NULL, NULL, NULL));
+    peer->destroy(peer);
+    puts("Shared GL sync retained the draw fence across issuer teardown and released it on completion.");
+}
+
 static void public_attachmentless_draw(GLuint attached, GLuint previous_program,
                                       unsigned live_layers, unsigned live_samples)
 {
@@ -1199,8 +1312,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
         public_attachmentless_draw(0, 0, live_layers, live_samples);
         assert(sample_expected.submits == 1 && sample_expected.waits == 1);
         glDeleteBuffers(1, &buffer);
-        assert(st_api_make_current(NULL, NULL, NULL));
-        context->destroy(context);
+        finish_shared_visibility(&manager, context);
         close_sample_preflight_session();
         screen->destroy(screen);
         return 0;
@@ -1250,6 +1362,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     assert(result == GL_TRUE && glGetError() == GL_NO_ERROR);
     assert(sample_expected.submits == 4 && sample_expected.waits == 4 &&
            visibility_fixture.begins == 4 && visibility_fixture.ends == 4);
+    public_pending_sync(&manager, context);
     glBeginQuery(GL_SAMPLES_PASSED, queries[0]);
     visibility_fixture.fail_end = true;
     glEndQuery(GL_SAMPLES_PASSED);
@@ -1317,8 +1430,7 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     glDeleteBuffers(1, &buffer);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(ARRAY_SIZE(color), color);
-    assert(st_api_make_current(NULL, NULL, NULL));
-    context->destroy(context);
+    finish_shared_visibility(&manager, context);
     close_sample_preflight_session();
     attribs.profile = ST_PROFILE_OPENGL_ES2;
     attribs.major = 2;
