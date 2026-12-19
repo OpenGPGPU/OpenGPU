@@ -75,7 +75,11 @@ static void test_cleanup_peer(struct opengpu_device *gpu,const char *directory,u
     f=fopen(path,"wbx");assert(f);fwrite("OGCLA001",1,8,f);
     native_mmio_le(f,sequence+(bad==1),4);
     native_mmio_le(f,bad==2?GPU_UCMD_STATUS_VM_BUSY:GPU_UCMD_STATUS_READY,4);
-    native_mmio_le(f,GPU_IRQ_ENABLE,4);native_mmio_le(f,0,4);native_mmio_le(f,1,4);assert(!fclose(f));
+    native_mmio_le(f,GPU_IRQ_ENABLE,4);native_mmio_le(f,bad==3,4);native_mmio_le(f,bad!=4,4);assert(!fclose(f));
+    if(bad==5 && !sequence){
+        snprintf(path,sizeof(path),"%s/error",directory);
+        f=fopen(path,"wbx");assert(f && !fclose(f));
+    }
 }
 static void test_failed_cleanup(struct native_kernel_session *s,const char *base,unsigned bad)
 {
@@ -1523,12 +1527,34 @@ int main(int argc,char **argv)
     assert(!native_kernel_drain_held(s,1,&h1,retire[1]));
     struct native_kernel_observed_receipt o1=test_observed(h1);assert(!native_kernel_observe_retired(s,1,&o1));
     assert(native_kernel_finish_observed(s,0)==-EBUSY);
-    test_failed_cleanup(s,argv[1],1);test_failed_cleanup(s,argv[1],2);
+    /* A wrong sequence, a busy VM, a pending IRQ, missing external
+     * drain or an executor error must quarantine the original owners. */
+    for(unsigned bad=1;bad<=5;++bad)test_failed_cleanup(s,argv[1],bad);
+    size_t before_cleanup=m->count;
+    s->gpu.hw.reset_pending=true;
+    assert(native_kernel_begin_cleanup(s,argv[1])==-EBUSY);
+    s->gpu.hw.reset_pending=false;s->gpu.hw.aborting++;
+    assert(native_kernel_begin_cleanup(s,argv[1])==-EBUSY);
+    s->gpu.hw.aborting--;
+    assert(!m->cleanup_active && !m->cleanup_directory);
     assert(!native_kernel_begin_cleanup(s,argv[1]));
     assert(native_kernel_begin_cleanup(s,argv[1])==-EBUSY);
+    s->gpu.hw.reset_pending=true;
+    assert(native_kernel_finish_observed(s,0)==-EBUSY);
+    s->gpu.hw.reset_pending=false;s->gpu.hw.aborting++;
+    assert(native_kernel_finish_observed(s,0)==-EBUSY);
+    s->gpu.hw.aborting--;
+    assert(a->job && b->job && native_kernel_original_refcount(s,defaults)==3 &&
+        before_cleanup==m->count && !m->cleanup_sequence);
     assert(!native_kernel_finish_observed(s,0));assert(a->freed && !a->job && b->job);
     assert(native_session_record(s,1)==b && !native_kernel_finish_observed(s,1));
     test_failed_context_cleanup(s,argv[1],1);test_failed_context_cleanup(s,argv[1],2);
+    s->gpu.hw.reset_pending=true;
+    assert(native_kernel_end_cleanup(s)==-EBUSY);
+    s->gpu.hw.reset_pending=false;s->gpu.hw.aborting++;
+    assert(native_kernel_end_cleanup(s)==-EBUSY);
+    s->gpu.hw.aborting--;
+    assert(!s->context_destroyed && s->context.vm.root.cpu && !test_context_flushes && !test_final_flushes);
     assert(!native_kernel_end_cleanup(s));assert(native_kernel_end_cleanup(s)==-EBUSY);
     assert(s->context_destroyed && !s->context.vm.enabled && !s->context.vm.root.cpu);
     assert(!s->gpu.mmu.enabled && !s->gpu.mmu.root.cpu && !s->gpu.mmu.vms);

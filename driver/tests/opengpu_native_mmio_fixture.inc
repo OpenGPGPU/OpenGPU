@@ -450,9 +450,16 @@ static int native_mmio_cleanup_sync(struct opengpu_device *gpu)
     struct timespec start,now,pause={.tv_nsec=10000000};
     if(clock_gettime(CLOCK_MONOTONIC,&start)){error=-EIO;goto out;}
     for(;;){
-        if(!lstat(ack,&st)){error=native_mmio_cleanup_ack(ack,sequence);break;}
-        if(errno!=ENOENT){error=-errno;break;}
+        /* An executor failure is terminal even when an ACK was also
+         * published. Check the failure marker after reading the ACK. */
+        bool received=!lstat(ack,&st);
+        if(received){
+            error=native_mmio_cleanup_ack(ack,sequence);
+            if(error)break;
+        }else if(errno!=ENOENT){error=-errno;break;}
         if(!lstat(failed,&st)){error=-EIO;break;}
+        if(errno!=ENOENT){error=-errno;break;}
+        if(received)break;
         if(clock_gettime(CLOCK_MONOTONIC,&now)){error=-EIO;break;}
         if(now.tv_sec-start.tv_sec>=timeout){error=-ETIMEDOUT;break;}
         if(nanosleep(&pause,NULL) && errno!=EINTR){error=-errno;break;}
@@ -466,8 +473,8 @@ int native_kernel_begin_cleanup(struct native_kernel_session *s,const char *dire
     struct stat st;if(!s || !directory || lstat(directory,&st) || !S_ISDIR(st.st_mode))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
     if(!m->exported || !m->pte || m->cleanup_active || m->cleanup_done || m->cleanup_error ||
-        m->native_waiting || m->compute_waiting || s->gpu.hw.unified_fence || s->gpu.hw.companion_fence ||
-        s->gpu.hw.active_fence || s->gpu.hw.wedged)return -EBUSY;
+        m->native_waiting || m->compute_waiting || opengpu_hw_execution_busy(&s->gpu) ||
+        s->gpu.hw.wedged)return -EBUSY;
     for(struct native_kernel_record *r=s->records;r;r=r->next)
         if(!r->verified || r->freed || (r->companion_owner && !r->companion_drained))return -EBUSY;
     m->cleanup_directory=strdup(directory);if(!m->cleanup_directory)return -ENOMEM;
@@ -483,7 +490,8 @@ int native_kernel_end_cleanup(struct native_kernel_session *s)
 {
     if(!s)return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
-    if(!m->cleanup_active || m->cleanup_done || m->cleanup_error || s->count || s->gpu.hw.wedged)return -EBUSY;
+    if(!m->cleanup_active || m->cleanup_done || m->cleanup_error || s->count ||
+        opengpu_hw_execution_busy(&s->gpu) || s->gpu.hw.wedged)return -EBUSY;
     running=s;copy_gpu=&s->gpu;
     /* Context teardown and the final Bare/full-flush must be acknowledged by
      * the still-live DUT before its page tables or ASID can be reclaimed. */
