@@ -928,6 +928,17 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     self.assertIn('--geometry-compressed-format-matrix', command[-1])
                     self.assertEqual(format_variables, [f'OPENGPU_TEST_COMPRESSED_FORMAT_SET={format_set}'])
 
+    def test_stage_precision_recovery_preserves_the_original_draw_recipe(self):
+        import qualify_native_joint_geometry_live as controller
+        for recovery in (False, True):
+            command = controller.docker_command(
+                Path('/joint-out'), 'geometry-precision', 30, mesa_root=Path('/gpu'), pixel_mask=True,
+                ordinary_domain=0, buffer_textures=True, stage_precision=True, precision_recovery=recovery)
+            self.assertIn('--geometry-buffer-textures --geometry-stage-precision', command[-1])
+            self.assertTrue(command[-1].endswith('--ordinary-buffer-textures-0'))
+            self.assertEqual('OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY=1' in command, recovery)
+            self.assertNotIn('OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY=1', command)
+
     def test_controller_recipe_is_synthetic_and_has_no_mesa_mounts(self):
         import qualify_native_joint_geometry_live as controller
         command = controller.docker_command(Path('/joint-out'), 'geometry-test', 30)
@@ -1989,26 +2000,37 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'wrong number of images'):
                     mesa_records(layout, initial, pixel_mask=True, ordinary_domain=1)
 
-    def test_compressed_recovery_requires_disjoint_output_attachments(self):
+    def test_read_recovery_requires_two_live_records_and_disjoint_output_attachments(self):
         images = [{'allocation': 4096 * (index + 1), 'allocationBytes': 4096,
                    'imageOffset': 0, 'imageBytes': ORDINARY_MASK_PITCH * 4} for index in range(8)]
         rows = [{'record': index, 'domain': 0, 'pass': index + 1, 'generation': index + 1,
                  'images': images[4 * index:4 * (index + 1)]}
                 for index in range(2)]
-        layout = {'context': 7, 'cpuPreflight': False, 'ordinaryDraw': True, 'galliumInputs': True,
-                  'compressedReadFaultRecovery': True, 'records': rows}
-        options = dict(ordinary_domain=0, pixel_mask=True, compressed_recovery=True)
+        layout = {'context': 7, 'cpuPreflight': False, 'ordinaryDraw': True, 'galliumInputs': True, 'records': rows}
+        options = dict(ordinary_domain=0, pixel_mask=True)
         with tempfile.TemporaryDirectory() as tmp:
             memory = Path(tmp) / 'original.memory'
             sparse(memory, {image['allocation']: expected_image(i % 4, pixel_mask=True, ordinary=True, rendered=False)
                             for i, image in enumerate(images)})
             with SparseMemory(memory) as before:
-                _, checked = mesa_records(layout, before, **options)
-                self.assertEqual([row['pass'] for row in checked], [1, 2])
-                self.assertEqual(checked[1]['images'], images[4:])
-                rows[1] = dict(rows[1], images=[images[0], *images[5:]])
-                with self.assertRaisesRegex(ValueError, 'aliased original Mesa image backing'):
-                    mesa_records(layout, before, **options)
+                for name in ('compressed', 'precision'):
+                    with self.subTest(recipe=name):
+                        recipe = dict(layout, **{name + 'ReadFaultRecovery': True})
+                        flags = dict(options, **{name + '_recovery': True})
+                        _, checked = mesa_records(recipe, before, **flags)
+                        self.assertEqual([row['pass'] for row in checked], [1, 2])
+                        self.assertEqual(checked[1]['images'], images[4:])
+                        with self.assertRaisesRegex(ValueError, 'record set'):
+                            mesa_records(dict(recipe, records=rows[:1]), before, **flags)
+                        with self.assertRaisesRegex(ValueError, 'live ordinary draw'):
+                            mesa_records(dict(recipe, cpuPreflight=True), before, preflight=True, **flags)
+                        with self.assertRaises(ValueError):
+                            mesa_records(layout, before, **flags)
+                        aliased = dict(rows[1], images=[images[0], *images[5:]])
+                        with self.assertRaisesRegex(ValueError, 'aliased original Mesa image backing'):
+                            mesa_records(dict(recipe, records=[rows[0], aliased]), before, **flags)
+                with self.assertRaisesRegex(ValueError, 'one live ordinary draw'):
+                    mesa_records(layout, before, precision_recovery=True, compressed_recovery=True, **options)
 
     def test_geometry_continuation_rejects_republished_old_ram(self):
         root, leaf, allocation, added = (0x1000, 0x2000, 0x3000, 0x4000)
