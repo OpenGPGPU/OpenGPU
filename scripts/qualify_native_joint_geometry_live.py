@@ -1365,11 +1365,11 @@ def main():
     fixture.add_argument('--ordinary-gather-textures', choices=MESA_DOMAINS,
                          help='replay Gallium 2D gather views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-projective-textures', choices=MESA_DOMAINS,
-                         help='replay original Gallium projective 2D sampling on GJP5 Verilator')
+                         help='replay original Gallium projective 2D sampling on the prepared Verilator model')
     fixture.add_argument('--ordinary-projective-shadow-textures', choices=MESA_DOMAINS,
-                         help='replay original Gallium projected depth comparison on GJP5 Verilator')
+                         help='replay original Gallium projected depth comparison on the prepared Verilator model')
     fixture.add_argument('--ordinary-volume-textures', choices=MESA_DOMAINS,
-                         help='replay original Gallium projective 3D mip sampling on GJP5 Verilator')
+                         help='replay original Gallium projective 3D mip sampling on the prepared Verilator model')
     fixture.add_argument('--ordinary-compressed-textures', choices=MESA_DOMAINS,
                          help='replay five linked Gallium ASTC and ETC2/EAC mip views on GJP5 Verilator')
     fixture.add_argument('--ordinary-shadow-gather-textures', choices=MESA_DOMAINS,
