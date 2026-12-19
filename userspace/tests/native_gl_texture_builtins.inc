@@ -1030,7 +1030,11 @@ static int submit_public_uploads(unsigned long ioctl, void *argument)
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
     for (unsigned slot = 0; slot < list->count; ++slot) {
         const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
-        const unsigned format = public_uploads[slot].native;
+        /* Mesa selects a four-byte backing for RGB8, RGB8_SNORM and
+         * SRGB8. RGBA4 requests renderability as well as sampling. */
+        const unsigned requested = public_uploads[slot].native;
+        const unsigned format = requested == 2 || requested == 5 ? 3 :
+            requested == 38 ? 39 : requested == 46 ? 8 : requested;
         if (entry->view.format != format)
             fprintf(stderr, "unexpected storage for GL 0x%x, got %u expected %u\n",
                     public_uploads[slot].internal, entry->view.format, format);

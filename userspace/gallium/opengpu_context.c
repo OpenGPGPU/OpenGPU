@@ -5396,7 +5396,7 @@ static bool capture_joint_simple_2d(const struct pipe_sampler_view *view,
 {
     struct pipe_resource *texture = view->texture;
     if (view->target != PIPE_TEXTURE_2D || texture->nr_samples > 1 ||
-        view->format != PIPE_FORMAT_R8G8B8A8_UNORM || texture->format != view->format)
+        opengpu_format(view->format) < 0 || texture->format != view->format || !joint_sampler_swizzle(view))
         return false;
     const unsigned width = texture->width0, height = texture->height0;
     const unsigned pitch = pipe_opengpu_resource_pitch(opengpu_resource(texture)->gpu);
@@ -5408,7 +5408,10 @@ static bool capture_joint_simple_2d(const struct pipe_sampler_view *view,
     binding->view = (struct drm_opengpu_compute_texture_view){
         .target = OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D, .format = OPENGPU_TEXTURE_FORMAT_RGBA8,
         .width = width, .height = height, .depth = 1, .layers = 1, .swizzle_version = 1,
-        .swizzle = {view->swizzle_r, view->swizzle_g, view->swizzle_b, view->swizzle_a}, .level_count = 1,
+        .swizzle = {opengpu_packed_sampler_channel(view->format, view->swizzle_r),
+                    opengpu_packed_sampler_channel(view->format, view->swizzle_g),
+                    opengpu_packed_sampler_channel(view->format, view->swizzle_b),
+                    opengpu_packed_sampler_channel(view->format, view->swizzle_a)}, .level_count = 1,
         .levels = {{.width = width, .height = height, .depth = 1, .layers = 1,
             .row_pitch = pitch, .block_bytes = texel_bytes}},
     };
