@@ -68,9 +68,10 @@ framebuffer visibility checks remain pending. Existing native descriptors
 have no dither field and keep the previous rounding behavior.
 
 ```sh
-sbt -Dopengpu.simJobs=3 'set Test / parallelExecution := false' \
-  'testOnly opengpu.graphics.StreamingRgba8EncoderSpec opengpu.graphics.StreamingTypedColorEncoderSpec opengpu.graphics.TypedSamplePacketExpanderSpec' \
-  'testOnly opengpu.graphics.StreamingTypedSampleMathSpec -- -z "accept and retire"' \
+sbt -Dopengpu.simJobs=4 'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.TypedColorFormatSpec opengpu.graphics.PreparedTypedColorEncoderSpec -- -z "encode all36"' \
+  'testOnly opengpu.graphics.TypedSampleResolveSpec -- -z "resolve every typed format"' \
+  'testOnly opengpu.graphics.ColorDitherUnitSpec opengpu.graphics.StreamingRgba8EncoderSpec opengpu.graphics.StreamingTypedColorEncoderSpec opengpu.graphics.TypedSamplePacketExpanderSpec opengpu.graphics.StreamingTypedSampleMathSpec' \
   'testOnly opengpu.graphics.TaggedTypedSampleWorkerSpec -- -z "expand actual native quads"' \
   'testOnly opengpu.graphics.TypedTileColorStoreSpec opengpu.graphics.ParallelTypedTileColorStoreSpec opengpu.graphics.TypedTileRenderPipelineSpec -- -z "ordered dither"'
 ```
