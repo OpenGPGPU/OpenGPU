@@ -514,20 +514,25 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
 
             container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
-            if mrt_groups or mode == '--multisample-dither-gles':
+            if mrt_groups or mode in ('--multisample-dither-gles', '--attachmentless-live'):
                 build = dut / 'verilator'
+                ipc = ['{ipc}/profile.bin', '{ipc}']
                 if mrt_groups:
-                    cases = [(f'mrt-{group}', executable + [str(group)], '--public-gles-typed-mrt', str(group))
+                    cases = [(f'mrt-{group}', executable + [str(group)] + ipc, ['--public-gles-typed-mrt', str(group)])
                              for group in mrt_groups]
+                elif mode == '--attachmentless-live':
+                    cases = [(f'visibility-{samples}', executable + ipc + ['2', samples],
+                              ['--public-gl-attachmentless', '--attachmentless-layers', '2', '--samples', samples])
+                             for samples in ('1', '2', '4')]
                 else:
-                    cases = [(case, [executable[0], option, '4'], '--public-gles-multisample-dither', case)
+                    cases = [(case, [executable[0], option, '4'] + ipc, ['--public-gles-multisample-dither', case])
                              for case, option in (('dither-off', '--multisample-dither-off-gles'), ('dither-on', mode))]
-                for name_suffix, command, selector, value in cases:
+                for name_suffix, command, options in cases:
                     check_inputs(identities)
                     bridge = directory / f'{name_suffix}-bridge.json'
-                    argv = container + command + ['{ipc}/profile.bin', '{ipc}']
+                    argv = container + command
                     atomic(bridge, json.dumps(argv).encode() + b'\n')
-                    sample_replay([selector, value,
+                    sample_replay([*options,
                                    '--executor', str(build / 'model/native_product_driver'),
                                    '--executor-qualification', str(build / 'executor.json'),
                                    '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
@@ -1182,6 +1187,8 @@ def main():
     parser.add_argument('--dut', type=Path, required=True, help='shared GSS6/GJP6 build, or GSS7/GJP6 for ordered dither')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--public-gl-visibility-sync', action='store_true',
+                       help='check 1x/2x/4x attachmentless query counts and shared GL sync objects on two layers')
     cases.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)), action='append',
                        help='replay a typed four-target framebuffer group, repeat to share the Mesa build')
     cases.add_argument('--gallium-typed-rgb', action='store_true',
@@ -2251,7 +2258,8 @@ def main():
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
-    cases = ([] if args.public_gles_ordered_dither or args.public_gles_typed_mrt or args.gallium_typed_rgb else
+    cases = ([] if (args.public_gl_visibility_sync or args.public_gles_ordered_dither or
+                    args.public_gles_typed_mrt or args.gallium_typed_rgb) else
              ['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
              [FP32_EDGES_CASE] if args.fp32_edges else
@@ -2460,13 +2468,14 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            if args.public_gles_typed_mrt:
-                groups = args.public_gles_typed_mrt
+            if args.public_gles_typed_mrt or args.public_gl_visibility_sync:
+                groups = args.public_gles_typed_mrt or ()
                 require(len(groups) == len(set(groups)), 'a typed MRT batch cannot repeat a group')
                 require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl')
+                mode = '--attachmentless-live' if args.public_gl_visibility_sync else '--gles-typed-mrt'
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
-                                          '--gles-typed-mrt', dut, None, mrt_groups=groups)
+                                          mode, dut, None, mrt_groups=groups)
             if resolves or args.gallium_typed_rgb:
                 return replay_gallium_framebuffer(gpu, source, directory, dut, image, args.timeout, resolves,
                                                   preflight=args.gallium_resolve_preflight,
