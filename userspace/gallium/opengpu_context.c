@@ -5715,8 +5715,7 @@ static int capture_sample_attachment(const struct opengpu_context *ctx, struct p
     bool depth, unsigned *frame_samples, struct opengpu_native_frame_attachment *attachment)
 {
     struct pipe_resource *texture = surface->texture;
-    const bool stencil_only = depth && surface->format == PIPE_FORMAT_S8_UINT;
-    const int format = stencil_only ? 6 : depth ? opengpu_native_depth_format(surface->format) :
+    const int format = depth ? opengpu_native_depth_format(surface->format) :
                        surface->format == PIPE_FORMAT_R8G8B8X8_UNORM ? OPENGPU_TEXTURE_FORMAT_RGBA8 :
                        opengpu_native_color_format(surface->format);
     if (!texture || texture->screen != ctx->base.screen || format < 0 ||
@@ -6771,7 +6770,8 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     if (!info->mask || !info->src.box.width || !info->src.box.height)
         return 0;
     const bool depth = opengpu_native_depth_format(src->format) >= 0;
-    const unsigned mask = depth ?
+    const bool stencil_only = src->format == PIPE_FORMAT_S8_UINT;
+    const unsigned mask = stencil_only ? PIPE_MASK_S : depth ?
         (util_format_has_stencil(util_format_description(src->format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) : PIPE_MASK_RGBA;
     int format = depth ? opengpu_native_depth_format(src->format) : opengpu_native_color_format(src->format);
     const bool aspect = depth && mask == PIPE_MASK_ZS && (info->mask == PIPE_MASK_Z || info->mask == PIPE_MASK_S);
@@ -6801,7 +6801,7 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
         return 0;
 
     const unsigned samples = src->nr_samples;
-    const unsigned attachment = depth ? 4 : 0;
+    const unsigned attachment = stencil_only ? 5 : depth ? 4 : 0;
     struct opengpu_native_sample_frame_request request = {.runtime = runtime, .frame = {
         .caps = &runtime->limits.frame, .width = width, .height = height, .samples = samples,
         .color_mask = depth ? 0 : 1, .scratch_stride = 64,

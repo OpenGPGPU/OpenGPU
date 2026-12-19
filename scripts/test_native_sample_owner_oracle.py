@@ -358,7 +358,7 @@ class SampleByteOracleTests(unittest.TestCase):
                     'r8-sample0': 1156, 'rg8-sample0': 2312, 'rgba16f-sample0': 2312,
                     'rgb8-sample0': 51, 'rgb16f-sample0': 102, 'rgb32f-sample0': 204,
                     'rgba32f-sample0': 4624, 'd24s8': 2312,
-                    'd16': 48, 'd24': 48, 'd32f': 48, 'd32fs8': 48}
+                    'd16': 48, 'd24': 48, 'd32f': 48, 'd32fs8': 48, 's8': 24}
         for fmt, size in enumerate(oracle.COLOR_RESOLVE_BYTES):
             # Three source pixels in each of two rows. R8 and R16
             # integer selections touch every word, including the tail.
@@ -397,11 +397,12 @@ class SampleByteOracleTests(unittest.TestCase):
             self.assertEqual(oracle.resolved_pixel(f'color-{fmt}', 1, 2), bytes.fromhex(expected))
 
     def test_depth_resolves_keep_the_original_first_sample_bits(self):
-        for case in ('d16', 'd24', 'd32f', 'd32fs8'):
+        for case in ('s8', 'd16', 'd24', 'd32f', 'd32fs8'):
             samples = [oracle.resolve_source_sample(case, 1, 2, i) for i in range(oracle.GALLIUM_RESOLVE_CASES[case][2])]
             self.assertEqual(oracle.resolved_pixel(case, 1, 2), samples[0])
             self.assertNotIn(samples[0], samples[1:])
         self.assertEqual(oracle.resolved_pixel('d32fs8', 1, 2), struct.pack('<fI', 66 / 1024, 0xbaddad66))
+        self.assertEqual(oracle.resolved_pixel('s8', 1, 2), b'\x66')
 
     def test_sample_zero_preserves_half_payloads_and_short_pixels(self):
         self.assertEqual(oracle.resolved_pixel('r8-sample0', 1, 2), bytes((7,)))

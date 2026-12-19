@@ -2451,7 +2451,8 @@ static void verify_sample_resolve_submit(const struct drm_opengpu_submit_native_
     assert(frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_BINS_PRODUCER_SCREENWIDTH_WORD] == resolve_expected.width &&
         frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_BINS_PRODUCER_SCREENHEIGHT_WORD] == resolve_expected.height &&
         frame->words[OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD] == resolve_expected.sample_mode);
-    const unsigned format_word = resolve_expected.slot == 4 ? OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD
+    const unsigned format_word = resolve_expected.slot == 5 ? OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_STENCIL_FORMAT_WORD
+        : resolve_expected.slot == 4 ? OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_DEPTH_FORMAT_WORD
         : OPENGPU_NATIVE_BINNED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD;
     assert(frame->words[format_word] == resolve_expected.format);
     unsigned found = 0;
@@ -2892,6 +2893,7 @@ static const struct sample_resolve_fixture sample_resolves[] = {
     {"rgba32f", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, false, 0, OPENGPU_TEXTURE_FORMAT_RGBA32F},
     {"rgba32f-sample0", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, true, 0, OPENGPU_TEXTURE_FORMAT_RGBA32UI},
     {"d24s8", PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false, 4, 0},
+    {"s8", PIPE_FORMAT_S8_UINT, 4, false, 6, 0},
 };
 
 /* These cases require the combined sample and texture profile. Keep the
@@ -2936,6 +2938,8 @@ static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixtur
         dst[1] = phase == 0 ? 255 : 0;
         dst[2] = phase != 3 ? 255 : 0;
         dst[3] = x + 3 * y + 4 * sample;
+    } else if (fixture->format == PIPE_FORMAT_S8_UINT) {
+        dst[0] = 0x53u + 5 * x + 7 * y + 11 * sample;
     } else if (fixture->format == PIPE_FORMAT_Z16_UNORM) {
         const uint16_t depth = 0x2900u + 257 * x + 109 * y + 7 * sample;
         memcpy(dst, &depth, sizeof(depth));
@@ -3032,7 +3036,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     resolve_expected.width = width;
     resolve_expected.height = height;
     resolve_expected.sample_mode = columns ? 0 : samples == 4 ? 2 : 1;
-    resolve_expected.slot = depth ? 4 : 0;
+    const bool stencil_only = format == PIPE_FORMAT_S8_UINT;
+    resolve_expected.slot = stencil_only ? 5 : depth ? 4 : 0;
     resolve_expected.format = depth ? fixture->depth_format : fixture->color_format;
     resolve_expected.source_offset = 2 * source_pitch + samples * bytes_per_sample;
     resolve_expected.destination_offset = 3 * destination_pitch + 3 * bytes_per_sample;
@@ -3040,7 +3045,24 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     resolve_expected.destination_step = columns ? bytes_per_sample : 0;
     resolve_expected.source_bytes = (height - 1) * source_pitch + width * (columns ? 1 : samples) * bytes_per_sample;
     resolve_expected.destination_bytes = (height - 1) * destination_pitch + width * bytes_per_sample;
-    const bool packed = depth && util_format_has_stencil(util_format_description(format));
+    const bool packed = depth && !stencil_only && util_format_has_stencil(util_format_description(format));
+    if (stencil_only) {
+        assert(pipe->screen->is_format_supported(pipe->screen, format, PIPE_TEXTURE_2D, 2, 2, image.bind));
+        assert(!pipe->screen->is_format_supported(pipe->screen, format, PIPE_TEXTURE_2D, 4, 2, image.bind));
+        assert(!pipe->screen->is_format_supported(pipe->screen, format, PIPE_TEXTURE_2D, 8, 8, image.bind));
+        const struct pipe_surface templ = {.format = format};
+        struct pipe_surface *surface = pipe->create_surface(pipe, source, &templ);
+        assert(surface);
+        uint8_t *pixels = bos[resolve_expected.source].data;
+        memset(pixels, 0xa5, bos[resolve_expected.source].size);
+        pipe->clear_depth_stencil(pipe, surface, PIPE_CLEAR_STENCIL, 0, 0x63, 1, 2, 3, 2, false);
+        for (size_t i = 0; i < bos[resolve_expected.source].size; ++i) {
+            const unsigned row = i / source_pitch, byte = i % source_pitch;
+            const bool covered = row >= 2 && row < 4 && byte >= samples && byte < 4 * samples;
+            assert(pixels[i] == (covered ? 0x63 : 0xa5));
+        }
+        pipe_surface_reference(&surface, NULL);
+    }
     if (sample_live_directory || packed) {
         uint8_t *pixels = (uint8_t *)bos[resolve_expected.source].data;
         memset(pixels, 0xa5, bos[resolve_expected.source].size);
@@ -3054,7 +3076,7 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const struct pipe_blit_info blit = {
         .src = {.resource = source, .format = format, .box = {.x = -1, .y = 1, .width = 19, .height = 18, .depth = 1}},
         .dst = {.resource = destination, .format = format, .box = {.x = 1, .y = 2, .width = 19, .height = 18, .depth = 1}},
-        .mask = depth ? (util_format_has_stencil(util_format_description(format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) :
+        .mask = stencil_only ? PIPE_MASK_S : depth ? (packed ? PIPE_MASK_ZS : PIPE_MASK_Z) :
             PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST, .sample0_only = fixture->sample_zero,
         .scissor_enable = true, .scissor = {.minx = 3, .miny = 3,
             .maxx = typed ? 6 : columns ? 3 + passes : 21, .maxy = 3 + height},
