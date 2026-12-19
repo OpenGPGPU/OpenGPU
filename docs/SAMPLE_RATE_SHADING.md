@@ -541,6 +541,47 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --gallium-resolve rgb16f-sample0 --gallium-resolve rgb32f-sample0
 ```
 
+### Mixed color draws
+
+Ten public GLES draws and one original indexed Gallium draw passed on the
+two-CU GSS6/GJP6 model. Together they wrote all 36 native color storage
+formats. Each draw used four 4×4 attachments and a 3×2 scissor at (1,1).
+The independent checker verified shader output types, physical views,
+component masks, original clears, final sample bytes, 64-byte row pitches
+and untouched memory through retirement. GLES read each attachment back
+with the appropriate integer, normalized or floating-point type.
+
+| GLES group | Color attachments in draw-buffer order |
+|---|---|
+| 0 | R8, RG8, RGB8, RGBA8 |
+| 1 | RGB565, RGBA4, RGB5_A1, RGB10_A2 |
+| 2 | SRGB8_ALPHA8, R8I, R8UI, RGB10_A2UI |
+| 3–6 | Remaining signed and unsigned R, RG and RGBA integer formats |
+| 7 | R16F, R32F, RG16F, RG32F |
+| 8 | RGBA16F, RGBA32F, RGBA8UI, RGBA8 |
+| 9 | RGB8, RGBA8, RGBA8I, RGBA16F with destination-alpha blending |
+
+Mesa uses RGBX8 for the RGB8 renderbuffer. The driver suppresses writes
+to X and uses an opaque destination alpha for RGB factors. In group 9
+the transparent RGBA8 target retained zero, RGBA8I bypassed blending and
+RGBA16F returned (−0.25, 0.125, 0.75, 0.75). The additional Gallium draw
+used unpadded RGB8, RGB16F and RGB32F with 3, 6 and 12 bytes per pixel,
+plus RGBA32F. These checks cover one stored sample and disabled dither.
+They do not exhaust every blend equation and format combination.
+
+Use the GSS6/GJP6 build from the resolve checks above.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles-typed-mrt 0 --public-gles-typed-mrt 1 --public-gles-typed-mrt 2 \
+  --public-gles-typed-mrt 3 --public-gles-typed-mrt 4 --public-gles-typed-mrt 5 \
+  --public-gles-typed-mrt 6 --public-gles-typed-mrt 7 --public-gles-typed-mrt 8 \
+  --public-gles-typed-mrt 9
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --gallium-typed-rgb
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/test_native_sample_owner.py
+```
+
 ### GLES pixel buffer layouts
 
 On the two-CU GSS6/GJP6 model, the public GLES 3.1 projected-offset draw
