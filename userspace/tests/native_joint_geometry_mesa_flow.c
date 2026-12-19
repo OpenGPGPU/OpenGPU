@@ -2896,15 +2896,6 @@ static const struct sample_resolve_fixture sample_resolves[] = {
     {"s8", PIPE_FORMAT_S8_UINT, 4, false, 6, 0},
 };
 
-/* These cases require the combined sample and texture profile. Keep the
- * ordinary, sample-only preflight independent of texture discovery. */
-static const struct sample_resolve_fixture texture_depth_resolves[] = {
-    {"d16", PIPE_FORMAT_Z16_UNORM, 4, false, 1, 0},
-    {"d24", PIPE_FORMAT_Z24X8_UNORM, 2, false, 2, 0},
-    {"d32f", PIPE_FORMAT_Z32_FLOAT, 2, false, 3, 0},
-    {"d32fs8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, 4, false, 5, 0},
-};
-
 static bool typed_color_resolve(const struct sample_resolve_fixture *fixture)
 {
     return fixture->name && !strncmp(fixture->name, "color-", 6);
@@ -4276,6 +4267,13 @@ int main(int argc, char **argv)
         (argc == 4 && !strcmp(argv[1], "--sample-resolve-preflight"))) {
         const bool live = !strcmp(argv[1], "--sample-resolve-live");
         const char *name = !live ? argv[3] : argc == 4 ? "rgba8" : argv[4];
+        /* These cases use the combined sample and texture profile. */
+        static const struct sample_resolve_fixture texture_depth_resolves[] = {
+            {"d16", PIPE_FORMAT_Z16_UNORM, 4, false, 1, 0},
+            {"d24", PIPE_FORMAT_Z24X8_UNORM, 2, false, 2, 0},
+            {"d32f", PIPE_FORMAT_Z32_FLOAT, 2, false, 3, 0},
+            {"d32fs8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, 4, false, 5, 0},
+        };
         for (unsigned id = 0; id <= OPENGPU_TEXTURE_FORMAT_RGBA32F; ++id) {
             char key[16];
             snprintf(key, sizeof(key), "color-%u", id);
