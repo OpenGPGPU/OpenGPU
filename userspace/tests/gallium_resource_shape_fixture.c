@@ -199,6 +199,9 @@ static void check_graphics_resource_limits(void)
     assert(screen_get_shader_param(&joint.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_INPUTS) == 4);
     assert(screen_get_param(&sample.base, PIPE_CAP_MAX_RENDER_TARGETS) == 4);
     assert(screen_get_param(&joint.base, PIPE_CAP_MAX_RENDER_TARGETS) == 1);
+    assert(screen_get_param(&sample.base, PIPE_CAP_MIXED_COLORBUFFER_FORMATS));
+    assert(!screen_get_param(&joint.base, PIPE_CAP_MIXED_COLORBUFFER_FORMATS));
+    assert(!screen_get_param(&legacy.base, PIPE_CAP_MIXED_COLORBUFFER_FORMATS));
     assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_OUTPUTS) == 4);
     assert(screen_get_shader_param(&joint.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_OUTPUTS) == 1);
     sample.sample_frame.colors = 2;

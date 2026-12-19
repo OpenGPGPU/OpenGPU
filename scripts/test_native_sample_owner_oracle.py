@@ -364,6 +364,19 @@ class SampleByteOracleTests(unittest.TestCase):
             expected[f'color-{fmt}'] = 6 * (max(8, size) if 9 <= fmt <= 27 and size >= 4 else 4 * size)
         self.assertEqual({case: oracle.resolve_load_bytes(case) for case in oracle.GALLIUM_RESOLVE_CASES}, expected)
 
+    def test_typed_mrt_attachment_bits(self):
+        formats = {fmt for group in oracle.TYPED_MRT_GROUPS for fmt in group}
+        self.assertEqual(formats, set(range(36)) - {32, 33})
+        for group in oracle.TYPED_MRT_GROUPS:
+            self.assertEqual(len(set(group)), 4)
+            for fmt in group:
+                kind, texel = oracle.typed_mrt_texel(fmt)
+                self.assertEqual(len(texel), oracle.COLOR_RESOLVE_BYTES[fmt])
+                self.assertEqual(kind, 2 if fmt in range(9, 26, 2) else 1 if 9 <= fmt <= 27 else 0)
+        for fmt, expected in ((2, 'ff40bf'), (4, '17fa'), (5, 'bff4'), (6, '2ffa'), (8, 'ff89e1ff'),
+                              (17, 'f9ff0d00'), (22, '05112603'), (27, '054460c2'), (34, '00b80034003e003c')):
+            self.assertEqual(oracle.typed_mrt_texel(fmt)[1], bytes.fromhex(expected))
+
     def test_all_color_resolves_distinguish_selected_and_averaged_samples(self):
         self.assertEqual(len(oracle.COLOR_RESOLVE_BYTES), 36)
         for fmt, size in enumerate(oracle.COLOR_RESOLVE_BYTES):

@@ -470,7 +470,7 @@ def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases, 
         remove_container(name)
 
 
-def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute):
+def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute, *, mrt_groups=()):
     name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
     try:
@@ -491,14 +491,20 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
 
             container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
-            if mode == '--multisample-dither-gles':
+            if mrt_groups or mode == '--multisample-dither-gles':
                 build = dut / 'verilator'
-                for case, option in (('dither-off', '--multisample-dither-off-gles'), ('dither-on', mode)):
+                if mrt_groups:
+                    cases = [(f'mrt-{group}', executable + [str(group)], '--public-gles-typed-mrt', str(group))
+                             for group in mrt_groups]
+                else:
+                    cases = [(case, [executable[0], option, '4'], '--public-gles-multisample-dither', case)
+                             for case, option in (('dither-off', '--multisample-dither-off-gles'), ('dither-on', mode))]
+                for name_suffix, command, selector, value in cases:
                     check_inputs(identities)
-                    bridge = directory / f'{case}-bridge.json'
-                    argv = container + [executable[0], option, '4', '{ipc}/profile.bin', '{ipc}']
+                    bridge = directory / f'{name_suffix}-bridge.json'
+                    argv = container + command + ['{ipc}/profile.bin', '{ipc}']
                     atomic(bridge, json.dumps(argv).encode() + b'\n')
-                    sample_replay(['--public-gles-multisample-dither', case,
+                    sample_replay([selector, value,
                                    '--executor', str(build / 'model/native_product_driver'),
                                    '--executor-qualification', str(build / 'executor.json'),
                                    '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
@@ -1147,12 +1153,14 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
 
 
 def main():
-    from native_sample_owner_oracle import GALLIUM_RESOLVE_CASES
+    from native_sample_owner_oracle import GALLIUM_RESOLVE_CASES, TYPED_MRT_GROUPS
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dut', type=Path, required=True, help='shared GSS6/GJP6 build, or GSS7/GJP6 for ordered dither')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)), action='append',
+                       help='replay a typed four-target framebuffer group, repeat to share the Mesa build')
     cases.add_argument('--gallium-resolve', choices=GALLIUM_RESOLVE_CASES, action='append',
                        help='replay a same-format Gallium resolve, repeat to share the Mesa build')
     cases.add_argument('--gallium-resolve-preflight', action='store_true',
@@ -2218,7 +2226,7 @@ def main():
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
-    cases = ([] if args.public_gles_ordered_dither else
+    cases = ([] if args.public_gles_ordered_dither or args.public_gles_typed_mrt else
              ['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
              [FP32_EDGES_CASE] if args.fp32_edges else
@@ -2427,6 +2435,13 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if args.public_gles_typed_mrt:
+                groups = args.public_gles_typed_mrt
+                require(len(groups) == len(set(groups)), 'a typed MRT batch cannot repeat a group')
+                require(args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
+                _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl')
+                return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
+                                          '--gles-typed-mrt', dut, None, mrt_groups=groups)
             if resolves:
                 return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves,
                                                preflight=args.gallium_resolve_preflight)

@@ -12568,6 +12568,90 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
     return command
 
 
+TYPED_MRT_GROUPS = (
+    (0, 1, 2, 3), (4, 5, 6, 7), (8, 9, 10, 27),
+    (11, 12, 13, 14), (15, 16, 17, 18), (19, 20, 21, 22), (23, 24, 25, 26),
+    (28, 29, 30, 31), (34, 35, 22, 3),
+)
+
+
+def typed_mrt_texel(fmt):
+    """Return the original shader type and independently packed attachment bits."""
+    size = COLOR_RESOLVE_BYTES[fmt]
+    if 9 <= fmt <= 26:
+        signed = fmt % 2 == 1
+        channels = (1, 2, 4)[(fmt - 9) // 6]
+        values = (-7, 13, -23, 63) if signed else (5, 17, 38, 3)
+        return (2 if signed else 1), b''.join(
+            v.to_bytes(size // channels, 'little', signed=signed) for v in values[:channels])
+    if fmt == 27:
+        return 1, struct.pack('<I', 5 | 17 << 10 | 38 << 20 | 3 << 30)
+    if fmt >= 28:
+        return 0, struct.pack('<4e' if fmt % 2 == 0 else '<4f', -0.5, 0.25, 1.5, 1.0)[:size]
+    # Linear (1, 1/4, 3/4, 1). Packed 16-bit formats place red in the high bits.
+    if fmt < 4:
+        return 0, bytes((255, 64, 191, 255))[:size]
+    if fmt == 8:
+        return 0, bytes((255, 137, 225, 255))
+    packed = (31 << 11 | 16 << 5 | 23, 0xf4bf, 31 << 11 | 8 << 6 | 23 << 1 | 1,
+              1023 | 256 << 10 | 767 << 20 | 3 << 30)
+    return 0, packed[fmt - 4].to_bytes(size, 'little')
+
+
+def verify_public_typed_mrt(initial, returned, description, programs, capture_data, observed_profile,
+                            *, owner_profile, group):
+    command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
+        owner_profile=owner_profile, samples=1)
+    draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+    dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
+    state = space.read(get('FRAME_STATES_BASE'), 512)
+
+    def vertex(name):
+        return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
+
+    require(tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name)
+                  for name in ('ENABLE', 'MINX', 'MINY', 'MAXX', 'MAXY')) == (1, 1, 1, 4, 3),
+            'wrong typed MRT scissor')
+    require(tuple(field(state, sc, name) for name in
+                  ('fragment.sampleMode', 'fragment.colorMask', 'blend.enable', 'tests.depthEnable',
+                   'tests.stencilEnable')) == (0, 15, 0, 0, 0) and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0,
+            'unexpected sample, color, blend or depth/stencil state for typed MRT')
+    vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
+                          field(state, sc, 'fragment.shaderPc'), vertices)
+    allowed, images = [], []
+    for slot, (allocation, fmt) in enumerate(zip(description['colors'], TYPED_MRT_GROUPS[group], strict=True)):
+        kind, texel = typed_mrt_texel(fmt)
+        color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+        require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
+                (1, fmt, 15, 0) and field(state, sc, f'fragment.colorTypes[{slot}]') == kind,
+                f'wrong typed MRT slot {slot} format, shader type, write mask or load')
+        physical, size = original_gem(initial, allocation)
+        require(all(physical + size <= a or physical >= b for a, b in images), 'typed MRT colors overlap')
+        images.append((physical, physical + size))
+        row_bytes = 4 * len(texel)
+        pitch = (row_bytes + 63) & ~63
+        extent = 3 * pitch + row_bytes
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        require(size >= extent and tuple(get(view + name) for name in
+                ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+                (4, 4, pitch, 1, 1, 1) and
+                public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
+                (physical, physical + extent), f'wrong typed MRT view at slot {slot}')
+        for y in range(4):
+            start = physical + y * pitch
+            require(initial.read(start, row_bytes) == bytes(row_bytes), f'wrong clear at slot {slot}, row {y}')
+            if y in (1, 2):
+                allowed.append((start + len(texel), start + row_bytes))
+                if returned is not None:
+                    actual = returned.read(start + len(texel), 3 * len(texel))
+                    require(actual == texel * 3,
+                            f'typed MRT format {fmt}, row {y}: {actual.hex()} expected {texel.hex()} per texel')
+    public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
+    return command
+
+
 def verify_public_indexed_blend_draw(initial, returned, description, programs, capture_data, observed_profile,
                                      *, owner_profile, samples, depth_bits, original_colors=None):
     second = original_colors is not None
