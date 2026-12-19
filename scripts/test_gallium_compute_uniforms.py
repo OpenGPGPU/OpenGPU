@@ -32,7 +32,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
             STORAGE_PUBLICATION_CASES, IMAGE_PUBLICATION_CASES, TEXTURE_PUBLICATION_CASES,
             COUNTER_PUBLICATION_CASES, SHARED_PUBLICATION_CASES, DMA_PUBLICATION_CASES, P12_SHARED_CASES,
             P12_TEXTURE_CASES, COMPUTE_LOOP_CASES, LOOP_BARRIER_CASE, WORKGROUP_BARRIER_CASES,
-            BITFIELD_CASES, CARRY_BORROW_CASE, CHECKED_GATHER_CASES, FP32_CASE, HALF_PACKING_CASE,
+            BITFIELD_CASES, CARRY_BORROW_CASE, CHECKED_GATHER_CASES, FP32_CASE, FP32_EDGES_CASE, HALF_PACKING_CASE,
             INTEGER_ABS_SIGN_CASE, INTEGER_MINMAX_CASE, NORMALIZED_PACKING_FORMATS,
             checked_gather_shader)
         from compute_storage_atomic_cases import parameters as storage_parameters
@@ -112,7 +112,7 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     checked_gather = host_execution and args.case in CHECKED_GATHER_CASES
     checked_arrays = checked_gather or (texture_namespaces and args.checked_texture_arrays)
     linked_compute = checked_arrays or (host_execution and
-        args.case in (FP32_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS, *BITFIELD_CASES,
+        args.case in (FP32_CASE, FP32_EDGES_CASE, HALF_PACKING_CASE, *NORMALIZED_PACKING_FORMATS, *BITFIELD_CASES,
                       CARRY_BORROW_CASE, INTEGER_MINMAX_CASE, INTEGER_ABS_SIGN_CASE))
     texture_namespaces = texture_namespaces or checked_gather
     if host_execution and args.image_accepted_matrix:
@@ -632,6 +632,9 @@ def main(control_flow=False, buffer_resources=False, shared_memory=False, memory
     elif host_execution and args.case == FP32_CASE:
         from test_gallium_compute_control_flow import write_fp32_source
         write_fp32_source(sources)
+    elif host_execution and args.case == FP32_EDGES_CASE:
+        from test_gallium_compute_control_flow import write_fp32_edges_source
+        write_fp32_edges_source(sources)
     elif host_execution and args.case == HALF_PACKING_CASE:
         from test_gallium_compute_control_flow import write_half_packing_source
         write_half_packing_source(sources)
