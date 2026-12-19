@@ -62,17 +62,25 @@ object TypedColorFormat {
   def componentOffset(format: UInt, component: UInt): UInt =
     VecInit(formats.map(i => VecInit(i.offsets.map(_.U(7.W)))))(index(format))(component)
 
-  /** Exact FP32 rational times(2^n-1), rounded once to nearest/even. */
-  def unorm(raw: UInt, bits: UInt): UInt = {
+  // The largest product has 34 bits. A shift of 39 leaves less than
+  // 1/32 of a code, below the smallest ordered threshold.
+  def unormShift(raw: UInt): UInt = {
+    val distance = 150.U(9.W) - raw(30, 23)
+    Mux(raw(30, 23) === 0.U || distance > 39.U, 39.U, distance)(5, 0)
+  }
+
+  /** Exact FP32 rational times (2^n - 1), quantized once. */
+  def unorm(raw: UInt, bits: UInt, dither: UInt = 0.U(5.W)): UInt = {
     val maximum = ((1.U(11.W) << bits) - 1.U)(9, 0)
     val significand = Cat(raw(30, 23).orR, raw(22, 0))
     val product = significand * maximum
-    val distance = 150.U(9.W) - raw(30, 23)
-    val shift = Mux(raw(30, 23) === 0.U || distance > 35.U, 35.U, distance)(5, 0)
-    val truncated = product >> shift
+    val shift = unormShift(raw)
+    val scaled = (product << 5) >> shift
+    val truncated = scaled >> 5
     val remainder = product & ((1.U(36.W) << shift) - 1.U)(33, 0)
     val half = 1.U(36.W) << (shift - 1.U)
-    val rounded = truncated +& ((remainder > half) || (remainder === half && truncated(0)))
+    val nearest = (remainder > half) || (remainder === half && truncated(0))
+    val rounded = truncated +& OrderedColorDither.increment(dither, scaled(4, 0), nearest)
     Mux(Fp32ViewportState.nan(raw) || raw(31), 0.U, Mux(raw >= "h3f800000".U, maximum, rounded)).pad(32)
   }
   def half(raw: UInt): UInt = {
@@ -102,6 +110,8 @@ object TypedColorFormat {
 class TypedColorEncodeRequest extends Bundle {
   val format = UInt(TypedColorFormat.width.W); val colorType = UInt(2.W); val rgba = Vec(4, UInt(32.W));
   val mask = UInt(4.W); val tag = UInt(8.W)
+  // Bit 4 enables ordered quantization. Bits 3:0 carry the window Bayer rank.
+  val dither = UInt(5.W)
 }
 class TypedColorEncodeResult extends Bundle {
   val value = UInt(128.W); val mask = UInt(128.W); val bytes = UInt(5.W); val tag = UInt(8.W); val status = UInt(2.W)
@@ -126,7 +136,7 @@ class TypedColorEncoder extends Module {
   private val encoding = TypedColorFormat.encoding(request.format); private val raw = request.rgba(component)
   private val converted = MuxLookup(encoding, raw)(
     Seq(
-      0.U -> TypedColorFormat.unorm(raw, bits),
+      0.U -> TypedColorFormat.unorm(raw, bits, request.dither),
       1.U -> TypedColorFormat.integer(raw, bits, false.B),
       2.U -> TypedColorFormat.integer(raw, bits, true.B),
       3.U -> TypedColorFormat.half(raw),

@@ -7,6 +7,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.util.Random
 
 private[graphics] object TypedColorReference {
+  private val bayer = Vector(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
+  def ditherRank(x: Int, y: Int): Int = bayer(4 * (y & 3) + (x & 3))
   case class Format(name: String, kind: Int, widths: Vector[Int], offsets: Vector[Int], encoding: Int) {
     val bytes = (widths.zip(offsets).map { case (w, o) => w + o }.max + 7) / 8
   }
@@ -80,12 +82,19 @@ private[graphics] object TypedColorReference {
     val next = math.min(31743, lo + 1); val a = x - halfValue(lo); val b = halfValue(next) - x
     BigInt(sign | (if (b < a || (a == b && (lo & 1) != 0)) next else lo))
   }
-  def encode(name: String, values: Seq[BigInt], mask: Int = 15): (BigInt, BigInt) = {
+  def encode(name: String, values: Seq[BigInt], mask: Int = 15, rank: Int = -1): (BigInt, BigInt) = {
     val f = format(name); var packed = BigInt(0); var m = BigInt(0)
     for (c <- 0 until 4 if f.widths(c) > 0 && (mask & (1 << c)) != 0) {
       val w = f.widths(c); val max = (BigInt(1) << w) - 1
       val x = values(c);
       val converted = f.encoding match {
+        case 0 if rank >= 0 =>
+          // A binary32 significand times at most 1023 plus a five-bit
+          // offset is exact in binary64 near any quantization boundary.
+          val level = value(x)
+          if (level.isNaN || level <= 0) BigInt(0)
+          else if (level >= 1) max
+          else BigInt(math.floor(level * max.toDouble + (rank + 0.5) / 16.0).toInt)
         case 0 => unorm(x, w)
         case 1 => x.min(max)
         case 2 =>
@@ -109,6 +118,7 @@ class TypedColorFormatSpec extends AnyFlatSpec {
   it should "encode all36 internal formats with exact component masks, saturation and held replies" in {
     assert(names.size == 36 && names == TypedColorFormat.formats.map(_.name))
     simulate(new TypedColorEncoder) { d =>
+      d.io.in.bits.dither.poke(0.U)
       d.io.in.valid.poke(false.B); d.io.out.ready.poke(false.B); d.reset.poke(true.B); d.clock.step();
       d.reset.poke(false.B)
       var cases = 0

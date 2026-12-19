@@ -7,7 +7,7 @@ import scala.collection.mutable
 
 class StreamingTypedColorEncoderSpec extends AnyFlatSpec {
   import TypedColorReference._
-  private case class Request(id: Int, kind: Int, rgba: Seq[BigInt], mask: Int, tag: Int)
+  private case class Request(id: Int, kind: Int, rgba: Seq[BigInt], mask: Int, tag: Int, rank: Int = -1)
   private def request(name: String, rgba: Seq[BigInt], mask: Int, index: Int): Request =
     Request(names.indexOf(name), format(name).kind, rgba, mask, index & 255)
   private def reset(d: StreamingTypedColorEncoder): Unit = {
@@ -18,6 +18,7 @@ class StreamingTypedColorEncoderSpec extends AnyFlatSpec {
   private def drive(d: StreamingTypedColorEncoder, r: Request): Unit = {
     d.io.in.bits.format.poke(r.id.U); d.io.in.bits.colorType.poke(r.kind.U)
     d.io.in.bits.mask.poke(r.mask.U); d.io.in.bits.tag.poke(r.tag.U)
+    d.io.in.bits.dither.poke((if (r.rank < 0) 0 else 16 + r.rank).U)
     d.io.in.bits.rgba.zip(r.rgba).foreach { case (a, b) => a.poke(b.U) }
   }
   private def run(d: StreamingTypedColorEncoder, requests: Seq[Request], stalled: Boolean): Unit = {
@@ -37,7 +38,7 @@ class StreamingTypedColorEncoderSpec extends AnyFlatSpec {
         assert(pending.nonEmpty, "reply without accepted owner")
         val (r, accepted) = pending.front
         val invalid = r.id >= names.size || r.kind != format(names(r.id)).kind
-        val (value, mask) = if (invalid) (BigInt(0), BigInt(0)) else encode(names(r.id), r.rgba, r.mask)
+        val (value, mask) = if (invalid) (BigInt(0), BigInt(0)) else encode(names(r.id), r.rgba, r.mask, r.rank)
         d.io.out.bits.value.expect(value.U); d.io.out.bits.mask.expect(mask.U)
         d.io.out.bits.bytes.expect((if (invalid) 0 else format(names(r.id)).bytes).U)
         d.io.out.bits.status.expect((if (invalid) 1 else 0).U); d.io.out.bits.tag.expect(r.tag.U)
@@ -59,6 +60,28 @@ class StreamingTypedColorEncoderSpec extends AnyFlatSpec {
     info(
       s"STREAMING_TYPED_ENCODE requests=$sent cycles=$cycle latency=10 denseII1=${!stalled} heldClocks=$heldClocks inputStalls=$inputStalls exactMasksTagsAndBytes=true"
     )
+  }
+  it should "preserve ordered dither thresholds across stalls and bypass other encodings" in {
+    val requests = mutable.ArrayBuffer.empty[Request]
+    for (rank <- 0 until 16; name <- names) {
+      def add(values: Seq[BigInt], r: Int): Unit =
+        requests += request(name, values, 15, requests.size).copy(rank = r)
+      val special = Seq(fp(0.5), fp(1.0 / 65536), fp(Double.NaN), fp(Double.PositiveInfinity))
+      add(special, rank)
+      add(special, -1)
+      if (format(name).encoding == 0) {
+        val edges = format(name).widths.map { width =>
+          val max = (1 << math.max(1, width)) - 1
+          fp((max / 2 + (31 - 2 * rank) / 32.0) / max)
+        }
+        for (delta <- -1 to 1) add(edges.map(_ + delta), rank)
+      }
+    }
+    simulate(new StreamingTypedColorEncoder) { d =>
+      reset(d)
+      run(d, requests.toSeq, stalled = false)
+      run(d, requests.toSeq, stalled = true)
+    }
   }
   it should "encode all formats and every UNORM and sRGB transition with dense ordered admission" in {
     assert(names == TypedColorFormat.formats.map(_.name))

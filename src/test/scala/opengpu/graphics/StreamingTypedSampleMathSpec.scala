@@ -34,7 +34,8 @@ class StreamingTypedSampleMathSpec extends AnyFlatSpec {
       a: Face = Face(),
       b: Face = Face(),
       cancelled: Boolean = false,
-      invalid: Boolean = false
+      invalid: Boolean = false,
+      ranks: Vector[Int] = Vector.fill(4)(-1)
   )
   private case class Expected(
       colors: Vector[BigInt],
@@ -129,7 +130,8 @@ class StreamingTypedSampleMathSpec extends AnyFlatSpec {
       if (pass && w.depth && w.writeDepth) { zw |= 1 << s; ds(s) = (ds(s) & BigInt("ff000000", 16)) | z }
       if (pass && (w.colorActive & (1 << s)) != 0 && w.channels != 0) {
         cw |= 1 << s
-        val value = encode("RGBA8", TypedBlendReference.blend("RGBA8", w.colors(s), color(s), w.blend))._1
+        val value =
+          encode("RGBA8", TypedBlendReference.blend("RGBA8", w.colors(s), color(s), w.blend), rank = w.ranks(s))._1
         val mask = (0 until 4)
           .filter(c => (w.channels & (1 << c)) != 0)
           .foldLeft(BigInt(0))((v, c) => v | (BigInt(255) << (8 * c)))
@@ -163,6 +165,7 @@ class StreamingTypedSampleMathSpec extends AnyFlatSpec {
     }
     face(b.tests.front, w.a); face(b.tests.back, w.b); TypedBlendReference.poke(b.blend, w.blend)
     for (s <- 0 until 4) {
+      b.dither(s).poke((if (w.ranks(s) < 0) 0 else 16 + w.ranks(s)).U)
       b.depths(s).poke(w.depths(s).U); b.colors(s).zip(w.colors(s)).foreach { case (a, v) => a.poke(v.U) }
     }
     for (p <- 0 until 2) { b.oldColors(p).poke(w.oldColors(p).U); b.oldDepthStencil(p).poke(w.oldDS(p).U) }
@@ -228,6 +231,12 @@ class StreamingTypedSampleMathSpec extends AnyFlatSpec {
   it should "accept and retire four complete blended depth stencil sample plans per clock" in {
     simulate(new StreamingTypedSampleMath) { d =>
       initialize(d); stream(d, Vector.tabulate(1125)(i => work(i)), dense = true)
+      val ordered = Vector.tabulate(1125) { i =>
+        val ranks = Vector.tabulate(4)(s => if (i % 5 == 0) -1 else (i + 7 * s) & 15)
+        work(i).copy(ranks = ranks)
+      }
+      stream(d, ordered, dense = true)
+      stream(d, ordered.reverse, stalls = true)
     }
   }
   it should "preserve sparse masks, front and back tests, disabled state and packed neighbors through stalls" in {

@@ -7,6 +7,7 @@ class TypedSampleMathInput extends Bundle {
   val token = UInt(8.W); val cancelled = Bool()
   val active = UInt(4.W); val colorActive = UInt(4.W); val channelMask = UInt(4.W)
   val colors = Vec(4, Vec(4, UInt(32.W))); val depths = Vec(4, UInt(32.W))
+  val dither = Vec(4, UInt(5.W))
   val oldColors = Vec(2, UInt(64.W)); val oldDepthStencil = Vec(2, UInt(64.W))
   val frontFacing = Bool(); val tests = new TypedLateTestState; val blend = new TypedBlendState
 }
@@ -26,6 +27,7 @@ private class SampleMathOwner extends Bundle {
 }
 private class SampleMathPlan extends Bundle {
   val owner = new SampleMathOwner; val colors = Vec(4, Vec(4, UInt(32.W))); val blend = new TypedBlendState
+  val dither = Vec(4, UInt(5.W))
 }
 
 /** Four complete RGBA8+D24S8 sample records per admission. The caller supplies owned resident/virtual old words,
@@ -51,6 +53,9 @@ class StreamingTypedSampleMath extends Module {
   private val comparisons = Module(new Queue(new SampleComparisons, 1, pipe = true))
   private val plans = Module(new Queue(new SampleMathPlan, 1, pipe = true))
   private val metadata = Module(new Queue(new SampleMathOwner, 64))
+  // Packing consumes the per-sample ranks before the writeback owner retires.
+  // Reserve both queues at blend dispatch, including cancelled packets.
+  private val dither = Module(new Queue(Vec(4, UInt(5.W)), 64))
   // Two slots sustain II=1 without a downstream-ready path through full math.
   private val output = Module(new Queue(new TypedSampleMathOutput, 2))
   private val blend = Seq.fill(4)(Module(new StreamingRgba8Blend))
@@ -101,6 +106,7 @@ class StreamingTypedSampleMath extends Module {
   private val depthWritten = passing & Fill(4, p.tests.depthEnable && p.tests.depthWrite)
   private val stencilWritten = Wire(Vec(4, Bool())); private val records = Wire(Vec(4, UInt(32.W)))
   plans.io.enq.bits.colors := p.colors; plans.io.enq.bits.blend := p.blend
+  plans.io.enq.bits.dither := p.dither
   private val next = plans.io.enq.bits.owner
   next := 0.U.asTypeOf(next); next.token := p.token; next.oldColors := p.oldColors; next.channelMask := p.channelMask
   next.result.status := Mux(cancelled, 4.U, Mux(c.invalid, 6.U, 0.U))
@@ -121,8 +127,9 @@ class StreamingTypedSampleMath extends Module {
 
   // Atomic fork: all four lanes and their owner accept the same packet together.
   private val allBlendReady = blend.map(_.io.in.ready).reduce(_ && _)
-  private val dispatch = plans.io.deq.valid && allBlendReady && metadata.io.enq.ready
-  plans.io.deq.ready := allBlendReady && metadata.io.enq.ready
+  plans.io.deq.ready := allBlendReady && metadata.io.enq.ready && dither.io.enq.ready
+  private val dispatch = plans.io.deq.fire
+  dither.io.enq.valid := dispatch; dither.io.enq.bits := plans.io.deq.bits.dither
   metadata.io.enq.valid := dispatch; metadata.io.enq.bits := plans.io.deq.bits.owner
   for (s <- 0 until 4) {
     blend(s).io.cancel := false.B
@@ -133,12 +140,15 @@ class StreamingTypedSampleMath extends Module {
   }
   private val allBlended = blend.map(_.io.out.valid).reduce(_ && _)
   private val allPackReady = pack.map(_.io.in.ready).reduce(_ && _)
+  dither.io.deq.ready := allBlended && allPackReady
+  when(allBlended) { assert(dither.io.deq.valid, "sample blend lost its quantization state") }
   for (s <- 0 until 4) {
-    blend(s).io.out.ready := allBlended && allPackReady
-    pack(s).io.in.valid := allBlended && allPackReady
+    blend(s).io.out.ready := dither.io.deq.fire
+    pack(s).io.in.valid := dither.io.deq.fire
     pack(s).io.in.bits.rgba := blend(s).io.out.bits.rgba
     pack(s).io.in.bits.format := TypedColorFormat.id("RGBA8").U; pack(s).io.in.bits.colorType := 0.U
     pack(s).io.in.bits.mask := 15.U; pack(s).io.in.bits.tag := blend(s).io.out.bits.tag
+    pack(s).io.in.bits.dither := dither.io.deq.bits(s)
     when(pack(s).io.in.fire) {
       assert(blend(s).io.out.bits.tag === blend.head.io.out.bits.tag, "sample blend lanes lost lockstep")
     }
@@ -186,7 +196,7 @@ class StreamingTypedSampleMath extends Module {
   when(io.drained) {
     assert(
       depthCredits === 0.U && !owners.io.deq.valid && !depths.io.deq.valid && !comparisons.io.deq.valid &&
-        !plans.io.deq.valid && !metadata.io.deq.valid && !output.io.deq.valid &&
+        !plans.io.deq.valid && !metadata.io.deq.valid && !dither.io.deq.valid && !output.io.deq.valid &&
         !blend.map(_.io.busy).reduce(_ || _) && !pack.map(_.io.busy).reduce(_ || _),
       "sample math released an owned stage early"
     )

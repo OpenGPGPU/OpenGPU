@@ -10,8 +10,12 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-private class TypedTileRenderHarness(local: Boolean = true, oneSlot: Boolean = false, nativeAdvanced: Boolean = false)
-    extends Module {
+private class TypedTileRenderHarness(
+    local: Boolean = true,
+    oneSlot: Boolean = false,
+    nativeAdvanced: Boolean = false,
+    orderedDither: Boolean = false
+) extends Module {
   val nativeAdvancedEnabled = nativeAdvanced; val cfg = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
   val p = VertexShaderStageConfig(VertexInputFetchConfig(2, 2), 2); val f = FragmentShaderConfig(2, 4)
   val payload =
@@ -19,7 +23,7 @@ private class TypedTileRenderHarness(local: Boolean = true, oneSlot: Boolean = f
   private val slots = GpuSystem.totalMemoryTransactions(2, 4, 8)
   val io = IO(new Bundle {
     val begin = Flipped(Decoupled(new TypedTilePixelDescriptor)); val end = Flipped(Decoupled(Bool()))
-    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f)))
+    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, orderedDither = orderedDither)))
     val out = Decoupled(new TypedTilePixelQuadCompletion)
     val completion = Decoupled(new TypedTileRenderDrawCompletion);
     val passCompletion = Decoupled(new TypedTileRenderCompletion)
@@ -46,9 +50,10 @@ private class TypedTileRenderHarness(local: Boolean = true, oneSlot: Boolean = f
         nativeSamples = true,
         streamingWordPorts = 8,
         advancedBlend = true,
-        nativeAdvancedDraws = true
+        nativeAdvancedDraws = true,
+        orderedDither = orderedDither
       )
-    else TypedTileColorConfig()
+    else TypedTileColorConfig(orderedDither = orderedDither)
   private val stage = Module(
     new TypedTileRenderPipeline(
       cfg,
@@ -280,6 +285,8 @@ class TypedTileRenderPipelineSpec extends AnyFlatSpec {
     var ordinal = 0; var func = 1; var depthWrite = true; var depthEnable = true; var frontFunction = 6;
     var backFunction = 6
     var blendState = TypedBlendReference.State(enable = false); var control = 61; var overrideDepth = fp(0.125);
+    var ditherEnabled = false
+    var differingSamples = 0
     var passing = 0; var rejected = 0
     var advancedEquation: Option[Int] = None
     def defaultWord(a: Int): BigInt =
@@ -382,12 +389,15 @@ class TypedTileRenderPipelineSpec extends AnyFlatSpec {
         front: Int = 6,
         back: Int = 6,
         ctrl: Int = 61,
-        blended: Boolean = false
+        blended: Boolean = false,
+        dither: Boolean = false
     ): Unit = {
       advancedEquation = None
       accepted = 0; held = None; expected = fragmentReference(view, settings); func = depthFunction; depthWrite = write;
       depthEnable = enabled; frontFunction = front; backFunction = back; control = ctrl
       val all = d.io.draw.bits; zero(all); all.version.poke(1.U);
+      ditherEnabled = dither
+      all.dither.foreach(_.poke(dither.B))
       blendState = TypedBlendReference.State(enable = blended); TypedBlendReference.poke(all.blend, blendState);
       val packet = all.shaders; packet.version.poke(1.U)
       val tests = all.tests; tests.version.poke(1.U); tests.depthEnable.poke(enabled.B); tests.depthWrite.poke(write.B);
@@ -480,7 +490,10 @@ class TypedTileRenderPipelineSpec extends AnyFlatSpec {
                   .map(x => TypedColorReference.value(x).toFloat)
                 TypedAdvancedColorBlendReference.expected(source, destination, advancedEquation.get).toVector
               } else TypedBlendReference.blend(names(c), colors(c), get(address, f.bytes), blendState)
-              store(address, f.bytes, encode(names(c), values)._1)
+              val rank = if (ditherEnabled) TypedColorReference.ditherRank(s.x, s.y) else -1
+              val packed = encode(names(c), values, rank = rank)._1
+              if (ditherEnabled && packed != encode(names(c), values)._1) differingSamples += 1
+              store(address, f.bytes, packed)
             }
           }
         }
@@ -598,6 +611,26 @@ class TypedTileRenderPipelineSpec extends AnyFlatSpec {
       info(
         "NATIVE_ADVANCED_RENDER CUs=2 samples=4 ordinaryAdvancedOrdinary=true acceptedSnapshot=true heldResult=true actualStoredDestination=true invalidIntegerAndVersionsBeforeShader=true healthyReuse=true"
       )
+    }
+  }
+  it should "snapshot ordered dither per draw across mixed MRTs on two shared CUs" in {
+    simulate(new TypedTileRenderHarness(orderedDither = true)) { d =>
+      val t = new Driver(d)
+      for (mode <- 0 to 2) {
+        t.begin(mode)
+        val before = t.differingSamples
+        for ((enabled, blended) <- Seq((true, false), (false, false), (true, true), (false, true))) {
+          t.descriptor(depthFunction = 6, ctrl = 61, blended = blended, dither = enabled)
+          t.submit()
+          d.io.draw.bits.dither.get.poke((!enabled).B)
+          t.finish()
+          t.verify()
+        }
+        assert(t.differingSamples > before && t.refills == 0)
+        t.end()
+      }
+      assert(t.vertexLaunches > 0 && t.fragmentLaunches > 0)
+      info(s"TYPED_DITHER_RENDER CUs=2 draws=12 modes=1,2,4 typedMRT=4 differingSamples=${t.differingSamples}")
     }
   }
   for (local <- Seq(true, false))

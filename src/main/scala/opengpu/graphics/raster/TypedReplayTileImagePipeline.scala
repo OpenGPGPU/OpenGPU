@@ -372,6 +372,8 @@ class TypedReplayTileImagePipeline(
   image.io.draw.bits.shaders.fragment := shader.fragment; image.io.draw.bits.shaders.fragment.scratch := selected
   image.io.draw.bits.tests := shader.tests; image.io.draw.bits.blend := shader.blend
   image.io.draw.bits.rasterMask.foreach(_ := shader.rasterMask)
+  // Existing fragment-state payloads have no ordered dither control.
+  image.io.draw.bits.dither.foreach(_ := false.B)
   private val raster = WireDefault(current.record.raster); private val colors = descriptor.image.pixels.colors
   private val width = ScreenLimit(raster.screenW, g.screenWidth);
   private val height = ScreenLimit(raster.screenH, g.screenHeight)

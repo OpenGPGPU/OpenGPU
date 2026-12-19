@@ -6,7 +6,14 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class StreamingRgba8EncoderSpec extends AnyFlatSpec {
   import TypedColorReference._
-  private case class Work(name: String, values: Vector[BigInt], mask: Int, tag: Int, invalid: Boolean = false)
+  private case class Work(
+      name: String,
+      values: Vector[BigInt],
+      mask: Int,
+      tag: Int,
+      invalid: Boolean = false,
+      rank: Int = -1
+  )
   private val special = Vector(0L, 0x80000000L, 1L, 0x7fffffL, 0x00800000L, 0x3f000000L, 0x3f7fffffL, 0x3f800000L,
     0x7f800000L, 0xff800000L, 0x7fc00001L).map(BigInt(_))
   private val boundaries = (0 until 255).toVector.flatMap { n =>
@@ -23,10 +30,11 @@ class StreamingRgba8EncoderSpec extends AnyFlatSpec {
     io.in.valid.poke(true.B); io.in.bits.format.poke(TypedColorFormat.id(w.name).U)
     io.in.bits.colorType.poke((if (w.invalid) 3 else format(w.name).kind).U)
     io.in.bits.mask.poke(w.mask.U); io.in.bits.tag.poke(w.tag.U)
+    io.in.bits.dither.poke((if (w.rank < 0) 0 else 16 + w.rank).U)
     io.in.bits.rgba.zip(w.values).foreach { case (a, b) => a.poke(b.U) }
   }
   private def check(io: TypedColorEncoderIO, w: Work): Unit = {
-    val (v, m) = if (w.invalid) (BigInt(0), BigInt(0)) else encode(w.name, w.values, w.mask)
+    val (v, m) = if (w.invalid) (BigInt(0), BigInt(0)) else encode(w.name, w.values, w.mask, w.rank)
     io.out.bits.value.expect(v.U); io.out.bits.mask.expect(m.U); io.out.bits.tag.expect(w.tag.U)
     io.out.bits.bytes.expect((if (w.invalid) 0 else format(w.name).bytes).U)
     io.out.bits.status.expect((if (w.invalid) 1 else 0).U)
@@ -81,7 +89,12 @@ class StreamingRgba8EncoderSpec extends AnyFlatSpec {
     simulate(new RoutedTypedColorEncoder) { d =>
       d.io.in.valid.poke(false.B); d.io.out.ready.poke(false.B); d.reset.poke(true.B); d.clock.step();
       d.reset.poke(false.B)
-      val tasks = Vector.tabulate(128)(i => work(i)) ++ names.zipWithIndex.flatMap { case (name, i) =>
+      val thresholds = Vector.tabulate(16 * 255) { i =>
+        val rank = i % 16
+        val boundary = fp((i / 16 + (31 - 2 * rank) / 32.0) / 255.0)
+        work(i).copy(values = Vector(boundary - 1, boundary, boundary + 1, fp(0.5)), mask = 15, rank = rank)
+      }
+      val tasks = thresholds ++ Vector.tabulate(128)(i => work(i)) ++ names.zipWithIndex.flatMap { case (name, i) =>
         Vector(work(i + 128, name), work(i + 200), work(i + 300, name))
       }
       var sent = 0; var received = 0; var cycles = 0; var held: Option[BigInt] = None

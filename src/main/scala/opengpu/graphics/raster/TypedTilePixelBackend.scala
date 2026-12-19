@@ -147,6 +147,7 @@ private[graphics] class SerialTypedTilePixelBackend(p: TypedTileColorConfig, use
   colors.io.cancel := started && (status =/= 0.U || io.cancel) && !memoryOffered && !colorOffered
   colors.io.in.valid := colorOffered; colors.io.in.bits.quad := input.color.quad;
   colors.io.in.bits.samples := qualified; colors.io.in.bits.blend := input.color.blend
+  colors.io.in.bits.dither := input.color.dither
   when(colors.io.in.fire) { colorOffered := false.B; colorAccepted := true.B }
   colors.io.out.ready := colorAccepted && !colorReturned
   when(colors.io.out.fire) {

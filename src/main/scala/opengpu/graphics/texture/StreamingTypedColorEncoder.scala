@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 
 private class TypedEncodePipeline extends Bundle {
+  val dither = UInt(5.W); val fractions = Vec(4, UInt(5.W))
   val raw = Vec(4, UInt(32.W)); val widths = Vec(4, UInt(6.W)); val offsets = Vec(4, UInt(7.W))
   val masks = Vec(4, UInt(32.W)); val encoding = UInt(3.W)
   val invalid = Bool(); val bytes = UInt(5.W); val tag = UInt(8.W)
@@ -28,6 +29,7 @@ class StreamingTypedColorEncoder extends Module {
   private val input = stages.head.io.enq
   io.in.ready := input.ready; input.valid := io.in.valid; input.bits := 0.U.asTypeOf(input.bits)
   input.bits.raw := io.in.bits.rgba
+  input.bits.dither := io.in.bits.dither
   input.bits.encoding := TypedColorFormat.encoding(io.in.bits.format)
   input.bits.invalid := !TypedColorFormat.valid(io.in.bits.format) ||
     io.in.bits.colorType =/= TypedColorFormat.kind(io.in.bits.format)
@@ -64,11 +66,11 @@ class StreamingTypedColorEncoder extends Module {
     }
     for (c <- 0 until 4) {
       if (index == 0) {
-        val raw = f.raw(c); val bits = f.widths(c); val distance = 150.U(9.W) - raw(30, 23)
+        val raw = f.raw(c); val bits = f.widths(c)
         val significand = Cat(raw(30, 23).orR, raw(22, 0)).pad(34)
         val scale = Mux(bits > 10.U, 10.U, bits)(3, 0)
         into.bits.scaled(c) := (significand << scale)(33, 0); into.bits.significand(c) := significand
-        into.bits.shift(c) := Mux(raw(30, 23) === 0.U || distance > 35.U, 35.U, distance)(5, 0)
+        into.bits.shift(c) := TypedColorFormat.unormShift(raw)
         into.bits.zero(c) := raw(31) || Fp32ViewportState.nan(raw)
         into.bits.saturate(c) := raw >= "h3f800000".U
         into.bits.maximum(c) := ((1.U(11.W) << bits) - 1.U)(9, 0)
@@ -87,13 +89,17 @@ class StreamingTypedColorEncoder extends Module {
         // Isolate variable shifts from comparison, carry and saturation. The
         // sRGB search already reserves the following stage, so latency stays ten.
         val shift = f.shift(c); val product = f.product(c)
-        into.bits.truncated(c) := product >> shift
+        val scaled = (product << 5) >> shift
+        into.bits.truncated(c) := scaled >> 5
+        into.bits.fractions(c) := scaled(4, 0)
         into.bits.remainder(c) := product & ((1.U(36.W) << shift) - 1.U)(33, 0)
         into.bits.midpoint(c) := 1.U(36.W) << (shift - 1.U)
       }
       if (index == 3) {
         val truncated = f.truncated(c); val remainder = f.remainder(c); val half = f.midpoint(c)
-        val rounded = truncated +& ((remainder > half) || (remainder === half && truncated(0)))
+        val nearest = (remainder > half) || (remainder === half && truncated(0))
+        val control = Mux(f.encoding === 0.U, f.dither, 0.U(5.W))
+        val rounded = truncated +& OrderedColorDither.increment(control, f.fractions(c), nearest)
         val unorm = Mux(f.zero(c), 0.U, Mux(f.saturate(c), f.maximum(c), rounded))
         when(f.encoding === 0.U || f.encoding === 5.U) { into.bits.converted(c) := unorm }
       }

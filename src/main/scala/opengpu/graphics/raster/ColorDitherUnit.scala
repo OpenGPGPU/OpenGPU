@@ -19,6 +19,17 @@ class ColorDitherResult extends Bundle {
   val tag = UInt(8.W); val color = Vec(4, UInt(8.W)); val saturated = UInt(4.W)
 }
 
+object OrderedColorDither {
+  def rank(x: UInt, y: UInt): UInt = {
+    val bayer = VecInit(Seq(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5).map(_.U(4.W)))
+    bayer(Cat(y(1, 0), x(1, 0)))
+  }
+
+  // floor(scaled + (2 * rank + 1) / 32) increments at an exact multiple
+  // of 1/32. Retaining five fractional bits is sufficient even at a tie.
+  def increment(control: UInt, fraction: UInt, nearestEven: Bool): Bool =
+    Mux(control(4), fraction >= Cat(~control(3, 0), 1.U(1.W)), nearestEven)
+}
 class ColorDitherUnit extends Module {
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new ColorDitherRequest))
@@ -27,8 +38,7 @@ class ColorDitherUnit extends Module {
   })
   private object State extends ChiselEnum { val idle, respond = Value }
   private val phase = RegInit(State.idle); private val request = Reg(new ColorDitherRequest)
-  private val bayer = VecInit(Seq(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5).map(_.U(4.W)))
-  private val threshold = bayer(Cat(request.y(1, 0), request.x(1, 0)))
+  private val threshold = OrderedColorDither.rank(request.x, request.y)
   private val offset = Mux(request.enable, (threshold << 4) + 8.U(8.W), 0.U(8.W))
   private val shifted = request.color.map(c => (c +& offset) >> 8)
   private val result = Wire(new ColorDitherResult)

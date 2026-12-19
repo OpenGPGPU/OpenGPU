@@ -72,6 +72,7 @@ class TaggedTypedSampleWorker(materializeDepth: Boolean = false) extends Module 
     saved.token := token; saved.cancelled := packet.cancelled || stop
     saved.active := packet.active; saved.colorActive := packet.colorActive; saved.channelMask := packet.channelMask
     saved.colors := packet.colors; saved.depths := packet.depths; saved.frontFacing := packet.frontFacing
+    saved.dither := packet.dither
     saved.tests := packet.tests; saved.blend := packet.blend; saved.oldColors := VecInit(Seq.fill(2)(0.U(64.W)))
     saved.oldDepthStencil := VecInit(Seq.fill(2)(0.U(64.W)))
     readVirtual.foreach(_(readTail) := 0.U)

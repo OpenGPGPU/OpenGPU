@@ -85,6 +85,7 @@ private[graphics] class ParallelTypedTilePixelBackend(
   when(colorIO.begin.fire) { beginOffered := false.B; started := true.B }
   colorIO.cancel := started && (status =/= 0.U || io.cancel) && !colorOffered
   colorIO.in.valid := colorOffered; colorIO.in.bits.quad := input.color.quad; colorIO.in.bits.blend := input.color.blend
+  colorIO.in.bits.dither := input.color.dither
   for (lane <- 0 until 4) colorIO.in.bits.samples(lane) := workers(lane).io.qualified
   when(colorIO.in.fire) { colorOffered := false.B; colorAccepted := true.B }
   colorIO.out.ready := colorAccepted && !colorReturned
