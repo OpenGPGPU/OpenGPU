@@ -6302,8 +6302,10 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
         .flags = 3, .patch_count = total, .patches_per_instance = patches,
         .instances = info->instance_count,
     };
+    const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
     struct opengpu_native_joint_build_request request = {
         .context = &ctx->base, .pass = pass, .generation = pass, .state_count = 1,
+        .ordered_dither = ctx->blend.dither && sample && opengpu_native_sample_ordered_dither(&sample->limits),
         .draws = &catalog, .draw_count = 1, .invocations = &invocation, .invocation_count = 1,
         .ranges = &range, .range_count = 1,
         .textures = textures, .texture_count = texture_count,
