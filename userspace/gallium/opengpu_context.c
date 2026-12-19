@@ -6844,6 +6844,89 @@ static int64_t blit_clamp_tap(int64_t value, int64_t lower, int64_t upper)
 
 /* Snapshot single-sample source pixels before writing so aliases and flipped rectangles have
  * well-defined input bytes. CPU writes use the ordinary transfer publication. */
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+/* Keep the packed storage until a pixel actually needs conversion. A
+ * disabled channel must retain its original bits, including NaN payloads
+ * and adjacent fields in RGB565, RGB5_A1, RGBA4 and RGB10_A2. */
+struct typed_blit {
+    enum pipe_format src, dst;
+    unsigned src_bytes, dst_bytes;
+    uint8_t write[16];
+};
+
+static bool typed_blit_view(struct pipe_resource *r, enum pipe_format format, unsigned level, int layer)
+{
+    const struct opengpu_image_layout *image = &opengpu_resource(r)->image;
+    if (r->format != format || (opengpu_native_color_format(format) < 0 && opengpu_format(format) < 0))
+        return false;
+    if (!image->levels)
+        return !level && !layer && opengpu_format(format) >= 0 &&
+            (r->target == PIPE_TEXTURE_2D || r->target == PIPE_TEXTURE_RECT);
+    return (r->target == PIPE_TEXTURE_1D || r->target == PIPE_TEXTURE_2D ||
+            opengpu_gallium_layer_attachment_target(r->target)) &&
+        level < image->levels && level < ARRAY_SIZE(image->level) &&
+        layer >= 0 && (unsigned)layer < image->level[level].planes &&
+        image->block_bytes == util_format_get_blocksize(format) && image->block_bytes <= 16 &&
+        image->block_width <= 1 && image->block_height <= 1;
+}
+
+static bool prepare_typed_blit(const struct pipe_blit_info *info, struct typed_blit *out)
+{
+    const enum pipe_format src = info->src.format, dst = info->dst.format;
+    if (!typed_blit_view(info->src.resource, src, info->src.level, info->src.box.z) ||
+        !typed_blit_view(info->dst.resource, dst, info->dst.level, info->dst.box.z) ||
+        (info->mask & ~PIPE_MASK_RGBA) ||
+        util_format_is_pure_uint(src) != util_format_is_pure_uint(dst) ||
+        util_format_is_pure_sint(src) != util_format_is_pure_sint(dst) ||
+        (info->filter == PIPE_TEX_FILTER_LINEAR && util_format_is_pure_integer(src)))
+        return false;
+    const struct util_format_description *desc = util_format_description(dst);
+    const struct util_format_pack_description *pack = util_format_pack_description(dst);
+    const struct util_format_unpack_description *unpack = util_format_unpack_description(src);
+    if (!unpack || !unpack->unpack_rgba || !pack ||
+        (util_format_is_pure_uint(dst) ? !pack->pack_rgba_uint :
+         util_format_is_pure_sint(dst) ? !pack->pack_rgba_sint : !pack->pack_rgba_float))
+        return false;
+    *out = (struct typed_blit){.src = src, .dst = dst,
+        .src_bytes = util_format_get_blocksize(src), .dst_bytes = util_format_get_blocksize(dst)};
+    for (unsigned c = 0; c < 4; ++c) {
+        const unsigned index = desc->swizzle[c];
+        if (!(info->mask & (1u << c)) || index >= 4)
+            continue;
+        const struct util_format_channel_description *channel = &desc->channel[index];
+        if (channel->shift + channel->size > out->dst_bytes * 8)
+            return false;
+        for (unsigned bit = channel->shift; bit < channel->shift + channel->size; ++bit)
+            out->write[bit / 8] |= 1u << (bit % 8);
+    }
+    return true;
+}
+
+static void store_typed_blit(const struct typed_blit *blit, uint8_t *dst, const uint8_t *src,
+    const uint8_t *right, const uint8_t *below, const uint8_t *diagonal, double fx, double fy)
+{
+    union pipe_color_union packed;
+    if (right || blit->src != blit->dst) {
+        union pipe_color_union a, b, c, d;
+        util_format_unpack_rgba(blit->src, &a, src, 1);
+        if (right) {
+            util_format_unpack_rgba(blit->src, &b, right, 1);
+            util_format_unpack_rgba(blit->src, &c, below, 1);
+            util_format_unpack_rgba(blit->src, &d, diagonal, 1);
+            for (unsigned i = 0; i < 4; ++i) {
+                const double upper = a.f[i] * (1 - fx) + b.f[i] * fx;
+                const double lower = c.f[i] * (1 - fx) + d.f[i] * fx;
+                a.f[i] = upper * (1 - fy) + lower * fy;
+            }
+        }
+        util_format_pack_rgba(blit->dst, &packed, &a, 1);
+        src = (const uint8_t *)&packed;
+    }
+    for (unsigned i = 0; i < blit->dst_bytes; ++i)
+        dst[i] = (dst[i] & ~blit->write[i]) | (src[i] & blit->write[i]);
+}
+#endif
+
 static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *info)
 {
     struct pipe_resource *src, *dst;
@@ -6861,7 +6944,6 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
         src->nr_samples > 1 || src->nr_storage_samples > 1 ||
         dst->nr_samples > 1 || dst->nr_storage_samples > 1 ||
         info->src.level > src->last_level || info->dst.level > dst->last_level ||
-        info->src.box.z || info->dst.box.z ||
         info->src.box.depth != 1 || info->dst.box.depth != 1 ||
         info->dst.box.width < 0 || info->dst.box.height < 0 ||
         (info->filter != PIPE_TEX_FILTER_NEAREST && info->filter != PIPE_TEX_FILTER_LINEAR) ||
@@ -6877,11 +6959,24 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     const bool mip_depth = native_only_depth || (same_format && src->format == PIPE_FORMAT_Z24X8_UNORM);
     const bool mip_color = same_format && opengpu_format(src->format) >= 0 &&
         src->target == PIPE_TEXTURE_2D && dst->target == PIPE_TEXTURE_2D;
-    if ((src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT &&
+    bool typed = false;
+    unsigned src_bytes = 4, dst_bytes = 4;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    struct typed_blit conversion;
+    if ((opengpu_resource(src)->image.levels || opengpu_resource(dst)->image.levels) &&
+        (!mip_color || info->src.box.z || info->dst.box.z) &&
+        prepare_typed_blit(info, &conversion)) {
+        typed = true;
+        src_bytes = conversion.src_bytes;
+        dst_bytes = conversion.dst_bytes;
+    }
+#endif
+    if (!typed && (info->src.box.z || info->dst.box.z ||
+        (src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT &&
          !(mip_depth && src->target == PIPE_TEXTURE_1D)) ||
         (dst->target != PIPE_TEXTURE_2D && dst->target != PIPE_TEXTURE_RECT &&
          !(mip_depth && dst->target == PIPE_TEXTURE_1D)) ||
-        (!mip_depth && !mip_color && (info->src.level || info->dst.level))) {
+        (!mip_depth && !mip_color && (info->src.level || info->dst.level)))) {
         errno = EOPNOTSUPP;
         return -1;
     }
@@ -6905,9 +7000,9 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
             errno = EOPNOTSUPP;
             return -1;
         }
-    } else if (opengpu_format(src->format) < 0 || opengpu_format(dst->format) < 0 ||
+    } else if (!typed && (opengpu_format(src->format) < 0 || opengpu_format(dst->format) < 0 ||
                opengpu_format(info->src.format) < 0 || opengpu_format(info->dst.format) < 0 ||
-               (info->mask & ~PIPE_MASK_RGBA)) {
+               (info->mask & ~PIPE_MASK_RGBA))) {
         errno = EOPNOTSUPP;
         return -1;
     }
@@ -6929,7 +7024,7 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
         src->target != PIPE_TEXTURE_1D && dst->target != PIPE_TEXTURE_1D;
     /* The flat blit descriptor has no level offset. Even level zero
      * must use the pitch of its own view in a mip chain. */
-    if ((!depth_stencil || gpu_depth) &&
+    if (!typed && (!depth_stencil || gpu_depth) &&
         !opengpu_resource(src)->image.levels && !opengpu_resource(dst)->image.levels &&
         pipe_opengpu_screen_framebuffer_blit(gpu_screen)) {
         uint32_t depth_format=info->src.format==PIPE_FORMAT_Z24_UNORM_S8_UINT ?
@@ -6976,7 +7071,9 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     if (sx0 >= sx1 || sy0 >= sy1 || dx0 >= dx1 || dy0 >= dy1)
         return 0;
     snapshot_width = sx1-sx0; snapshot_height = sy1-sy0;
-    const unsigned pixel_bytes = depth_stencil ? util_format_get_blocksize(src->format) : 4u;
+    const unsigned pixel_bytes = depth_stencil ? util_format_get_blocksize(src->format) : src_bytes;
+    if (depth_stencil)
+        dst_bytes = pixel_bytes;
     const uint64_t copy_mask = depth_stencil ?
         depth_stencil_mask(src->format, info->mask & PIPE_MASK_Z, info->mask & PIPE_MASK_S) : 0;
     if (sx0 > INT_MAX || sy0 > INT_MAX || dx0 > INT_MAX || dy0 > INT_MAX ||
@@ -6990,9 +7087,9 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     snapshot = malloc(bytes);
     if (!snapshot)
         return -1;
-    src_box = (struct pipe_box){.x=(int)sx0, .y=(int)sy0, .z=0,
+    src_box = (struct pipe_box){.x=(int)sx0, .y=(int)sy0, .z=info->src.box.z,
                                 .width=(int)snapshot_width, .height=(int)snapshot_height, .depth=1};
-    dst_box = (struct pipe_box){.x=(int)dx0, .y=(int)dy0, .z=0,
+    dst_box = (struct pipe_box){.x=(int)dx0, .y=(int)dy0, .z=info->dst.box.z,
                                 .width=(int)(dx1-dx0), .height=(int)(dy1-dy0), .depth=1};
     src_map = pipe->texture_map(pipe,src,info->src.level,PIPE_MAP_READ,&src_box,&src_xfer);
     if (!src_map) {
@@ -7006,7 +7103,7 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     for (size_t y=0;y<(size_t)snapshot_height;y++) for (size_t x=0;x<(size_t)snapshot_width;x++) {
         const uint8_t *p = src_map + y*src_xfer->stride + x*pixel_bytes;
         uint8_t *q = snapshot + (y*(size_t)snapshot_width+x)*pixel_bytes;
-        if (depth_stencil) {
+        if (depth_stencil || typed) {
             memcpy(q, p, pixel_bytes);
         } else {
             q[0]=p[src_bgra ? 2 : 0]; q[1]=p[1]; q[2]=p[src_bgra ? 0 : 2];
@@ -7036,7 +7133,7 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
         ix += sx; iy += sy;
         if (ix < sx0 || ix >= sx1 || iy < sy0 || iy >= sy1)
             continue;
-        uint8_t *p = dst_map + y*dst_xfer->stride + x*pixel_bytes;
+        uint8_t *p = dst_map + y*dst_xfer->stride + x*dst_bytes;
         const uint8_t *q = snapshot + ((size_t)(iy-sy0)*(size_t)snapshot_width +
                                         (size_t)(ix-sx0))*pixel_bytes;
         if (depth_stencil) {
@@ -7053,10 +7150,16 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
             uint8_t value[4];
             x0=blit_clamp_tap(tx,sx0,sx1); x1=blit_clamp_tap(tx+1,sx0,sx1);
             y0=blit_clamp_tap(ty,sy0,sy1); y1=blit_clamp_tap(ty+1,sy0,sy1);
-            a=snapshot+((size_t)(y0-sy0)*(size_t)snapshot_width+(size_t)(x0-sx0))*4u;
-            b=snapshot+((size_t)(y0-sy0)*(size_t)snapshot_width+(size_t)(x1-sx0))*4u;
-            c=snapshot+((size_t)(y1-sy0)*(size_t)snapshot_width+(size_t)(x0-sx0))*4u;
-            d=snapshot+((size_t)(y1-sy0)*(size_t)snapshot_width+(size_t)(x1-sx0))*4u;
+            a=snapshot+((size_t)(y0-sy0)*(size_t)snapshot_width+(size_t)(x0-sx0))*pixel_bytes;
+            b=snapshot+((size_t)(y0-sy0)*(size_t)snapshot_width+(size_t)(x1-sx0))*pixel_bytes;
+            c=snapshot+((size_t)(y1-sy0)*(size_t)snapshot_width+(size_t)(x0-sx0))*pixel_bytes;
+            d=snapshot+((size_t)(y1-sy0)*(size_t)snapshot_width+(size_t)(x1-sx0))*pixel_bytes;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+            if (typed) {
+                store_typed_blit(&conversion, p, a, b, c, d, fx, fy);
+                continue;
+            }
+#endif
             for (unsigned channel=0;channel<4;channel++) {
                 double upper=a[channel]+(b[channel]-a[channel])*fx;
                 double lower=c[channel]+(d[channel]-c[channel])*fx;
@@ -7066,6 +7169,10 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
             if (info->mask & PIPE_MASK_G) p[1]=value[1];
             if (info->mask & PIPE_MASK_B) p[dst_bgra ? 0 : 2]=value[2];
             if ((info->mask & PIPE_MASK_A) && dst_alpha) p[3]=value[3];
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        } else if (typed) {
+            store_typed_blit(&conversion, p, q, NULL, NULL, NULL, 0, 0);
+#endif
         } else {
             if (info->mask & PIPE_MASK_R) p[dst_bgra ? 2 : 0]=q[0];
             if (info->mask & PIPE_MASK_G) p[1]=q[1];
