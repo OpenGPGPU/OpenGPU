@@ -141,6 +141,14 @@ This single workgroup checks divergent control flow and buffer visibility.
 Cross-workgroup ordering and execution-time fault injection in this dispatch
 remain separate.
 
+The shared publication path also passed both public 4×4 indirect draws.
+The compute producer retired in 2,827 service cycles for each layout.
+Arrays and indexed draws retired in 41,470 and 41,626 cycles respectively.
+Both passed the original argument, image, readback and two context cleanup
+checks. All six compute modes passed submission preflight. The Linux
+ASan/UBSan runs passed the linked texture and control-flow compiler fixtures
+and the 581 SIMT validator cases.
+
 Use the [pinned Mesa environment and shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md).
 Run the two compiler fixtures in the Linux producer environment.
 
