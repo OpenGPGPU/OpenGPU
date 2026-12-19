@@ -251,7 +251,7 @@ struct compute_host_session {
  struct dma_fence *hardware;bool prepared_execution;
  unsigned queued;int wait_error,copy_error,submit_error;
  struct compute_writable_range *captured_writable;unsigned captured_writable_count;
- bool phase_readback,phase_job_freed,retained_execution,draw_arguments,draw_publication;
+ bool phase_readback,phase_job_freed,retained_execution,buffer_publication,buffer_published;
  bool phase_original_pinned[512];
  u32 phase_context,phase_epoch,phase_command,phase_opcode;
 };
@@ -424,10 +424,10 @@ int compute_host_enable_sample_profile(struct compute_host_session *s,
 
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *words,size_t count)
 {return compute_host_initialize(false,true,words,count);}
-struct compute_host_session *compute_host_open_draw_arguments(const struct compute_host_profile_word *words,size_t count)
+struct compute_host_session *compute_host_open_buffer_publication(const struct compute_host_profile_word *words,size_t count)
 {
  struct compute_host_session *s=compute_host_open(words,count);
- if(s)s->draw_arguments=true;
+ if(s)s->buffer_publication=true;
  return s;
 }
 int compute_host_allocation_base(uint64_t physical)
@@ -1032,7 +1032,7 @@ int compute_host_begin_cleanup(struct compute_host_session *s,const char *direct
 static int compute_host_finish_receipt(struct compute_host_session *s,int expected_error)
 {
  if(!s || !s->observed || s->freed || s->completion_error!=expected_error)return -EINVAL;
- if(s->draw_publication){
+ if(s->buffer_published){
   if(expected_error || s->head || s->hardware)return -EINVAL;
  }else if(!s->head || !s->hardware || s->hardware->error!=expected_error)return -EINVAL;
  struct compute_mmio_state *m=compute_mmio_state(&s->gpu);if(!m->cleanup_active || m->phase_cleanup || m->cleanup_error)return -EBUSY;
@@ -1046,7 +1046,7 @@ static int compute_host_finish_receipt(struct compute_host_session *s,int expect
   int error=opengpu_context_quiesce(&s->render,s->context);
   if(error!=expected_error || s->context->last_fence)return error?error:-EIO;
  }
- if(!s->draw_publication){
+ if(!s->buffer_published){
   opengpu_sched_free_job(s->head);
   if(s->gpu.hw.wedged || m->cleanup_error)return -EIO;
   s->head=s->tail=NULL;s->queued=0;dma_fence_put(s->hardware);s->hardware=NULL;

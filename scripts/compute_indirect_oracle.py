@@ -77,6 +77,13 @@ class Originals:
                     'original GEM lacks its exact allocation')
             require(memory.read(o.physical, len(o.data)) == o.data, 'original GEM bytes differ from actual RAM')
 
+    def verify_returned(self, data, memory):
+        returned = Originals(data)
+        returned.verify(memory, self.epoch, self.opcode, self.command)
+        require({h: obj.extent for h, obj in self.objects.items()} ==
+                {h: obj.extent for h, obj in returned.objects.items()},
+                'device transfer changed original GEM identities')
+
 
 class RetainedMemory:
     """Measured prior DUT RAM plus unchanged permitted overlaps and fresh uploads."""

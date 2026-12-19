@@ -38,7 +38,7 @@ static void open_gpu_indirect(const char *profile_path, const char *shader, cons
     }
     assert(fgetc(file) == EOF && !ferror(file) && !fclose(file));
     assert(!compute_host_allocation_base(0x30000000));
-    gpu_indirect.host = compute_host_open_draw_arguments(words, ARRAY_SIZE(words));
+    gpu_indirect.host = compute_host_open_buffer_publication(words, ARRAY_SIZE(words));
     assert(gpu_indirect.host);
     gpu_indirect.shader = shader;
     gpu_indirect.directory = directory;
@@ -101,7 +101,7 @@ static bool gpu_indirect_ioctl(unsigned long request, void *argument, int *error
             return false;
         assert(!gpu_indirect.published && publish->handle == gpu_indirect.arguments &&
                !publish->offset && publish->bytes == 8192);
-        *error = compute_host_publish_draw_arguments(gpu_indirect.host, publish);
+        *error = compute_host_publish_buffer(gpu_indirect.host, publish);
         if (!*error) {
             int32_t status;
             assert(!compute_host_sync_status(gpu_indirect.host, publish->out_syncobj, &status) && status == 1);

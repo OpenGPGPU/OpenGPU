@@ -1,4 +1,4 @@
-// One shared DUT executes the original compute producer, cache publication and draw.
+// One shared DUT executes a compute producer, cache publication and optional draw.
 #define OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE 1
 #define OPENGPU_COMPUTE_OWNER_LIBRARY 1
 #include "compute_owner_driver.cpp"
@@ -8,8 +8,8 @@
 namespace {
 using namespace compute_owner;
 
-void finish_indirect_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation> &bus,Memory &memory,
-    const ComputeCapture &dispatch,const compute_phase::Originals &originals,const compute_phase::Original &arguments,
+void finish_buffer_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation> &bus,Memory &memory,
+    const ComputeCapture &dispatch,const compute_phase::Originals &originals,uint64_t physical,uint64_t bytes,
     const PtePages &ptes,const std::filesystem::path &session,std::chrono::milliseconds timeout) {
   wait_input(session/"cleanup.begin",session,timeout);
   std::ifstream begin(session/"cleanup.begin",std::ios::binary);
@@ -42,7 +42,7 @@ void finish_indirect_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation>
     });
     Cleanup scope{batch.actions};
     if(submits) {
-      require(!published && submits==1,"expected one actual indirect argument publication");
+      require(!published && submits==1,"expected one buffer publication");
       // The physical invalidate may reprogram the current VM without a
       // shootdown. Only an idempotent pair before the submit is permitted.
       compute_phase::Batch publication;
@@ -59,9 +59,9 @@ void finish_indirect_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation>
             continue;
           }
           if(action.address==GPU_REG_UCMD_SOURCE)
-            require(action.value==arguments.physical,"publication changed the original argument GEM");
+            require(action.value==physical,"publication changed the original buffer GEM");
           if(action.address==GPU_REG_UCMD_BYTES)
-            require(action.value==arguments.bytes.size(),"publication changed the original argument span");
+            require(action.value==bytes,"publication changed the original buffer span");
           submitted|=action.address==GPU_REG_UCMD_SUBMIT;
         }
         publication.actions.push_back(action);
@@ -106,13 +106,14 @@ void finish_indirect_producer(Simulation &sim,Agent &agent,ReplayBus<Simulation>
   });
 }
 
-void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &output,
-    const std::filesystem::path &session,std::chrono::milliseconds timeout) {
-  const auto compute=session/"compute",graphics=session/"graphics";
-  const auto compute_output=output/"compute",graphics_output=output/"graphics";
-  require(std::filesystem::create_directory(output) &&
-      std::filesystem::create_directory(compute_output) && std::filesystem::create_directory(graphics_output),
-      "indirect draw requires a fresh output directory");
+void replay_buffer_producer(int argc,char **argv,const std::filesystem::path &output,
+    const std::filesystem::path &session,std::chrono::milliseconds timeout,bool draw_indirect) {
+  const auto compute=draw_indirect?session/"compute":session,graphics=session/"graphics";
+  const auto compute_output=draw_indirect?output/"compute":output,graphics_output=output/"graphics";
+  require(std::filesystem::create_directory(output),"buffer producer requires a fresh output directory");
+  if(draw_indirect)
+    require(std::filesystem::create_directory(compute_output) && std::filesystem::create_directory(graphics_output),
+        "indirect draw requires fresh compute and graphics directories");
   wait_input(compute/"union.memory",compute,timeout);
   wait_input(compute/"record-0.capture",compute,timeout);
   wait_input(compute/"originals.bytes",compute,timeout);
@@ -122,10 +123,14 @@ void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &outp
   originals.verify(memory,dispatch.command_id,0,0);
   PtePages compute_ptes;
   dispatch.observe_contexts(memory,compute_ptes);
-  const auto arguments=std::find_if(originals.objects.begin(),originals.objects.end(),[&](const auto &object) {
-    return object.bytes.size()==8192 && originals.publication(object.physical,object.bytes.size(),dispatch.writable);
+  const uint64_t bytes=draw_indirect?8192:64;
+  const auto buffer=std::find_if(originals.objects.begin(),originals.objects.end(),[&](const auto &object) {
+    if(draw_indirect)return object.bytes.size()==bytes && originals.publication(object.physical,bytes,dispatch.writable);
+    return std::any_of(dispatch.writable.begin(),dispatch.writable.end(),[&](const auto &range) {
+      return range.first==object.physical && range.end==range.first+bytes;
+    }) && originals.publication(object.physical,bytes,dispatch.writable);
   });
-  require(arguments!=originals.objects.end(),"compute did not bind the original argument GEM");
+  require(buffer!=originals.objects.end(),"compute did not bind the original output range");
 
   Simulation sim(argc,argv);sim.reset(Simulation::SramPresence::functional);
   Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
@@ -143,7 +148,11 @@ void replay_indirect_draw(int argc,char **argv,const std::filesystem::path &outp
     compute_json(out,result,dispatch.command_id,true,false);
   });
 
-  finish_indirect_producer(sim,agent,bus,memory,dispatch,originals,*arguments,compute_ptes,compute,timeout);
+  finish_buffer_producer(sim,agent,bus,memory,dispatch,originals,buffer->physical,bytes,compute_ptes,compute,timeout);
+  if(!draw_indirect) {
+    sim.model->final();
+    return;
+  }
   memory.write((compute_output/"cleanup.memory").string());
 
   wait_input(graphics/"union.memory",graphics,timeout);
@@ -168,8 +177,9 @@ int main(int argc,char **argv) {
     if(argc==3 && std::string(argv[1])=="--probe-profile") {
       probe_compute_owner(argc,argv,Simulation::SramPresence::functional);return 0;
     }
-    require(argc==4 && std::string(argv[1])=="--active-indirect-draw",
-      "usage: compute_indirect_draw_driver --active-indirect-draw NEW_OUTPUT SESSION");
-    replay_indirect_draw(argc,argv,argv[2],argv[3],compute_response_timeout());return 0;
+    const bool draw=argc==4 && std::string(argv[1])=="--active-indirect-draw";
+    require(draw || (argc==4 && std::string(argv[1])=="--active-ssbo-publication"),
+      "usage: compute_indirect_draw_driver --active-indirect-draw|--active-ssbo-publication NEW_OUTPUT SESSION");
+    replay_buffer_producer(argc,argv,argv[2],argv[3],compute_response_timeout(),draw);return 0;
   }catch(const std::exception &e) {std::cerr<<"indirect draw replay failed: "<<e.what()<<'\n';return 1;}
 }

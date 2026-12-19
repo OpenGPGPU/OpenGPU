@@ -16,7 +16,7 @@ static u32 compute_phase_opcode(struct compute_host_session *s)
 {return opengpu_sched_job_from_base(s->head)->kernel.indirect_enabled?GPU_UCMD_OP_KERNEL_INDIRECT:GPU_UCMD_OP_KERNEL;}
 int compute_host_export_originals(struct compute_host_session *s,const char *path)
 {
- if(!s || !path || !(s->indirect_declared || s->draw_arguments) || !s->captured || !s->exported || !s->head ||
+ if(!s || !path || !(s->indirect_declared || s->buffer_publication) || !s->captured || !s->exported || !s->head ||
     compute_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
  char *temporary=NULL;FILE *f=compute_mmio_file(path,&temporary);if(!f)return -EIO;
  fwrite("OGCOB001",1,8,f);compute_mmio_le(f,s->gpu.hw.unified_command_id,4);
@@ -34,7 +34,7 @@ int compute_host_export_originals(struct compute_host_session *s,const char *pat
 }
 int compute_host_import_originals(struct compute_host_session *s,const char *path)
 {
- if(!s || !path || !(s->indirect_declared || s->draw_arguments) || !s->observed || !s->captured || !s->exported ||
+ if(!s || !path || !(s->indirect_declared || s->buffer_publication) || !s->observed || !s->captured || !s->exported ||
     !s->head || s->freed || s->phase_readback || compute_mmio_state(&s->gpu)->cleanup_active)return -EBUSY;
  struct stat before,st;if(lstat(path,&before) || !S_ISREG(before.st_mode))return -EINVAL;
  int flags=O_RDONLY;
@@ -181,9 +181,9 @@ int compute_host_phase_invalidate(struct compute_host_session *s,const struct dr
  s->head=s->tail=NULL;s->queued=0;
  return m->cleanup_error?m->cleanup_error:0;
 }
-int compute_host_publish_draw_arguments(struct compute_host_session *s,const struct drm_opengpu_invalidate *request)
+int compute_host_publish_buffer(struct compute_host_session *s,const struct drm_opengpu_invalidate *request)
 {
- if(!s || !request || !s->draw_arguments || s->draw_publication || !s->phase_readback ||
+ if(!s || !request || !s->buffer_publication || s->buffer_published || !s->phase_readback ||
     !s->observed || s->completion_error || !s->head || s->head!=s->tail || s->queued!=1 ||
     request->context_id!=s->context_id)return -EBUSY;
  struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
@@ -203,7 +203,7 @@ int compute_host_publish_draw_arguments(struct compute_host_session *s,const str
  s->head=s->tail=NULL;s->queued=0;
  if(m->cleanup_error)return m->cleanup_error;
  error=compute_mmio_cleanup_sync(&s->gpu);
- if(!error)s->draw_publication=true;
+ if(!error)s->buffer_published=true;
  return error;
 }
 int compute_host_end_phase_cleanup(struct compute_host_session *s)
