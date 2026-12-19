@@ -217,6 +217,30 @@ def write_varying_capacity_sources(geometry, fragment, fragment_texel):
                         'gl_SampleMask[0]=gl_SampleMaskIn[0]&5;\n' + ''.join(colors) + '}\n')
 
 
+def add_stage_precision(shaders):
+    # The low nibble of each original default uniform is zero. Keep a
+    # runtime operand and use a different exact residual in every stage.
+    assignments = ('payload=uvec4(sum)', 'bridge[gl_InvocationID]=payload[gl_InvocationID]^uvec4(sum^uint(gl_PrimitiveID))',
+                   'values=bridge[0]^uvec4(sum^uint(gl_PrimitiveID))', 'forwarded=values[0]^uvec4(sum)', 'color2=color0')
+    for stage, (shader, assignment) in enumerate(zip(shaders, assignments)):
+        step = 2 * stage + 1
+        right = (0x3f800000 - 2 * step) | ((stage & 1) << 31)
+        bias = '1.0' if stage & 1 else '-1.0'
+        code = f'''
+    float a=uintBitsToFloat(0x{0x3f800000 + step:x}u + (defaults[0].x & 15u));
+    float b=uintBitsToFloat(0x{right:x}u);
+    float product=a*b;
+    precise float separate=product+({bias});
+    precise float fused=fma(a,b,{bias});
+    uint proof=floatBitsToUint(fused)^floatBitsToUint(separate);
+'''
+        channels = ['0u'] * 4
+        channels[stage % 4] = 'proof'
+        text = shader.read_text()
+        assert text.count(assignment + ';') == 1
+        shader.write_text(text.replace(assignment + ';', code + assignment + '^uvec4(' + ','.join(channels) + ');'))
+
+
 def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False, mixed_patch=False,
                            pixel_mask=False, feedback=False, attribute_capacity=False, uniform_rebind=False,
                            patch_endpoints=False, tessellation_mode=None, full_input_patch=False,
@@ -224,7 +248,7 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                            multisample_textures=False, border_textures=False, sampler_arrays=False,
                            shadow_gather_textures=False, compressed_textures=False, compressed_format_matrix=False,
                            indexed_blend=False, advanced_blend=None, texture_extents=False, volume_extent=False,
-                           varying_capacity=False, joint_sample_inputs=None):
+                           varying_capacity=False, joint_sample_inputs=None, stage_precision=False):
     sampler_arrays = sampler_arrays or varying_capacity
     two_patches = os.getenv('OPENGPU_TEST_ORDINARY_TWO_PATCHES') == '1'
     wide_line = os.getenv('OPENGPU_TEST_WIDE_RASTER_SHAPE') == 'line'
@@ -544,6 +568,8 @@ gl_Position = position;
             fragment_texel = texel_bits(fragment_sample, "r" if stencil else "g", "w", fragment_stage=True)
             fragment.write_text(fragment_text.replace('color3=color0;',
                 f'color3=color0^uvec4({fragment_texel},0u,0u,0u);'))
+            if stage_precision:
+                add_stage_precision((vertex, control, evaluation, geometry, fragment))
             if varying_capacity and index == 1:
                 write_varying_capacity_sources(geometry, fragment, fragment_texel)
             if sampler_arrays:
@@ -656,6 +682,8 @@ def main():
                     help='generate original 32-by-60 plus 120 per-patch component programs')
     geometry_cases.add_argument('--geometry-uniform-rebind', action='store_true',
                     help='cover API bindings 48 through 59 in the quad GS')
+    geometry_cases.add_argument('--geometry-stage-precision', action='store_true',
+                    help='check precise consumers and explicit FMA across the five buffer-texture stages')
     ap.add_argument('--geometry-pixel-mask', action='store_true',
                     help='generate GS-linked ESSL sample mask outputs for ABI10')
     ap.add_argument('--geometry-attribute-capacity', action='store_true',
@@ -730,6 +758,8 @@ def main():
         ap.error('--geometry-varying-capacity requires the joint geometry pixel mask and attribute fixture')
     if a.geometry_uniform_rebind and not a.joint_geometry_producer:
         ap.error('--geometry-uniform-rebind requires --joint-geometry-producer')
+    if a.geometry_stage_precision and not a.geometry_buffer_textures:
+        ap.error('--geometry-stage-precision requires --geometry-buffer-textures')
     if a.geometry_attribute_capacity and not a.joint_geometry_producer:
         ap.error('--geometry-attribute-capacity requires --joint-geometry-producer')
     if a.geometry_attribute_capacity and a.geometry_vertex_mutation:
@@ -1021,7 +1051,8 @@ def main():
                                compressed_format_matrix=a.geometry_compressed_format_matrix,
                                indexed_blend=a.geometry_indexed_blend, advanced_blend=a.geometry_advanced_blend,
                                varying_capacity=a.geometry_varying_capacity,
-                               joint_sample_inputs=a.geometry_joint_sample_inputs)
+                               joint_sample_inputs=a.geometry_joint_sample_inputs,
+                               stage_precision=a.geometry_stage_precision)
         inputs = {Path(name).relative_to(ROOT).as_posix(): digest
                   for name, digest in bound.items() if Path(name).is_relative_to(ROOT)}
         receipt = dict(schema='opengpu-mesa-joint-geometry-producer-build-v1', sanitize=a.sanitize,
