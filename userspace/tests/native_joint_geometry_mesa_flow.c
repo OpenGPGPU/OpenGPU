@@ -2839,6 +2839,7 @@ static int sample_fixture_wait(unsigned handle, int *status)
 }
 
 #include "gallium_texture_inventory.h"
+#include "util/u_pack_color.h"
 
 struct sample_resolve_fixture {
     const char *name;
@@ -2864,10 +2865,30 @@ static const struct sample_resolve_fixture sample_resolves[] = {
     {"d24s8", PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false, 4, 0},
 };
 
+static bool typed_color_resolve(const struct sample_resolve_fixture *fixture)
+{
+    return fixture->name && !strncmp(fixture->name, "color-", 6);
+}
+
 static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixture *fixture,
     unsigned x, unsigned y, unsigned sample)
 {
-    if (fixture->format == PIPE_FORMAT_R8_UNORM || fixture->format == PIPE_FORMAT_R8G8_UNORM ||
+    if (typed_color_resolve(fixture)) {
+        const unsigned bytes = util_format_get_blocksize(fixture->format);
+        if (util_format_is_pure_integer(fixture->format)) {
+            for (unsigned i = 0; i < bytes; ++i)
+                dst[i] = 53 * x + 29 * y + 17 * i + 19 * sample;
+        } else {
+            /* One or three high samples per component. Mesa supplies
+             * the format packing, independently checked by the oracle. */
+            float rgba[4];
+            for (unsigned i = 0; i < 4; ++i)
+                rgba[i] = (sample == ((x + 2 * y + i) & 3)) ^ ((x + y + i) & 1);
+            union util_color color;
+            util_pack_color(rgba, fixture->format, &color);
+            memcpy(dst, &color, bytes);
+        }
+    } else if (fixture->format == PIPE_FORMAT_R8_UNORM || fixture->format == PIPE_FORMAT_R8G8_UNORM ||
         fixture->format == PIPE_FORMAT_R8G8B8_UNORM || fixture->format == PIPE_FORMAT_R8G8B8A8_UNORM) {
         for (unsigned c = 0; c < util_format_get_blocksize(fixture->format); ++c)
             dst[c] = x + 3 * y + 11 * c + 4 * sample;
@@ -2920,7 +2941,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     assert(destination_pitch >= 22 * bytes_per_sample);
     const bool columns = fixture->sample_zero &&
         (bytes_per_sample == 3 || bytes_per_sample == 6 || bytes_per_sample == 12);
-    const unsigned width = columns ? 1 : 17, height = 17;
+    const bool typed = typed_color_resolve(fixture);
+    const unsigned width = typed ? 3 : columns ? 1 : 17, height = typed ? 2 : 17;
     /* Reuse the two-record live bridge to observe adjacent columns on
      * one device. CPU preflight also checks a third column. */
     const unsigned passes = columns ? (sample_live_directory ? 2 : 3) : 1;
@@ -2952,7 +2974,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
         .dst = {.resource = destination, .format = format, .box = {.x = 1, .y = 2, .width = 19, .height = 18, .depth = 1}},
         .mask = depth ? (util_format_has_stencil(util_format_description(format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) :
             PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST, .sample0_only = fixture->sample_zero,
-        .scissor_enable = true, .scissor = {.minx = 3, .miny = 3, .maxx = columns ? 3 + passes : 21, .maxy = 20},
+        .scissor_enable = true, .scissor = {.minx = 3, .miny = 3,
+            .maxx = typed ? 6 : columns ? 3 + passes : 21, .maxy = 3 + height},
     };
     const unsigned before = resolve_expected.submits;
     pipe->blit(pipe, &blit);
@@ -4126,6 +4149,16 @@ int main(int argc, char **argv)
         (argc == 4 && !strcmp(argv[1], "--sample-resolve-preflight"))) {
         const bool live = !strcmp(argv[1], "--sample-resolve-live");
         const char *name = !live ? argv[3] : argc == 4 ? "rgba8" : argv[4];
+        for (unsigned id = 0; id <= OPENGPU_TEXTURE_FORMAT_RGBA32F; ++id) {
+            char key[16];
+            snprintf(key, sizeof(key), "color-%u", id);
+            if (!strcmp(name, key)) {
+                const struct sample_resolve_fixture fixture = {
+                    .name = name, .format = test_image_formats[id].pipe, .samples = 4, .color_format = id,
+                };
+                return sample_fixture(NULL, argv[2], live ? argv[3] : NULL, SAMPLE_DRAW_COVERAGE, &fixture, 0);
+            }
+        }
         for (unsigned i = 0; i < sizeof(sample_resolves) / sizeof(sample_resolves[0]); ++i)
             if (!strcmp(name, sample_resolves[i].name))
                 return sample_fixture(NULL, argv[2], live ? argv[3] : NULL, SAMPLE_DRAW_COVERAGE, &sample_resolves[i], 0);

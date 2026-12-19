@@ -336,7 +336,28 @@ class SampleByteOracleTests(unittest.TestCase):
                     'r8-sample0': 1156, 'rg8-sample0': 2312, 'rgba16f-sample0': 2312,
                     'rgb8-sample0': 51, 'rgb16f-sample0': 102, 'rgb32f-sample0': 204,
                     'rgba32f-sample0': 4624, 'd24s8': 2312}
+        for fmt, size in enumerate(oracle.COLOR_RESOLVE_BYTES):
+            # Three source pixels in each of two rows. R8 and R16
+            # integer selections touch every word, including the tail.
+            expected[f'color-{fmt}'] = 6 * (max(8, size) if 9 <= fmt <= 27 and size >= 4 else 4 * size)
         self.assertEqual({case: oracle.resolve_load_bytes(case) for case in oracle.GALLIUM_RESOLVE_CASES}, expected)
+
+    def test_all_color_resolves_distinguish_selected_and_averaged_samples(self):
+        self.assertEqual(len(oracle.COLOR_RESOLVE_BYTES), 36)
+        for fmt, size in enumerate(oracle.COLOR_RESOLVE_BYTES):
+            case = f'color-{fmt}'
+            with self.subTest(fmt=fmt):
+                samples = [oracle.resolve_source_sample(case, 1, 2, i) for i in range(4)]
+                result = oracle.resolved_pixel(case, 1, 2)
+                self.assertEqual([len(v) for v in samples + [result]], [size] * 5)
+                if 9 <= fmt <= 27:
+                    self.assertEqual(result, samples[0])
+                    self.assertNotIn(result, samples[1:])
+                else:
+                    self.assertNotIn(result, samples)
+        for fmt, expected in ((4, '17ba'), (5, 'b4b4'), (6, '2eba'), (7, 'ff02f46f'),
+                              (8, 'e189e140'), (27, '6f8091a2'), (28, '003a'), (31, '0000403f0000803e')):
+            self.assertEqual(oracle.resolved_pixel(f'color-{fmt}', 1, 2), bytes.fromhex(expected))
 
     def test_sample_zero_preserves_half_payloads_and_short_pixels(self):
         self.assertEqual(oracle.resolved_pixel('r8-sample0', 1, 2), bytes((7,)))
