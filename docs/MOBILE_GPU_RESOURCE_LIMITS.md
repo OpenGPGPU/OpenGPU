@@ -648,6 +648,24 @@ therefore increase blue and alpha on target 1 by 32. The independent
 texture check rejects missing, reordered, offset, aliased and writable
 allocations, including writable bytes beyond the sampled texels.
 
+The fourth draw (`msaa`) passed on the same dual-CU model with 32
+distinct textures, indexed blending, D24S8 and four samples per pixel.
+Inverted half coverage keeps samples 2 and 3. Only those samples in rows
+1 and 2 undergo depth and stencil testing. Passing samples on target 1
+store `(186,64,85,9)`. The oracle matched all 256 RGBA8 samples and 64
+D24S8 samples, including untouched samples. The draw retired in 102,323
+service cycles.
+
+A second protected command in the same context resolved the original
+color attachment 1 into a green 6×6 renderbuffer. The scissor limited
+the write to 4×3 at the origin. Two covered and two clear samples gave
+`(109,64,79,9)` at (0,1) and (0,2). The other ten resolved pixels kept
+the clear color and all 24 pixels outside the rectangle stayed green.
+The original read-only source, 48 resolved bytes, allocation guards,
+`glReadPixels`, retirement and acknowledged cleanup all matched. These
+draws exercise constant sampler indices and RGBA8 color targets. Other
+formats and transfer paths have separate acceptance criteria.
+
 Use the [shared model and pinned Mesa setup](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
 Set `DUT` to the model output directory. Run the emitter test on Linux
 with `OPENGPU_MESA_DIR` pointing to Mesa 22.3.6.
@@ -655,7 +673,7 @@ with `OPENGPU_MESA_DIR` pointing to Mesa 22.3.6.
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
 python3 -B scripts/test_native_sample_owner.py
-for variant in resources indexed split; do
+for variant in resources indexed split msaa; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
     "--public-gles31-dual-stage-$variant-draw-preflight" --timeout 10800 || exit
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
