@@ -6810,11 +6810,13 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     const bool native_only_depth = same_format &&
         (src->format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(src->format));
     const bool mip_depth = native_only_depth || (same_format && src->format == PIPE_FORMAT_Z24X8_UNORM);
+    const bool mip_color = same_format && opengpu_format(src->format) >= 0 &&
+        src->target == PIPE_TEXTURE_2D && dst->target == PIPE_TEXTURE_2D;
     if ((src->target != PIPE_TEXTURE_2D && src->target != PIPE_TEXTURE_RECT &&
          !(mip_depth && src->target == PIPE_TEXTURE_1D)) ||
         (dst->target != PIPE_TEXTURE_2D && dst->target != PIPE_TEXTURE_RECT &&
          !(mip_depth && dst->target == PIPE_TEXTURE_1D)) ||
-        (!mip_depth && (info->src.level || info->dst.level))) {
+        (!mip_depth && !mip_color && (info->src.level || info->dst.level))) {
         errno = EOPNOTSUPP;
         return -1;
     }
@@ -6860,7 +6862,10 @@ static int blit_image(struct pipe_context *pipe, const struct pipe_blit_info *in
     const bool gpu_depth = blit_depth_format(info->src.format) && same_format &&
         !info->src.level && !info->dst.level &&
         src->target != PIPE_TEXTURE_1D && dst->target != PIPE_TEXTURE_1D;
+    /* The flat blit descriptor has no level offset. Even level zero
+     * must use the pitch of its own view in a mip chain. */
     if ((!depth_stencil || gpu_depth) &&
+        !opengpu_resource(src)->image.levels && !opengpu_resource(dst)->image.levels &&
         pipe_opengpu_screen_framebuffer_blit(gpu_screen)) {
         uint32_t depth_format=info->src.format==PIPE_FORMAT_Z24_UNORM_S8_UINT ?
             OPENGPU_FRAMEBUFFER_BLIT_D24S8 : OPENGPU_FRAMEBUFFER_BLIT_D24X8;

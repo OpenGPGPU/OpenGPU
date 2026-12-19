@@ -1370,6 +1370,34 @@ static void migrate_rgba8_mips(struct pipe_context *p)
     resource_copy_region(p, &single.base, 0, 0, 0, 0, &mips.base, 0, &box);
     for (unsigned i = 0; i < sizeof(packed); ++i) assert(packed[i] == i);
     assert(invalidations == before + 2);
+
+    /* The flat blit engine is advertised, but cannot describe this
+     * allocation. Linear minification must honor each 64-byte pitch. */
+    struct pipe_blit_info b = {
+        .src = {.resource = &mips.base, .format = mips.base.format, .box = box},
+        .dst = {.resource = &mips.base, .format = mips.base.format, .level = 1,
+                .box = {.width = 2, .height = 2, .depth = 1}},
+        .filter = PIPE_TEX_FILTER_LINEAR, .mask = PIPE_MASK_RGBA,
+    };
+    assert(!blit_image(p, &b));
+    for (unsigned y = 0; y < 2; ++y)
+        for (unsigned x = 0; x < 2; ++x)
+            for (unsigned c = 0; c < 4; ++c)
+                expected[256 + 64 * y + 4 * x + c] = 10 + 32 * y + 8 * x + c;
+    assert(!memcmp(expected, chain, sizeof(chain)) && invalidations == before + 3);
+    b.src.level = 1;
+    b.src.box = b.dst.box;
+    b.dst.level = 2;
+    b.dst.box.width = b.dst.box.height = 1;
+    assert(!blit_image(p, &b));
+    for (unsigned c = 0; c < 4; ++c) expected[384 + c] = 30 + c;
+    assert(!memcmp(expected, chain, sizeof(chain)) && invalidations == before + 4);
+    b.dst.level = 3;
+    assert(blit_image(p, &b) == -1 && errno == EOPNOTSUPP);
+    b.dst.level = 2;
+    b.src.level = 3;
+    assert(blit_image(p, &b) == -1 && errno == EOPNOTSUPP);
+    assert(!memcmp(expected, chain, sizeof(chain)) && invalidations == before + 4);
     advertise_blit = false;
 }
 
