@@ -1,18 +1,17 @@
 # Typed image storage formats
 
-The image catalog is independent of attachment renderability. It contains all 54
-uncompressed sized texture formats required by GLES 3.0 and the ten
-[ETC2/EAC formats](TEXTURE_COMPRESSED_FETCH.md), for 64 image IDs. This is format fetch/decode
-coverage in the native indexed component-fetch path, not GLES conformance or a
-claim of complete sampling. Swizzle, general floating-coordinate
-sampling, filtering/LOD, depth comparison and representative throughput remain
-open in `MOBILE_GPU_HARDWARE_ALIGNMENT.md`.
+The image catalog has 95 IDs. The first 54 describe the uncompressed
+sized texture formats required by GLES 3.0. IDs 54–63 cover
+[ETC2/EAC](TEXTURE_COMPRESSED_FETCH.md), 64 is standalone stencil,
+65–92 cover the linear and sRGB ASTC LDR footprints, and 93–94 select
+stencil in packed depth/stencil storage. Attachment renderability has a
+separate catalog.
 
 The authoritative inventory is generated in
 [`abi/texture-image-format-v1.json`](abi/texture-image-format-v1.json) and
 [`../driver/opengpu_texture_image_format_abi.h`](../driver/opengpu_texture_image_format_abi.h).
 IDs are internal storage encodings, not GL enums or pixel-upload types. GXI1/GXL1
-record sizes and fields, all existing instruction encodings and image IDs0–35
+record sizes and fields, all existing instruction encodings and image IDs 0–35
 retain their previous meanings. Attachment encoders/decoders retain 36 formats.
 
 | Image IDs | Added storage | Bytes |
@@ -50,10 +49,59 @@ serialized and no new rate claim is made. Compressed storage adds six internal
 block-decode/handshake cycles, for eighteen decoder cycles before held output.
 
 GXI1 admission rejects depth/depth-stencil with 3D targets before level or texel
-reads. Noncomparison depth, integer and FP32 color require nearest-only sampler
-state. Comparison remains rejected. Other image formats retain core-format
-filterability admission rules; admitting a sampler does not implement its general
-filtering in the explicit integer-coordinate component-fetch instruction.
+reads. The explicit integer-coordinate component fetch reads one texel.
+Filtered samples and comparisons use the separately advertised
+[texture operations](NATIVE_TEXTURE_OPERATION_CAPABILITIES.md).
+
+## Public uncompressed uploads
+
+Five default GLES 3.1 draws on dual-CU GSS6/GJP6 used ESSL 3.00 and a
+4×1 framebuffer. All 54 sized internal formats passed `glTexImage2D`,
+nearest sampling, device and API readback, retirement and cleanup.
+Each sampler slot has a distinct four-texel pattern. The fragment program
+accumulates the selected bits in four independent output channels.
+
+| Group | Formats | Input checks |
+|---|---:|---|
+| Normalized and sRGB | 14 | Unsigned and signed normalization, 565, 4444, 5551, 10:10:10:2, sRGB with and without alpha |
+| Floating point | 10 | Half and single precision, packed unsigned 11/11/10 float and shared-exponent RGB |
+| Signed integer | 12 | One to four channels at 8, 16 and 32 bits with negative values |
+| Unsigned integer | 13 | The same channel widths plus packed 10:10:10:2 |
+| Depth and depth/stencil | 5 | D16, D24, D32F, D24S8 and D32FS8 with stencil byte 0x5a where present |
+
+Mesa selected 50 distinct storage IDs for the 54 GL requests. RGB8 uses
+RGBX8 with zero padding and alpha forced to one by the view. RGB8_SNORM
+and SRGB8 use four-component storage with a stored alpha of one. RGBA4
+uses RGBA8 storage. The reference checks the converted bytes, original
+read-only allocations, descriptor sizes, sampler classes and selected
+component instructions. For the three expanded RGB formats the shader
+multiplies red by the sampled alpha. This draw checks endpoint values
+and binding identity. It does not establish arbitrary conversion error
+bounds or a service rate.
+
+The Linux Gallium fixture separately allocated all 54 native storage IDs
+as 2D textures, three-layer arrays and cubes. It allocated 49 color IDs
+as 3D textures and rejected all five 3D depth combinations. The 211
+accepted layouts each have four levels, starting at 9×9 or 9×9×5.
+The checks cover every level offset, pitch, plane count and allocation
+end. A one-byte R8 sRGB format and reversed packed bit orders cannot
+substitute for the corresponding RGB layouts.
+
+Use the pinned Linux environment for the first two commands and the
+[shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+as `DUT` for the draws.
+
+```sh
+CC="cc -fsanitize=address,undefined -fno-omit-frame-pointer" python3 -B scripts/test_gallium_resource_shapes.py
+CC="cc -fsanitize=address,undefined -fno-omit-frame-pointer" python3 -B scripts/test_gallium_transfers.py
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-uploads-preflight
+for group in normalized float signed unsigned depth; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles31-uploads-$group"
+done
+```
 
 ## Runtime discovery
 
@@ -67,17 +115,16 @@ SLVERR. Profiles without native vertex/fragment execution leave GTF1 unmapped.
 | 0 | `0x47544601` | GTF1 magic |
 | 1 | 8 | Word count |
 | 2 | 1 | Image catalog version |
-| 3 | 6 | Format ID bits |
-| 4 | 64 | Supported format count |
-| 5 | `0xffffffff` | Supported IDs0–31 |
-| 6 | `0xffffffff` | Supported IDs32–63 |
-| 7 | 1 | Feature mask: bit0 image-view component swizzle |
+| 3 | 7 | Format ID bits |
+| 4 | 95 | Supported format count |
+| 5 | `0xffffffff` | Supported IDs 0–31 |
+| 6 | `0xffffffff` | Supported IDs 32–63 |
+| 7 | 3 | Bit 0 enables image swizzle. Bit 1 identifies a contiguous catalog by count. |
 
 Software first checks GTX1 typed-fetch support, then reads GTF1. Older typed-fetch
-hardware without GTF1 supports only IDs0–35. A header's compile-time count is
-insufficient to discover device support. All 64 image IDs are assigned. Software
-checks the device mask before using IDs54–63; earlier GTF1 hardware supports only its advertised subset.
-Software checks word7 bit0 before using the optional
+hardware without GTF1 supports only IDs 0–35. Software checks the mask for
+IDs below 64 and requires word 7 bit 1 and a sufficient count for higher
+IDs. Software checks word 7 bit 0 before using the optional
 [GXI1 component mapping](TEXTURE_IMAGE_SWIZZLE.md). This bit does not advertise
 filtering or depth comparison.
 
@@ -92,6 +139,5 @@ synthesis screens
 pass full mapping/setup at standard 1000 ps, 25% I/O, TC/SLVT without retiming.
 The native wrapper maps 192,891 cells; decoder latency grows 8 to 12 cycles.
 
-The compressed extension qualification
-now covers 130 distinct targeted tests and all 64 image formats. The 119-test
-record above retains the earlier 54-format snapshot.
+The initial compressed extension qualification covered 130 distinct
+targeted tests across the first 64 formats.
