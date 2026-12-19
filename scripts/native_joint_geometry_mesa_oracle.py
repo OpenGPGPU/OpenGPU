@@ -171,13 +171,14 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False, precision_recovery=False,
-                 volume_recovery=False,
+                 volume_recovery=False, cancel_held_read=False,
                  indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
                  attachmentless_sample_mode=None, joint_dither=None, joint_alpha_to_coverage=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     read_recovery = compressed_recovery or precision_recovery or volume_recovery
+    require(not cancel_held_read or read_recovery, 'cancellation requires a read recovery recipe')
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
     attachmentless = attachmentless_sample_mode is not None
@@ -226,7 +227,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(ordinary and not preflight and sum((precision_recovery, compressed_recovery, volume_recovery)) == 1,
                 'read recovery requires one live ordinary draw recipe')
         name = 'volume' if volume_recovery else 'precision' if precision_recovery else 'compressed'
-        field = name + 'ReadFaultRecovery'
+        field = name + ('ReadCancelRecovery' if cancel_held_read else 'ReadFaultRecovery')
         required_flags(value, {field: True})
         fields.add(field)
     if cross_context:

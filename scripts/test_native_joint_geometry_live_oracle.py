@@ -947,6 +947,27 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual('OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY=1' in command, recovery)
             self.assertNotIn('OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY=1', command)
 
+    def test_cancel_held_read_requires_a_live_fragment_recovery_command(self):
+        import qualify_native_joint_geometry_live as controller
+        args = ['geometry-live', '--executor-build', str(ROOT), '--dut-dir', str(ROOT), '--cancel-held-read']
+        for recipe, flag in ((['--ordinary-stage-precision-recovery', 'isoline'], 'precision_recovery'),
+                             (['--ordinary-volume-offset-recovery', 'isoline'], 'volume_recovery'),
+                             (['--ordinary-compressed-textures', 'isoline', '--compressed-read-fault-recovery'],
+                              'compressed_recovery')):
+            with (self.subTest(recipe=recipe), patch.object(sys, 'argv', args + ['--verilator'] + recipe),
+                  patch('builtins.print'), patch.object(controller, 'run') as run):
+                controller.main()
+                self.assertTrue(run.call_args.kwargs['cancel_held_read'])
+                self.assertTrue(run.call_args.kwargs[flag])
+                command = controller.docker_command(Path('/joint-out'), 'cancel', 30, mesa_root=Path('/gpu'),
+                    ordinary_domain=0, pixel_mask=True, cancel_held_read=True, **{flag: True})
+                self.assertIn('OPENGPU_TEST_CANCEL_HELD_READ=1', command)
+        for recipe in (['--verilator', '--ordinary-stage-precision', 'isoline'],
+                       ['--ordinary-stage-precision-recovery', 'isoline']):
+            with (self.subTest(invalid=recipe), patch.object(sys, 'argv', args + recipe),
+                  patch('sys.stderr'), self.assertRaises(SystemExit)):
+                controller.main()
+
     def test_volume_recovery_selects_the_same_projected_offset_program(self):
         import qualify_native_joint_geometry_live as controller
         for recovery in (False, True):
@@ -2209,6 +2230,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
                         recipe = dict(layout, **{name + 'ReadFaultRecovery': True})
                         flags = dict(options, **{name + '_recovery': True})
                         _, checked = mesa_records(recipe, before, **flags)
+                        cancelled = dict(layout, **{name + 'ReadCancelRecovery': True})
+                        _, retried = mesa_records(cancelled, before, cancel_held_read=True, **flags)
+                        self.assertEqual(retried, checked)
+                        with self.assertRaises(ValueError):
+                            mesa_records(recipe, before, cancel_held_read=True, **flags)
+                        with self.assertRaises(ValueError):
+                            mesa_records(cancelled, before, **flags)
                         self.assertEqual([row['pass'] for row in checked], [1, 2])
                         self.assertEqual(checked[1]['images'], images[4:])
                         with self.assertRaisesRegex(ValueError, 'record set'):
