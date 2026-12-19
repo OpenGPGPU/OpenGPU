@@ -415,14 +415,14 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
-def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases, *, preflight=False):
-    """Run protected clipped resolves with the existing shared sample owner."""
+def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, cases, *, preflight=False, rgb=False):
+    """Run protected clipped resolves or an indexed RGB draw on the shared sample owner."""
     from native_sample_owner_controller import main as sample_replay
 
     build = dut / 'verilator'
     executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
     require(sample and strict_json(regular(build / 'generation.json')).get('joint_sample_inputs') is True,
-            'Gallium resolves require shared GSS6/GJP6')
+            'Gallium framebuffer replay requires shared GSS6/GJP6')
     name = f'gpu-{directory.name}-resolve'
     container = producer_container(gpu, source, directory, image, name, timeout)
     try:
@@ -438,6 +438,21 @@ def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases, 
                                             joint_profile=strict_json(regular(build / 'profile.json'))))
         identities[profile] = digest(profile)
         container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
+        if rgb:
+            check_inputs(identities)
+            draw = ['/replay/build/native-five-geometry', '--gallium-typed-rgb',
+                    '/source/userspace/tests/native_sample_essl']
+            subprocess.run(container + draw + ['/replay/sample-profile.bin'], check=True, timeout=timeout)
+            check_inputs(identities)
+            container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
+            bridge = directory / 'rgb-bridge.json'
+            atomic(bridge, json.dumps(container + draw + ['{ipc}/profile.bin', '{ipc}']).encode() + b'\n')
+            sample_replay(['--gallium-typed-rgb', '--executor', str(executor),
+                           '--executor-qualification', str(build / 'executor.json'),
+                           '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
+                           '--bridge-container-name', name, '--timeout', str(timeout)])
+            check_inputs(identities)
+            return
         for case in cases:
             check_inputs(identities)
             subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-resolve-preflight',
@@ -493,10 +508,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
             if mrt_groups or mode == '--multisample-dither-gles':
                 build = dut / 'verilator'
-                if mrt_groups == ['rgb']:
-                    cases = [('mrt-rgb', executable + ['/source/userspace/tests/native_sample_essl'],
-                              '--gallium-typed-rgb', None)]
-                elif mrt_groups:
+                if mrt_groups:
                     cases = [(f'mrt-{group}', executable + [str(group)], '--public-gles-typed-mrt', str(group))
                              for group in mrt_groups]
                 else:
@@ -507,8 +519,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                     bridge = directory / f'{name_suffix}-bridge.json'
                     argv = container + command + ['{ipc}/profile.bin', '{ipc}']
                     atomic(bridge, json.dumps(argv).encode() + b'\n')
-                    selection = [selector, value] if value is not None else [selector]
-                    sample_replay([*selection,
+                    sample_replay([selector, value,
                                    '--executor', str(build / 'model/native_product_driver'),
                                    '--executor-qualification', str(build / 'executor.json'),
                                    '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
@@ -2441,17 +2452,17 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            if args.public_gles_typed_mrt or args.gallium_typed_rgb:
-                groups = ['rgb'] if args.gallium_typed_rgb else args.public_gles_typed_mrt
-                option = '--gallium-typed-rgb' if args.gallium_typed_rgb else '--gles-typed-mrt'
+            if args.public_gles_typed_mrt:
+                groups = args.public_gles_typed_mrt
                 require(len(groups) == len(set(groups)), 'a typed MRT batch cannot repeat a group')
-                require(args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
+                require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl')
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
-                                          option, dut, None, mrt_groups=groups)
-            if resolves:
-                return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves,
-                                               preflight=args.gallium_resolve_preflight)
+                                          '--gles-typed-mrt', dut, None, mrt_groups=groups)
+            if resolves or args.gallium_typed_rgb:
+                return replay_gallium_framebuffer(gpu, source, directory, dut, image, args.timeout, resolves,
+                                                  preflight=args.gallium_resolve_preflight,
+                                                  rgb=args.gallium_typed_rgb)
             if args.public_gles_ordered_dither:
                 require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl', ordered_dither=True)
