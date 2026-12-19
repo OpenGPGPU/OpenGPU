@@ -120,6 +120,7 @@ static struct native_kernel_session *running;
 #endif
 struct native_kernel_profile {struct native_kernel_profile_word words[OPENGPU_NATIVE_PROFILE_STORAGE_WORDS];
     struct opengpu_native_source_limits limits;u32 capabilities;bool advanced,missing,compressed_formats;
+    u32 raster_line_width;
     bool screen_linear, fixed_depth_filtering, fp32_filtering, indexed_blend, fragment_sampler_arrays;
     bool checked_gather;
     bool interleaved_multisample;
@@ -676,6 +677,7 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
             value |= OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND;
     }
     else if(param==OPENGPU_PARAM_CAPABILITIES)value=p->capabilities;
+    else if(param==OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH && p->raster_line_width)value=p->raster_line_width;
     else if(param==OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES)value=opengpu_native_sample_center_coverage(&p->limits);
     else if(param==OPENGPU_PARAM_SHADER_CONFIG){
         for(unsigned i=0;i<p->word_count;i++)if(p->words[i].address==GPU_REG_SHADER_CONFIG)value=p->words[i].value;

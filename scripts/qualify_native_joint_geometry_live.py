@@ -405,6 +405,7 @@ def observe_graphics_capabilities(build, directory, identities, *, kind='texture
         'fragment-input': (['--screen-linear'], b'OGGFI001', 4),
         'fixed-depth-filtering': (['--fixed-depth-filtering'], b'OGGTO001', 24),
         'indexed-blend': (['--indexed-blend'], b'OGGDB001', 8),
+        'raster': (['--raster'], b'OGGRI001', 8),
     }[kind]
     name = kind + '-probe'
     binary = link_verilator_program(build, directory, identities, name=name,

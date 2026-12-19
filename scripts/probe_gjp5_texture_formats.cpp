@@ -2,6 +2,7 @@
 #include "native_verilator_initial_time.hpp"
 #include "../driver/opengpu_compute_features.h"
 #include "../driver/opengpu_native_preflight_features.h"
+#include "../driver/opengpu_raster_capabilities.h"
 #include "../driver/opengpu_native_sample_transport_features.h"
 #include <filesystem>
 #include <fstream>
@@ -28,7 +29,8 @@ int main(int argc, char **argv)
         const bool screen_linear = argc == 3 && std::string(argv[2]) == "--screen-linear";
         const bool fixed_depth = argc == 3 && std::string(argv[2]) == "--fixed-depth-filtering";
         const bool indexed_blend = argc == 3 && std::string(argv[2]) == "--indexed-blend";
-        if ((!screen_linear && !fixed_depth && !indexed_blend && argc != 2) || std::filesystem::exists(argv[1]))
+        const bool raster = argc == 3 && std::string(argv[2]) == "--raster";
+        if ((!screen_linear && !fixed_depth && !indexed_blend && !raster && argc != 2) || std::filesystem::exists(argv[1]))
             throw std::runtime_error("expected a new capability observation path");
         native_frame::Simulation sim(argc, argv);
         sim.reset(native_frame::Simulation::SramPresence::functional);
@@ -53,7 +55,11 @@ int main(int argc, char **argv)
             if (!opengpu_read_native_preflight_support(id, features, capabilities, 0x1000, &sim,
                     read_register, &preflight) || !preflight)
                 throw std::runtime_error("graphics texture probe requires verified GNP1");
-            if (fixed_depth) {
+            if (raster) {
+                u32 width;
+                if (!opengpu_read_native_raster_line_width(preflight, 0x1000, &sim, read_register, &width) || !width)
+                    throw std::runtime_error("raster probe requires verified GRI1");
+            } else if (fixed_depth) {
                 if (!opengpu_native_fixed_depth_filtering_supported(preflight, 0x1000, &sim, read_register))
                     throw std::runtime_error("fixed-depth probe requires the verified GTO1 filtering bit");
             } else if (!opengpu_native_compressed_texture_formats_supported(preflight, 0x1000, &sim, read_register)) {
@@ -66,6 +72,10 @@ int main(int argc, char **argv)
             packet.write("OGGFI001", 8);
             write_words(packet, sim, OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITIES,
                         OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS);
+        } else if (raster) {
+            packet.write("OGGRI001", 8);
+            write_words(packet, sim, OPENGPU_NATIVE_BINNED_RASTER_CAPABILITIES,
+                        OPENGPU_NATIVE_BINNED_RASTER_CAPABILITY_WORDS);
         } else if (indexed_blend) {
             packet.write("OGGDB001", 8);
             write_words(packet, sim, OPENGPU_NATIVE_BINNED_BLEND_CAPABILITIES,
