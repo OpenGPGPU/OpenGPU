@@ -2573,7 +2573,7 @@ def verify_public_gles31_discard_draw(initial, returned, description, programs, 
 
 def gles32_fragment_pixel(x, y, *, helpers):
     if helpers:
-        # Pixel centers on the rising sum x+y=3 belong to this triangle.
+        # Pixel centers on the diagonal x+y=3 belong to this triangle.
         # The discarded lower-left invocation was initially covered.
         def helper(i, j):
             return int(i + j > 3)
@@ -2631,6 +2631,15 @@ def verify_public_gles32_fragment_draw(initial, returned, description, programs,
         positions=((-1, -1, 0, 1), (extent, -1, 0, 1), (-1, extent, 0, 1)))
     verify_fragment_white_texture(initial, description, space, writable, root)
     verify_gles32_fragment_program(programs[1], helpers=helpers)
+    if not helpers:
+        draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+        dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+        flat = field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK')
+        mask = vertex('VARYINGMASK')
+        # The linker may allocate either member first. The scalar is flat,
+        # and the smooth xy pair must occupy a different slot.
+        require((mask, flat) in ((0x13, 0x10), (0x31, 0x01)),
+                f'wrong Operands block interpolation: mask={mask:#x}, flat={flat:#x}')
     rows = tuple(b''.join(gles32_fragment_pixel(x, y, helpers=helpers) for x in range(4)) for y in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable, rows)
     return command
