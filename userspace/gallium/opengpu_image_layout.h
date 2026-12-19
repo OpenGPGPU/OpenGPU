@@ -171,7 +171,8 @@ static inline bool opengpu_gallium_fragment_mip_format(enum pipe_format format, 
         return color || rgba8;
     if (opengpu_gallium_layer_attachment_target(target))
         return color || depth || rgba8;
-    return (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && (color || depth);
+    return (target == PIPE_TEXTURE_2D && rgba8) ||
+        ((target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D) && (color || depth));
 }
 
 static inline int opengpu_gallium_mip_sampler_format(enum pipe_format format)
@@ -243,9 +244,11 @@ static inline bool opengpu_gallium_color_texture_attachment_format(enum pipe_for
     enum pipe_texture_target target, unsigned samples, unsigned storage_samples, unsigned bindings)
 {
     const bool typed = opengpu_gallium_color_mip_format(format);
+    const bool sampled_rgba8 = target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UNORM &&
+        (bindings & PIPE_BIND_SAMPLER_VIEW);
     const bool renderable = opengpu_gallium_layer_attachment_target(target) ?
         (typed || format == PIPE_FORMAT_R8G8B8A8_UNORM) :
-        (typed && (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D));
+        (sampled_rgba8 || (typed && (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D)));
     return renderable &&
         samples <= 1 && storage_samples <= 1 && (bindings & PIPE_BIND_RENDER_TARGET) &&
         !(bindings & ~(PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_LINEAR));

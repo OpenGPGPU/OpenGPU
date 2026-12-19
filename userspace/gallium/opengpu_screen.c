@@ -819,7 +819,11 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, templ->format,
         templ->nr_samples, templ->bind);
-    const bool color_mips = opengpu_gallium_color_texture_attachment_format(templ->format, templ->target,
+    /* Existing single-level 2D RGBA8 views use the packed row pitch. A
+     * mip chain needs independent offsets and pitches for every level. */
+    const bool packed_rgba8 = templ->target == PIPE_TEXTURE_2D &&
+        templ->format == PIPE_FORMAT_R8G8B8A8_UNORM && !templ->last_level;
+    const bool color_mips = !packed_rgba8 && opengpu_gallium_color_texture_attachment_format(templ->format, templ->target,
         templ->nr_samples, templ->nr_storage_samples, templ->bind) && opengpu_screen_fragment_textures(screen);
     const bool depth_mips = (templ->format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(templ->format) ||
         templ->target == PIPE_TEXTURE_1D || opengpu_gallium_layer_attachment_target(templ->target) ||
@@ -843,8 +847,8 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
             !opengpu_gallium_sampled_multisample_layout(templ, &image))
             return NULL;
         bytes = image.bytes;
-    } else if (opengpu_gallium_sampled_mip_format(templ->format, templ->target,
-                   templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
+    } else if ((!packed_rgba8 && opengpu_gallium_sampled_mip_format(templ->format, templ->target,
+                   templ->nr_samples, templ->nr_storage_samples, templ->bind)) ||
                depth_mips || color_mips) {
         if (!screen_is_format_supported(screen, templ->format, templ->target,
                 templ->nr_samples, templ->nr_storage_samples, templ->bind) ||
@@ -911,9 +915,7 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     } else if (templ->last_level == 0) {
         /* Renderable GL textures still need the packed sampler layout.
          * Offscreen draws use the context's physical render target and copy
-         * their logical rows back. Shared/scanout images retain their pitch.
-         * A mip chain is not a GPU
-         * texture yet, so a request for one fails the allocation. */
+         * their logical rows back. Shared/scanout images retain their pitch. */
         res->gpu = pipe_opengpu_resource_create_linear(
             opengpu_screen_gpu(screen), (uint32_t)templ->width0,
             (uint32_t)templ->height0);
