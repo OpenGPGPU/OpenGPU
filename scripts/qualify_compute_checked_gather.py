@@ -51,6 +51,7 @@ GLES_BLEND_DRAWS = {
 GLES32_FRAGMENT_DRAWS = {
     '--gles32-helper-derivatives-draw': 'quad derivatives at a primitive edge and conditional discard',
     '--gles32-fused-rounding-draw': 'fused and separate precise arithmetic on interpolated inputs',
+    '--gles32-stage-precision-draw': 'vertex and fragment fused arithmetic with precise consumers',
 }
 GLES_RESOURCE_DRAWS = {
     **GLES_BLEND_DRAWS,

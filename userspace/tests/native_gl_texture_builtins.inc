@@ -4510,7 +4510,7 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_HELPER, FRAGMENT_ROUNDING };
+enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION };
 
 static void check_fragment_operand_links(const char *vs)
 {
@@ -4607,6 +4607,35 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
              "precise vec2 fused=fma(a,b,bias);"
              "precise vec2 separate=a*b+bias;"
              "color=vec4(fused*vec2(-67108864.0,67108864.0),0.5+separate*67108864.0);}";
+    } else if (test == FRAGMENT_STAGE_PRECISION) {
+        /* Only the consumer of the intermediate product is precise. The
+         * VS maps each fused residual to 0 or 1 before interpolation. */
+        label = "3.2 stage-precision";
+        vs = "#version 320 es\n in vec4 a0;"
+             "out Results {smooth highp vec4 v; flat highp float unit;} outputs;"
+             "void main(){gl_Position=a0;"
+             "precise float one=a0.w+a0.z;"
+             "precise vec2 d=(a0.xy+one)*(1.0/32768.0);"
+             "precise vec2 a=one+d; precise vec2 b=(one-d)*vec2(1.0,-1.0);"
+             "precise vec2 bias=vec2(-one,one);"
+             "vec2 product=a*b;"
+             "precise vec2 separate=product+bias;"
+             "precise vec2 fused=fma(a,b,bias);"
+             "outputs.v=vec4(fused*vec2(-67108864.0,67108864.0),separate*67108864.0);"
+             "outputs.unit=(a0.y+1.0)*0.25;}";
+        fs = "#version 320 es\n precision highp float; uniform highp sampler2D tex;"
+             "in Results {smooth highp vec4 v; flat highp float unit;} inputs;"
+             "layout(location=0) out vec4 color;"
+             "void main(){"
+             "precise float one=texture(tex,vec2(0.5)).r*inputs.unit;"
+             "precise vec2 d=inputs.v.yx*(1.0/4096.0);"
+             "precise vec2 a=one+d; precise vec2 b=(one-d)*vec2(-1.0,1.0);"
+             "precise vec2 bias=vec2(one,-one);"
+             "vec2 product=a*b;"
+             "precise vec2 separate=product+bias;"
+             "precise vec2 fused=fma(a,b,bias);"
+             "precise vec2 check=inputs.v.zw+separate*67108864.0;"
+             "color=vec4(fused*vec2(67108864.0,-67108864.0),0.5+check);}";
     }
     const GLuint program = link_gl_program(vs, fs, 1, NULL);
     glUseProgram(program);
@@ -4627,6 +4656,10 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
                 if (test == FRAGMENT_ROUNDING) {
                     static const GLubyte rounded[] = {4, 36, 100, 195};
                     assert(pixel[0] == rounded[x] && pixel[1] == rounded[y] &&
+                           pixel[2] == 128 && pixel[3] == 128);
+                } else if (test == FRAGMENT_STAGE_PRECISION) {
+                    static const GLubyte rounded[] = {4, 36, 100, 195};
+                    assert(pixel[0] == rounded[y] && pixel[1] == rounded[x] &&
                            pixel[2] == 128 && pixel[3] == 128);
                 } else if (test == FRAGMENT_HELPER && x + y > 0 && x + y <= 3) {
                     const bool edge = x + y == 3;
