@@ -174,7 +174,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  volume_recovery=False,
                  indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
-                 attachmentless_sample_mode=None, joint_dither=None):
+                 attachmentless_sample_mode=None, joint_dither=None, joint_alpha_to_coverage=False):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     read_recovery = compressed_recovery or precision_recovery or volume_recovery
@@ -193,6 +193,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             'joint sample inputs require one linear advanced blend draw')
     require(joint_dither is None or (joint_dither in ('off', 'on') and joint_sample_inputs == 'qualifiers'
                                      and advanced_blend == 'multiply'), 'invalid joint dither recipe')
+    require(not joint_alpha_to_coverage or (joint_sample_inputs == 'qualifiers' and advanced_blend == 'multiply'),
+            'invalid joint alpha-to-coverage recipe')
     if polygon_offset:
         require(ordinary_domain == 1 and tessellation_mode is None, 'polygon offset requires the ordinary triangle')
     if tessellation_mode is not None:
@@ -318,6 +320,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                             jointSampleInputs=joint_sample_inputs)
             if joint_dither is not None:
                 rows[-1]['jointDither'] = joint_dither == 'on'
+            if joint_alpha_to_coverage:
+                rows[-1]['jointAlphaToCoverage'] = True
         if advanced_barrier:
             rows[-1]['framebufferBarrier'] = True
         if value.get('galliumInputs'):
@@ -1321,7 +1325,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         verify_indexed_blend_state(frame, state, signed=indexed_blend == 'signed')
     if advanced_blend:
         format_id = 3 if 'jointDither' in row else 8 if row['advancedSrgb'] else 35
-        require(state[93] == (3 if row.get('jointDither') else 1), 'wrong protected joint dither state')
+        tests_version = (3 if row.get('jointDither') else 1) + int(row.get('jointAlphaToCoverage', False))
+        require(state[93] == tests_version, 'wrong protected joint dither or alpha-to-coverage state')
         control = 1 | 15 << 23 | 1 << 27 | ADVANCED_BLEND_EQUATIONS.index(advanced_blend) << 28
         require((state[94], state[27], state[30], state[32]) == (3, 3, 1, 0) and
                 state[8:12] == (control, 0, 0, 0), 'protected GFS lost the original advanced blend equation')
@@ -2152,13 +2157,16 @@ def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None,
     return bytes((*map(linear_to_srgb, mixed), round(alpha * 255))) if srgb else struct.pack('<4f', *mixed, alpha)
 
 
-def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_sample_inputs=False, dither=None):
+def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_sample_inputs=False, dither=None,
+                                alpha_to_coverage=False):
     clear = advanced_blend_clear(srgb, rgba8=dither is not None)
     size = len(clear)
     samples = 4
     pixels = ((1, 1), (2, 1), (1, 2)) if joint_sample_inputs else ((POINT_X, POINT_Y),)
     untouched = bytearray(actual)
-    for (x, y), sample in product(pixels, (0, 2)):
+    # Shader mask 0b0101 intersects the coverage mask 0b0011 at alpha 0.5.
+    written = (0,) if alpha_to_coverage else (0, 2)
+    for (x, y), sample in product(pixels, written):
         offset = ((y * IMAGE_WIDTH + x) * samples + sample) * size
         destination = previous[offset:offset + size] if previous is not None else clear
         shaded = advanced_blend_sample(mode, srgb, destination,
@@ -2262,7 +2270,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                     previous = before.read(start, end - start) if barrier and row['record'] else None
                     verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'],
                                                 previous, joint_sample_inputs=row.get('jointSampleInputs', False),
-                                                dither=row.get('jointDither'))
+                                                dither=row.get('jointDither'),
+                                                alpha_to_coverage=row.get('jointAlphaToCoverage', False))
                     continue
                 else:
                     expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),
