@@ -1388,6 +1388,10 @@ int main(int argc, char **argv)
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_COVERAGE_DRAW);
     if (argc == 4 && !strcmp(argv[1], "--multisample-dither"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_DITHER_DRAW);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--multisample-dither-gles"))
+        return public_gl_multisample(argc - 1, argv + 1, GLES_SAMPLE_DITHER_ON_DRAW);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--multisample-dither-off-gles"))
+        return public_gl_multisample(argc - 1, argv + 1, GLES_SAMPLE_DITHER_OFF_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-stencil"))
         return public_gl_multisample(argc - 1, argv + 1, GL_SAMPLE_STENCIL_DRAW);
     if (argc >= 2 && !strcmp(argv[1], "--multisample-center"))

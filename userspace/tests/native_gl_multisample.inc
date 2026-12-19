@@ -14,7 +14,18 @@ enum public_multisample_case {
     GL_SAMPLE_RATE_DRAW, GLES_SAMPLE_RATE_DRAW, GLES_SAMPLE_INTERPOLATION_DRAW,
     GLES_SAMPLE_MINIMUM_ZERO_DRAW, GLES_SAMPLE_MINIMUM_HALF_DRAW,
     GLES_SAMPLE_POLYGON_OFFSET_DRAW, GLES_SAMPLE_DUAL_STAGE_DRAW,
+    GLES_SAMPLE_DITHER_ON_DRAW, GLES_SAMPLE_DITHER_OFF_DRAW,
 };
+
+static bool public_gles_dither_case(enum public_multisample_case test)
+{
+    return test == GLES_SAMPLE_DITHER_ON_DRAW || test == GLES_SAMPLE_DITHER_OFF_DRAW;
+}
+
+static bool public_sample_dither_enabled(enum public_multisample_case test)
+{
+    return test == GL_SAMPLE_DITHER_DRAW || test == GLES_SAMPLE_DITHER_ON_DRAW;
+}
 
 static bool public_sample_minimum_case(enum public_multisample_case test)
 {
@@ -29,7 +40,7 @@ static bool public_gles_sample_case(enum public_multisample_case test)
 
 static bool public_gles_context_case(enum public_multisample_case test)
 {
-    return public_gles_sample_case(test) || test == GLES_SAMPLE_POLYGON_OFFSET_DRAW ||
+    return public_gles_sample_case(test) || public_gles_dither_case(test) || test == GLES_SAMPLE_POLYGON_OFFSET_DRAW ||
            test == GLES_SAMPLE_DUAL_STAGE_DRAW;
 }
 
@@ -148,7 +159,7 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == raster_mask);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_STENCILENABLE_WORD] ==
                (center || public_sample_case == GL_SAMPLE_STENCIL_DRAW));
-        const bool dither = public_sample_case == GL_SAMPLE_DITHER_DRAW &&
+        const bool dither = public_sample_dither_enabled(public_sample_case) &&
             sample_profile.limits.sample_words[0] == 0x47535307;
         const bool coverage = !center && !textured && !rate && !polygon_offset && public_sample_count > 1;
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD] ==
@@ -330,6 +341,13 @@ static void public_coverage_draw(void)
         "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
         "void main(){c0=vec4(1.0,0.0,0.0,1.0);c1=vec4(0.0,1.0,0.0,1.0);"
         "c2=vec4(0.0,0.0,1.0,1.0);c3=vec4(1.0,1.0,1.0,1.0);}" :
+        public_gles_dither_case(public_sample_case) ?
+        "#version 300 es\nprecision highp float;\n"
+        "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
+        "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
+        "void main(){if(gl_FragCoord.x<1.0) discard;"
+        "vec4 v=vec4(0.24609375,0.5,0.75,0.75);"
+        "c0=v;c1=v.gbra;c2=v.brga;c3=v.argb;}" :
         gles ?
         "#version 300 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\n"
         "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
@@ -430,9 +448,9 @@ static void public_coverage_draw(void)
     assert(fraction == (center ? 0.0f : 0.25f) && invert == (center ? GL_FALSE : GL_TRUE) &&
            glIsEnabled(GL_SAMPLE_COVERAGE) == coverage && glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE) == coverage);
     glDisable(GL_DITHER);
-    if (public_sample_case == GL_SAMPLE_DITHER_DRAW)
+    if (public_sample_dither_enabled(public_sample_case))
         glEnable(GL_DITHER);
-    assert(glIsEnabled(GL_DITHER) == (public_sample_case == GL_SAMPLE_DITHER_DRAW));
+    assert(glIsEnabled(GL_DITHER) == public_sample_dither_enabled(public_sample_case));
     glEnable(GL_DEPTH_TEST);
     if (polygon_offset) {
         glDepthMask(GL_FALSE);
@@ -557,6 +575,13 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
                          * Two covered samples (186,64,85,9) and two clear samples. */
                         static const GLubyte clear[] = {32, 64, 72, 9}, mixed[] = {109, 64, 79, 9};
                         expected = x == 0 && (y == 1 || y == 2) ? mixed : clear;
+                    } else if (public_gles_dither_case(public_sample_case)) {
+                        /* Red is 63/256. Bayer ranks 0..3 produce 62, the rest
+                         * 63. Two of four samples survive coverage in columns 1..3. */
+                        const bool low = public_sample_dither_enabled(public_sample_case) && x == 2 && !(y & 1);
+                        const GLubyte resolved[] = {low ? 31 : 32, 64, 96, 96};
+                        memcpy(computed, resolved, sizeof(computed));
+                        expected = x ? computed : dark;
                     } else if (public_sample_case == GLES_SAMPLE_INTERPOLATION_DRAW) {
                         public_interpolation_readback(x - origin, y - origin, computed);
                         expected = computed;
@@ -691,6 +716,8 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     if (argc >= 3) {
         sample_preflight_load(argv[2]);
         assert(!center || opengpu_native_sample_center_coverage(&sample_profile.limits));
+        assert(!public_gles_dither_case(test) || (public_sample_count == 4 &&
+               opengpu_native_sample_ordered_dither(&sample_profile.limits)));
     }
     if (argc == 4)
         sample_live_directory = argv[3];
