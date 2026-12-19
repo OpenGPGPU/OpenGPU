@@ -223,6 +223,47 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overlap'):
             check([], desktop=True, translate=lambda a, n: padding if a == 0x303000 else a)
 
+    def test_public_projective_coordinates_lod_and_original_mip_views(self):
+        from types import SimpleNamespace
+        from native_sample_owner_oracle import projective_pixel, verify_projective_mips
+
+        # The right quad divides by four. Negative S repeats in reverse.
+        self.assertEqual([projective_pixel(x, 3) for x in range(4)], [
+            bytes((24, 172, 144, 123)), bytes((25, 172, 144, 122)),
+            bytes((17, 172, 140, 114)), bytes((17, 172, 140, 114))])
+        root, image, sampler, levels, base = 4096, 4288, 4416, 4480, 8192
+        fields = (0x47585201, 128, 1, 1, 1, 1, 1, 1, root + 128, image, 0, image, sampler, 0,
+                  sampler, 0, levels, 0) + (0,) * 14
+        data = bytearray(12288)
+        struct.pack_into('<8I', data, root + 128, 0x47584201, 64, 1, 1, 1, 1, 1, 0)
+        struct.pack_into('<14I', data, sampler, 0x47585301, 64, 1, 1, 1, 1, 0, 2, 0, 0, 0, 0, 0, 0x40000000)
+        struct.pack_into('<28I', data, image, 0x47584901, 128, 1, 1, 1, 1, 0, 0, 3, 0, 2, 4, 4, 1, 1,
+                         base, base + 388, 0, 1, levels, levels + 2048, 0, 0, 1, 0, 1, 2, 3)
+        for mip, (offset, width) in enumerate(((0, 4), (256, 2), (384, 1))):
+            struct.pack_into('<19I', data, levels + mip * 128, 0x47584c01, 128, 1, 1, 1, 1, mip, 0, mip,
+                             base, base + 388, 0, base + offset, width, width, 1, 1, 64, 0)
+            data[levels + mip * 128 + 96] = 4
+            for y in range(width):
+                for x in range(width):
+                    value = 12 + mip * 64 + 4 * y + x
+                    struct.pack_into('4B', data, base + offset + y * 64 + x * 4,
+                                     value, value + 32, value + 64, value + 96)
+        space = SimpleNamespace(physical=lambda a, n: a, read=lambda a, n: data[a:a+n],
+                                ranges=[(base, base + 4096, 0)])
+        view = dict(allocation=dict(physical=base, bytes=4096), offset=0, bytes=388)
+
+        def check(writable=()):
+            verify_projective_mips(space, dict(textures=[view]), space, writable, root, fields)
+
+        check()
+        with self.assertRaisesRegex(ValueError, 'read-only'):
+            check([(base + 385, base + 386)])
+        for address in (root + 156, sampler + 28, image + 40, levels + 128 + 68, base, base + 256, base + 387):
+            data[address] ^= 1
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                check()
+            data[address] ^= 1
+
     def test_split_fragment_texture_table_requires_reversed_high_units(self):
         from types import SimpleNamespace
         from native_sample_owner_oracle import verify_combo_texture_table
