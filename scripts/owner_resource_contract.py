@@ -54,6 +54,10 @@ SAMPLE_JOINT_GEOMETRY_PROFILE = PROFILE + '-sample-joint-geometry-stage'
 SAMPLE_JOINT_GEOMETRY_STAGE = SAMPLE_STAGE + '-joint-geometry'
 SAMPLE_JOINT_GEOMETRY_WORDS = [dict(word, value=0x1bfe7ff if word['address'] == 0x368 else word['value'])
                                for word in SAMPLE_CENTER_COVERAGE_WORDS]
+SAMPLE_JOINT_DITHER_PROFILE = PROFILE + '-sample-joint-dither-stage'
+SAMPLE_JOINT_DITHER_STAGE = SAMPLE_STAGE + '-joint-dither'
+SAMPLE_JOINT_DITHER_WORDS = [dict(word, value={0x520: 0x47535307, 0x528: 7, 0x52c: 2047}.get(
+    word['address'], word['value'])) for word in SAMPLE_JOINT_GEOMETRY_WORDS]
 IMAGE_FLOAT_PROFILE = PROFILE + '-image-float-stage'
 IMAGE_FLOAT_STAGE = 'geometry-compute-sample-image-float'
 IMAGE_FLOAT_WORDS = [dict(word, value=0x3fffff if word['address'] == 0x368 else word['value'])

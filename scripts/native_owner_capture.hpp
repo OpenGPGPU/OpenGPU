@@ -429,9 +429,22 @@ struct JointGeometryCapture : Capture {
   static constexpr bool joint_completion=true;
   static constexpr bool geometry_completion=true;
   static constexpr uint32_t sample_joint_resource_flags=0x1bfe7ffu;
-  static constexpr std::array<uint32_t,8> sample_center_discovery{
-    OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC, OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS,
-    OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION, OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES,
+#if defined(OPENGPU_OWNER_ORDERED_DITHER_STAGE)
+#if OPENGPU_OWNER_ORDERED_DITHER_STAGE != 1 || !defined(OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE)
+#error ordered dither requires the shared sample and joint geometry driver
+#endif
+  static constexpr bool ordered_dither = true;
+#else
+  static constexpr bool ordered_dither = false;
+#endif
+  static constexpr std::array<uint32_t,8> sample_discovery{
+    ordered_dither ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC :
+                     OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC,
+    OPENGPU_NATIVE_SAMPLE_TRANSPORT_WORDS,
+    ordered_dither ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_VERSION :
+                     OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION,
+    ordered_dither ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_FEATURES :
+                     OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES,
     OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS, OPENGPU_NATIVE_SAMPLE_TRANSPORT_LIMITS,
     OPENGPU_NATIVE_SAMPLE_TRANSPORT_OUTPUT_CONTROL_MASK, OPENGPU_NATIVE_SAMPLE_TRANSPORT_SAMPLE_MODES};
   static constexpr bool checked_texture_profile(uint32_t magic) {
@@ -454,7 +467,7 @@ struct JointGeometryCapture : Capture {
     require(!sample_transport || (advanced_blend && checked_texture_profile(magic)),
       "joint sample discovery requires advanced blend and checked geometry");
     require(sample_transport || magic!=OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC,
-      "joint sample inputs require GSS6");
+      "joint sample inputs require the shared sample transport");
     auto words=Capture::profile();
     if(!advanced_blend)
       words.erase(std::remove_if(words.begin(),words.end(),[](const auto &word) {
@@ -493,8 +506,8 @@ struct JointGeometryCapture : Capture {
       OPENGPU_JOINT_GEOMETRY_PROFILE_CAPACITY_WORD};
     for(unsigned i=0;i<geometry.size();++i)words.push_back({0x500+4*i,geometry[i]});
     if(sample_transport)
-      for(unsigned i=0;i<sample_center_discovery.size();++i)
-        words.push_back({OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES+4*i,sample_center_discovery[i]});
+      for(unsigned i=0;i<sample_discovery.size();++i)
+        words.push_back({OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES+4*i,sample_discovery[i]});
     for(unsigned i=0;i<gjp.size();++i)words.push_back({0x600+4*i,gjp[i]});
     require(words.size()==(sample_transport?116u:advanced_blend?108u:100u),"geometry discovery word count");
     return words;

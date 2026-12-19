@@ -42,7 +42,7 @@ from native_sample_owner_controller import atomic, regular, wait_file
 from native_sample_owner_oracle import capture as sample_capture, verify_gallium_draw
 from native_sample_owner_protocol import held_bytes as sample_held_bytes, profile_bytes, retired_bytes as sample_retired_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
-from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE
 from prepare_joint_geometry_verilator import (
     DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
     INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, bounded, check_source,
@@ -333,7 +333,7 @@ def check_inputs(identities):
             raise ValueError(f'geometry qualification input changed: {path}')
 
 
-def verilator_qualification(build, rtl, *, require_advanced_blend=False):
+def verilator_qualification(build, rtl, *, require_advanced_blend=False, ordered_dither=False):
     receipt_path = regular(build / 'executor.json')
     generation_path = regular(build / 'generation.json')
     profile_path = regular(build / 'profile.json')
@@ -344,6 +344,8 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
     advanced_blend = generation.get('advanced_blend', False)
     sample_transport = generation.get('sample_transport', False)
     joint_sample_inputs = generation.get('joint_sample_inputs', False)
+    require(type(ordered_dither) is bool and generation.get('ordered_dither', False) is ordered_dither and
+            (not ordered_dither or joint_sample_inputs is True), 'wrong ordered dither model selection')
     require(receipt.get('schema') == VERILATOR_EXECUTOR and
             receipt.get('backend') == 'verilator' and receipt.get('head') == revision and
             generation.get('schema') == VERILATOR_GENERATION and
@@ -388,10 +390,12 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False):
         inputs[sample_path] = receipt.get('sample_profile_sha256')
     check_inputs(inputs)
     checked = profile_words(strict_json(profile_path), checked_textures=True, advanced_blend=advanced_blend,
-                            sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs)
+                            sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs,
+                            ordered_dither=ordered_dither)
     if sample_transport:
         sample = strict_json(sample_path)
-        profile_bytes(sample, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
+        owner = SAMPLE_JOINT_DITHER_PROFILE if ordered_dither else SAMPLE_JOINT_GEOMETRY_PROFILE
+        profile_bytes(sample, owner_profile=owner)
         require(tuple((row['address'], row['value']) for row in sample['registers']) == checked.registers,
                 'joint and sample probes observed different auxiliary registers')
     return executable, inputs, advanced_blend, sample_transport
