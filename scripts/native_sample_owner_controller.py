@@ -902,7 +902,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--case', choices=CASES)
     mode.add_argument('--gallium-resolve', nargs='?', const='rgba8', choices=GALLIUM_RESOLVE_CASES,
-                      help='replay a four-tile Gallium resolve (default: rgba8)')
+                      help='replay a clipped Gallium resolve (default: rgba8)')
     mode.add_argument('--gallium-draw', action='store_true', help='replay an ordinary indexed 4x alpha-to-coverage draw')
     mode.add_argument('--gallium-draw-mask', action='store_true',
                       help='replay an indexed 4x draw that stores the pre-shader sample mask')
