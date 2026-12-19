@@ -59,6 +59,12 @@ void pipe_opengpu_fence_reference(struct pipe_opengpu_fence **dst, struct pipe_o
 
 int main(void)
 {
+    const enum pipe_format packed[] = {PIPE_FORMAT_R8G8B8A8_UNORM, PIPE_FORMAT_R8G8B8X8_UNORM,
+                                      PIPE_FORMAT_B8G8R8A8_UNORM, PIPE_FORMAT_B8G8R8X8_UNORM};
+    const unsigned channels[][6] = {{0,1,2,3,4,5}, {0,1,2,5,4,5}, {2,1,0,3,4,5}, {2,1,0,5,4,5}};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned c = 0; c < 6; ++c)
+            assert(opengpu_packed_sampler_channel(packed[i], c) == channels[i][c]);
     struct pipe_screen screen = {0}, other_screen = {0};
     struct opengpu_context ctx = {0};
     struct opengpu_resource texture = {0};

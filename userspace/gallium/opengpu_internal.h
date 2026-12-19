@@ -25,6 +25,20 @@ static inline int opengpu_format(enum pipe_format format)
     }
 }
 
+/* Legacy packed textures use four storage bytes. Compose their channel
+ * order with the user view before the native RGBA8 sampler sees it. */
+static inline unsigned opengpu_packed_sampler_channel(enum pipe_format format, unsigned channel)
+{
+    if (channel == PIPE_SWIZZLE_W &&
+        (format == PIPE_FORMAT_R8G8B8X8_UNORM || format == PIPE_FORMAT_B8G8R8X8_UNORM))
+        return PIPE_SWIZZLE_1;
+    if (format == PIPE_FORMAT_B8G8R8A8_UNORM || format == PIPE_FORMAT_B8G8R8X8_UNORM) {
+        if (channel == PIPE_SWIZZLE_X) return PIPE_SWIZZLE_Z;
+        if (channel == PIPE_SWIZZLE_Z) return PIPE_SWIZZLE_X;
+    }
+    return channel;
+}
+
 struct opengpu_resource {
     struct pipe_resource base;
     struct pipe_opengpu_resource *gpu;
