@@ -181,6 +181,59 @@ void native_sample_resolve_live(struct native_kernel_session *session, const cha
         live_run_record(session);
 }
 
+/* Recycle the public handle after the ioctl, before run_job. The submitted
+ * read fence and PTEs must still name the previous GEM until cleanup. */
+void *native_sample_recycle_resolve(struct native_kernel_session *s, const char *directory,
+    unsigned source, unsigned destination)
+{
+    struct native_original *old = original_handle(s, source);
+    struct native_kernel_record *record = native_session_record(s, 0);
+    live_require(record && record->job && s->count == 1 && !record->captured &&
+        old && old->visible && old->refs == 2 && old->resv.read && !old->resv.write &&
+        !dma_fence_is_signaled(old->resv.read), "missing pending read of original resolve source");
+    const size_t size = old->gem.base.size;
+    const u64 physical = old->gem.dma_addr;
+    live_require(!native_kernel_original_close(s, source) && old->refs == 1 && !old->visible &&
+        native_kernel_original_close(s, source) == -ENOENT, "resolve source close");
+    u8 *data = native_kernel_original_allocate(s, source, size);
+    struct native_original *fresh = original_handle(s, source);
+    live_require(data && fresh != old && fresh->visible && fresh->refs == 1 &&
+        fresh->gem.dma_addr != physical && !fresh->resv.read && !fresh->resv.write,
+        "replacement resolve source inherited an allocation or fence");
+    memset(data, 0x3c, size);
+    if (directory) {
+        live_set_directory(directory);
+        char path[4096], *temporary;
+        live_path(path, "resolve-inputs.json");
+        FILE *f = native_mmio_file(path, &temporary);
+        live_require(f != NULL, "reused resolve input publication");
+        fprintf(f, "{\"source\":{\"physical\":%llu,\"bytes\":%zu},\"replacement\":",
+                (unsigned long long)physical, size);
+        sample_original_allocation(f, s, source);
+        fputs(",\"destination\":", f);
+        sample_original_allocation(f, s, destination);
+        publish_sample_inputs(s, 0, f, path, temporary);
+        live_sample_export(s);
+        live_sample_capture(s, 0);
+        live_require(native_kernel_finish_observed(s, 0) == -EINVAL &&
+            native_kernel_begin_cleanup(s, live_directory) == -EBUSY && old->refs == 1,
+            "cleanup accepted before resolve retirement");
+        live_sample_ready();
+        live_sample_observe(s, 0);
+        live_require(native_kernel_observe_retired(s, 0, &record->observed) == -EINVAL &&
+            native_kernel_finish_observed(s, 0) == -EBUSY && old->refs == 1 &&
+            dma_fence_is_signaled(old->resv.read), "duplicate retirement or premature source release");
+        live_sample_finish(s, 1);
+    } else {
+        live_require(!native_kernel_retire(s, 0, 0), "modeled resolve retirement");
+    }
+    live_require(!old->refs && !old->gem.vaddr && fresh->refs == 1 && fresh->visible &&
+        !fresh->resv.read && !fresh->resv.write, "wrong resolve source released");
+    for (size_t i = 0; i < size; ++i)
+        live_require(data[i] == 0x3c, "replacement GEM changed");
+    return data;
+}
+
 static void sample_live_program(FILE *layout, struct native_kernel_session *session,
     const struct drm_opengpu_native_program_view *program, const char *name)
 {
