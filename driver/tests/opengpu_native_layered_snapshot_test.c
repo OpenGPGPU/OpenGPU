@@ -273,6 +273,34 @@ static void layered_sample_inputs(struct graph_records *g,struct opengpu_device 
         }
     }
     assert(!opengpu_private_snapshot_retire(owner));graph_retired(gpu,context);
+    /* The same protected source must reject the new payload on GSS6.
+     * Once enabled, the private copy retains the accepted test version. */
+    g->source.raster_sample_mask=true;
+    g->source.fragment_pixel_mask=true;
+    g->source.raster_center_coverage=true;
+    for(u32 version=3;version<=4;++version){
+        g->states[coverage_state]=version;
+        graph_reject(gpu,context,&g->source,-EINVAL);
+        g->source.ordered_dither=true;
+        g->source.raster_center_coverage=false;
+        graph_reject(gpu,context,&g->source,-EINVAL);
+        g->source.raster_center_coverage=true;
+        owner=opengpu_private_snapshot_create(gpu,context);
+        assert(!IS_ERR(owner) && !opengpu_native_job_snapshot_build(owner,&g->source,&graph_callbacks,&segment));
+        g->states[coverage_state]=1;
+        assert(!opengpu_private_snapshot_prepare(owner) && !opengpu_private_snapshot_publish(owner));
+        assert(!opengpu_private_snapshot_address(owner,segment,&job));
+        frame=graph_read(&context->vm,job+21*4,3);
+        states=graph_read(&context->vm,frame+292*4,3);
+        assert(graph_read(&context->vm,states+coverage_state*4,3)==version);
+        assert(!opengpu_private_snapshot_retire(owner));graph_retired(gpu,context);
+        g->states[coverage_state]=version+2;
+        graph_reject(gpu,context,&g->source,-EINVAL);
+        g->source.ordered_dither=false;
+    }
+    g->source.raster_center_coverage=false;
+    g->source.fragment_pixel_mask=false;
+    g->source.raster_sample_mask=false;
     g->draws[linear]=0;g->draws[flat]=saved_flat;
     g->draws[GRAPH_STRIDE/4+linear+1]=0;
     g->source.screen_linear=false;

@@ -214,7 +214,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
     }
     if (!read_reg || !native || !native->available || sample_transport != combined ||
         ((flags & OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE) && !combined) ||
-        (combined && native->sample_words[0] != OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC) ||
+        (combined && !opengpu_native_sample_center_coverage(native)) ||
         (capabilities & transport) != transport ||
         ((capabilities & GPU_CAP_FRAGMENT_BATCH_MASK) >> GPU_CAP_FRAGMENT_BATCH_SHIFT) != 128 ||
         (flags & required) != required ||

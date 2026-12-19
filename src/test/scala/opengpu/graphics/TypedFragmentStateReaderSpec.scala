@@ -106,6 +106,44 @@ class TypedFragmentStateReaderSpec extends AnyFlatSpec {
     def invalidate(): Unit = { d.io.invalidate.poke(true.B); tick(); d.io.invalidate.poke(false.B) }
   }
   behavior of "TypedFragmentStateReader"
+  it should "require the complete sample services for ordered dither discovery" in {
+    val legacy = NativeSampleTransportCapabilities.wordsFor(true, true, true, true, true)
+    val extended = NativeSampleTransportCapabilities.wordsFor(true, true, true, true, true, true)
+    assert(legacy.take(4) == Seq(0x47535306, 8, 6, 0x3ff).map(BigInt(_)))
+    assert(extended.take(4) == Seq(0x47535307, 8, 7, 0x7ff).map(BigInt(_)))
+    assert(extended.drop(4) == legacy.drop(4))
+    for (i <- 0 until 5) {
+      val flags = Vector.tabulate(5)(_ != i)
+      intercept[IllegalArgumentException] {
+        NativeSampleTransportCapabilities.wordsFor(flags(0), flags(1), flags(2), flags(3), flags(4), true)
+      }
+    }
+  }
+  for (enabled <- Seq(false, true))
+    it should s"gate ordered dither payloads and retain cached coverage versions enabled=$enabled" in {
+      simulate(
+        new TypedFragmentStateReader(
+          cfg,
+          f,
+          g,
+          sampleShading = true,
+          rasterSampleMask = true,
+          rasterCenterCoverage = true,
+          orderedDither = enabled
+        )
+      ) { d =>
+        val t = new Driver(d)
+        for (v <- Seq(1, 3, 2, 4, 0, 5, 255, 1)) {
+          val values = t.contents.updated("tests.version", BigInt(v))
+          t.invalidate(); t.install(values = values); t.lookup()
+          if (v == 1 || v == 2 || (enabled && (v == 3 || v == 4))) {
+            t.until(d.io.result.valid.peek().litToBoolean); t.check(values); t.result(0)
+            t.lookup(); t.until(d.io.result.valid.peek().litToBoolean); t.check(values); t.result(0, hit = true)
+          } else t.result(1)
+        }
+      }
+    }
+
   for (enabled <- Seq(false, true))
     it should s"admit pixel-rate mask output inputs when enabled=$enabled" in {
       simulate(new TypedFragmentStateReader(cfg, f, g, sampleShading = true, primitiveIdInput = enabled)) { d =>

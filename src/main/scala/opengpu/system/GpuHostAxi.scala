@@ -105,7 +105,8 @@ class GpuHostAxi(
     nativeSampleFragmentInterpolation: Boolean = false,
     nativeRasterSampleMask: Boolean = false,
     nativeFragmentPixelMask: Boolean = false,
-    nativeRasterCenterCoverage: Boolean = false
+    nativeRasterCenterCoverage: Boolean = false,
+    nativeOrderedDither: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -125,6 +126,7 @@ class GpuHostAxi(
   require(!nativeRasterSampleMask || nativeSampleFragmentInterpolation, "GSS4 requires the GSS3 services")
   require(!nativeFragmentPixelMask || nativeRasterSampleMask, "GSS5 requires the GSS4 services")
   require(!nativeRasterCenterCoverage || nativeFragmentPixelMask, "GSS6 requires the GSS5 services")
+  require(!nativeOrderedDither || nativeRasterCenterCoverage, "GSS7 requires the GSS6 services")
   require(
     !nativeGeometryTransport || nativeProtectedSources,
     "GGS1 transport discovery requires protected source routing"
@@ -974,7 +976,8 @@ class GpuHostAxi(
               nativeSampleFragmentInterpolation,
               nativeRasterSampleMask,
               nativeFragmentPixelMask,
-              nativeRasterCenterCoverage
+              nativeRasterCenterCoverage,
+              nativeOrderedDither
             )
             .map(_.U(32.W))
         )(

@@ -47,7 +47,8 @@ class MemoryNativeLayeredGraphicsPipeline(
       fragmentInterpolationAvailable = native.fragmentInterpolation,
       rasterSampleMask = native.rasterSampleMask,
       fragmentPixelMask = native.fragmentPixelMask,
-      rasterCenterCoverage = native.rasterCenterCoverage
+      rasterCenterCoverage = native.rasterCenterCoverage,
+      orderedDither = native.storage.orderedDither
     )
   )
   private val renderer = Module(

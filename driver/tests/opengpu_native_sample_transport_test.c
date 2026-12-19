@@ -112,6 +112,21 @@ int main(void)
         opengpu_native_sample_raster_mask(&out) && opengpu_native_sample_pixel_mask(&out) &&
         opengpu_native_sample_center_coverage(&out));
     assert(!memcmp(out.sample_words,center_coverage,sizeof(center_coverage)));
+    assert(!opengpu_native_sample_ordered_dither(&out));
+    const u32 dither[]={0x47535307,8,7,2047,448,0x4d041004,0x7ff,7};
+    for(unsigned joint=0;joint<2;++joint){
+        const u32 flags=joint?0x1bfe7ffu:0x1fffffu;
+        valid();memcpy(registers+0x520/4,dither,sizeof(dither));
+        assert(probe(2,flags,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
+        assert(!memcmp(out.sample_words,dither,sizeof(dither)) && opengpu_native_sample_ordered_dither(&out) &&
+               opengpu_native_sample_center_coverage(&out) && opengpu_native_sample_alpha_to_coverage(&out));
+        for(unsigned word=0;word<8;++word)for(unsigned bit=0;bit<32;++bit){
+            valid();memcpy(registers+0x520/4,dither,sizeof(dither));registers[0x520/4+word]^=1u<<bit;
+            memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
+            assert(!probe(2,flags,caps,0x540,&out,&layered,&sample));
+            assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
+        }
+    }
     valid();memcpy(registers+0x520/4,center_coverage,sizeof(center_coverage));
     assert(probe(2,0x1bfe7ffu,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
     assert(opengpu_native_sample_center_coverage(&out));
@@ -206,5 +221,5 @@ int main(void)
     u32 unchanged=0xabcdef01;
     assert(!opengpu_native_sample_control_word(16,false,false,false,0,&unchanged) && unchanged==0xabcdef01);
     assert(!opengpu_native_sample_control_word(0,false,false,false,16,&unchanged) && unchanged==0xabcdef01);
-    puts("GSS1-GSS6: exact discovery, safe optional reads, atomic errors, frozen GGS1 and sample SoA/control contract PASS");
+    puts("GSS1-GSS7: exact discovery, safe optional reads, atomic errors, frozen GGS1 and sample SoA/control contract PASS");
 }

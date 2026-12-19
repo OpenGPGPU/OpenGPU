@@ -43,7 +43,8 @@ class NativeBinnedGraphicsJobReader(
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    orderedDither: Boolean = false
 ) extends Module {
   require(config.xLen == 32 && commandIdWidth > 0 && commandIdWidth <= 12 && engines >= 1 && engines <= 4)
   require(
@@ -321,7 +322,8 @@ class NativeBinnedGraphicsJobReader(
         primitiveIdInput = fragmentPixelMask,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable,
         rasterSampleMask = rasterSampleMask,
-        rasterCenterCoverage = rasterCenterCoverage
+        rasterCenterCoverage = rasterCenterCoverage,
+        orderedDither = orderedDither
       )
     )
     reader.io.lookup.valid := stateOffered; reader.io.lookup.bits.arena := pass.states

@@ -27,6 +27,9 @@ object NativeSampleTransportCapabilities {
   val centerCoverageMagic = BigInt("47535306", 16)
   val centerCoverageVersion = 6
   val centerCoverageFeatures = pixelMaskFeatures | (1 << 9)
+  val orderedDitherMagic = BigInt("47535307", 16)
+  val orderedDitherVersion = 7
+  val orderedDitherFeatures = centerCoverageFeatures | (1 << 10)
   // Exact maxima, one byte each: samples, varying slots, MRTs, input arrays.
   val limits = BigInt("4d041004", 16)
   val outputControlMask = 0x7ff; val sampleModes = 7
@@ -49,9 +52,20 @@ object NativeSampleTransportCapabilities {
       fragmentInterpolation: Boolean,
       rasterSampleMask: Boolean = false,
       fragmentPixelMask: Boolean = false,
-      rasterCenterCoverage: Boolean = false
+      rasterCenterCoverage: Boolean = false,
+      orderedDither: Boolean = false
   ): Seq[BigInt] =
-    if (fragmentPixelMask)
+    if (orderedDither) {
+      require(
+        alphaToCoverage && fragmentInterpolation && rasterSampleMask && fragmentPixelMask && rasterCenterCoverage,
+        "GSS7 requires all prior sample transport services"
+      )
+      words
+        .updated(0, orderedDitherMagic)
+        .updated(2, BigInt(orderedDitherVersion))
+        .updated(3, BigInt(orderedDitherFeatures))
+        .updated(4, BigInt(pixelMaskInputVersions))
+    } else if (fragmentPixelMask)
       words
         .updated(0, if (rasterCenterCoverage) centerCoverageMagic else pixelMaskMagic)
         .updated(2, BigInt(if (rasterCenterCoverage) centerCoverageVersion else pixelMaskVersion))
@@ -93,6 +107,9 @@ object NativeSampleTransportCapabilities {
         "CENTER_COVERAGE_MAGIC" -> centerCoverageMagic,
         "CENTER_COVERAGE_VERSION" -> BigInt(centerCoverageVersion),
         "CENTER_COVERAGE_FEATURES" -> BigInt(centerCoverageFeatures),
+        "ORDERED_DITHER_MAGIC" -> orderedDitherMagic,
+        "ORDERED_DITHER_VERSION" -> BigInt(orderedDitherVersion),
+        "ORDERED_DITHER_FEATURES" -> BigInt(orderedDitherFeatures),
         "CENTER_COVERAGE_WORD" -> BigInt(RasterSampleMask.centerCoverage),
         "INTERPOLATION_PROGRAM_VERSION" -> BigInt(FragmentInterpolationProgram.version)
       ).map { case (n, v) =>

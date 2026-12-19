@@ -59,8 +59,13 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;
     words[0]=read_reg(context,OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES);
-    if(joint_geometry && words[0]!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC)return false;
-    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC){
+    if(joint_geometry && words[0]!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC &&
+       words[0]!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC)return false;
+    if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC){
+        expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_VERSION;
+        expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_FEATURES;
+        expected[4]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS;
+    }else if(words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC){
         expected[2]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_VERSION;
         expected[3]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_FEATURES;
         expected[4]=OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_INPUT_VERSIONS;
@@ -94,9 +99,15 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
 }
 
 /* The capability words come from the successful kernel probe above. */
+static inline bool opengpu_native_sample_ordered_dither(const struct opengpu_native_source_limits *limits)
+{
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC;
+}
+
 static inline bool opengpu_native_sample_center_coverage(const struct opengpu_native_source_limits *limits)
 {
-    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC;
+    return limits->sample_words[0]==OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC ||
+           opengpu_native_sample_ordered_dither(limits);
 }
 
 static inline bool opengpu_native_sample_pixel_mask(const struct opengpu_native_source_limits *limits)

@@ -67,6 +67,7 @@ case class NativeBinnedGraphicsConfig(
   )
   require(!fragmentPixelMask || rasterSampleMask, "fragment pixel masks require the GSS4 services")
   require(!rasterCenterCoverage || fragmentPixelMask, "center coverage requires the GSS5 services")
+  require(!storage.orderedDither || rasterCenterCoverage, "ordered dither requires the complete GSS6 services")
   require(vertex.clipPolygonCoverage == fragmentPixelMask, "window record coverage must match the pixel-mask profile")
   require(engines >= 1 && engines <= 4 && vertex.varyings == fragment.varyings && fragment.colors == 4)
   payload.foreach(q => require(q.owners >= engines + 1, "vertex and fragment engines need distinct payload owners"))

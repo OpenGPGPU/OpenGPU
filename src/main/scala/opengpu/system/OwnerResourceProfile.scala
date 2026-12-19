@@ -104,6 +104,12 @@ object OwnerResourceProfile {
   val sampleShadedJointGeometryStage: NativeAlignmentHostConfig =
     sampleJointGeometryStage.copy(tessellationSampleShading = true)
 
+  // The existing GSS6/GJP6 profile remains usable by earlier clients.
+  val orderedDitherJointGeometryStage: NativeAlignmentHostConfig = {
+    val base = sampleShadedJointGeometryStage
+    base.copy(native = base.native.copy(storage = base.native.storage.copy(orderedDither = true)))
+  }
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.

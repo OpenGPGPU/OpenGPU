@@ -97,7 +97,20 @@ object TypedFragmentStateLayout {
       sampleShading: Boolean,
       primitiveIdInput: Boolean
   ): (Bool, Bool) =
-    errors(d, arena, f, g, c, imageAvailable, nativeAdvanced, geometryInput, sampleShading, primitiveIdInput, false)
+    errors(
+      d,
+      arena,
+      f,
+      g,
+      c,
+      imageAvailable,
+      nativeAdvanced,
+      geometryInput,
+      sampleShading,
+      primitiveIdInput,
+      false,
+      false
+    )
   def errors(
       d: TypedFragmentState,
       arena: PrimitiveStateDescriptor,
@@ -109,7 +122,8 @@ object TypedFragmentStateLayout {
       geometryInput: Boolean,
       sampleShading: Boolean,
       primitiveIdInput: Boolean,
-      geometryMaskControl: Boolean
+      geometryMaskControl: Boolean,
+      orderedDither: Boolean
   ): (Bool, Bool) = {
     val checks = (0 until engines).map { e =>
       val view = scratch(d, e); val shader = WireDefault(d.fragment); shader.scratch := view
@@ -139,7 +153,7 @@ object TypedFragmentStateLayout {
       d.blend,
       nativeAdvanced
     ) || d.engineCount === 0.U || d.engineCount > engines.U ||
-      !TypedLateTestState.legalDrawVersion(d.tests.version, sampleShading) ||
+      !TypedLateTestState.legalPayloadVersion(d.tests.version, sampleShading, orderedDither) ||
       TypedBlendState.invalidDraw(
         d.blend,
         nativeAdvanced
@@ -174,7 +188,8 @@ class TypedFragmentStateReader(
     geometryMaskControl: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    orderedDither: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -298,7 +313,8 @@ class TypedFragmentStateReader(
         geometryInput,
         sampleShading,
         primitiveIdInput,
-        geometryMaskControl
+        geometryMaskControl,
+        orderedDither
       )
       val legacyPadding = snapshot.version === 1.U && snapshot.blend.buffers.asUInt.orR
       val unsupportedImage = !imageAvailable.B && snapshot.image.asUInt.orR
