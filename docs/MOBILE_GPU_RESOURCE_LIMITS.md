@@ -102,8 +102,10 @@ add nonconstant affine and W=1/2/4 perspective triangle interpolation with
 actual shader consumption of all sixty-four components in 128 fragment lanes
 at 1×/4× MSAA through both payload profiles. Independent exact rational values,
 fragment reciprocal W and shader checksums cover the perspective composition.
-Mixed centroid/flat qualifiers, limit rejection and complete product runtime
-remain qualification gates.
+The [combined input draws](NATIVE_RASTER_CAPABILITIES.md#full-vertex-input-and-raster-boundaries)
+exercise 20 flat, 8 centroid and 36 ordinary smooth components together on
+single-sample targets. These draws do not distinguish centroid locations
+under partial multisample coverage. Full product runtime remains pending.
 
 The [standalone interpolator check](../src/test/scala/opengpu/graphics/Fp32FragmentInterpolatorSpec.scala)
 also validates all sixty-four smooth components in a four-lane quad, including

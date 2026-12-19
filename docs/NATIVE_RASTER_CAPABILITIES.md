@@ -56,9 +56,9 @@ RNE and now also bounds unbiased interior triangle depths before bias. Floating
 resolution chooses one binary32 ULP at the maximum post-viewport vertex
 depth, with a minimum subnormal step of `2^-149`. Fixed policy uses words 4/5.
 The [resolution record](POLYGON_DEPTH_RESOLUTION.md) covers post-interpolation
-addition, encoding and exactly translated fixed-depth triangles. Complete clipping/interpolation
-precision and the full raster minimum-resolvable-difference contract remain
-open. Software can read the exact policy without inferring a broader guarantee.
+addition, encoding and exactly translated window-depth triangles for all
+five formats. Shifts changed by clipping or viewport rounding, outside
+helpers and general conformance are beyond these guarantees.
 
 The generated native typed/binned C headers include all word indices, feature
 masks, raster versions and policy IDs. Existing descriptor fields, record sizes,
@@ -66,6 +66,144 @@ GVI1/GFI1 words and shader instruction encodings retain their values. GRI1
 writes fail even with zero strobes; AXI FIXED/INCR reads retain normal held-beat
 semantics. Misaligned/aliased/unmapped reads and writes fail. The first address
 after this block, `0x1f0`, remains unmapped.
+
+## Full vertex input and raster boundaries
+
+The shared dual-CU GSS6/GJP6 Verilator model passed 12 distinct GLES
+preflights and 16 live draws, including the depth comparisons in the
+[next section](#public-gles-vertex-and-raster-draws). The live checks
+include device output, API readback, retirement and cleanup.
+
+The six public GLES 3.1 draws use a 4×4 single-sample framebuffer. The
+[vertex reference](../scripts/native_vertex_fetch_oracle.py) decodes the
+submitted buffers, applies restart before base vertex, assembles each run
+and evaluates coverage and colors independently of the producer.
+
+| Index type | Primitive | Base vertex | First index byte |
+|---|---|---:|---:|
+| Unsigned byte | Triangles | −128 | 63 |
+| Unsigned short | Triangle strip | −32,768 | 62 |
+| Unsigned int | Triangle fan | −2,147,483,648 | 60 |
+
+Each stream spans a cache line and has two runs of four vertices. The
+triangle list must discard an incomplete primitive at restart and at the
+end. Each of four instances uses sixteen distinct buffers with divisors
+0, 1, 2 and 3. The three layouts cover all 25 input-v2 formats. Binding 15
+uses relative offset 2,047 and stride 2,048, ending on the last byte of
+its allocation. The default
+Mesa path accepts `GL_FIXED` for floating attributes and rejects it for
+integer attributes, as specified by [GLES 3.1 table 10.1](https://registry.khronos.org/OpenGL/specs/es/3.1/es_spec_3.1.pdf#page=259).
+Offsets of 2,048 and a stride of 2,049 fail without changing the binding.
+The fragment shader consumes 64 components, including 20 flat and 8
+centroid inputs, and writes four RGBA8 targets. The oracle checks the
+read-only sources and padding, qualifier masks, all 64 pixels, guard
+regions and completion. The fetcher tests separately exercise the 4 GiB
+exclusive end, short views, injected read errors and reuse without reset.
+
+Both shared-edge draws clip a pair of triangles against all six planes.
+They reverse the winding and scale the homogeneous inputs by `2^40` or
+`2^-40`. The reference evaluates each original triangle at the sample
+center with rational weights. It checks perspective interpolation, the
+provoking vertex, depth and facing. Additive blending detects gaps and
+double coverage on the four diagonal samples. Fourteen pixels are covered.
+The fragment shader encodes `gl_FrontFacing` as alpha 64 for counterclockwise
+triangles and 32 for clockwise triangles. The ordinary emitter extracts bit
+zero of the fragment flags. Mesa 22.3.6 tests the floating TGSI FACE input
+against zero with a nonnegative comparison, so the emitter supplies +1 for
+front and −1 for back. The integer system value is all ones for front and
+zero for back. Parser tests exercise both forms with all 128 flag combinations
+and the constant Y, Z and W channels.
+
+The [D24 translation witness](POLYGON_DEPTH_RESOLUTION.md#translated-planes)
+uses a 256×256 viewport at (−128, −128) and a one-pixel scissor on the
+same 4×4 target. After an exact translation by `0x33c00000` in window
+depth, the two codes at (0, 0) must straddle the clear value `0x800000`.
+Only blue passes LESS. All sixteen depth words must retain the clear
+code with writes disabled.
+
+Use the [shared dual-CU GSS6/GJP6 model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+as `DUT` from a clean checkout.
+
+```sh
+set -e
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.VertexInputFetcherSpec opengpu.graphics.PrimitiveClipStageSpec opengpu.graphics.PolygonDepthUnitRasterSpec'
+qualify_gles_input() {
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-gles31-$1" --timeout 10800
+}
+# Set OPENGPU_MESA_DIR to the pinned Mesa 22.3.6 checkout.
+python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+qualify_gles_input resource-limits-preflight
+for name in full-input-ubyte full-input-ushort full-input-uint \
+            shared-edge-clip shared-edge-clip-cw frontfacing d24-translated-planes
+do
+  qualify_gles_input "${name}-draw-preflight"
+  qualify_gles_input "${name}-draw"
+done
+for name in d24-depth-quantization polygon-offset-slope d32f-polygon-offset \
+            dual-stage-indexed four-attachments additive-blend combined-input
+do
+  qualify_gles_input "${name}-draw"
+done
+```
+
+## Public GLES vertex and raster draws
+
+These 60 short names select the initial GLES 3.1 input and raster cases.
+The original replays passed on the shared model at their respective
+deliveries. The four-column NOTEQUAL check below supersedes the original
+two-stripe input. Use one or more names from the table to repeat the
+preflight and device checks with the same `DUT` as above.
+
+| Test | Draw names | Expected behavior |
+|---|---|---|
+| Attribute shape and address | `vec2-attribute` `vec3-attribute` `offset-attribute` `normalized-attribute` | Component defaults, interleaved fetch and normalized color |
+| Raw conversion | `s8-raw` `u8-raw` `s16-raw` `u16-raw` `s32-raw` `u32-raw` | Integer storage converted for a floating shader input |
+| Normalized and packed formats | `s8-normalized` `snorm16` `snorm32` `unorm16` `unorm32` `unorm2101010` `uint2101010` | Normalized position fetch and two 2-10-10-10 conversions |
+| Half and fixed point | `f16` `fixed16` | Half-float and 16.16 fixed-point position fetch |
+| Integer shader inputs | `s8-pure` `u8-pure` `s16-pure` `u16-pure` `s32-pure` `u32-pure` | Integer values preserved until explicit shader conversion |
+| Vertex and element addressing | `first-vertex` `base-vertex` `index-offset` `ubyte-index` `uint-index` `restart` | Nonzero start, signed bias, byte offsets, three index widths and fixed restart |
+| Instances | `instanced` `divisor` `divisor2` | Instance ID, per-instance address and reuse across pairs of instances |
+| Assembly | `triangle-strip` `triangle-fan` `line-loop` `line-strip` | Strip and fan coverage, consecutive segments and the closing loop edge |
+| Coverage | `scissor` `viewport` `edge-tie` `facing-cull` `frontfacing` | 2×2 subrectangle, diagonal samples on the inclusive edge, winding, culling and fragment facing |
+| Lines and points | `line` `wide-line` `point` `pointcoord` | Widths 1 and 3, a size-three point and point coordinates with red values 21, 64 and 106 |
+| Fragment results | `lowp` `mediump` `fragcoord` `discard` | Half-intensity red (128), column values 32, 96, 159 and 223 and the discarded rightmost column |
+| Depth mapping | `depth-range` `polygon-offset` | A [0, 0.5] depth range and negative polygon offset with depth testing |
+| Depth comparison | `depth-greater` `depth-always` `depth-never` `depth-gequal` `depth-lequal` `depth-equal` `depth-notequal` | Compare against the clear or an earlier primitive, including equal depth and disabled writes for EQUAL |
+
+```sh
+set -e
+qualify_public_raster() {
+  for name in "$@"
+  do
+    for suffix in -preflight ""
+    do
+      python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+        "--public-gles31-${name}-draw${suffix}" --timeout 10800
+    done
+  done
+}
+qualify_public_raster depth-notequal depth-equal
+for name in depth-greater depth-always
+do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-gles31-${name}-draw-preflight" --timeout 10800
+done
+```
+
+NOTEQUAL compares the encoded D24 values. The clear depth is 0.5
+(`0x800000`). Four one-pixel-wide strips have window depths of 0.5 plus
+4, 2, 0 and −1 multiples of `2^-25`, respectively. The expected D24 row
+is `0x800001 0x800000 0x800000 0x7fffff`. The middle two depths differ
+in binary32 and map to the same stored value. Both leave the clear color
+untouched. The outer columns must both turn red. This pattern distinguishes
+NOTEQUAL from every other depth function. The oracle checks all sixteen
+depth and color words, the initial clear, the depth state, the bounded
+writable views and the original read-only texture. All four comparison
+preflights above passed. Both EQUAL and the four-column NOTEQUAL draw
+passed the dual-CU GSS6 replay, including API readback and cleanup.
 
 ## Host line-width query helper
 
