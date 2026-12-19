@@ -58,6 +58,7 @@ GLES_RESOURCE_DRAWS = {
     **GLES_BLEND_DRAWS,
     **GLES32_FRAGMENT_DRAWS,
     '--gles31-projective-draw': 'projected coordinates, implicit and explicit LOD and gradients on three mips',
+    '--gles31-projective-offset-draw': 'signed projected offsets and a mip-size-dependent integer fetch',
     '--gles31-point-guard-band-draw': 'point footprints at extreme and partly visible coordinates',
     '--gles31-line-guard-band-draw': 'long lines across the raster guard band',
     '--gles31-d24-translated-planes-draw': 'two translated D24 planes near a half-depth tie',
