@@ -171,6 +171,30 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --gpu-indirect-draw arrays --gpu-indirect-draw elements --public-gl-indirect
 ```
 
+## Structured graphics faults and reset
+
+Two native AXI tests passed across 24 small frames, 12 with local shader
+payload storage and 12 without it. Each configuration used two CUs with
+four lanes and two warps per CU. In both vertex and fragment programs,
+the test checked a lane-dependent loop and an odd/even branch against an
+independent scalar reduction. Healthy 1× and 4× images matched the reference.
+
+Corrupting the branch result or overflowing the SIMT stack produced eight
+failed completions across the two configurations. Four resets interrupted
+an outstanding instruction fetch with a live scope. None of these twelve
+frames published image writes. Each reset was followed by a healthy draw
+on the same host. The tests checked VM ownership during held completion,
+reset drain and payload release. These native programs exercise the AXI
+host directly. The public Mesa dispatch above has a separate execution path.
+
+```sh
+sbt -batch -J-Xmx10G -J-XX:ActiveProcessorCount=4 -Dopengpu.simJobs=3 \
+  -Dopengpu.simHierarchy=GpuComputeUnit -Dopengpu.simLowMem=1 \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.NativeTypedStructuredSimtHostAxiSpec -- -z "drain live-scope faults"'
+```
+
 ## Indexed uniforms inside a masked loop
 
 The `indexed-uniform-loop` fixture compiles through Mesa to 191 native
