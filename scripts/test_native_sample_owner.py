@@ -83,6 +83,66 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual(resolve_rgba8_pixel(center, 4), bytes((4, 4, 64, 255)))
         self.assertEqual(resolve_rgba8_pixel(per_sample, 4), bytes((5, 5, 64, 255)))
 
+    def test_dual_stage_uniform_gem_isolation(self):
+        from types import SimpleNamespace
+        import native_sample_owner_oracle as oracle
+
+        memory, records, ranges = {}, {}, []
+        roots = (4096, 4160)
+        table = roots[0] + 128
+        end = table + 24 * 64
+        ident = oracle.GALLIUM_SAMPLE_IDENTITY
+        blocks, defaults = [[], []], []
+        base, stride = 0x100000, 16448
+
+        def allocate(address, size):
+            ranges.append((address, address + size, None))
+            return dict(physical=address, bytes=size)
+
+        shared = allocate(base, 24 * stride)
+
+        def snapshot(address, selector, stage, private, data):
+            memory[private] = data
+            limit = private + len(data)
+            records[address] = struct.pack('<16I', 0x47554201, 64, 1, *ident, selector,
+                                           1 << stage, private, limit, 0, private, limit, 0, 1, 0)
+
+        for stage, root in enumerate(roots):
+            default = end + stage * 64
+            indices = [sum((12 * stage + group * 6 + j) << (5 * j) for j in range(6))
+                       for group in range(2)]
+            records[root] = struct.pack('<16I', 0x47555201, 64, 1, *ident, stage, 4095,
+                                        *indices, table, end, 0, default, 1, 0)
+            for slot in range(12):
+                index = stage * 12 + slot
+                offset = index * stride
+                blocks[stage].append(dict(allocation=shared, offset=offset, bytes=16384))
+                data = struct.pack('<4096f', *(oracle.gl_uniform_block_word(stage, slot, i) / 256
+                                               for i in range(4096)))
+                memory[base + offset] = data
+                snapshot(table + index * 64, index, stage, 0x200000 + index * 16384, data)
+            source = 0x300000 + stage * 4096
+            defaults.append(dict(allocation=allocate(source, 4096), offset=0, bytes=4096))
+            memory[source] = struct.pack('<1024f', *(oracle.gl_default_uniform_word(stage, i) / 256
+                                                     for i in range(1024)))
+            snapshot(default, 31, stage, source + 8192, memory[source])
+
+        def check(writable):
+            return oracle.verify_gl_uniform_blocks(
+                SimpleNamespace(ranges=ranges, read=lambda a, n: memory[a][:n]),
+                SimpleNamespace(read=lambda a, n: records[a][:n], physical=lambda a, n: a),
+                dict(uniformBlocks=blocks, defaults=defaults), (b'', b''), roots, writable,
+                full_defaults=True)
+
+        limit = base + shared['bytes']
+        self.assertEqual(check([(base - 1, base), (limit, limit + 1)]), {base, 0x300000, 0x301000})
+        for address in (base + 16384, base + 12 * stride - 1, limit - 1, 0x200000):
+            with self.subTest(address=address), self.assertRaisesRegex(ValueError, 'overlap'):
+                check([(address, address + 1)])
+        blocks[1][-1]['offset'] = blocks[1][-2]['offset']
+        with self.assertRaisesRegex(ValueError, 'distinct maximal windows'):
+            check([])
+
     def test_dual_stage_targets_and_indexed_masks(self):
         from native_sample_owner_oracle import dual_stage_indexed_pixel, dual_stage_pixel
 

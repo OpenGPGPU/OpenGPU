@@ -721,6 +721,9 @@ def verify_gl_uniform_blocks(initial, space, description, programs, roots, writa
                 'OpenGL uniform windows overlap each other or writable storage')
         occupied.append((start, end))
 
+    # All 24 blocks share one GEM. Reserve it once, including the stride
+    # padding. The stage/index and seen checks below enforce distinct views.
+    check_interval(*allocation)
     for stage, (views, defaults_view, root) in enumerate(zip(stage_blocks, defaults, roots, strict=True)):
         low, high = (sum((12 * stage + subgroup * 6 + i) << (5 * i) for i in range(6))
                      for subgroup in range(2))
@@ -744,7 +747,6 @@ def verify_gl_uniform_blocks(initial, space, description, programs, roots, writa
             require(initial.read(physical, size) == data, 'original OpenGL block bytes differ')
             selector = stage * 12 + slot
             private = gl_uniform_snapshot(space, table + selector * 64, selector, stage, size)
-            check_interval(physical, size)
             check_interval(private, size)
             require(initial.read(private, size) == data, 'private OpenGL block bytes differ')
 
