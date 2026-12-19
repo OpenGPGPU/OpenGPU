@@ -241,6 +241,44 @@ class SampleProtocolTests(unittest.TestCase):
             with self.subTest(word=index), self.assertRaises(ValueError):
                 check(changed)
 
+    def test_public_projective_offsets_and_contiguous_integer_fetch(self):
+        from native_sample_owner_oracle import projective_pixel, verify_projective_program
+
+        self.assertEqual([projective_pixel(x, 3, offsets=True) for x in range(4)], [
+            bytes((20, 109, 145, 121)), bytes((21, 109, 145, 121)),
+            bytes((13, 113, 141, 121)), bytes((13, 113, 141, 121))])
+        self.assertEqual(projective_pixel(0, 0, offsets=True), bytes((24, 113, 141, 121)))
+        words = [0x83bd1d57]
+        controls = []
+        for channel, packed in enumerate((0x78, 0x1f, 1, 0x2f)):
+            if channel == 3:
+                words.extend((0x5e00bdd7, 0x5e003d57, 0x1bbd0b2b, 0x1bbd1bab))
+            words.extend(0x0fbd002b | pair << 12 for pair in range(4))
+            controls.append(len(words))
+            if channel == 2:
+                words.extend((0x0fcdc02b, 0x0fbd502b, 0x5e00bdd7, 0x0fbe602b))
+            else:
+                words.extend((packed << 20 | 0x513, 0x5e054d57, 0x0fbdc02b, 0x0fbdd02b, 0x0fade02b))
+            words.extend((0x0fbdf02b, 0x5e003dd7 | (channel % 3) << 15, 0x5e003d57))
+            if channel == 3:
+                words.extend(0x17bd0b2b + c * 0x1080 for c in range(4))
+            else:
+                words.append(0x13bd0b2b + channel * 0x1080)
+
+        def check(code):
+            verify_projective_program(struct.pack(f'<{len(code)}I', *code), offsets=True)
+
+        check(words)
+        for index, bit in ((controls[0], 23), (controls[1], 24), (controls[2] + 2, 15),
+                           (controls[3], 24), (controls[3] - 8, 15), (controls[3] - 5, 12),
+                           (-3, 15), (-1, 12)):
+            changed = words.copy()
+            changed[index] ^= 1 << bit
+            with self.subTest(word=index), self.assertRaises(ValueError):
+                check(changed)
+        with self.assertRaises(ValueError):
+            check(words[:-1])
+
     def test_public_projective_coordinates_lod_and_original_mip_views(self):
         from types import SimpleNamespace
         from native_sample_owner_oracle import projective_pixel, verify_projective_mips
