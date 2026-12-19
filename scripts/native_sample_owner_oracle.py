@@ -2599,14 +2599,43 @@ def gles32_fragment_pixel(x, y, *, helpers):
     return bytes(round(value * 255) for value in values)
 
 
+def verify_fragment_rounding_operands(words):
+    # Track definitions through the emitter's vadd.vx copies with x0.
+    # Output scaling may also use vfmacc. Only match fused operations whose
+    # two multipliers and bias also reach a separate multiply followed by add.
+    definitions = [None] * 32
+    products = {}
+    fused, separate = set(), set()
+    for i, word in enumerate(words):
+        opcode = word & 0x7f
+        if opcode not in (0x07, 0x0b, 0x2b, 0x57) or (opcode == 0x57 and (word >> 12 & 7) == 7):
+            continue
+        dst, a, b = (word >> shift & 31 for shift in (7, 15, 20))
+        op = word & 0xfe00707f
+        if op == 0x02004057 and a == 0:
+            definitions[dst] = definitions[b]
+            continue
+        left, right = definitions[b], definitions[a]
+        if left is not None and right is not None:
+            factors = tuple(sorted((left, right)))
+            if op == 0x92001057:  # vfmul.vv
+                products[i] = factors
+            elif op == 0x02001057:  # vfadd.vv
+                for product, bias in ((left, right), (right, left)):
+                    if product in products:
+                        separate.add((products[product], bias))
+            elif op == 0xb2001057 and definitions[dst] is not None:  # vfmacc.vv
+                fused.add((factors, definitions[dst]))
+        definitions[dst] = i
+    require(len(fused & separate) == 2, 'missing matched fused and separately rounded operand triples')
+
+
 def verify_gles32_fragment_program(code, *, helpers):
     # Check the original RX words independently of the expected pixel math.
     words = [w for w, in struct.iter_unpack('<I', code)]
-    ops = [word & 0xfe00707f for word in words]
     if not helpers:
-        require(ops.count(0xb2001057) >= 2 and ops.count(0x92001057) >= 2 and ops.count(0x02001057) >= 2,
-                'expected signed vfmacc.vv results and separate vfmul.vv and vfadd.vv')
-        return
+        return verify_fragment_rounding_operands(words)
+    ops = [word & 0xfe00707f for word in words]
     axes = []
     for i, op in enumerate(ops):
         if op != 0x52002057:  # vid.v

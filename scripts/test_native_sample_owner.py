@@ -82,11 +82,29 @@ class SampleProtocolTests(unittest.TestCase):
         for wrong in (words[:-1], words[:-6], quad(1) * 4):
             with self.assertRaises(ValueError):
                 check(wrong)
-        arithmetic = [0xb2001057, 0x92001057, 0x02001057] * 2
+        def arithmetic_pair(a, b, bias):
+            return [0x02004057 | bias << 20 | 22 << 7,                # copy bias
+                    0xb2001057 | a << 20 | b << 15 | 22 << 7,        # fused
+                    0x92001057 | b << 20 | a << 15 | 23 << 7,        # multiply
+                    0x02004057 | 23 << 20 | 24 << 7,                 # copy product
+                    0x02001057 | bias << 20 | 24 << 15 | 25 << 7]    # add
+
+        inputs = [0x5e003057 | reg << 7 | reg << 15 for reg in range(1, 7)]
+        arithmetic = inputs + arithmetic_pair(1, 2, 3) + arithmetic_pair(4, 5, 6)
         check(arithmetic, False)
-        for i in range(3):
+        for i in range(5):
             with self.assertRaises(ValueError):
-                check(arithmetic[:i] + arithmetic[i + 1:], False)
+                check(arithmetic[:6 + i] + arithmetic[7 + i:], False)
+        # Same opcode counts, but change a multiplier, copy, bias or consumer order.
+        for i, shift in ((7, 20), (8, 15), (9, 20), (10, 20)):
+            changed = arithmetic.copy()
+            changed[i] ^= 2 << shift
+            with self.assertRaises(ValueError):
+                check(changed, False)
+        with self.assertRaises(ValueError):
+            check(arithmetic[:8] + arithmetic[9:11] + [arithmetic[8]] + arithmetic[11:], False)
+        with self.assertRaises(ValueError):
+            check(inputs + arithmetic_pair(1, 2, 3) * 2, False)
 
     def test_public_sample_rate_readback_includes_effective_count_and_mask(self):
         from native_sample_owner_oracle import public_gl_sample_rate_pixel, public_gl_sample_rate_resolve_pixel
