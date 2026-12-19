@@ -331,10 +331,10 @@ class SampleByteOracleTests(unittest.TestCase):
         finally:
             shutil.rmtree(directory)
 
-    def test_four_tile_gallium_resolve_load_bytes(self):
+    def test_resolve_load_bytes_share_words_and_clip_partial_rows(self):
         expected = {'rgba8': 4624, 'rgba8-srgb': 4624, 'rgba8-srgb-sample0': 2312, 'rgba32f': 9248,
-                    'r8-sample0': 2312, 'rg8-sample0': 2312, 'rgba16f-sample0': 2312,
-                    'rgb8-sample0': 136, 'rgb16f-sample0': 136, 'rgb32f-sample0': 272,
+                    'r8-sample0': 1156, 'rg8-sample0': 2312, 'rgba16f-sample0': 2312,
+                    'rgb8-sample0': 51, 'rgb16f-sample0': 102, 'rgb32f-sample0': 204,
                     'rgba32f-sample0': 4624, 'd24s8': 2312}
         self.assertEqual({case: oracle.resolve_load_bytes(case) for case in oracle.GALLIUM_RESOLVE_CASES}, expected)
 
