@@ -1351,9 +1351,56 @@ static void test_joint_geometry_texture_submit(void)
     puts("checked texture ioctl: combined96, compressed ASTC footprint, border color, producer wait and retirement PASS (C only)");
 }
 
+static void test_rejected_native_quarantine(void)
+{
+    struct native_kernel_session *s=native_kernel_session_create(7);
+    assert(s);
+    u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle;
+    word(original_handle(s,code)->gem.vaddr,0,0x30500073u);
+    word(original_handle(s,defaults)->gem.vaddr,4,0x11223344u);
+    struct native_test_record draw;
+    test_record_init(s,&draw,code,defaults);
+    /* Submission fails after publication, then the idle wait fails during
+     * rollback. No scheduler job or output fence owns the original lookups. */
+    s->submit_error=-ENOMEM;
+    s->submit_revoke_error=-ETIMEDOUT;
+    assert(native_kernel_submit(s,&draw.submit,NULL,NULL)==-ETIMEDOUT);
+    struct opengpu_sched_job *q=s->submission_allocation;
+    assert(q && q->native_owner && s->gpu.hw.wedged && s->context.references==2);
+    assert(!s->head && !q->objects && !q->retirement_fence && draw.submit.fence_seqno==0xfeed);
+    /* VS and FS share code and defaults. Each original, including the
+     * vertex scratch and every frame backing, must be retained once. */
+    assert(q->native_quarantine_refs && q->native_quarantine_refcount==draw.submit.resource_count+3);
+    struct native_reference *retained=q->native_quarantine_refs;
+    for(u32 i=0;i<q->native_quarantine_refcount;++i){
+        struct native_original *o=original_object(retained[i].object);
+        assert(o->handle==retained[i].handle && o->refs==2 && !o->resv.locked);
+        assert(!native_kernel_original_close(s,o->handle) && o->refs==1);
+    }
+    assert(native_kernel_session_destroy(s)==-EBUSY);
+    /* Fixture-only recovery. A second failed revoke still pins every GEM.
+     * Release them only after the real VM revoke path succeeds. */
+    s->submit_error=s->submit_revoke_error=idle_error=0;
+    s->gpu.hw.wedged=false;
+    asid_flush_failures=1;
+    assert(opengpu_private_snapshot_retire(q->native_owner)==-EIO && s->gpu.hw.wedged);
+    assert(s->context.references==2);
+    for(u32 i=0;i<q->native_quarantine_refcount;++i)
+        assert(original_object(retained[i].object)->refs==1);
+    s->gpu.hw.wedged=false;
+    assert(!opengpu_private_snapshot_retire(q->native_owner));
+    for(u32 i=0;i<q->native_quarantine_refcount;++i)
+        drm_gem_object_put(retained[i].object);
+    kvfree(retained);
+    kfree(q);
+    assert(s->context.references==1 && !s->gpu.mmu.snapshot_leases);
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+}
+
 int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
 {
     native_test_profile();
+    test_rejected_native_quarantine();
     struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
 #ifndef OPENGPU_NATIVE_MMIO
     test_geometry_async_dispatch(s);
