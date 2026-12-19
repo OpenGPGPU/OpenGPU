@@ -17596,7 +17596,7 @@ static int public_es31_clip(const char *graphics_profile, const char *compute_pr
 }
 
 static int public_es31_line_clip(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+    const char *directory, bool guard)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -17621,7 +17621,20 @@ static int public_es31_line_clip(const char *graphics_profile, const char *compu
         -1.0f,  0.75f,  0.0f, 1.0f,  1.0f,  0.75f, 2.0f, 1.0f,
         -1.0f, -0.25f, -2.0f, 1.0f,  1.0f, -0.25f, -2.0f, 1.0f,
         -1.0f,  0.25f,  2.0f, 1.0f,  1.0f,  0.25f,  2.0f, 1.0f};
-    const GLuint vertex = bind_gl_positions(line_clip_positions, sizeof(line_clip_positions), 0, 4);
+    /* The near and far intersections lie at projected X close to -2
+     * and +2. Rounding their weights to 1/2 drops the outer columns.
+     * The diagonal, row 1 and column 2 overwrite them at depth 0.5.
+     * The sixth line stays entirely to the right. */
+    static const float guard_positions[] = {
+        -0x1p100f,  0.75f, -2, 1,         0x1p100f,  0.75f, 0x1p-98f, 1,
+        -0x1p100f, -0.75f, -0x1p-98f, 1,  0x1p100f, -0.75f, 2, 1,
+        -0x1p100f, -0x1p100f, 0, 1,    0x1p100f, 0x1p100f, 0, 1,
+         0x1p100f, -0.25f,    0, 1,   -0x1p100f, -0.25f,   0, 1,
+         0.5f,      0x1p101f, 0, 2,    0.125f,  -0x1p99f,  0, 0.5f,
+         0x1p100f, -0x1p100f, 0, 1,    0x1p100f, 0x1p100f, 0, 1,
+    };
+    const GLuint vertex = guard ? bind_gl_positions(guard_positions, sizeof(guard_positions), 0, 4) :
+                                  bind_gl_positions(line_clip_positions, sizeof(line_clip_positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -17634,7 +17647,16 @@ static int public_es31_line_clip(const char *graphics_profile, const char *compu
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
-    const GLuint program = link_gl_program(
+    /* Interpolated clip X times reciprocal W must reproduce the normalized
+     * center X on all five visible lines, including the unequal-W case. */
+    const GLuint program = guard ? link_gl_program(
+        "#version 310 es\n in vec4 a0; out highp float clipX;"
+        "void main(){gl_Position=a0;clipX=a0.x;}",
+        "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
+        "in highp float clipX; layout(location=0) out vec4 color;"
+        "void main(){color=texture(tex,vec2(0.5))*vec4(0.5+0.5*clipX*gl_FragCoord.w,1,"
+        "gl_FragCoord.z*(128.0/255.0),1);}", 1, NULL) :
+        link_gl_program(
         "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
@@ -17642,7 +17664,7 @@ static int public_es31_line_clip(const char *graphics_profile, const char *compu
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "tex"), 0);
     assert(glGetError() == GL_NO_ERROR);
-    glDrawArrays(GL_LINES, 0, 8);
+    glDrawArrays(GL_LINES, 0, guard ? 12 : 8);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
@@ -17651,9 +17673,13 @@ static int public_es31_line_clip(const char *graphics_profile, const char *compu
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = (y == 1 && (x == 1 || x == 2)) || (y == 3 && x == 0);
-                assert(pixels[y][x][0] == 0 && pixels[y][x][1] == (inside ? 255 : 0) &&
-                       pixels[y][x][2] == 0 && pixels[y][x][3] == (inside ? 255 : 0));
+                const bool middle = x == y || y == 1 || x == 2;
+                const bool inside = guard ? (middle || y == 0 || y == 3) :
+                                            ((y == 1 && (x == 1 || x == 2)) || (y == 3 && x == 0));
+                const GLubyte blue = guard ? (middle ? 64 : y == 0 ? 128 : 0) : 0;
+                const GLubyte gradient[] = {32, 96, 159, 223};
+                assert(pixels[y][x][0] == (inside && guard ? gradient[x] : 0) && pixels[y][x][1] == (inside ? 255 : 0) &&
+                       pixels[y][x][2] == blue && pixels[y][x][3] == (inside ? 255 : 0));
             }
     }
     glUseProgram(0);
@@ -17664,8 +17690,8 @@ static int public_es31_line_clip(const char *graphics_profile, const char *compu
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 line-clip draw completed with device readback." :
-                     "Default OpenGL ES 3.1 line-clip draw passed protected submission.");
+    printf("Default OpenGL ES 3.1 line-%s draw %s.\n", guard ? "guard-band" : "clip",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 
@@ -18032,7 +18058,7 @@ static int public_es31_side_clip(const char *graphics_profile, const char *compu
 }
 
 static int public_es31_point_clip(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+    const char *directory, bool guard)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -18054,7 +18080,13 @@ static int public_es31_point_clip(const char *graphics_profile, const char *comp
         0.25f, -0.25f, 0.0f, 1.0f,
        -0.75f,  0.75f, -2.0f, 1.0f,
         0.75f,  0.75f,  2.0f, 1.0f};
-    const GLuint vertex = bind_gl_positions(point_clip_positions, sizeof(point_clip_positions), 0, 4);
+    /* A point centered just left of the viewport must retain its visible
+     * footprint. The distant point has no representable window coordinates. */
+    static const float guard_positions[] = {
+        0.25f, -0.25f, 0, 1, -1.25f, 0.75f, 0, 1, 0x1p100f, -0x1p100f, 0, 1,
+    };
+    const GLuint vertex = guard ? bind_gl_positions(guard_positions, sizeof(guard_positions), 0, 4) :
+                                  bind_gl_positions(point_clip_positions, sizeof(point_clip_positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -18084,7 +18116,7 @@ static int public_es31_point_clip(const char *graphics_profile, const char *comp
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = x >= 1 && x <= 3 && y <= 2;
+                const bool inside = (x >= 1 && x <= 3 && y <= 2) || (guard && !x && y >= 2);
                 assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
                        pixels[y][x][3] == (inside ? 255 : 0));
             }
@@ -18097,8 +18129,8 @@ static int public_es31_point_clip(const char *graphics_profile, const char *comp
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 point-clip draw completed with device readback." :
-                     "Default OpenGL ES 3.1 point-clip draw passed protected submission.");
+    printf("Default OpenGL ES 3.1 point-%s draw %s.\n", guard ? "guard-band" : "clip",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 

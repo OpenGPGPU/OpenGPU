@@ -1465,6 +1465,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-clip-state-combo-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 clip-state-combo draw',
                       help='replay a public GLES 3.1 clip/viewport/scissor/depth/cull/offset combo draw')
+    mode.add_argument('--public-gles31-line-guard-band-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 line-guard-band draw',
+                      help='replay a public GLES 3.1 line draw with extreme finite coordinates')
     mode.add_argument('--public-gles31-line-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 line-clip draw',
                       help='replay a public GLES 3.1 near/far line-clip draw')
@@ -1480,6 +1483,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-side-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 side-clip draw',
                       help='replay a public GLES 3.1 side-plane clip draw')
+    mode.add_argument('--public-gles31-point-guard-band-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 point-guard-band draw',
+                      help='replay a public GLES 3.1 point draw with extreme finite coordinates')
     mode.add_argument('--public-gles31-point-clip-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 point-clip draw',
                       help='replay a public GLES 3.1 near/far point-clip draw')
@@ -2064,6 +2070,8 @@ def main(argv=None):
                                                   'the invalid-viewport-scissor framebuffer output'),
             '3.1 clip-state-combo draw': (verify_public_gles31_clip_state_combo_draw,
                                           'the clip-state-combo framebuffer output'),
+            '3.1 line-guard-band draw': (partial(verify_public_gles31_line_clip_draw, guard=True),
+                                          'the line guard-band framebuffer output'),
             '3.1 line-clip draw': (verify_public_gles31_line_clip_draw,
                                    'the near/far line-clip framebuffer output'),
             '3.1 clip-boundary draw': (verify_public_gles31_clip_boundary_draw,
@@ -2074,6 +2082,8 @@ def main(argv=None):
                                              'the invalid-clip-state framebuffer output'),
             '3.1 side-clip draw': (verify_public_gles31_side_clip_draw,
                                    'the side-clip framebuffer output'),
+            '3.1 point-guard-band draw': (partial(verify_public_gles31_point_clip_draw, guard=True),
+                                          'the point guard-band framebuffer output'),
             '3.1 point-clip draw': (verify_public_gles31_point_clip_draw,
                                     'the point-clip framebuffer output'),
             '3.1 perspective-clip draw': (verify_public_gles31_perspective_clip_draw,

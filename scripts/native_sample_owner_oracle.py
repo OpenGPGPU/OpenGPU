@@ -9990,10 +9990,16 @@ def verify_public_gles31_clip_boundary_draw(initial, returned, description, prog
 
 
 def verify_public_gles31_line_clip_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                        *, owner_profile):
+                                        *, owner_profile, guard=False):
+    far = 2.0**100
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=((-1, -0.25, -2, 1), (1, -0.25, 0, 1),
+        positions=((-far, 0.75, -2, 1), (far, 0.75, 4/far, 1),
+                   (-far, -0.75, -4/far, 1), (far, -0.75, 2, 1),
+                   (-far, -far, 0, 1), (far, far, 0, 1),
+                   (far, -0.25, 0, 1), (-far, -0.25, 0, 1),
+                   (0.5, far*2, 0, 2), (0.125, -far/2, 0, 0.5),
+                   (far, -far, 0, 1), (far, far, 0, 1)) if guard else ((-1, -0.25, -2, 1), (1, -0.25, 0, 1),
                    (-1, 0.75, 0, 1), (1, 0.75, 2, 1),
                    (-1, -0.25, -2, 1), (1, -0.25, -2, 1),
                    (-1, 0.25, 2, 1), (1, 0.25, 2, 1)), index_format=2)
@@ -10022,7 +10028,23 @@ def verify_public_gles31_line_clip_draw(initial, returned, description, programs
             'GLES line-clip lost its original allocation or texel')
     black = bytes(4)
     green = bytes((0, 255, 0, 255))
-    rows = (black * 4, black + green * 2 + black, black * 4, green + black * 3)
+    if guard:
+        draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+        dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+        require(field(draw, dc, 'DRAW_VERTEX_GEOMETRY_TOPOLOGY') == 1 and vertex('INPUT_COUNT') == 12 and
+                field(draw, dc, 'DRAW_RASTER_LINEWIDTH') == 0x3f800000 and vertex('VARYINGMASK') == 1 and
+                field(draw, dc, 'DRAW_VERTEX_GEOMETRY_FLATMASK') == 0, 'wrong guard line or interpolation state')
+        # X/W is linear in screen space. The shader recovers it from smooth
+        # clip X and reciprocal W, even where the lines meet.
+        ramp = [round(Fraction((2*x + 1) * 255, 8)) for x in range(4)]
+        # With X endpoints ±F, the near-plane intercept is -2F/(F+2).
+        # Its mirror reaches the far plane past the rightmost sample.
+        require(2 * Fraction(int(far), int(far) + 2) > 1, 'guard intersections moved into the viewport')
+        depths = ((64, 128, 64, 128), (64, 64, 64, 64), (None, None, 64, None), (0, 0, 64, 64))
+        rows = tuple(b''.join(bytes((ramp[x], 255, value, 255)) if value is not None else black
+                              for x, value in enumerate(row)) for row in depths)
+    else:
+        rows = (black * 4, black + green * 2 + black, black * 4, green + black * 3)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4)
     return command
@@ -10147,10 +10169,12 @@ def verify_public_gles31_side_clip_draw(initial, returned, description, programs
 
 
 def verify_public_gles31_point_clip_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                         *, owner_profile):
+                                         *, owner_profile, guard=False):
+    far = 2.0**100
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=((0.25, -0.25, 0, 1), (-0.75, 0.75, -2, 1), (0.75, 0.75, 2, 1)), index_format=2)
+        positions=((0.25, -0.25, 0, 1), (-1.25, 0.75, 0, 1), (far, -far, 0, 1)) if guard else
+                  ((0.25, -0.25, 0, 1), (-0.75, 0.75, -2, 1), (0.75, 0.75, 2, 1)), index_format=2)
     ident = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
@@ -10176,7 +10200,17 @@ def verify_public_gles31_point_clip_draw(initial, returned, description, program
             'GLES point-clip lost its original allocation or texel')
     red = bytes((255, 0, 0, 255))
     black = bytes(4)
-    rows = tuple(b''.join((red if 1 <= x <= 3 and y <= 2 else black) for x in range(4)) for y in range(4))
+    if guard:
+        draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+        dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+        require(field(draw, dc, 'DRAW_VERTEX_GEOMETRY_TOPOLOGY') == 0 and vertex('INPUT_COUNT') == 3,
+                'wrong guard point count or topology')
+    centers = ((2.5, 1.5), (-0.5, 3.5)) if guard else ((2.5, 1.5),)
+
+    def pixel(x, y):
+        return red if any(abs(x + 0.5 - cx) < 1.5 and abs(y + 0.5 - cy) < 1.5 for cx, cy in centers) else black
+
+    rows = tuple(b''.join(pixel(x, y) for x in range(4)) for y in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4)
     return command
