@@ -52,10 +52,11 @@ failed. Policy 3 bounds unbiased results at interior interpolation locations
 to the active vertex-depth range before applying offset, retaining outside
 helper extrapolation. It retains the same resolution and selects toward-zero final default-depth sums
 and FP32 packing only for bound D32F/D32FS8 attachments. Fixed depth retains
-RNE, preserving its qualified add/encode constants. Floating resolution chooses one binary32 ULP at the maximum post-viewport vertex
+RNE and now also bounds unbiased interior triangle depths before bias. Floating
+resolution chooses one binary32 ULP at the maximum post-viewport vertex
 depth, with a minimum subnormal step of `2^-149`. Fixed policy uses words 4/5.
-The [resolution record](POLYGON_DEPTH_RESOLUTION.md) qualifies the
-post-interpolation add/encode envelope. Complete clipping/interpolation
+The [resolution record](POLYGON_DEPTH_RESOLUTION.md) covers post-interpolation
+addition, encoding and exactly translated fixed-depth triangles. Complete clipping/interpolation
 precision and the full raster minimum-resolvable-difference contract remain
 open. Software can read the exact policy without inferring a broader guarantee.
 

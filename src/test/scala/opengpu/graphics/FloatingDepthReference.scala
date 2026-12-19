@@ -22,7 +22,6 @@ private[graphics] object FloatingDepthReference {
     else if (v.exponent >= -126) sign | (BigInt(v.exponent + 127) << 23) | (v.sig & 0x7fffff)
     else sign | (v.sig >> (-126 - v.exponent))
   }
-  private def less(a: E, b: E): Boolean = { val (an, ad) = rational(a); val (bn, bd) = rational(b); an * bd < bn * ad }
   def at(edges: Vector[BigInt], area: BigInt, depths: Vector[BigInt], vertices: Int, bias: E = E()): BigInt = {
     if (vertices == 1) return depths.head
     val base = decode(depths.head)
@@ -30,11 +29,7 @@ private[graphics] object FloatingDepthReference {
     val residual = calc(calc(terms(0), terms(1), 0), edge(area), 3)
     val raw = add(base, residual)
     val active = depths.take(vertices).map(decode)
-    val bounded = if (edges.forall(e => e == 0 || e.signum == area.signum)) {
-      val minimum = active.reduce((a, b) => if (less(a, b)) a else b);
-      val maximum = active.reduce((a, b) => if (less(a, b)) b else a)
-      if (less(raw, minimum)) minimum else if (less(maximum, raw)) maximum else raw
-    } else raw
+    val bounded = FragmentInterpolationReference.boundDepth(raw, edges, area, active)
     clamp(pack(if (bias.sig == 0) bounded else add(bounded, bias)))
   }
   def center(
