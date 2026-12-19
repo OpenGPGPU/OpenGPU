@@ -60,7 +60,9 @@ static struct opengpu_native_joint_build_source *geometry_build_source_create(
         return NULL;
     }
     const struct opengpu_native_joint_build_request captured = *request;
-    const struct opengpu_native_joint_runtime runtime = {.frame = *caps, .engines = 4};
+    const struct opengpu_native_joint_runtime runtime = {
+        .frame = *caps, .engines = 4, .sample_inputs = sample_inputs,
+    };
     if (!opengpu_native_five_source_retain(source, captured.context)) return NULL;
     struct opengpu_native_five_description five;
     int error = EINVAL;

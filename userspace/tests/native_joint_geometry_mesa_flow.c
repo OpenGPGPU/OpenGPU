@@ -180,8 +180,11 @@ static unsigned selected_advanced_blend_mode(void)
 static void check_advanced_blend(const struct drm_opengpu_submit_tessellation_joint *draw, unsigned mode)
 {
     const uint32_t *state = (const void *)(uintptr_t)draw->states;
+    const char *dither = getenv("OPENGPU_TEST_JOINT_DITHER");
 #define GFS(field) OPENGPU_TYPED_FRAGMENT_STATE_##field##_WORD
     assert(draw->state_count == 1 && state[GFS(VERSION)] == 3 && state[GFS(BLEND_VERSION)] == 3);
+    assert(state[GFS(TESTS_VERSION)] == (dither && !strcmp(dither, "on") ?
+            OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER : 1));
     assert(state[GFS(FRAGMENT_COLORMASK)] == 1 && state[GFS(FRAGMENT_COLORTYPES0)] == 0);
     assert(state[GFS(BLEND_BUFFERS0)] == (1u | (15u << 23) | (1u << 27) | ((mode - BLEND_MULTIPLY) << 28)));
 #undef GFS
@@ -1649,6 +1652,12 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     const unsigned advanced_mode = advanced_blend ? selected_advanced_blend_mode() : BLEND_NONE;
     const bool advanced_srgb = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB");
     const bool blend_barrier = advanced_blend && getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER");
+    const char *dither = getenv("OPENGPU_TEST_JOINT_DITHER");
+    if (dither) {
+        assert((!strcmp(dither, "on") || !strcmp(dither, "off")) && advanced_mode == BLEND_MULTIPLY);
+        assert(!advanced_srgb && !blend_barrier && sample_inputs);
+        assert(pipe->screen->get_param(pipe->screen, PIPE_CAP_DITHERING));
+    }
     const bool polygon_offset = getenv("OPENGPU_TEST_POLYGON_OFFSET") != NULL;
     assert(!polygon_offset || (domain == 1 && texture_recipe == JOINT_GEOMETRY_TEXTURE_GATHER &&
         !getenv("OPENGPU_TEST_WIDE_RASTER_SHAPE")));
@@ -1735,7 +1744,9 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
             record ? "," : "", record, domain, pass + record, pass + record);
         for (unsigned i = 0; i < framebuffer->nr_cbufs; ++i) {
             struct pipe_resource target = image_templ;
-            if (advanced_blend)
+            if (dither)
+                target.format = PIPE_FORMAT_R8G8B8A8_UNORM;
+            else if (advanced_blend)
                 target.format = advanced_srgb ? PIPE_FORMAT_R8G8B8A8_SRGB : PIPE_FORMAT_R32G32B32A32_FLOAT;
             else if (indexed_blend)
                 target.format = blended_formats[i];
@@ -1751,9 +1762,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                 color.ui[c] = 0x10203040u + 16 * i + c;
             const uint8_t srgb[] = {0, 188, 255, 64};
             const uint8_t advanced_srgb_clear[] = {99, 137, 165, 159};
+            const uint8_t advanced_rgba8_clear[] = {27, 59, 95, 159};
             unsigned sample_bytes = sizeof(color);
             const void *expected = &color;
-            if (advanced_srgb) {
+            if (dither) {
+                color = (union pipe_color_union){.f = {27.f / 256, 59.f / 256, 95.f / 256, 0.625f}};
+                expected = advanced_rgba8_clear;
+                sample_bytes = sizeof(advanced_rgba8_clear);
+            } else if (advanced_srgb) {
                 color = (union pipe_color_union){.f = {0.125f, 0.25f, 0.375f, 0.625f}};
                 expected = advanced_srgb_clear;
                 sample_bytes = sizeof(advanced_srgb_clear);
@@ -1817,6 +1833,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     }
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
+    blend.dither = dither && !strcmp(dither, "on");
     if (advanced_blend)
         blend.advanced_blend_func = advanced_mode;
     if (indexed_blend) {
