@@ -63,10 +63,6 @@ RGBA8, RGBA32UI, RGBA8I and RGBA16F. The test flipped the input control
 after each draw handshake. Every resident word matched the independent
 model, including 272 sample updates that differed from nearest-even.
 
-The public GLES enable, protected fragment-state transport and final
-framebuffer visibility checks remain pending. Existing native descriptors
-have no dither field and keep the previous rounding behavior.
-
 ```sh
 sbt -Dopengpu.simJobs=4 'set Test / parallelExecution := false' \
   'testOnly opengpu.graphics.TypedColorFormatSpec opengpu.graphics.PreparedTypedColorEncoderSpec -- -z "encode all36"' \
@@ -74,4 +70,61 @@ sbt -Dopengpu.simJobs=4 'set Test / parallelExecution := false' \
   'testOnly opengpu.graphics.ColorDitherUnitSpec opengpu.graphics.StreamingRgba8EncoderSpec opengpu.graphics.StreamingTypedColorEncoderSpec opengpu.graphics.TypedSamplePacketExpanderSpec opengpu.graphics.StreamingTypedSampleMathSpec' \
   'testOnly opengpu.graphics.TaggedTypedSampleWorkerSpec -- -z "expand actual native quads"' \
   'testOnly opengpu.graphics.TypedTileColorStoreSpec opengpu.graphics.ParallelTypedTileColorStoreSpec opengpu.graphics.TypedTileRenderPipelineSpec -- -z "ordered dither"'
+```
+
+## Protected draw state
+
+GSS7 is an opt-in sample transport for ordinary draws. Its eight discovery
+words differ from GSS6 at 0x520 (magic 0x47535307), 0x528 (version 7)
+and 0x52c (features 0x7ff). The shared model keeps the GJP6 stage and
+its original resource limits. The driver requires the complete older
+sample services before exposing `PIPE_CAP_DITHERING`.
+
+The protected 512-byte fragment state uses the existing late-test version
+word. The kernel copies it into private memory before publication. Replay
+extracts the per-draw flag and passes version 1 or 2 to the sample tests.
+
+| Late-test version | Ordered dither | Alpha to coverage |
+|---|---|---|
+| 1 | Off | Off |
+| 2 | Off | On |
+| 3 | On | Off |
+| 4 | On | On |
+
+Versions 3 and 4 require GSS7. The two-CU 16×8 prepared replay exercised
+all four versions across state misses and hits, with two active engines
+and 4× samples. The independent model matched color, depth, resolves,
+padding and guard bytes, including RGBA8, unpadded RGB8, RGBA16F and
+sRGB. The state reader suite passed 24 checks.
+
+The Linux ASan/UBSan Mesa producer verified 24 public desktop GL draws
+with modeled retirement, covering ordinary and joint contexts, GSS6 and
+GSS7, 1×, 2× and 4×, and both `GL_DITHER` settings. The Mesa overlay
+also handles teardown when only the ordinary stages are present. The
+protected replay and GL admission checks are separate. End-to-end GLES
+device readback and dither on joint geometry draws remain open.
+
+```sh
+sbt -Dopengpu.simJobs=3 'set Test / parallelExecution := false' \
+  'runMain opengpu.elaboration.EmitNativeSampleTransportAbi --check' \
+  'runMain opengpu.elaboration.EmitTypedFragmentStateAbi --check' \
+  'runMain opengpu.elaboration.EmitNativeTypedGraphicsAbi --check' \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "select ordered dither"' \
+  'testOnly opengpu.graphics.TypedFragmentStateReaderSpec' \
+  'testOnly opengpu.graphics.TypedReplayTileImagePipelineSpec -- -z "ordered dither"'
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py -k gab1_verilator -k combined_discovery
+python3 -B scripts/test_native_sample_transport.py
+python3 -B scripts/test_native_layered_snapshot.py --sanitize
+python3 -B scripts/test_native_sample_graphics.py
+python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" --out .artifacts/mesa-patch-test
+```
+
+Use the [pinned Linux Mesa environment](LOCAL_QUALIFICATION_ENVIRONMENT.md#repository-dependencies)
+for the sanitized producer. Set `BUILD` to a new directory in `.artifacts`.
+
+```sh
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer --rendered-attachment-compute \
+  --sanitize --build "$BUILD"
+python3 -B scripts/test_native_sample_dither.py "$BUILD/native-gl-vertex"
 ```
