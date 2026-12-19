@@ -34,7 +34,7 @@ from native_joint_geometry_mesa_oracle import (
     verify_blend_continuation, verify_border_programs, verify_compressed_programs, verify_feedback_capture, verify_gather_programs,
     verify_geometry_continuation, verify_layered_programs, verify_mesa_images,
     verify_multisample_programs, verify_patch_variant_code, verify_sampler_array_programs, verify_shadow_gather_programs,
-    verify_texture_extent_programs,
+    verify_stage_precision_programs, verify_texture_extent_programs,
 )
 from native_sample_graphics_controller import wait_cleanup
 from native_sample_graphics_protocol import admission_bytes
@@ -111,7 +111,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
                    varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-                   attachmentless_sample_mode=None, ordinary_gs_draw=False):
+                   attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -188,6 +188,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                 build_recipe += ' --geometry-joint-sample-inputs ' + environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS']
         elif buffer_textures:
             build_recipe += ' --geometry-buffer-textures'
+            if stage_precision:
+                build_recipe += ' --geometry-stage-precision'
         elif gather_textures:
             build_recipe += ' --geometry-gather-textures'
         elif compressed_textures:
@@ -520,7 +522,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
              wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
              sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None,
-             ordinary_gs_draw=False):
+             ordinary_gs_draw=False, stage_precision=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -685,6 +687,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                                               abi10_profile=abi10_profile)
                     if gather_textures:
                         verify_gather_programs(code)
+                    if stage_precision:
+                        verify_stage_precision_programs(code)
+                        row['stagePrecision'] = True
                     if compressed_textures:
                         verify_compressed_programs(code)
                     if compressed_recovery:
@@ -903,7 +908,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
         texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-        attachmentless_sample_mode=None, ordinary_gs_draw=False):
+        attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False):
     sampler_arrays = sampler_arrays or varying_capacity
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
@@ -936,6 +941,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     ordinary_textures = (sampler_arrays or buffer_textures or multisample_textures or
                          layered_textures or gather_textures or border_textures or shadow_gather_textures or
                          compressed_textures or texture_extents)
+    require(not stage_precision or (ordinary_domain is not None and buffer_textures),
+            'five-stage precision requires the ordinary buffer texture draw')
     require(not texture_extents or (ordinary_domain is not None and verilator),
             'texture extents require an ordinary Gallium draw and a prepared Verilator executor')
     require(texture_extents != 'volume' or ordinary_domain == 1, 'the volume extent uses the triangle draw')
@@ -1128,7 +1135,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     producer_memory_mib=producer_memory_mib, wide_raster_shape=wide_raster_shape,
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
                     joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs,
-                    attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw)
+                    attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw,
+                    stage_precision=stage_precision)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1177,7 +1185,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        advanced_srgb=advanced_srgb, advanced_barrier=advanced_barrier,
                                        texture_extents=texture_extents, varying_capacity=varying_capacity,
                                        sample_followup_profile=sample_followup_profile,
-                                       ordinary_gs_draw=ordinary_gs_draw,
+                                       ordinary_gs_draw=ordinary_gs_draw, stage_precision=stage_precision,
                                        joint_sample_inputs=joint_sample_inputs,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
@@ -1305,6 +1313,8 @@ def main():
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
                          help='replay all 16 vertex attributes with the Gallium stage sampler arrays on GJP5')
+    fixture.add_argument('--ordinary-stage-precision', choices=MESA_DOMAINS,
+                         help='replay fused and separately rounded products through all five stages')
     fixture.add_argument('--ordinary-buffer-textures', choices=MESA_DOMAINS,
                          help='replay Gallium buffer sampler views on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-multisample-textures', choices=MESA_DOMAINS,
@@ -1389,14 +1399,15 @@ def main():
     ordinary_draw = (args.ordinary_draw or args.ordinary_gs_draw or
                      args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
                      args.ordinary_advanced_blend or
-                     ordinary_arrays or args.ordinary_buffer_textures or
+                     ordinary_arrays or args.ordinary_buffer_textures or args.ordinary_stage_precision or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_shadow_gather_textures or
                      args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents or
                      ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity
                       or attachmentless_sample_mode is not None else None))
     sampler_arrays = args.sampler_arrays or ordinary_arrays is not None or args.ordinary_varying_capacity
-    buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None
+    stage_precision = args.ordinary_stage_precision is not None
+    buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None or stage_precision
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None
@@ -1540,7 +1551,7 @@ def main():
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
         joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode,
-        ordinary_gs_draw=args.ordinary_gs_draw)
+        ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision)
     if attachmentless_sample_mode is not None:
         print(f'Attachmentless Gallium PATCHES at {args.attachmentless_patch_samples} samples verified '
               'private frame state, memory guards, retirement and cleanup.')

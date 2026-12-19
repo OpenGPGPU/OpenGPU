@@ -1509,6 +1509,37 @@ def texture_program_outputs(program, stage, functions):
             if word & 0x7f == opcode and word >> function_shift in functions]
 
 
+def verify_stage_precision_programs(code):
+    require(len(code) == 5, 'missing linked precision shader')
+    for stage, program in enumerate(code):
+        require(0 < len(program) <= 2048 and not len(program) % 4, 'invalid precision shader length')
+        words = [word for word, in struct.iter_unpack('<I', program)]
+        if stage == 3:
+            # The GS runs scalar F instructions in round-to-nearest-even mode.
+            fused = [word for word in words if word & 0x0600707f == 0x43]
+            mul, add = 0x10000053, 0x00000053
+        else:
+            fused = [word for word in words if word & 0xfe00707f == 0xb2001057]
+            mul, add = 0x92001057, 0x02001057
+        ops = [word & 0xfe00707f for word in words]
+        require(len(fused) == 1 and mul in ops and add in ops[ops.index(mul) + 1:],
+                f'stage {stage} lost fused or separately rounded FP32 arithmetic')
+
+
+def stage_precision_words(attachment):
+    # The first four stages contribute to distinct channels on every MRT.
+    # The FS adds its residual only to red on MRT2.
+    channels = [0] * 4
+    for stage in range(5 if attachment == 2 else 4):
+        require(uniform_default_word(stage, 0, False) & 15 == 0, 'unexpected precision operand seed')
+        d = Fraction(2 * stage + 1, 1 << 23)
+        sign = -1 if stage & 1 else 1
+        product = sign * (1 + d) * (1 - d)
+        require(abs(product - sign) < Fraction(1, 1 << 25), 'separate product must round to unit magnitude')
+        channels[stage % 4] ^= bits(product - sign)
+    return tuple(channels)
+
+
 def verify_gather_programs(code):
     require(len(code) == 5, 'incomplete linked gather program set')
     for stage, program in enumerate(code):
@@ -1702,7 +1733,7 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    buffer_textures=False, gather_textures=False, layered_textures=False, multisample_textures=False,
                    border_textures=False, sampler_arrays=False, shadow_gather_textures=False,
                    compressed_textures=False, compressed_format_set=None, wide_raster_shape=None, polygon_offset=False,
-                   texture_extents=False, varying_capacity=False):
+                   texture_extents=False, varying_capacity=False, stage_precision=False):
     expected = bytearray([0xa5] * 4096)
     sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
         uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
@@ -1822,6 +1853,9 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
         point = tuple(channel ^ texel for channel, texel in zip(point, texture_values))
         if attachment == 3:
             point = (point[0] ^ fragment_gather, *point[1:])
+    if stage_precision:
+        require(checked_textures and buffer_textures, 'precision image requires original buffer textures')
+        point = tuple(channel ^ residual for channel, residual in zip(point, stage_precision_words(attachment)))
     # Each GS output covers the same pixel. The FS includes the forwarded
     # primitive ID, so the final samples must contain the last primitive's ID.
     point_x = (1, 2, 3) if instance_divisor else (POINT_X,)
@@ -2130,7 +2164,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                                            polygon_offset='depth' in row,
                                            sampler_arrays=row.get('samplerArrays', False),
                                            texture_extents=row.get('textureExtents', False),
-                                           varying_capacity=row.get('varyingCapacity', False))
+                                           varying_capacity=row.get('varyingCapacity', False),
+                                           stage_precision=row.get('stagePrecision', False))
             else:
                 require(all(last <= start or first >= end for first, last in writable),
                         'command claims a foreign MRT image')
