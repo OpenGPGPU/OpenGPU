@@ -30,7 +30,7 @@ existing transfer rules.
 | 10 | `32` | Binding limit per stage |
 | 11 | `16` | Captured32-bit operand words per lane/warp tuple |
 | 12 | `0xf` | 2D,2D array,cube and3D target mask |
-| 13 | `93` | Internal typed storage-format count, as in GTF1 |
+| 13 | `95` | Internal typed storage-format count, as in GTF1 |
 | 14 | `0xff` | Semantic feature bits below |
 | 15 | `0x0007fff8` | Signed16-bit minimum offset-8 in low half,maximum+7 in high half |
 
