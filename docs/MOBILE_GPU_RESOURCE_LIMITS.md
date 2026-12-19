@@ -285,7 +285,8 @@ Mesa 22.3.6 returns 16 from `glGetIntegerv(GL_MAX_VERTEX_ATTRIBS)` on the
 protected sample route and 8 on the legacy route. The combined ES 3.1
 profile also reports `GL_MAX_DRAW_BUFFERS` and `GL_MAX_COLOR_ATTACHMENTS`
 as 4, `GL_MAX_TEXTURE_SIZE` 2048, `GL_MAX_3D_TEXTURE_SIZE` and
-`GL_MAX_ARRAY_TEXTURE_LAYERS` 256, `GL_MAX_VERTEX_ATTRIB_STRIDE` 2048,
+`GL_MAX_ARRAY_TEXTURE_LAYERS` 256, `GL_MAX_VERTEX_ATTRIB_BINDINGS` 16,
+`GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET` 2047, `GL_MAX_VERTEX_ATTRIB_STRIDE` 2048,
 `GL_MAX_UNIFORM_BLOCK_SIZE` 16384, `GL_MAX_TEXTURE_IMAGE_UNITS` 16 and
 gather offsets −8..7 through the public API
 (`--public-gles31-resource-limits-preflight`); combined texture units
@@ -636,8 +637,9 @@ per-axis limit and 2147483646 work-group count per axis, 1 atomic counter
 buffer with 8 counters and a 32-byte buffer range, 4 shader storage
 blocks with a 128 MiB block ceiling and 256-byte binding alignment, and 4
 image uniforms. 2D and cube textures, renderbuffers and viewport
-dimensions are 2048, 3D size and array layers are 256, vertex stride is
-2048, samples are 4, and gather offsets are −8..7. The OES geometry and
+dimensions are 2048, 3D size and array layers are 256, and 16 vertex bindings
+support a relative offset of 2047 and stride of 2048. The sample limit is 4
+and gather offsets are −8..7. The OES geometry and
 tessellation extensions report 12 uniform blocks, 1024 default uniform
 components and 50176 combined uniform components per stage, 16 texture
 units and 64 input/output components per stage; geometry also reports 256
