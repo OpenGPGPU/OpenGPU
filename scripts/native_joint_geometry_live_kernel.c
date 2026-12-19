@@ -146,11 +146,20 @@ static void publish_sample_inputs(struct native_kernel_session *session, unsigne
     live_require(!native_mmio_close(f, path, temporary), "sample input publication");
 }
 
+static void start_sample_pair(struct native_kernel_session *session)
+{
+    live_sample_export(session);
+    sample_draw_frontier = next_dma;
+    live_sample_capture(session, 0);
+    live_sample_ready();
+    live_sample_observe(session, 0);
+}
+
 static void publish_sample_resolve(struct native_kernel_session *session, unsigned index,
-    unsigned source_handle, unsigned destination_handle)
+    unsigned source_handle, unsigned destination_handle, const char *name)
 {
     char path[4096], *temporary;
-    live_path(path, "resolve-inputs.json");
+    live_path(path, name);
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f != NULL, "resolve input publication");
     fputs("{\"source\":", f);
@@ -161,11 +170,15 @@ static void publish_sample_resolve(struct native_kernel_session *session, unsign
 }
 
 void native_sample_resolve_live(struct native_kernel_session *session, const char *directory,
-    unsigned source, unsigned destination)
+    unsigned source, unsigned destination, bool continued)
 {
     live_set_directory(directory);
-    publish_sample_resolve(session, 0, source, destination);
-    live_run_record(session);
+    publish_sample_resolve(session, 0, source, destination,
+                           continued ? "first-resolve-inputs.json" : "resolve-inputs.json");
+    if (continued)
+        start_sample_pair(session);
+    else
+        live_run_record(session);
 }
 
 static void sample_live_program(FILE *layout, struct native_kernel_session *session,
@@ -275,7 +288,7 @@ void native_sample_gl_resolve_live(struct native_kernel_session *session, const 
                  "GL resolve requires its original retired draw owner");
     live_set_directory(directory);
     live_publish_append(session, sample_draw_frontier, "record-1.append.memory", "record-1.append.ptes");
-    publish_sample_resolve(session, 1, source, destination);
+    publish_sample_resolve(session, 1, source, destination, "resolve-inputs.json");
     live_sample_capture(session, 1);
     live_sample_observe(session, 1);
     live_sample_finish(session, 2);
@@ -466,11 +479,7 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
     live_set_directory(directory);
     publish_sample_gl_draw(session, 0, plan, bindings, colors, count, NULL, NULL);
     if (continued) {
-        live_sample_export(session);
-        sample_draw_frontier = next_dma;
-        live_sample_capture(session, 0);
-        live_sample_ready();
-        live_sample_observe(session, 0);
+        start_sample_pair(session);
         return;
     }
     live_run_record(session);

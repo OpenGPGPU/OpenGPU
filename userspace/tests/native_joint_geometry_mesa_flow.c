@@ -2802,9 +2802,15 @@ static int sample_fixture_wait(unsigned handle, int *status)
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
     if (!sample_live_directory)
         assert(!native_kernel_retire(session, 0, 0));
-    else if (resolve_expected.source)
-        native_sample_resolve_live(session, sample_live_directory, resolve_expected.source, resolve_expected.destination);
-    else if (sample_msaa_attachment.texture || sample_cube_attachment.texture) {
+    else if (resolve_expected.source) {
+        const bool columns = resolve_expected.source_step != 0;
+        if (columns && resolve_expected.submits == 2)
+            native_sample_gl_resolve_live(session, sample_live_directory, resolve_expected.source,
+                                          resolve_expected.destination);
+        else
+            native_sample_resolve_live(session, sample_live_directory, resolve_expected.source,
+                                       resolve_expected.destination, columns);
+    } else if (sample_msaa_attachment.texture || sample_cube_attachment.texture) {
         if (sample_msaa_attachment.rendering || sample_cube_attachment.rendering) {
             native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
                 sample_expected.color, 1, true);
@@ -2912,9 +2918,9 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     assert(destination_pitch >= 22 * bytes_per_sample);
     const bool columns = fixture->sample_zero && util_format_get_nr_components(format) == 3;
     const unsigned width = columns ? 1 : 17, height = 17;
-    /* The live bridge handles one submitted pass. Preflight checks all
-     * three columns and both byte strides of the clipped rectangle. */
-    const unsigned passes = columns && !sample_live_directory ? 3 : 1;
+    /* Reuse the two-record live bridge to observe adjacent columns on
+     * one device. CPU preflight also checks a third column. */
+    const unsigned passes = columns ? (sample_live_directory ? 2 : 3) : 1;
     resolve_expected.source = handle_of(source);
     resolve_expected.destination = handle_of(destination);
     resolve_expected.width = width;
@@ -2948,6 +2954,16 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const unsigned before = resolve_expected.submits;
     pipe->blit(pipe, &blit);
     assert(resolve_expected.submits == before + passes && sample_expected.waits == sample_expected.submits);
+    if (columns && sample_live_directory) {
+        const uint8_t *pixels = (const uint8_t *)bos[resolve_expected.destination].data;
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < passes; ++x) {
+                uint8_t expected[16];
+                seed_resolve_source(expected, fixture, x + 1, y + 2, 0);
+                const uint8_t *pixel = pixels + (y + 3) * destination_pitch + (x + 3) * bytes_per_sample;
+                assert(!memcmp(pixel, expected, bytes_per_sample));
+            }
+    }
     struct pipe_blit_info empty = blit;
     empty.scissor.maxx = empty.scissor.minx;
     pipe->blit(pipe, &empty);
