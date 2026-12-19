@@ -140,32 +140,15 @@ static inline int opengpu_gallium_compressed_sampler_format(enum pipe_format for
 
 static inline bool opengpu_gallium_color_mip_format(enum pipe_format format)
 {
-    switch (format) {
-    case PIPE_FORMAT_R8_UNORM:
-    case PIPE_FORMAT_R8G8_UNORM:
-    case PIPE_FORMAT_R8G8B8_UNORM:
-    case PIPE_FORMAT_R10G10B10A2_UNORM:
-    case PIPE_FORMAT_R8G8B8A8_SRGB:
-    case PIPE_FORMAT_R16_FLOAT:
-    case PIPE_FORMAT_R16G16_FLOAT:
-    case PIPE_FORMAT_R16G16B16_FLOAT:
-    case PIPE_FORMAT_R16G16B16A16_FLOAT:
-    case PIPE_FORMAT_R32_FLOAT:
-    case PIPE_FORMAT_R32G32_FLOAT:
-    case PIPE_FORMAT_R32G32B32_FLOAT:
-    case PIPE_FORMAT_R32G32B32A32_FLOAT:
-        return true;
-    default:
-        return false;
-    }
+    /* Every typed color ID has a sampleable mip layout. Keep the legacy
+     * single-level packed RGBA8 choice in the target-specific caller. */
+    return format != PIPE_FORMAT_R8G8B8A8_UNORM &&
+        (unsigned)opengpu_buffer_sampler_format(format) <= OPENGPU_TEXTURE_FORMAT_RGBA32F;
 }
 
 static inline bool opengpu_gallium_sample_only_color_mip_format(enum pipe_format format)
 {
     switch (format) {
-    case PIPE_FORMAT_B5G6R5_UNORM:
-    case PIPE_FORMAT_A4B4G4R4_UNORM:
-    case PIPE_FORMAT_A1B5G5R5_UNORM:
     case PIPE_FORMAT_R8G8B8_SRGB:
     case PIPE_FORMAT_R8_SNORM:
     case PIPE_FORMAT_R8G8_SNORM:
