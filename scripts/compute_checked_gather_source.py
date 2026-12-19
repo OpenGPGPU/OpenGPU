@@ -385,7 +385,7 @@ def verify_flow_program(program):
 
 
 def public_gles31_ready(memory, description, data, profile, *, flow=False):
-    _, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
+    command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
     context = description['context']
     satp = registers[0x14c]
     require(satp == registers[0x150] and len(inactive) == 1 and context != inactive[0][0] and
@@ -486,6 +486,7 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
                     memory.read(gather[0], 8) == bytes((13, 0, 0, 255, 19, 0, 0, 255)) and
                     memory.read(gather[0] + pitch, 8) == bytes((27, 0, 0, 255, 43, 0, 0, 255)),
                     'default GLES compute lost the original gather rows')
+    return command
 
 
 def verify_public_gles31(initial, returned, description, *, flow=False):

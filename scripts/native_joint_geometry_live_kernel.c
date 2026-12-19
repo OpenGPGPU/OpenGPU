@@ -496,7 +496,7 @@ void native_sample_gl_continue_draw_live(struct native_kernel_session *session, 
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "opengpu_compute_host_fixture.h"
 
-struct compute_host_session *native_rendered_compute_open(const char *path)
+static struct compute_host_session *open_rendered_compute(const char *path, bool publish)
 {
     FILE *f = fopen(path, "rb");
     live_require(f != NULL, "compute discovery open");
@@ -524,15 +524,26 @@ struct compute_host_session *native_rendered_compute_open(const char *path)
     }
     live_end(f);
     live_require(!compute_host_allocation_base(0x30000000), "disjoint compute allocation range");
-    struct compute_host_session *compute = compute_host_open(words, 122);
+    struct compute_host_session *compute = publish ? compute_host_open_buffer_publication(words, 122) :
+                                                    compute_host_open(words, 122);
     live_require(compute && !compute_host_enable_checked_gather(compute, gather, sizeof(gather) / sizeof(gather[0])) &&
         !compute_host_enable_sample_profile(compute, sample, OPENGPU_PARAM_NATIVE_SAMPLE_WORDS),
         "compute attachment capability validation");
     return compute;
 }
 
+struct compute_host_session *native_rendered_compute_open(const char *path)
+{
+    return open_rendered_compute(path, false);
+}
+
+struct compute_host_session *native_published_compute_open(const char *path)
+{
+    return open_rendered_compute(path, true);
+}
+
 void native_rendered_compute_capture(struct compute_host_session *compute, const char *directory,
-    unsigned input, unsigned output, unsigned samples)
+    unsigned input, unsigned output, unsigned samples, bool publish)
 {
     live_set_directory(directory);
     struct compute_host_snapshot snapshot;
@@ -556,6 +567,10 @@ void native_rendered_compute_capture(struct compute_host_session *compute, const
     live_require(!compute_host_export_memory(compute, path), "compute attachment upload");
     live_path(path, "record-0.capture");
     live_require(!compute_host_capture(compute, path, 2000000, 37), "compute attachment enqueue capture");
+    if (publish) {
+        live_path(path, "originals.bytes");
+        live_require(!compute_host_export_originals(compute, path), "compute GEM export before publication");
+    }
     live_sample_ready();
 }
 
@@ -610,7 +625,7 @@ static void native_begin_compute_cleanup(void)
     live_end(f);
 }
 
-static void native_finish_compute_cleanup(struct compute_host_session *compute)
+void native_compute_job_end_cleanup(struct compute_host_session *compute)
 {
     live_require(!compute_host_finish_observed(compute) &&
         !compute_host_end_cleanup(compute), "compute job cleanup");
@@ -620,7 +635,7 @@ static void native_finish_compute_cleanup(struct compute_host_session *compute)
     live_end(f);
 }
 
-void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
+void native_compute_job_begin_cleanup(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
     char path[4096], *temporary;
@@ -631,7 +646,12 @@ void native_compute_job_finish(struct compute_host_session *compute, const char 
     live_require(!native_mmio_close(file, path, temporary), "compute job cleanup marker publication");
     native_begin_compute_cleanup();
     live_require(!compute_host_begin_cleanup(compute, directory), "begin compute job cleanup");
-    native_finish_compute_cleanup(compute);
+}
+
+void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
+{
+    native_compute_job_begin_cleanup(compute, directory);
+    native_compute_job_end_cleanup(compute);
 }
 
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
@@ -670,7 +690,7 @@ void native_indirect_arguments_import(struct compute_host_session *compute, cons
 void native_indirect_compute_finish(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
-    native_finish_compute_cleanup(compute);
+    native_compute_job_end_cleanup(compute);
 }
 #endif
 

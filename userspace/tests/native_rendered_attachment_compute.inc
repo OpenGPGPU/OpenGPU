@@ -81,7 +81,7 @@ static int rendered_compute_wait(unsigned handle, int *status)
 {
     assert(handle && handle == rendered_compute.syncobj);
     native_rendered_compute_capture(rendered_compute.host, rendered_compute.directory,
-        rendered_compute.attachment, rendered_compute.output, sample_msaa_attachment.samples);
+        rendered_compute.attachment, rendered_compute.output, sample_msaa_attachment.samples, false);
     if (rendered_compute.capture_only) {
         puts("Original rendered attachment bound by Gallium and Linux compute preflight (CPU transport).");
         fflush(stdout);

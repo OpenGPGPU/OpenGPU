@@ -8,6 +8,7 @@ static struct {
     bool border;
     bool msaa;
     bool flow;
+    bool published;
     void *storage[ARRAY_SIZE(bos)];
     bool owned[ARRAY_SIZE(bos)];
 } public_compute;
@@ -36,6 +37,23 @@ static int public_compute_refcount(unsigned handle)
 
 static bool public_compute_textures_request(unsigned long request, void *argument, int *error)
 {
+    if (request == DRM_IOCTL_OPENGPU_INVALIDATE && public_compute.flow) {
+        const struct drm_opengpu_invalidate *publish = argument;
+        if (publish->context_id != rendered_compute.context)
+            return false;
+        assert(rendered_compute.syncobj && sync_status[rendered_compute.syncobj] == 1 &&
+               !public_compute.published && publish->handle == public_compute.output &&
+               !publish->offset && publish->bytes == 64 && publish->out_syncobj &&
+               publish->out_syncobj < ARRAY_SIZE(live_sync) && live_sync[publish->out_syncobj]);
+        *error = compute_host_publish_buffer(rendered_compute.host, publish);
+        if (!*error) {
+            int32_t status;
+            assert(!compute_host_sync_status(rendered_compute.host, publish->out_syncobj, &status) && status == 1);
+            sync_status[publish->out_syncobj] = status;
+            public_compute.published = true;
+        }
+        return true;
+    }
     if (request == DRM_IOCTL_OPENGPU_RESOURCE_BIND) {
         const struct drm_opengpu_resource *binding = argument;
         if (!rendered_compute.context || binding->context_id != rendered_compute.context)
@@ -140,8 +158,14 @@ static int public_compute_texture_wait(unsigned handle, int *result)
                                    public_compute.border, public_compute.msaa) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
-                                        public_compute.buffer, public_compute.output, 1);
+                                        public_compute.buffer, public_compute.output, 1, public_compute.flow);
         *result = native_compute_job_retire(rendered_compute.host, public_compute.directory);
+        if (public_compute.flow) {
+            const int count = snprintf(path, sizeof(path), "%s/returned.bytes", public_compute.directory);
+            assert(count > 0 && (size_t)count < sizeof(path));
+            assert(!compute_host_import_originals(rendered_compute.host, path));
+            native_compute_job_begin_cleanup(rendered_compute.host, public_compute.directory);
+        }
         return 0;
     }
     struct compute_host_snapshot snapshot;
@@ -156,7 +180,8 @@ static int public_compute_texture_wait(unsigned handle, int *result)
 
 static int public_compute_textures_impl(const char *graphics_profile, const char *compute_profile, const char *directory)
 {
-    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    rendered_compute.host = public_compute.flow ? native_published_compute_open(compute_profile) :
+                                                 native_rendered_compute_open(compute_profile);
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL, NULL, false);
@@ -285,6 +310,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             (PFNGLMEMORYBARRIERPROC)_glapi_get_proc_address("glMemoryBarrier");
         assert(barrier);
         barrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        assert(public_compute.published);
     }
     glFinish();
     assert(directory && glGetError() == GL_NO_ERROR && rendered_compute.syncobj &&
@@ -293,7 +319,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         char result_path[4096];
         const int path_length = snprintf(result_path, sizeof(result_path), "%s/results/record-0.memory", directory);
         assert(path_length > 0 && (size_t)path_length < sizeof(result_path));
-        assert(!compute_host_import_returned(rendered_compute.host, result_path));
+        if (!public_compute.flow)
+            assert(!compute_host_import_returned(rendered_compute.host, result_path));
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
         const PFNGLMAPBUFFERRANGEPROC map_buffer_range =
             (PFNGLMAPBUFFERRANGEPROC)_glapi_get_proc_address("glMapBufferRange");
@@ -331,7 +358,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         puts("Default GLES 3.1 compute SSBO read back through the public API.");
         fflush(stdout);
     }
-    native_compute_job_finish(rendered_compute.host, directory);
+    if (public_compute.flow)
+        native_compute_job_end_cleanup(rendered_compute.host);
+    else
+        native_compute_job_finish(rendered_compute.host, directory);
     assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
     puts("Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
