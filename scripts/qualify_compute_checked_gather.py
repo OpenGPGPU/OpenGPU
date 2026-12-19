@@ -51,6 +51,7 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
 GLES32_FRAGMENT_DRAWS = {
+    '--gles32-typed-blit-draw': 'three scissored linear RGBA16F to RGBA8 mip blits followed by projected lookups',
     '--gles32-region-copy-draw': 'a layered image copy, three destination mips and projected lookups',
     '--gles32-multisample-copy-draw': 'a cropped image copy followed by four multisample texture fetches',
     '--gles32-helper-derivatives-draw': 'quad derivatives at a primitive edge and conditional discard',

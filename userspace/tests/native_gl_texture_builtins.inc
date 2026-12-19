@@ -4769,7 +4769,7 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
 enum public_fragment_case {
     FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_PROJECTIVE_OFFSET, FRAGMENT_MIP_SAMPLER,
     FRAGMENT_GENERATED_MIPS, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION,
-    FRAGMENT_REGION_COPY
+    FRAGMENT_REGION_COPY, FRAGMENT_TYPED_BLIT
 };
 
 /* The offset draw samples all three levels. Keep the client-memory draw as
@@ -5003,6 +5003,108 @@ static void copy_fragment_mips(GLuint texture, GLuint draw_framebuffer)
     assert(glGetError() == GL_NO_ERROR && !sample_expected.submits);
 }
 
+/* Use the actual Gallium context and its allocated GEMs for narrow
+ * pixels, all channel widths, a flipped source and an overlapping row. */
+static void check_typed_blit_layers(struct pipe_context *pipe)
+{
+    for (unsigned id = 0; id < ARRAY_SIZE(test_sample_zero_ids); ++id) {
+        const enum pipe_format format = test_image_formats[id].pipe;
+        const unsigned bytes = test_image_formats[id].bytes;
+        const struct pipe_resource shape = {
+            .target = PIPE_TEXTURE_2D_ARRAY, .format = format, .width0 = 6, .height0 = 4,
+            .depth0 = 1, .array_size = 2, .last_level = 1,
+            .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET,
+        };
+        struct pipe_resource *resource = pipe->screen->resource_create(pipe->screen, &shape);
+        assert(resource);
+        const unsigned handle = handle_of(resource);
+        const size_t size = bos[handle].size;
+        const unsigned pitch = (6 * bytes + 63u) & ~63u;
+        const unsigned level = 2 * 4 * pitch, layer = level + 2 * 64;
+        assert(size >= layer + 128);
+        uint8_t *expected = malloc(size);
+        assert(expected);
+        for (size_t i = 0; i < size; ++i)
+            expected[i] = (uint8_t)(i * 71 + i / 13 + id);
+        memcpy(bos[handle].data, expected, size);
+        struct pipe_blit_info info = {
+            .src = {.resource = resource, .format = format, .level = 1, .box = {3, 0, 1, -3, 2, 1}},
+            .dst = {.resource = resource, .format = format, .level = 1, .box = {0, 0, 0, 3, 2, 1}},
+            .mask = PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST,
+            .scissor_enable = true, .scissor = {.minx = 1, .miny = 1, .maxx = 3, .maxy = 2},
+        };
+        pipe->blit(pipe, &info);
+        for (unsigned x = 1; x < 3; x++)
+            memcpy(expected + level + 64 + x * bytes, expected + layer + 64 + (2 - x) * bytes, bytes);
+        assert(!memcmp(expected, bos[handle].data, size));
+        info.src.box = (struct pipe_box){0, 1, 0, 2, 1, 1};
+        info.dst.box = (struct pipe_box){1, 1, 0, 2, 1, 1};
+        pipe->blit(pipe, &info);
+        memmove(expected + level + 64 + bytes, expected + level + 64, 2 * bytes);
+        assert(!memcmp(expected, bos[handle].data, size));
+        free(expected);
+        pipe_resource_reference(&resource, NULL);
+    }
+}
+
+/* Each pair of source rows has four distinct taps per destination
+ * texel. A single tap, an incorrect source orientation or a missing
+ * scissor column changes the three mips consumed by the GPU. */
+static void blit_fragment_mips(GLuint texture, GLuint draw_framebuffer)
+{
+    const PFNGLTEXSTORAGE2DPROC storage =
+        (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
+    const gl_framebuffer_blit_fn blit = (gl_framebuffer_blit_fn)_glapi_get_proc_address("glBlitFramebuffer");
+    assert(storage && blit);
+    storage(GL_TEXTURE_2D, 3, GL_RGBA8, 4, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    GLuint fbo[2], source;
+    glGenFramebuffers(2, fbo);
+    glGenTextures(1, &source);
+    glBindTexture(GL_TEXTURE_2D, source);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    for (unsigned level = 0; level < 3; ++level) {
+        const unsigned width = 4 >> level, side = width * 2;
+        GLfloat samples[8 * 8 * 4];
+        GLubyte expected[4 * 4 * 4], result[4 * 4 * 4];
+        for (unsigned y = 0; y < width; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                for (unsigned c = 0; c < 4; ++c) {
+                    const unsigned value = 12 + level * 64 + 4 * y + x + 32 * c;
+                    expected[(y * width + x) * 4 + c] = value;
+                    for (int t = 0; t < 4; ++t) {
+                        const unsigned row = y * 2 + t / 2;
+                        const unsigned column = side - 1 - 2 * x - t % 2;
+                        samples[(row * side + column) * 4 + c] = (value + (2.f * t - 3)) / 255.f;
+                    }
+                }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, side, side, 0, GL_RGBA, GL_FLOAT, samples);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[0]);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo[1]);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, level);
+        assert(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        assert(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        glClearColor(0, 1, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        for (unsigned x = 0; x < width; ++x) {
+            glScissor(x, 0, 1, width);
+            blit(side, 0, 0, side, 0, 0, width, width, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            assert(glGetError() == GL_NO_ERROR);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[1]);
+        glReadPixels(0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE, result);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(result, expected, width * width * 4));
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glDeleteTextures(1, &source);
+    glDeleteFramebuffers(2, fbo);
+    assert(glGetError() == GL_NO_ERROR && !sample_expected.submits);
+}
+
 static GLuint bind_mip_sampler(void)
 {
     const GLenum channels[] = {GL_BLUE, GL_RED, GL_ALPHA, GL_GREEN};
@@ -5060,10 +5162,11 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     const bool copy = test == FRAGMENT_REGION_COPY;
-    const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET || copy;
+    const bool blit = test == FRAGMENT_TYPED_BLIT;
+    const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET || copy || blit;
     const bool generate = test == FRAGMENT_GENERATED_MIPS;
     const bool filtered = test == FRAGMENT_MIP_SAMPLER || generate;
-    const bool es32 = copy || (test != FRAGMENT_DISCARD && !projective && !filtered);
+    const bool es32 = copy || blit || (test != FRAGMENT_DISCARD && !projective && !filtered);
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
@@ -5087,7 +5190,10 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    if (copy) {
+    if (blit) {
+        check_typed_blit_layers(context->pipe);
+        blit_fragment_mips(texture, framebuffer);
+    } else if (copy) {
         copy_fragment_mips(texture, framebuffer);
     } else if (projective || filtered) {
         upload_fragment_mips(filtered, generate, test == FRAGMENT_PROJECTIVE_OFFSET);
@@ -5113,7 +5219,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
              "vec2 uv=0.5*gl_FragCoord.xy-vec2(0.5);"
              "color=vec4(textureLod(tex,uv,-1.0).rg,textureLod(tex,uv+vec2(0.25),4.0).ba);}";
     } else if (projective) {
-        label = copy ? "3.2 region-copy" : "3.1 projective";
+        label = blit ? "3.2 typed-blit" : copy ? "3.2 region-copy" : "3.1 projective";
         vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
         /* The divisor is uniform within a quad. Only the implicit samples
          * derive their gradients from the divided coordinates. */
