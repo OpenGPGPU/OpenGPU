@@ -11950,10 +11950,10 @@ def gles_upload_row(fmt, size, red, slot):
 
 
 def gles_upload_storage(fmt, size, red, slot):
-    # Mesa's RGB8, RGB8_SNORM and SRGB8 views use four bytes with a
-    # missing-alpha default. RGBA4 uses a renderable RGBA8 backing.
+    # The RGBX8 upload leaves X zero. Its missing alpha is supplied by
+    # the view. The SNORM and sRGB conversions store one in the backing.
     if fmt in (2, 38, 46):
-        alpha = 127 if fmt == 38 else 255
+        alpha = {2: 0, 38: 127, 46: 255}[fmt]
         data = b''.join(bytes((red if (slot + 1) >> x & 1 else 0, 0, 0, alpha)) for x in range(4))
         return {2: 3, 38: 39, 46: 8}[fmt], 4, data
     if fmt == 5:
