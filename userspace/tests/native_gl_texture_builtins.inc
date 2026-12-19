@@ -5003,6 +5003,63 @@ static void copy_fragment_mips(GLuint texture, GLuint draw_framebuffer)
     assert(glGetError() == GL_NO_ERROR && !sample_expected.submits);
 }
 
+/* Scalar reference values use the native little-endian component layout.
+ * Check complete allocations so masked fields and the last pixel's tail
+ * remain visible even when the destination uses fewer bytes. */
+static void check_typed_blit_conversion(struct pipe_context *pipe,
+    enum pipe_format src, const void *texels, enum pipe_format dst, const void *result,
+    unsigned mask, bool linear)
+{
+    struct pipe_resource shape = {
+        .target = PIPE_TEXTURE_2D, .format = src, .width0 = 4, .height0 = 2,
+        .depth0 = 1, .array_size = 1, .last_level = 1,
+        .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET,
+    };
+    struct pipe_resource *source = pipe->screen->resource_create(pipe->screen, &shape);
+    shape.format = dst;
+    struct pipe_resource *destination = pipe->screen->resource_create(pipe->screen, &shape);
+    assert(source && destination);
+    const unsigned a = handle_of(source), b = handle_of(destination);
+    assert(a != b && bos[a].size >= 192 && bos[b].size >= 192);
+    const unsigned pixel = util_format_get_blocksize(dst);
+    uint8_t *expected = malloc(bos[b].size);
+    assert(expected);
+    memset(bos[a].data, 0x9c, bos[a].size);
+    memset(bos[b].data, 0xa5, bos[b].size);
+    memcpy((uint8_t *)bos[a].data + 128, texels, (linear ? 2 : 1) * util_format_get_blocksize(src));
+    memset(expected, 0xa5, bos[b].size);
+    memcpy(expected + 128 + pixel, result, pixel);
+    const struct pipe_blit_info info = {
+        .src = {.resource = source, .format = src, .level = 1, .box = {0, 0, 0, linear ? 2 : 1, 1, 1}},
+        .dst = {.resource = destination, .format = dst, .level = 1, .box = {1, 0, 0, 1, 1, 1}},
+        .mask = mask, .filter = linear ? PIPE_TEX_FILTER_LINEAR : PIPE_TEX_FILTER_NEAREST,
+    };
+    pipe->blit(pipe, &info);
+    assert(!memcmp(expected, bos[b].data, bos[b].size));
+    free(expected);
+    pipe_resource_reference(&destination, NULL);
+    pipe_resource_reference(&source, NULL);
+}
+
+static void check_typed_blit_values(struct pipe_context *pipe)
+{
+    check_typed_blit_conversion(pipe, PIPE_FORMAT_R32G32B32A32_FLOAT,
+        (float[]){1, 0, 0, 1}, PIPE_FORMAT_B5G6R5_UNORM, (uint16_t[]){0xfda0},
+        PIPE_MASK_R | PIPE_MASK_B, false);
+    check_typed_blit_conversion(pipe, PIPE_FORMAT_R16G16B16A16_SINT,
+        (int16_t[]){INT16_MIN, -3, 5, 205}, PIPE_FORMAT_R8G8B8A8_SINT,
+        (int8_t[]){-128, -3, 5, 127}, PIPE_MASK_RGBA, false);
+    check_typed_blit_conversion(pipe, PIPE_FORMAT_R32G32B32A32_UINT,
+        (uint32_t[]){UINT32_MAX, 2, 3, 5}, PIPE_FORMAT_R10G10B10A2_UINT,
+        (uint32_t[]){1023u | 2u << 10 | 3u << 20 | 3u << 30}, PIPE_MASK_RGBA, false);
+    check_typed_blit_conversion(pipe, PIPE_FORMAT_R8G8B8A8_SRGB,
+        (uint8_t[]){0, 255, 0, 255, 255, 0, 0, 255}, PIPE_FORMAT_R8G8B8A8_SRGB,
+        (uint8_t[]){188, 188, 0, 255}, PIPE_MASK_RGBA, true);
+    check_typed_blit_conversion(pipe, PIPE_FORMAT_R32G32B32A32_FLOAT,
+        (uint32_t[]){0x7fc00123, 0u, 0xff800000, 0u}, PIPE_FORMAT_R32G32B32A32_FLOAT,
+        (uint32_t[]){0x7fc00123, 0xa5a5a5a5, 0xff800000, 0xa5a5a5a5}, PIPE_MASK_R | PIPE_MASK_B, false);
+}
+
 /* Use the actual Gallium context and its allocated GEMs for narrow
  * pixels, all channel widths, a flipped source and an overlapping row. */
 static void check_typed_blit_layers(struct pipe_context *pipe)
@@ -5192,6 +5249,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glBindTexture(GL_TEXTURE_2D, texture);
     if (blit) {
         check_typed_blit_layers(context->pipe);
+        check_typed_blit_values(context->pipe);
         blit_fragment_mips(texture, framebuffer);
     } else if (copy) {
         copy_fragment_mips(texture, framebuffer);
@@ -5336,7 +5394,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
                     assert(pixel[0] == 12 + 4 * ((v + 3) % 4) + u &&
                            pixel[1] == 108 + 4 * (1 - v / 2) + (1 - u / 2) &&
                            pixel[2] == 140 + 4 * (v / 2) + (1 - u / 2) && pixel[3] == 121);
-                } else if (test == FRAGMENT_PROJECTIVE || copy) {
+                } else if (projective) {
                     const unsigned shift = x >= 2, u = x >> shift, v = y >> shift;
                     assert(pixel[0] == 12 + 4 * v + u && pixel[1] == 172 &&
                            pixel[2] == 140 + 4 * (v / 2) + u / 2 && pixel[3] == 108 + 4 * v + 3 - u);
