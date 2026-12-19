@@ -232,6 +232,9 @@ typedef int irqreturn_t;
 #include "native_mmio_reset_request_under_test.inc"
 #define opengpu_hw_abort native_mmio_abort_actual
 #include "native_mmio_reset_notify_under_test.inc"
+#define opengpu_compute_context_reset_ioctl native_mmio_context_reset_ioctl
+#include "native_mmio_context_reset_under_test.inc"
+#undef opengpu_compute_context_reset_ioctl
 #include "native_mmio_abort_under_test.inc"
 #undef opengpu_hw_abort
 #undef opengpu_hw_complete
@@ -769,6 +772,9 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     }else error=opengpu_hw_native_binned_async(&s->gpu,job->native_owner,job->context,job->native_job_segment,&r->hardware);
     if(error){fclose(f);remove(temporary);free(temporary);free(ranges);return error;}
     assert(m->native_waiting && r->hardware && !dma_fence_is_signaled(r->hardware));
+    if(!job->context->vm.owner_cookie || s->gpu.hw.unified_owner_cookie!=job->context->vm.owner_cookie){
+        fclose(f);remove(temporary);free(temporary);free(ranges);return -EIO;
+    }
     if(m->allocation_signature!=native_mmio_allocation_signature()){fclose(f);remove(temporary);free(temporary);free(ranges);return -EIO;}
     r->joint_write_fault_address=fault_address;
     r->joint_source_cancel=replay==NATIVE_JOINT_CANCEL;
@@ -886,6 +892,7 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
     bool geometry=r && r->job && r->job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3;
     bool joint=r && r->job && (r->job->joint_report||r->job->joint_geometry_report);
     if(!r || !r->job || !held || !r->captured || r->drained || r->freed || r->joint_source_cancel ||
+        s->gpu.hw.unified_owner_cookie!=r->job->context->vm.owner_cookie ||
         held->record_index!=index ||
         held->command_id!=s->gpu.hw.unified_command_id ||
         held->completion!=native_mmio_completion(held->command_id,joint,r) ||
@@ -925,9 +932,13 @@ int native_kernel_drain_held(struct native_kernel_session *s,unsigned index,
     else if(joint)for(unsigned i=0;i<OPENGPU_TESS_JOINT_HOST_COMPLETION_WORDS;++i)
         m->regs[native_mmio_joint_detail_address(i)/4]=held->gnz2[i];
     else for(unsigned i=0;i<12;i++)m->regs[0x180/4+i]=held->gnx[i];
+    const u64 before=s->gpu.hw.last_fault.sequence;
     m->receipt_loaded=true;
     opengpu_irq_handler(0,&s->gpu);
+    const struct opengpu_fault_snapshot *fault=&s->gpu.hw.last_fault;
     if(!dma_fence_is_signaled(r->hardware) || r->hardware->error!=native_kernel_expected_error(r) ||
+        (r->hardware->error ? (fault->sequence==before || fault->owner_cookie!=r->job->context->vm.owner_cookie ||
+         fault->command_id!=held->command_id || fault->error!=r->hardware->error) : fault->sequence!=before) ||
         s->gpu.hw.native_pending_owner ||
         s->gpu.hw.joint_pending_completion || s->gpu.hw.joint_geometry_pending_completion ||
         m->native_waiting || (r->geometry_first && !native_mmio_companion_pending(s,r)) ||
@@ -991,6 +1002,7 @@ static struct native_kernel_record *native_mmio_reset_record(struct native_kerne
         receipt->command_id!=s->gpu.hw.unified_command_id)return NULL;
     struct native_kernel_record *r=native_session_record(s,receipt->record_index);
     if(!r || !r->captured || !r->joint_source_cancel || !r->job ||
+        s->gpu.hw.unified_owner_cookie!=r->job->context->vm.owner_cookie ||
         !(r->job->joint_report || r->job->joint_geometry_report) ||
         (r->job->joint_report && r->job->joint_report->valid) ||
         (r->job->joint_geometry_report && r->job->joint_geometry_report->valid) ||
@@ -1050,6 +1062,7 @@ int native_kernel_cancel_joint(struct native_kernel_session *s,
         gpu->hw.unified_fence || gpu->hw.joint_pending_completion || gpu->hw.joint_geometry_pending_completion ||
         gpu->hw.native_pending_owner || !dma_fence_is_signaled(r->hardware) || r->hardware->error!=-ECANCELED ||
         !fault->sequence || fault->error!=-ECANCELED ||
+        fault->owner_cookie!=r->job->context->vm.owner_cookie || gpu->hw.reset_owner_cookie!=fault->owner_cookie ||
         fault->flags!=(OPENGPU_FAULT_VALID|OPENGPU_FAULT_ABORTED|OPENGPU_FAULT_RESET_ISSUED) ||
         fault->command_id!=held->command_id || fault->expected_command_id!=held->command_id ||
         fault->opcode!=OPENGPU_TESS_JOINT_HOST_OPCODE || fault->expected_opcode!=OPENGPU_TESS_JOINT_HOST_OPCODE ||

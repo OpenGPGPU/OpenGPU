@@ -91,7 +91,7 @@ struct drm_gem_object {struct dma_resv *resv;size_t size;void *import_attach;};
 struct drm_gem_dma_object {struct drm_gem_object base;void *vaddr;u64 dma_addr;};
 struct native_original {struct native_original *next;struct drm_gem_dma_object gem;
     struct dma_resv resv;struct opengpu_buffer backing;u32 handle;unsigned refs;bool visible;};
-struct opengpu_file {struct mutex lock;struct native_kernel_session *session;};
+struct opengpu_file {struct mutex lock;struct native_kernel_session *session;struct opengpu_device *gpu;};
 struct drm_file {struct opengpu_file *driver_priv;u64 client_id;};
 struct drm_device {struct opengpu_device *dev;};
 struct drm_syncobj {struct dma_fence *fence;};
@@ -447,9 +447,26 @@ static int opengpu_hw_protected_tessellation_joint_geometry_feedback(struct open
 #undef kzalloc
 struct opengpu_kernel_launch;
 struct opengpu_command_events;
+/* The native fixture creates the VM directly. Mirror the context registry
+ * used by the Linux reset notifier, independently of numeric context IDs. */
+static void native_register_vm(struct opengpu_device *gpu,struct opengpu_vm *vm)
+{
+    unsigned long flags;
+    vm->owner_cookie=dma_fence_context_alloc(1);
+    spin_lock_irqsave(&gpu->hw.fence_lock,flags);
+    vm->reset_next=gpu->hw.reset_contexts;
+    gpu->hw.reset_contexts=vm;
+    spin_unlock_irqrestore(&gpu->hw.fence_lock,flags);
+}
 static int native_kernel_destroy_context_vms(struct native_kernel_session *s)
 {
     if(s->context_destroyed)return 0;
+    /* Both registered contexts belong to this isolated session. */
+    unsigned long flags;
+    spin_lock_irqsave(&s->gpu.hw.fence_lock,flags);
+    s->gpu.hw.reset_contexts=NULL;
+    s->alternate_context.vm.reset_next=NULL;
+    spin_unlock_irqrestore(&s->gpu.hw.fence_lock,flags);
     int error=opengpu_mmu_vm_destroy(&s->gpu,&s->context.vm);
     if(!error)error=opengpu_mmu_vm_destroy(&s->gpu,&s->alternate_context.vm);
     if(!error)error=opengpu_mmu_fini(&s->gpu);
@@ -725,8 +742,9 @@ struct native_kernel_session *native_kernel_session_create(uint32_t id)
     s->gpu.hw.native_sources.available=true;s->gpu.hw.native_sources.capacity=128;
     s->gpu.hw.native_sources.engines=4;s->gpu.hw.native_descriptor_preflight=true;
     s->context=(struct opengpu_render_context){.gpu=&s->gpu,.id=id,.references=1};
-    s->render.session=s;s->file.driver_priv=&s->render;s->drm.dev=&s->gpu;
+    s->render.session=s;s->render.gpu=&s->gpu;s->file.driver_priv=&s->render;s->drm.dev=&s->gpu;
     if(opengpu_mmu_init(&s->gpu) || opengpu_mmu_vm_create(&s->gpu,&s->context.vm)){free(s);return NULL;}
+    native_register_vm(&s->gpu,&s->context.vm);
     opengpu_admission_init(&s->gpu);copy_gpu=&s->gpu;return s;
 }
 struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,const struct native_kernel_profile *p)
@@ -771,6 +789,7 @@ int native_kernel_session_add_context(struct native_kernel_session *s,uint32_t i
     context->id=id;
     context->references=1;
     context->vm.reserve_joint_lds=s->context.vm.reserve_joint_lds;
+    native_register_vm(&s->gpu,&context->vm);
     return 0;
 }
 void *native_kernel_original_allocate(struct native_kernel_session *s,uint32_t h,uint64_t bytes)

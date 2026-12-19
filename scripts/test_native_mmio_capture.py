@@ -8,6 +8,10 @@ def write_bodies(out):
     runpy.run_path(str(ROOT/'scripts/test_native_submit.py'))['write_bodies'](out)
     hw=(ROOT/'driver/opengpu_hw.c').read_text()
     device=(ROOT/'driver/opengpu_device.h').read_text()
+    compute=(ROOT/'driver/opengpu_compute.c').read_text()
+    first=compute.index('int opengpu_compute_context_reset_ioctl(')
+    last=compute.index('\n}\n',first)+2
+    (out/'native_mmio_context_reset_under_test.inc').write_text(compute[first:last])
     reset_config=[line for line in device.splitlines() if line.startswith('#define OPENGPU_RESET_WAIT_MS ')]
     if len(reset_config)!=1:
         raise ValueError('original reset timeout definition is missing or repeated')
