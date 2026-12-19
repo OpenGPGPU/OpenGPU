@@ -101,8 +101,11 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned s
     bool append);
 void joint_geometry_feedback_live_cleanup(struct native_kernel_session *);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
+enum joint_continuation_mode {
+    JOINT_CONTINUE_NORMAL, JOINT_CONTINUE_READ_FAULT, JOINT_CONTINUE_CANCEL
+};
 void joint_geometry_live_continuation_draw(struct native_kernel_session *, const char *directory,
-    unsigned record, bool fragment_read_fault);
+    unsigned record, enum joint_continuation_mode mode);
 void joint_geometry_live_finish(struct native_kernel_session *, unsigned count);
 void joint_geometry_live_run(struct native_kernel_session *,unsigned count,bool cpu_preflight,
     enum joint_geometry_live_recipe,bool geometry_first);
