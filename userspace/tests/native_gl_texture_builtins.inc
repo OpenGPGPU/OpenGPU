@@ -2076,6 +2076,34 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
     return 0;
 }
 
+/* The pinned GL headers use the ARB names for the ES 3.2 enums.
+ * Check result size as well as the range and step from GRI1 word 7. */
+static void check_multisample_line_queries(bool es32)
+{
+    /* A missing GRI1 read falls back to the same aliased range, with
+     * granularity zero. Require the supplied word before testing GL. */
+    uint64_t observed = 0;
+    assert(!sample_preflight_parameter(OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH, &observed));
+    assert(observed == 0x01014001u);
+    const GLenum names[] = {GL_MULTISAMPLE_LINE_WIDTH_RANGE_ARB, GL_MULTISAMPLE_LINE_WIDTH_GRANULARITY_ARB};
+    const GLint limits[] = {1, 64};
+    for (unsigned i = 0; i < 2; ++i) {
+        GLfloat values[3] = {-1, -1, -1};
+        GLint integers[3] = {-1, -1, -1};
+        glGetFloatv(names[i], values);
+        assert(glGetError() == (es32 ? GL_NO_ERROR : GL_INVALID_ENUM));
+        glGetIntegerv(names[i], integers);
+        assert(glGetError() == (es32 ? GL_NO_ERROR : GL_INVALID_ENUM));
+        for (unsigned j = 0; j < 3; ++j) {
+            const GLint expected = es32 && j < 2 - i ? limits[j] : -1;
+            if (values[j] != (GLfloat)expected || integers[j] != expected)
+                fprintf(stderr, "line width query 0x%x[%u] returned %g and %d, expected %d\n",
+                        names[i], j, values[j], integers[j], expected);
+            assert(values[j] == (GLfloat)expected && integers[j] == expected);
+        }
+    }
+}
+
 /* Public-entrypoint ES 3.2 geometry draw: the same five-stage draw
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
@@ -2095,6 +2123,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 2);
     assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.2", 13));
+    check_multisample_line_queries(true);
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
@@ -2200,6 +2229,7 @@ static int public_es31_raster_query(const char *graphics_profile, const char *co
                                                              submit_public_es31_sampler_array, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
+    check_multisample_line_queries(false);
     GLfloat line_width[2] = {0, 0}, point_size[2] = {0, 0};
     glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, line_width);
     glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, point_size);

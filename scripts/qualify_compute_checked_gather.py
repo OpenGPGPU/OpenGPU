@@ -134,6 +134,9 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                 '--gles31-blend-constant-draw', '--gles31-blend-color-clamp-draw', '--gles31-blend-constant-alpha-draw', '--gles31-blend-inv-constant-color-draw', '--gles31-blend-inv-constant-alpha-draw', '--gles31-blend-mask-draw', '--gles31-blend-dst-color-draw', '--gles31-blend-src-color-draw', '--gles31-blend-inv-src-color-draw', '--gles31-blend-dst-alpha-draw', '--gles31-blend-inv-dst-alpha-draw', '--gles31-blend-src-alpha-fract-draw',
                                 '--gles31-blend-subtract-draw', '--gles31-blend-depth-draw', '--gles31-four-attachments-blend-depth-draw', '--gles31-four-attachments-blend-depth-stencil-draw', '--gles31-four-attachments-blend-depth-scissor-draw', '--gles31-four-attachments-independent-blend-draw', '--gles31-four-attachments-independent-blend-depth-stencil-draw',
                                 '--gles31-invalid-blend-state-draw', '--gles31-blend-depth-scissor-draw', '--gles31-blend-alpha-draw', '--gles31-blend-reverse-subtract-draw', '--gles31-blend-minmax-draw', '--gles31-blend-stencil-draw', '--gles31-blend-alpha-subtract-draw', '--gles31-blend-reverse-alpha-draw', '--gles31-blend-inv-dst-color-draw', '--gles31-blend-src-alpha-saturate-draw', '--gles31-blend-cull-draw', '--gles31-blend-depth-stencil-draw', '--gles31-color-mask-zero-draw') else b'')
+    if (gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw') or gles_es32_geometry_draw or
+            (gles_preflight or gles_resource_draw) in ('--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw')):
+        extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
     combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or

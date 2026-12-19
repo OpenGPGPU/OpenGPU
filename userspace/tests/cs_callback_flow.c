@@ -266,6 +266,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         if(native_parameter_query && (p->param==OPENGPU_PARAM_CAPABILITIES ||
             p->param==OPENGPU_PARAM_SHADER_CONFIG || p->param==OPENGPU_PARAM_DRIVER_FEATURES ||
             p->param==OPENGPU_PARAM_CONTEXT_RESET_SUPPORT || p->param==OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES ||
+            p->param==OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH ||
             p->param==OPENGPU_PARAM_NATIVE_LAYOUT || (p->param>=OPENGPU_PARAM_NATIVE_CAPS_BASE &&
             p->param<OPENGPU_PARAM_NATIVE_CAPS_BASE+OPENGPU_PARAM_NATIVE_CAPS_WORDS) ||
             (p->param>=OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE &&

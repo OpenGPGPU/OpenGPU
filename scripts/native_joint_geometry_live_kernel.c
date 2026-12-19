@@ -22,6 +22,7 @@ static void live_visibility_stage_peer(struct native_mmio_state *);
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "native_sample_live_transport.h"
 #include "../driver/opengpu_visibility_query_features.h"
+#include "../driver/opengpu_raster_capabilities.h"
 #include "native_mmio_visibility_command_under_test.inc"
 #define opengpu_hw_fence_wait native_mmio_fence_wait
 #include "native_mmio_visibility_submit_under_test.inc"
@@ -708,6 +709,12 @@ static u32 live_texture_discovery_word(void *data, u32 address)
     return words->texture[(address - OPENGPU_NATIVE_BINNED_TEXTURE_CAPABILITIES) / 4];
 }
 
+static u32 live_raster_word(void *data, u32 address)
+{
+    const u32 *words = data;
+    return words[(address - OPENGPU_NATIVE_BINNED_RASTER_CAPABILITIES) / 4];
+}
+
 static u32 live_indexed_blend_word(void *data, u32 address)
 {
     const u32 *words = data;
@@ -723,11 +730,13 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
     u32 formats[OPENGPU_NATIVE_BINNED_TEXTURE_FORMAT_CAPABILITY_WORDS];
     u32 fragment[OPENGPU_NATIVE_BINNED_FRAGMENT_CAPABILITY_WORDS];
     u32 blend[OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS];
+    u32 raster[OPENGPU_NATIVE_BINNED_RASTER_CAPABILITY_WORDS];
     struct live_texture_discovery texture_discovery;
     bool fragment_observed = false;
     bool formats_observed = false;
     bool texture_observed = false;
     bool blend_observed = false;
+    bool raster_observed = false;
     if(path) {
         FILE *f=fopen(path,"rb");
         live_require(f!=NULL,"joint geometry profile open");
@@ -770,6 +779,10 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
                 for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAPABILITY_WORDS; ++i)
                     texture_discovery.operations[i] = live_u32(f);
                 texture_observed = true;
+            } else if (!memcmp(suffix, "OGGRI001", sizeof(suffix)) && !raster_observed) {
+                for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_RASTER_CAPABILITY_WORDS; ++i)
+                    raster[i] = live_u32(f);
+                raster_observed = true;
             } else if (!memcmp(suffix, "OGGDB001", sizeof(suffix)) && !blend_observed) {
                 for (unsigned i = 0; i < OPENGPU_NATIVE_BINNED_BLEND_CAPABILITY_WORDS; ++i)
                     blend[i] = live_u32(f);
@@ -806,11 +819,17 @@ struct native_kernel_profile *joint_geometry_live_profile(const char *path, unsi
             fragment, live_fragment_input_word);
         live_require(profile->screen_linear, "live screen-linear discovery rejected");
     }
-    if (texture_observed) {
-        bool preflight = false;
+    bool preflight = false;
+    if (texture_observed || raster_observed) {
         live_require(opengpu_read_native_preflight_support(native_profile_read(profile, GPU_REG_ID),
             native_profile_read(profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS), profile->capabilities, 0x1000,
-            profile, native_profile_read, &preflight), "live texture preflight discovery rejected");
+            profile, native_profile_read, &preflight) && preflight, "live graphics preflight discovery rejected");
+    }
+    if (raster_observed) {
+        live_require(opengpu_read_native_raster_line_width(preflight, 0x1000, raster,
+            live_raster_word, &profile->raster_line_width), "live raster discovery rejected");
+    }
+    if (texture_observed) {
         const u32 features = opengpu_native_texture_operation_discovery(preflight, 0x1000,
             &texture_discovery, live_texture_discovery_word, &profile->checked_gather, NULL);
         live_require(features & (OPENGPU_NATIVE_BINNED_TEXTURE_OPERATION_CAP_FIXED_DEPTH_FILTERING |
