@@ -825,7 +825,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             executor, observed = compute
             argv = container + executable + profiles + [f'/replay/{PUBLIC_COMPUTE_TEXTURES}']
             replay_case(gpu, source, directory, image, timeout, PUBLIC_COMPUTE_TEXTURES, None, None, executor,
-                        identities, prepare=False, public_bridge=(argv, name, observed))
+                        identities, prepare=False, public_bridge=(argv, name, observed, mode))
         else:
             subprocess.run(container + executable + profiles, check=True, timeout=timeout)
         check_inputs(identities)
@@ -948,7 +948,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
     session = directory / case
     session.mkdir()
     if public_bridge:
-        argv, name, observed = public_bridge
+        argv, name, observed, mode = public_bridge
     else:
         name = f'gpu-{directory.name}'
         argv = producer(gpu, source, directory, image, name, timeout, case, profile_wire, prepare)
@@ -976,9 +976,16 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
                 description['gather'] = strict_json(session / 'gather-input.json')
+                suffix = mode.removeprefix('--gles31-compute-textures')
+                require(suffix in PUBLIC_COMPUTE_MODES and all(
+                    description['gather'].get(key) == int(suffix == option)
+                    for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'), ('msaa', '-msaa'))),
+                    'compute inputs disagree with the requested GLES case')
+                flow = suffix == '-flow'
                 with SparseMemory(session / 'union.memory') as initial:
-                    public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(), observed)
-                verify_outputs = verify_public_gles31
+                    public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
+                                        observed, flow=flow)
+                verify_outputs = partial(verify_public_gles31, flow=flow)
             elif case in PLAIN_COMPUTE_SCHEMAS:
                 require(description.get('schema') == PLAIN_COMPUTE_SCHEMAS[case],
                         'producer supplied a different compute result schema')
