@@ -2649,6 +2649,10 @@ def verify_projective_program(program, *, offsets=False):
         function = word >> 26
         channel = (word >> 12) & 7
         if function == 6:
+            require(offsets and len(samples) == 3 and not pairs and channel == len(sizes) and
+                    word >> 15 & 31 == 26 and word >> 20 & 31 == 27 and
+                    (words[i - 2:i] == [0x5e00bdd7, 0x5e003d57] if channel == 0 else
+                     words[i - 1] == word - 0x1080), 'wrong projected size query or mip')
             sizes.append(channel)
         elif function == 3:
             pairs.append(channel)
@@ -2664,13 +2668,21 @@ def verify_projective_program(program, *, offsets=False):
                     require(register == 26 and words[i - 4:i - 2] == [value << 20 | 0x513, 0x5e054d57],
                             'wrong packed signed offsets')
         elif function in (4, 5, 28, 29):
+            if offsets and function == 5 and channel:
+                # Mesa fetches RGBA with one coordinate capture even
+                # though the shader consumes only the alpha component.
+                require(not pairs and words[i - 1] == word - 0x1080 and
+                        samples[-1:] == [(5, channel - 1, 0)], 'broken projected fetch sequence')
+                samples.append((function, channel, 0))
+                continue
             require(i > reciprocal[0] and pairs == list(range(8)) and
                     word >> 15 & 31 == 26 and word >> 20 & 31 == 27 and words[i - 1] == 0x5e003d57,
                     'invalid projected coordinate capture or sampler unit')
             samples.append((function, channel, mode))
             pairs, mode = [], None
     require(sizes == ([0, 1] if offsets else []), 'wrong projected size query')
-    require(samples == [(4, 0, 0), (4, 1, 1), (4, 2, 2), (5 if offsets else 4, 3, 0)],
+    tail = [(5, c, 0) for c in range(4)] if offsets else [(4, 3, 0)]
+    require(not pairs and samples == [(4, 0, 0), (4, 1, 1), (4, 2, 2)] + tail,
             'wrong projected component or LOD mode')
 
 
