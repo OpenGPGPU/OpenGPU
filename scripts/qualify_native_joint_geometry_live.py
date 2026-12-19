@@ -111,7 +111,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
                    varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-                   attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False):
+                   attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -130,6 +130,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_TESS_LEVEL_INDEX'] = str(DYNAMIC_LEVEL_MODES[tessellation_mode])
     if instanced_patches:
         environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
+    if precision_recovery:
+        environment['OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY'] = '1'
     if compressed_read_fault:
         environment['OPENGPU_TEST_COMPRESSED_READ_FAULT'] = '1'
     if compressed_recovery:
@@ -522,10 +524,11 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
              wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
              sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None,
-             ordinary_gs_draw=False, stage_precision=False):
+             ordinary_gs_draw=False, stage_precision=False, precision_recovery=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
+    read_recovery = compressed_recovery or precision_recovery
     wait_file(directory / 'build/producer-build.json', bridge, None, timeout)
     for path in (layout, memory, first):
         wait_file(path, bridge, None, timeout)
@@ -541,6 +544,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
                                          paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
+                                         precision_recovery=precision_recovery,
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
@@ -592,7 +596,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 if index:
                     wait_file(packet, bridge, running, timeout)
                     identities[packet] = digest(packet)
-                if (advanced_barrier or compressed_recovery) and index:
+                if (advanced_barrier or read_recovery) and index:
                     baseline = results / (stem + '.before.memory')
                     uploads = session / (stem + '.append.memory')
                     mappings = session / (stem + '.append.ptes')
@@ -612,6 +616,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 patch_recovery = None
                 if paired_recovery:
                     _, mode, read_stage, uniform = PAIRED_RECOVERY_CASES[index % len(PAIRED_RECOVERY_CASES)]
+                elif precision_recovery and index == 0:
+                    mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'precision'
                 elif compressed_read_fault or (compressed_recovery and index == 0):
                     mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'compressed'
                 else:
@@ -632,9 +638,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     command, regs, writable, fault = geometry
                 else:
                     command, regs, writable, fault = capture(data, discovery, row_context, row, mode=mode)
-                if compressed_recovery:
+                if read_recovery:
                     if index:
-                        require(regs[0x14c] == original_satp, 'compressed recovery changed its Sv32 root or ASID')
+                        require(regs[0x14c] == original_satp, 'read recovery changed its Sv32 root or ASID')
                     else:
                         original_satp = regs[0x14c]
                 if sample_followup_profile is not None:
@@ -673,7 +679,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         row['wideRasterShape'] = wide_raster_shape
                     if ordinary_index_bytes != 1:
                         row['indexBytes'] = ordinary_index_bytes
-                    if (advanced_barrier or compressed_recovery) and index:
+                    if (advanced_barrier or read_recovery) and index:
                         # Both ordinary draws use the same linked programs.
                         # Check their original bytes in each protected graph.
                         code = base_programs
@@ -683,13 +689,13 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                             path = regular(session / f'{stem}-stage-{stage}.words')
                             code.append(path.read_bytes())
                             identities[path] = digest(path)
+                    if stage_precision:
+                        verify_stage_precision_programs(code)
+                        row['stagePrecision'] = True
                     uniform_lines, tes_read = protected_graph(initial, regs, row_context, row, code,
                                                               abi10_profile=abi10_profile)
                     if gather_textures:
                         verify_gather_programs(code)
-                    if stage_precision:
-                        verify_stage_precision_programs(code)
-                        row['stagePrecision'] = True
                     if compressed_textures:
                         verify_compressed_programs(code)
                     if compressed_recovery:
@@ -713,7 +719,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if cross_context:
                         observe_context_mapping(context_mappings, row_context, regs, tes_read,
                                                 uniform_lines['tes']['default'])
-                    if (advanced_barrier or compressed_recovery) and not index:
+                    if (advanced_barrier or read_recovery) and not index:
                         base_programs = code
                     elif patch_endpoints:
                         variant = row['patchEndpoint']
@@ -908,7 +914,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, wide_raster_shape=None, polygon_offset=False,
         texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-        attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False):
+        attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False):
     sampler_arrays = sampler_arrays or varying_capacity
     checked_textures = (checked_textures or buffer_textures or gather_textures or layered_textures or
                         multisample_textures or border_textures or sampler_arrays or shadow_gather_textures or
@@ -941,6 +947,9 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     ordinary_textures = (sampler_arrays or buffer_textures or multisample_textures or
                          layered_textures or gather_textures or border_textures or shadow_gather_textures or
                          compressed_textures or texture_extents)
+    read_recovery = compressed_recovery or precision_recovery
+    require(not precision_recovery or (stage_precision and not (compressed_recovery or compressed_read_fault)),
+            'precision read recovery requires the five-stage precision draw')
     require(not stage_precision or (ordinary_domain is not None and buffer_textures),
             'five-stage precision requires the ordinary buffer texture draw')
     require(not texture_extents or (ordinary_domain is not None and verilator),
@@ -1033,7 +1042,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     elif instance_divisor:
         count, success = RECORDS, MESA_INSTANCE_SUCCESS
     elif ordinary_domain is not None:
-        count = 2 if feedback_append or advanced_barrier or compressed_recovery else 1
+        count = 2 if feedback_append or advanced_barrier or read_recovery else 1
         success = (f'ORIGINAL_MESA_JOINT_FEEDBACK_DUT_CLEANUP records={count}' if feedback_capture else
                    f'ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records={count}')
     elif attribute_capacity:
@@ -1136,7 +1145,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
                     joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs,
                     attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw,
-                    stage_precision=stage_precision)
+                    stage_precision=stage_precision, precision_recovery=precision_recovery)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1145,7 +1154,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     geometry_mode = '--active-joint-geometry-owner-series'
                     if joint_then_sample:
                         geometry_mode = '--active-joint-then-sample'
-                    elif advanced_barrier or compressed_recovery:
+                    elif advanced_barrier or read_recovery:
                         geometry_mode = '--active-joint-geometry-continuation'
                     args = ([executable, feedback_mode, memory, results, session] if feedback_capture else
                             [executable, geometry_mode, memory, results, session, str(count)])
@@ -1186,6 +1195,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        texture_extents=texture_extents, varying_capacity=varying_capacity,
                                        sample_followup_profile=sample_followup_profile,
                                        ordinary_gs_draw=ordinary_gs_draw, stage_precision=stage_precision,
+                                       precision_recovery=precision_recovery,
                                        joint_sample_inputs=joint_sample_inputs,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
@@ -1313,6 +1323,8 @@ def main():
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
                          help='replay all 16 vertex attributes with the Gallium stage sampler arrays on GJP5')
+    fixture.add_argument('--ordinary-stage-precision-recovery', choices=MESA_DOMAINS,
+                         help='fault the FS precision operand and repeat the five-stage draw on the same device')
     fixture.add_argument('--ordinary-stage-precision', choices=MESA_DOMAINS,
                          help='replay fused and separately rounded products through all five stages')
     fixture.add_argument('--ordinary-buffer-textures', choices=MESA_DOMAINS,
@@ -1396,7 +1408,8 @@ def main():
             parser.error('--attachmentless-patch-samples requires --verilator')
         attachmentless_sample_mode = args.attachmentless_patch_samples.bit_length() - 1
     ordinary_arrays = args.ordinary_sampler_arrays or args.ordinary_sampler_array_attributes
-    ordinary_draw = (args.ordinary_draw or args.ordinary_gs_draw or
+    precision_recovery = args.ordinary_stage_precision_recovery is not None
+    ordinary_draw = (args.ordinary_draw or args.ordinary_gs_draw or args.ordinary_stage_precision_recovery or
                      args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
                      args.ordinary_advanced_blend or
                      ordinary_arrays or args.ordinary_buffer_textures or args.ordinary_stage_precision or
@@ -1406,7 +1419,7 @@ def main():
                      ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity
                       or attachmentless_sample_mode is not None else None))
     sampler_arrays = args.sampler_arrays or ordinary_arrays is not None or args.ordinary_varying_capacity
-    stage_precision = args.ordinary_stage_precision is not None
+    stage_precision = args.ordinary_stage_precision is not None or precision_recovery
     buffer_textures = args.buffer_textures or args.ordinary_buffer_textures is not None or stage_precision
     multisample_textures = args.multisample_textures or args.ordinary_multisample_textures is not None
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
@@ -1551,7 +1564,7 @@ def main():
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
         joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode,
-        ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision)
+        ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision, precision_recovery=precision_recovery)
     if attachmentless_sample_mode is not None:
         print(f'Attachmentless Gallium PATCHES at {args.attachmentless_patch_samples} samples verified '
               'private frame state, memory guards, retirement and cleanup.')
@@ -1576,6 +1589,11 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement.')
+    elif precision_recovery:
+        print(f'Ordinary Gallium {ordinary_draw} PATCHES verified the FS precision read fault, preserved '
+              'both sets of attachments on failure and repeated all five stages on the same device.')
+    elif stage_precision:
+        print(f'Ordinary Gallium {ordinary_draw} PATCHES verified fused and precise arithmetic in all five stages.')
     elif args.compressed_read_fault_recovery:
         print(f'Original Gallium {ordinary_draw} PATCHES draws verified fragment compressed read fault retirement '
               'and healthy reuse of the compressed source on one DUT.')
