@@ -350,11 +350,11 @@ def verify_flow_program(program):
         require(not word >> 31 and not offset % 4, 'invalid forward SIMT branch')
         return pc + offset // 4
 
-    # The executable allocation has fixed capacity. Require just one CEASE,
-    # followed only by unused words.
+    # The host fixture poisons the unused part of the fixed-size code GEM.
     cease = 0x30500073
     fence = 0x0330000f
-    require(cease in program and not any(program[program.index(cease) + 1:]), 'missing or early termination')
+    require(cease in program and all(word == 0xa5a5a5a5 for word in program[program.index(cease) + 1:]),
+            'missing or early termination')
     program = program[:program.index(cease) + 1]
     sync = [i for i, word in enumerate(program) if word & 0x707f == 0x305b]
     exits = [i for i, word in enumerate(program) if word & 0x707f == 0x105b]
