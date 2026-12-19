@@ -1493,6 +1493,42 @@ sbt 'testOnly opengpu.graphics.TypedDepthStencilSpec' \
     'testOnly opengpu.graphics.TypedSampleResolveSpec -- -z "resolve every typed format"'
 ```
 
+### GLES depth mip visibility
+
+The default GLES 3.1 context uses the device's advertised capabilities
+and two ESSL 3.00 draws. The first draw clears mip 1 of an 8×8 texture
+to depth 1 and writes depth 0 in its left two columns. The original base
+level must remain intact. The second draw selects mip 1 as its base and
+samples the same 4×4 storage through a read-only view. The linear shadow
+sampler compares each tap with 0.5 before interpolation. Each shader
+writes location zero with all four channels enabled.
+
+All four cases passed on the dual-CU GSS6/GJP6 model. Every row had
+the following grayscale values with alpha 255.
+
+| Rendered texture | Comparison | Four pixels |
+|---|---|---|
+| D16 and D24 | `LEQUAL` | 0, 128, 255, 255 |
+| D16 and D24 | `GEQUAL` | 255, 128, 0, 0 |
+
+The two draws use one device, address space and reset per case. Checks
+cover the original programs and allocations, scissor, depth and sampler
+state, both GNY2 completions, every output pixel, API readback and
+cleanup. The setup also requires the scaled nearest depth blit to return
+without a GL error. The subsequent clear replaces its output. The desktop
+case below checks the actual blit pixels separately.
+
+Use the [shared GSS6/GJP6 model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+
+```sh
+for bits in 16 24; do
+  for comparison in lequal gequal; do
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+      "--public-gles31-rendered-d${bits}-$comparison"
+  done
+done
+```
+
 ### Rendered D16 texture comparison
 
 Gallium uses the same pitched allocation for an ordinary single-sample 2D
@@ -1523,7 +1559,7 @@ and the 1×, 2× and 4× screen-linear cases reused that executable. All 13
 replays matched their independent pixel references and passed the allocation,
 retirement and context-cleanup checks.
 
-Device readback through default capability negotiation remains pending for
+Device readback through default desktop capability negotiation remains pending for
 these four cases. Public per-sample shader interfaces and 640×480 at 60 FPS
 also remain pending.
 [Depth-texture specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_depth_texture.txt) · [Comparison specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shadow.txt)
