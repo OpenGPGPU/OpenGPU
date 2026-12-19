@@ -160,6 +160,52 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overlap'):
             check([], desktop=True, translate=lambda a, n: padding if a == 0x303000 else a)
 
+    def test_split_fragment_texture_table_requires_reversed_high_units(self):
+        from types import SimpleNamespace
+        from native_sample_owner_oracle import verify_combo_texture_table
+
+        # Independent fragment table for units 111..96. The low sixteen
+        # allocations are the vertex inputs and must never satisfy a read.
+        va = 0x1000
+        bindings, images, samplers = va + 128, va + 1152, va + 3200
+        root = (0x47585201, 128, 1, 1, 1, 1, 1, 16, bindings, images, 0,
+                images, samplers, 0, samplers, 0, samplers + 1024, 0) + (0,) * 14
+        records, views, ranges = {}, [], []
+
+        def record(address, count, *fields):
+            records[address] = struct.pack(f'<{count}I', *fields, *([0] * (count - len(fields))))
+
+        for index in range(32):
+            base = 0x10000 + index * 4096
+            ranges.append((base, base + 4096, None))
+            views.append(dict(allocation=dict(physical=base, bytes=4096), offset=0, bytes=8))
+            if index < 16:
+                continue
+            slot = 31 - index
+            level = 0x4000 + slot * 128
+            record(bindings + slot * 64, 16, 0x47584201, 64, 1, 1, 1, 1, 1, slot, slot, slot)
+            record(samplers + slot * 64, 16, 0x47585301, 64, 1, 1, 1, 1, slot, 0, 0, 1, 1)
+            record(images + slot * 128, 32, 0x47584901, 128, 1, 1, 1, 1, slot, 0, 3, 0, 0,
+                   2, 1, 1, 1, base, base + 8, 0, 0, level)
+            record(level, 32, 0x47584c01, 128, 1, 1, 1, 1, 0, 0, 0, base, base + 8, 0,
+                   base, 2, 1, 1, 1, 8, 0, 0, 0, 0, 0, 0, 4)
+            records[base] = bytes((20 - slot, 159 - slot, 224, 255, 36 - slot, 159 - slot, 225, 255))
+
+        def check(inputs, writable=()):
+            space = SimpleNamespace(read=lambda a, n: records[a][:n], physical=lambda a, n: a)
+            return verify_combo_texture_table(SimpleNamespace(ranges=ranges), space, writable, set(),
+                                              inputs, 1, va, root, True, split=True)
+
+        self.assertEqual(check(views), {start for start, _, _ in ranges[16:]})
+        for name, inputs in (('missing', views[:-1]), ('vertex alias', views[:-1] + [views[0]]),
+                             ('swapped', views[:-2] + views[-2:][::-1]),
+                             ('offset', views[:-1] + [dict(views[-1], offset=4)])):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check(inputs)
+        end = ranges[-1][1]
+        with self.assertRaisesRegex(ValueError, 'texture allocation'):
+            check(views, [(end - 1, end)])
+
     def test_dual_stage_targets_and_indexed_masks(self):
         from native_sample_owner_oracle import dual_stage_indexed_pixel, dual_stage_pixel
 
