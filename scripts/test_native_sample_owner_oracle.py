@@ -357,7 +357,7 @@ class SampleByteOracleTests(unittest.TestCase):
         expected = {'rgba8': 4624, 'rgba8-srgb': 4624, 'rgba8-srgb-sample0': 2312, 'rgba32f': 9248,
                     'r8-sample0': 1156, 'rg8-sample0': 2312, 'rgba16f-sample0': 2312,
                     'rgb8-sample0': 51, 'rgb16f-sample0': 102, 'rgb32f-sample0': 204,
-                    'rgba32f-sample0': 4624, 'd24s8': 2312,
+                    'rgba32f-sample0': 4624, 'd24s8': 2312, 'color-3-reuse': 96,
                     'd16': 48, 'd24': 48, 'd32f': 48, 'd32fs8': 48, 's8': 24}
         for fmt, size in enumerate(oracle.COLOR_RESOLVE_BYTES):
             # Three source pixels in each of two rows. R8 and R16
@@ -378,6 +378,25 @@ class SampleByteOracleTests(unittest.TestCase):
         for fmt, expected in ((2, 'ff40bf'), (4, '17fa'), (5, 'bff4'), (6, '2ffa'), (8, 'ff89e1ff'),
                               (17, 'f9ff0d00'), (22, '05112603'), (27, '054460c2'), (34, '00b80034003e003c')):
             self.assertEqual(oracle.typed_mrt_texel(fmt)[1], bytes.fromhex(expected))
+
+    def test_recycled_resolve_handle_cannot_replace_or_alias_the_source(self):
+        memory = Mock(ranges=[(0x1000, 0x2000, 0), (0x2000, 0x3000, 4096)])
+        memory.read.return_value = b'\x3c' * 4096
+        desc = {'source': {'physical': 0x1000, 'bytes': 4096},
+                'replacement': {'physical': 0x2000, 'bytes': 4096},
+                'resourceMaps': [{'physical': 0x1000, 'bytes': 4096}], 'privateSegments': []}
+        oracle.verify_replacement_gem(memory, desc, [(0x3000, 0x4000)])
+        memory.read.assert_called_once_with(0x2000, 4096)
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            oracle.verify_replacement_gem(memory, dict(desc, replacement=desc['source']), [])
+        with self.assertRaisesRegex(ValueError, 'write authority'):
+            oracle.verify_replacement_gem(memory, desc, [(0x2fff, 0x3001)])
+        for name in ('resourceMaps', 'privateSegments'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'mapped'):
+                oracle.verify_replacement_gem(memory, {**desc, name: [{'physical': 0x1fff, 'bytes': 2}]}, [])
+        memory.read.return_value = b'\x3c' * 4095 + b'\xa5'
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            oracle.verify_replacement_gem(memory, desc, [])
 
     def test_all_color_resolves_distinguish_selected_and_averaged_samples(self):
         self.assertEqual(len(oracle.COLOR_RESOLVE_BYTES), 36)
