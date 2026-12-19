@@ -24,7 +24,8 @@ inline const char *owner_factory_id(OwnerFactory factory) {
     factory==OwnerFactory::sample_raster_mask ? "two-cu-vga60-owner-v2-sample-raster-mask-stage" :
     factory==OwnerFactory::sample_pixel_mask ? "two-cu-vga60-owner-v2-sample-pixel-mask-stage" :
     factory==OwnerFactory::sample_center_coverage ? "two-cu-vga60-owner-v2-sample-center-coverage-stage" :
-    factory==OwnerFactory::sample_joint_geometry ? "two-cu-vga60-owner-v2-sample-joint-geometry-stage" :
+    factory==OwnerFactory::sample_joint_geometry ? (JointGeometryCapture::ordered_dither ?
+      "two-cu-vga60-owner-v2-sample-joint-dither-stage" : "two-cu-vga60-owner-v2-sample-joint-geometry-stage") :
       "two-cu-vga60-owner-v2-image-float-stage";
 }
 inline const char *owner_factory_stage(OwnerFactory factory) {
@@ -37,14 +38,15 @@ inline const char *owner_factory_stage(OwnerFactory factory) {
     factory==OwnerFactory::sample_raster_mask ? "geometry-compute-sample-raster-mask" :
     factory==OwnerFactory::sample_pixel_mask ? "geometry-compute-sample-pixel-mask" :
     factory==OwnerFactory::sample_center_coverage ? "geometry-compute-sample-center-coverage" :
-    factory==OwnerFactory::sample_joint_geometry ? "geometry-compute-sample-joint-geometry" :
+    factory==OwnerFactory::sample_joint_geometry ? (JointGeometryCapture::ordered_dither ?
+      "geometry-compute-sample-joint-dither" : "geometry-compute-sample-joint-geometry") :
       "geometry-compute-sample-image-float";
 }
 inline std::vector<Command> owner_factory_words(OwnerFactory factory) {
   owner_factory_id(factory);
   if(factory==OwnerFactory::sample_joint_geometry) {
     auto words=JointGeometryCapture::profile(OPENGPU_JOINT_GEOMETRY_PROFILE_CHECKED_TEXTURE_MAGIC,true,true);
-    // The ordinary UAPI still streams the 112 words up to and including GSS6.
+    // The ordinary UAPI ends after the eight sample transport words.
     words.resize(words.size()-4);
     return words;
   }

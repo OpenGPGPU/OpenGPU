@@ -14,7 +14,7 @@ import native_sample_owner_protocol as protocol
 from native_joint_geometry_live_oracle import CHECKED_TEXTURE_PROFILE, SAMPLE_INPUT_PROFILE
 from owner_resource_contract import (SAMPLE_PROFILE, SAMPLE_COVERAGE_PROFILE, SAMPLE_INTERPOLATION_PROFILE,
     SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE, IMAGE_FLOAT_PROFILE,
-    SAMPLE_JOINT_GEOMETRY_PROFILE)
+    SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,8 +31,8 @@ def profile(owner_profile=SAMPLE_PROFILE):
             zip(protocol.AUXILIARY, (0x47550002, caps, 0x160, 1048576, 0x02040810))])
 
 
-def joint_sample_profiles(*, joint_sample_inputs=False):
-    sample = profile(SAMPLE_JOINT_GEOMETRY_PROFILE)
+def joint_sample_profiles(*, joint_sample_inputs=False, ordered_dither=False):
+    sample = profile(SAMPLE_JOINT_DITHER_PROFILE if ordered_dither else SAMPLE_JOINT_GEOMETRY_PROFILE)
     sample['registers'][1]['value'] |= 1 << 18
     geometry = list(SAMPLE_INPUT_PROFILE if joint_sample_inputs else CHECKED_TEXTURE_PROFILE)
     geometry[1] |= 1 << 8
@@ -508,6 +508,22 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(words[:-2])
 
+    def test_ordered_dither_requires_matching_sample_and_joint_discovery(self):
+        old_sample, old_joint = joint_sample_profiles(joint_sample_inputs=True)
+        sample, joint = joint_sample_profiles(joint_sample_inputs=True, ordered_dither=True)
+        wire = protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_DITHER_PROFILE, joint_profile=joint)
+        self.assertEqual(wire[:8], b'OGNP0004')
+        differences = [(b['address'], b['value']) for a, b in zip(old_sample['words'], sample['words']) if a != b]
+        self.assertEqual(differences, [(0x520, 0x47535307), (0x528, 7), (0x52c, 2047)])
+        for owner, selected, other in (
+                (SAMPLE_JOINT_GEOMETRY_PROFILE, old_sample, joint),
+                (SAMPLE_JOINT_DITHER_PROFILE, sample, old_joint),
+                (SAMPLE_JOINT_DITHER_PROFILE, old_sample, joint),
+                (SAMPLE_JOINT_DITHER_PROFILE, sample, None),
+                (SAMPLE_JOINT_DITHER_PROFILE, sample, joint_sample_profiles(ordered_dither=True)[1])):
+            with self.assertRaises(ValueError):
+                protocol.bridge_profile_bytes(selected, owner_profile=owner, joint_profile=other)
+
     def test_shared_bridge_binds_both_observations(self):
         for joint_sample_inputs, magic in ((False, 0x474a5005), (True, 0x474a5006)):
             with self.subTest(joint_sample_inputs=joint_sample_inputs):
@@ -578,6 +594,11 @@ class SampleProtocolTests(unittest.TestCase):
                                               SAMPLE_CENTER_COVERAGE_PROFILE)
         self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1'],
                                               SAMPLE_JOINT_GEOMETRY_PROFILE)
+
+    def test_cpp_ordered_dither_discovery(self):
+        self.check_cpp_actual_mmio_observation(['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1',
+                                                '-DOPENGPU_OWNER_ORDERED_DITHER_STAGE=1'],
+                                               SAMPLE_JOINT_DITHER_PROFILE)
 
     def check_cpp_actual_mmio_observation(self,selection,owner_profile):
         parent = ROOT / '.artifacts'; parent.mkdir(exist_ok=True)

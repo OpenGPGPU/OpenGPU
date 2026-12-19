@@ -846,6 +846,14 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     self.assertTrue(has_gab1)
                     self.assertFalse(has_sample)
                 check.assert_called_with(revision)
+                with self.assertRaisesRegex(ValueError, 'ordered dither model'):
+                    controller.verilator_qualification(root, rtl, ordered_dither=True)
+                for flag in (True, 1, 'false'):
+                    generation_path.write_text(json.dumps(dict(generation, ordered_dither=flag)))
+                    with self.assertRaisesRegex(ValueError, 'ordered dither model'):
+                        controller.verilator_qualification(root, rtl)
+                    with self.assertRaisesRegex(ValueError, 'ordered dither model'):
+                        controller.verilator_qualification(root, rtl, ordered_dither=True)
                 generation_path.write_text(json.dumps(dict(generation, advanced_blend=False)))
                 with self.assertRaisesRegex(ValueError, 'requires a GAB1 GJP5 model'):
                     controller.verilator_qualification(root, rtl, require_advanced_blend=True)

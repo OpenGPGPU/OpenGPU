@@ -4,7 +4,7 @@ import struct
 
 from compute_owner_protocol import required_flags, uint
 from native_graphics_uniform_oracle import require
-from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_WORDS
+from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_WORDS, SAMPLE_JOINT_DITHER_WORDS
 
 WORDS = 46
 RECORDS = 3
@@ -120,7 +120,7 @@ class GeometryProfile:
 
 
 def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=False, checked_textures=False,
-                  advanced_blend=False, sample_transport=False, joint_sample_inputs=None):
+                  advanced_blend=False, sample_transport=False, joint_sample_inputs=None, ordered_dither=False):
     required_flags(profile, dict(schema='opengpu-protected-joint-geometry-owner-profile-v1',
                                  resetCount=1, gpuExecution=False))
     sections = []
@@ -139,10 +139,12 @@ def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=Fa
     if checked_textures:
         expected = CHECKED_TEXTURE_PROFILE
     sampled_geometry = values.get(0x600) == SAMPLE_INPUT_PROFILE[0]
+    require(type(ordered_dither) is bool and (not ordered_dither or sampled_geometry),
+            'ordered dither requires joint sample inputs')
     require(joint_sample_inputs is None or sampled_geometry == joint_sample_inputs,
             'joint sample input discovery differs from the selected RTL')
     if sampled_geometry:
-        require(sample_transport, 'joint sample inputs require GSS6')
+        require(sample_transport, 'joint sample inputs require the shared sample transport')
         expected = SAMPLE_INPUT_PROFILE
     resource_flags = 0x18b67ff if checked_textures else 0x8b67ff
     if advanced_blend:
@@ -153,7 +155,8 @@ def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=Fa
     if sample_transport:
         require(checked_textures and advanced_blend, 'joint sample discovery requires advanced blend and checked geometry')
         resource_flags = 0x1bfe7ff
-        sample = tuple((word['address'], word['value']) for word in SAMPLE_JOINT_GEOMETRY_WORDS)
+        expected_sample = SAMPLE_JOINT_DITHER_WORDS if ordered_dither else SAMPLE_JOINT_GEOMETRY_WORDS
+        sample = tuple((word['address'], word['value']) for word in expected_sample)
         require(words == sample + tuple((0x600 + 4 * i, word) for i, word in enumerate(expected)),
                 'DUT discovery lacks the exact joint sample profile')
     require(tuple(values.get(0x600 + 4 * index) for index in range(4)) == expected and
