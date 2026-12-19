@@ -164,6 +164,32 @@ OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_compute_host.py  # Linux ASan 
 make -C "$KDIR" M="$PWD/driver" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
 ```
 
+### Query object ownership
+
+Gallium restricts each visibility and primitives-written query to its
+creating context. A second context on the same screen cannot begin or
+end the scope, read its cached result, install it as a render condition,
+or unlink it. Deletion checks list membership before accessing the
+query ID or issuing a DRM request.
+
+The Linux ASan/UBSan preflights reproduced a foreign read and a foreign
+begin before the fix. With the checks in place, the owner retained a
+saturated 64-bit result across the failed operations. The transform
+feedback test retained two committed primitives, then exercised a failed
+draw, a fresh scope and an empty scope. These tests use modeled completion.
+
+Use the joint sample profile below and separate build directories.
+
+```sh
+python3 -B scripts/test_native_five.py --public-gl-vertex-producer --sanitize --build "$OUT/producer"
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
+python3 -B scripts/test_native_five.py --joint-geometry-producer \
+  --geometry-feedback --geometry-pixel-mask --sanitize --build "$OUT/feedback"
+mkdir -p "$OUT/draw-session"
+"$OUT/feedback/native-five-geometry" "$OUT/feedback/sources" --cpu-preflight \
+  "$OUT/draw-session" --feedback-draw
+```
+
 ### Public occlusion query preflight
 
 Gallium enables occlusion on the checked GSS6 transport when DRM reports
