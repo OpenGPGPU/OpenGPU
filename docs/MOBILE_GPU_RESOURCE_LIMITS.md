@@ -657,6 +657,15 @@ feedback reports 4 separate components, 64 interleaved components and 4
 separate attributes; image units are 192, combined shader output resources
 are 12, and `MAX_ELEMENT_INDEX` is 4294967295.
 
+The resource-limit preflight also binds distinct 2D textures at units 0
+and 111. Selecting unit 112 returns `GL_INVALID_ENUM` and leaves unit 111
+active with both bindings intact. The fully populated vertex and fragment
+programs use sampler arrays mapped to 0–15 and 111–96 respectively.
+For each stage, two-element writes to slots 14 and 15 with a valid first
+unit and an invalid second unit (−1 or 112) return `GL_INVALID_VALUE`.
+All 16 sampler values in that stage match their original assignments after
+each rejected write, including slot 14.
+
 A second preflight (`--public-gles31-stage-interfaces-preflight`) links
 vertex/fragment, compute and five-stage vertex/tess-control/tess-evaluation/
 geometry/fragment programs and queries the ES 3.1 program interface API.
