@@ -433,6 +433,18 @@ static void check_uncompressed_sampler_layouts(void)
             }
             assert(layout->bytes == offset);
             resource_destroy(&screen.base, r);
+            struct pipe_resource renderable = info;
+            renderable.bind |= PIPE_BIND_RENDER_TARGET;
+            const bool attachment = !volume && id < ARRAY_SIZE(test_sample_zero_ids);
+            assert(screen_is_format_supported(&screen.base, info.format, target, 0, 0, renderable.bind) == attachment);
+            r = resource_create(&screen.base, &renderable);
+            assert(!!r == attachment);
+            if (r) {
+                const struct opengpu_resource *res = opengpu_resource(r);
+                assert(res->joint_color && res->image.format == id && res->image.levels == 4);
+                assert(res->image.bytes == offset && res->image.block_bytes == test_image_formats[id].bytes);
+                resource_destroy(&screen.base, r);
+            }
         }
     }
     assert(opengpu_gallium_mip_sampler_format(PIPE_FORMAT_R8_SRGB) < 0);
@@ -455,7 +467,7 @@ static void check_array_layer_limit(void)
         struct pipe_resource info = {.format = PIPE_FORMAT_R32_UINT, .target = targets[i],
             .width0 = 2, .height0 = i + 1, .depth0 = 1, .array_size = 256,
             .last_level = 1, .bind = PIPE_BIND_SAMPLER_VIEW};
-        assert(!screen_is_format_supported(&screen.base, info.format, info.target, 0, 0,
+        assert(screen_is_format_supported(&screen.base, info.format, info.target, 0, 0,
             info.bind | PIPE_BIND_RENDER_TARGET));
         struct pipe_resource *resource = resource_create(&screen.base, &info);
         assert(resource && !opengpu_resource(resource)->joint_color);
@@ -465,7 +477,14 @@ static void check_array_layer_limit(void)
             opengpu_gallium_image_plane_offset(&layout->level[1], 255) ==
                 64 * (256 * info.height0 + 255));
         resource_destroy(&screen.base, resource);
+        info.bind |= PIPE_BIND_RENDER_TARGET;
+        resource = resource_create(&screen.base, &info);
+        assert(resource && opengpu_resource(resource)->joint_color);
+        assert(opengpu_resource(resource)->image.level[1].planes == 256);
+        resource_destroy(&screen.base, resource);
         ++info.array_size;
+        assert(!resource_create(&screen.base, &info));
+        info.bind = PIPE_BIND_SAMPLER_VIEW;
         assert(!resource_create(&screen.base, &info));
     }
     fragment_textures = false;
