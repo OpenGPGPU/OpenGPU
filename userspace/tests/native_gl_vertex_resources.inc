@@ -1168,7 +1168,9 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-clip-state-combo-draw"))
         return public_es31_clip_state_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-clip-draw"))
-        return public_es31_line_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+        return public_es31_line_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-guard-band-draw"))
+        return public_es31_line_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-line-clip-varying-draw"))
         return public_es31_line_clip_varying(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-invalid-clip-state-draw"))
@@ -1178,7 +1180,9 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-side-clip-draw"))
         return public_es31_side_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-clip-draw"))
-        return public_es31_point_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+        return public_es31_point_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-point-guard-band-draw"))
+        return public_es31_point_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-perspective-clip-draw"))
         return public_es31_perspective_clip(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-perspective-extreme-varying-draw"))
