@@ -337,14 +337,18 @@ static bool jg_fragment_semantics(const void *f,
 {
     u32 payload=jg_get(f,JF(VERSION)),blend=jg_get(f,JF(BLEND_VERSION));
     const u32 tests=jg_get(f,JF(TESTS_VERSION));
+    const bool coverage=tests==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
+                        tests==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE;
+    const bool dither=tests==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER ||
+                      tests==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE;
     u32 abi=jg_get(f,JF(FRAGMENT_VERSION));
     u32 interpolation=jg_get(f,JF(INTERPOLATIONPROGRAMVERSION));
     u32 varyings=jg_get(f,JF(FRAGMENT_VARYINGSLOTS)),colors=jg_get(f,JF(FRAGMENT_COLORSLOTS));
     u64 centroid=jg_wide(f,JF(FRAGMENT_CENTROIDMASK));
     if((interpolation && (!s->profile.sample_inputs ||
         interpolation!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)) ||
-        (tests!=1 && !(s->profile.sample_inputs && s->ordered_dither &&
-                       tests==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER)) ||
+        (tests!=1 && (!s->profile.sample_inputs || (!coverage && !dither))) ||
+        (coverage && !s->alpha_to_coverage) || (dither && !s->ordered_dither) ||
         !((payload==1 && blend!=2 && blend!=3) || (payload==2 && blend==2) ||
           (s->profile.advanced_blend && payload==3 && blend==3)))return false;
     if(jg_get(f,JF(ENGINECOUNT))!=s->profile.engines || varyings>16 || colors>4 ||

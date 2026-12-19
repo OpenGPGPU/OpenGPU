@@ -1229,7 +1229,7 @@ static int joint_retain_textures(struct native_sources *sources, const struct jo
 static int joint_build_geometry(struct opengpu_private_snapshot *owner,
     const struct opengpu_protected_tessellation_joint_source *s,
     const struct opengpu_joint_geometry_plan *geometry_plans,
-    const struct opengpu_protected_tessellation_joint_geometry_profile *profile, bool ordered_dither,
+    const struct opengpu_protected_tessellation_joint_geometry_profile *profile, const struct opengpu_device *gpu,
     const struct opengpu_native_job_copy *copy, const struct opengpu_joint_feedback_object *feedback,
     const struct joint_texture_capture *textures, u32 *segment)
 {
@@ -1243,7 +1243,10 @@ static int joint_build_geometry(struct opengpu_private_snapshot *owner,
         .plan_count = s->plan_count, .state_plan_count = s->state_plan_count,
         .resource_count = s->resource_count, .context = s->context, .pass = s->pass, .generation = s->generation,
         .geometry_plans = geometry_plans, .geometry_plan_count = s->range_count, .profile = *profile,
-        .ordered_dither = ordered_dither,
+        .ordered_dither = gpu->hw.native_sample_transport &&
+            opengpu_native_sample_ordered_dither(&gpu->hw.native_sources),
+        .alpha_to_coverage = gpu->hw.native_sample_transport &&
+            opengpu_native_sample_alpha_to_coverage(&gpu->hw.native_sources),
         .feedback = feedback ? &feedback->source : NULL,
         .textures = textures ? &textures->source : NULL,
     };
@@ -1427,9 +1430,7 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         goto out_exec;
     }
     ret = geometry ? joint_build_geometry(job->native_owner, &source, records[JOINT_GEOMETRY_PLANS],
-                       &geometry_profile, gpu->hw.native_sample_transport &&
-                           opengpu_native_sample_ordered_dither(&gpu->hw.native_sources),
-                       &copy, feedback, textures, &job->native_job_segment) :
+                       &geometry_profile, gpu, &copy, feedback, textures, &job->native_job_segment) :
         opengpu_protected_tessellation_joint_build(job->native_owner, &source, &copy, &job->native_job_segment);
     if (!ret)
         ret = opengpu_admission_native_lock(gpu);
