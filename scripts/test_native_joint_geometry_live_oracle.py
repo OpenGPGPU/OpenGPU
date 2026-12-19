@@ -306,6 +306,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
         flags = dict(checked_textures=True, advanced_blend=True, sample_transport=True)
         verified = profile_words(source, **flags)
         self.assertEqual(len(verified.discovery), 121)
+        self.assertEqual(verified.geometry_version, 5)
         with self.assertRaises(ValueError):
             profile_words(source, checked_textures=True, advanced_blend=True)
         for address in (0x368, 0x398, 0x52c, 0x604):
@@ -322,6 +323,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                        for i, value in enumerate(SAMPLE_INPUT_PROFILE)]
         sampled = profile_words(source, **flags, joint_sample_inputs=True)
         self.assertEqual(sampled.words[:-4], verified.words[:-4])
+        self.assertEqual(sampled.geometry_version, 6)
         with self.assertRaisesRegex(ValueError, 'differs from the selected RTL'):
             profile_words(source, **flags, joint_sample_inputs=False)
         source['words'][-3]['value'] ^= 1 << 9
