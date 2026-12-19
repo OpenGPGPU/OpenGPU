@@ -111,6 +111,44 @@ Owner cleanup remains unqualified until every shootdown is applied and checked
 on the same live DUT. This work does not close GLES/KHR,
 ordinary native geometry-shader admission, or the VGA/60-FPS product gate.
 
+## Native rollback and handle reuse
+
+Ordinary, tessellation and joint submissions retain the original GEM array
+and its count together if rollback cannot revoke a published mapping. The
+ordinary ioctl test failed enqueue, timed out waiting for idle, closed every
+original handle, then failed an ASID invalidation. The context and one
+reference per unique GEM survived both failures. The scheduler never
+published a fence. Only the test fixture retried revocation after simulating
+external recovery. Production keeps the device wedged on revocation failure.
+
+In a separate case, two contexts reused a closed uniform handle while the
+first job held the old GEM. A missing handle and a mismatched context were
+rejected. The private page tables returned different uniform words for the
+two jobs. Cancelling the newer job released only the replacement GEM.
+Direct texture snapshot tests rejected an empty namespace, a remapped slot
+and an extra stage before resolving any GEM, then published the valid slot
+and checked release of its mappings.
+
+These host checks exercise the driver with modeled OS and MMIO services.
+They do not measure device reset or recovery time. In the pinned Linux
+environment, run the following with a writable `.artifacts` directory.
+
+```sh
+export OPENGPU_TEST_SANITIZERS=1
+for suite in context_lifetime private_snapshot native_submit native_mmio_capture \
+    native_layered_snapshot native_sample_submit_bridge protected_tessellation_submit \
+    protected_tessellation_joint_geometry_host protected_tessellation_joint; do
+  python3 -B "scripts/test_$suite.py" || exit 1
+done
+```
+
+The layered submit and ABI checks passed with macOS Clang targeting i386,
+x86-64 and ARM64 Linux.
+
+```sh
+CC=clang python3 -B scripts/test_native_layered_submit.py
+```
+
 ## Combined mainline source validation
 
 The native VS/FS program snapshot now captures its complete source view and
