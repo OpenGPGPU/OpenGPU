@@ -810,7 +810,8 @@ by FP32 subtraction. The independent checker validates both gather indices,
 operand order, program and texture bytes, all output rows, guards, GNY2
 completion and cleanup. API readback agreed. This checks derivatives in
 uniform control flow before discard. It makes no claim about derivatives
-inside nonuniform control flow.
+inside nonuniform control flow. The default ES 3.1 discard draw also
+passed on the same model, retaining three red columns and one clear column.
 
 The four focused Scala suites passed 27 cases. They include mixed and
 helper-only masks, local and external payloads, suppression of external
@@ -823,6 +824,8 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --public-gles32-helper-derivatives-draw-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
   --public-gles32-helper-derivatives-draw
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-discard-draw
 python3 -B -m unittest discover -s scripts -p 'test_native_sample_owner*.py'
 sbt -batch -Dopengpu.simJobs=2 'set Test / parallelExecution := false' \
   'testOnly opengpu.core.execute.fpu.Fp32FmaLaneSpec opengpu.core.memory.HelperInvocationPolicySpec opengpu.core.frontend.simt.SimtControlFlowFaultSpec opengpu.core.HelperInvocationCuSpec'
