@@ -342,7 +342,39 @@ def verify(initial, returned, description):
     verify_byte_changes(initial, returned, [(output, expected)])
 
 
-def public_gles31_ready(memory, description, data, profile):
+def verify_flow_program(program):
+    """Check the executed loop, two write regions and ordering in the original code GEM."""
+    def branch_target(pc):
+        word = program[pc]
+        offset = ((word >> 7 & 1) << 11 | (word >> 25 & 63) << 5 | (word >> 8 & 15) << 1)
+        require(not word >> 31 and not offset % 4, 'invalid forward SIMT branch')
+        return pc + offset // 4
+
+    sync = [i for i, word in enumerate(program) if word & 0x707f == 0x305b]
+    exits = [i for i, word in enumerate(program) if word & 0x707f == 0x105b]
+    jumps = [i for i, word in enumerate(program) if word & 0x7f == 0x6f]
+    require(len(sync) == 2 and len(exits) == len(jumps) == 1, 'lost loop or nested condition')
+    loop, condition = sync
+    jump, = jumps
+    marker = jump + 1
+    jal = program[jump]
+    offset = ((jal >> 21 & 1023) << 1 | (jal >> 20 & 1) << 11 | (jal & 0xff000)) - (jal >> 31 << 20)
+    require(jal & 0xfff == 0x6f and 4 * (loop + 1 - jump) == offset < 0 and
+            marker < len(program) and program[marker] == 0x205b and
+            branch_target(loop) == branch_target(exits[0]) == marker,
+            'wrong loop backedge or exit join')
+    stores = [i for i, word in enumerate(program) if word & 0xfe007fff == 0x4200002b]
+    fences = [i for i, word in enumerate(program) if word == 0x0330000f]
+    require(len(stores) == 4 and len(fences) == 2 and program[-2:] == [0x0330000f, 0x30500073],
+            'lost a buffer write, fence or final termination')
+    join = branch_target(condition)
+    require(loop < exits[0] < stores[0] < condition < condition + 1 < stores[1] < join < jump and
+            program[condition + 1] & 0x707f == 0x005b and program[join] == 0x205b and
+            stores[1] < branch_target(condition + 1) < join and
+            marker < fences[0] < stores[2] < stores[3] < fences[1], 'wrong conditional or publication order')
+
+
+def public_gles31_ready(memory, description, data, profile, *, flow=False):
     _, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
     context = description['context']
     satp = registers[0x14c]
@@ -362,6 +394,8 @@ def public_gles31_ready(memory, description, data, profile):
     require({5, 29 if description['gather'].get('msaa') else 28} <= vector_texture_ops and
             (6 in vector_texture_ops or any(word & 0xfe00707f == 0x0c00000b for word in program)),
             'default GLES compute lost a fetch, buffer size query or gather')
+    if flow:
+        verify_flow_program(program)
 
     buffer = (description['inputPhysical'], description['inputBytes'])
     gather = (description['gather']['physical'], description['gather']['bytes'])
@@ -378,7 +412,8 @@ def public_gles31_ready(memory, description, data, profile):
             descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
             descriptor[11] - descriptor[10] == 64 and
             translate(memory, satp, descriptor[10], 15) == output[0] and
-            (output[0], output[0] + 64) in writable and memory.read(output[0], 64) == bytes(64),
+            (output[0], output[0] + 64) in writable and
+            memory.read(output[0], 64) == (GUARD * 16 if flow else bytes(64)),
             'default GLES compute lost its original writable SSBO extent')
 
     root = description['textureRoot']
@@ -443,9 +478,22 @@ def public_gles31_ready(memory, description, data, profile):
                     'default GLES compute lost the original gather rows')
 
 
-def verify_public_gles31(initial, returned, description):
+def verify_public_gles31(initial, returned, description, *, flow=False):
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
-    if description['gather'].get('msaa'):
+    if flow:
+        # Derive each partial sum directly from the checked source texels.
+        # The odd iteration only executes in lanes two and three.
+        expected = bytearray(GUARD * 16)
+        for lane, value in enumerate(values):
+            seed = BUFFER_RANGE_TEXELS + value
+            result = 3**lane * seed + sum(3**(lane - 1 - i) * (43 + i) for i in range(lane))
+            struct.pack_into('<I', expected, 16 * lane, result)
+            struct.pack_into('<I', expected, 16 * lane + 12, 27 + lane)
+            if lane:
+                struct.pack_into('<I', expected, 16 * lane + 4, result)
+            if lane >= 2:
+                struct.pack_into('<I', expected, 16 * lane + 8, 9 * seed + 3 * 43 + 44)
+    elif description['gather'].get('msaa'):
         # Lane selects (layer=lane&1, sample=lane>>1) of the seeded (0,0) texel;
         # the float sampler returns red/255, stored via floatBitsToUint.
         expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, bits, bits)
