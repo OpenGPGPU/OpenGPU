@@ -184,11 +184,11 @@ static inline bool opengpu_checked_texture_token(unsigned opcode, const struct t
     if (texture->Texture == TGSI_TEXTURE_CUBE_ARRAY)
         return opcode == TGSI_OPCODE_TEX;
     if (texture->Texture == TGSI_TEXTURE_CUBE)
-        return function == 4 && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
+        return function == 4;
     if (texture->Texture == TGSI_TEXTURE_BUFFER)
         return function == 5;
     if (texture->Texture == TGSI_TEXTURE_3D)
-        return (function == 4 || function == 5) && texture->ReturnType == TGSI_RETURN_TYPE_FLOAT;
+        return function == 4 || function == 5;
     return function && (texture->Texture == TGSI_TEXTURE_1D || texture->Texture == TGSI_TEXTURE_1D_ARRAY ||
         texture->Texture == TGSI_TEXTURE_2D || texture->Texture == TGSI_TEXTURE_2D_ARRAY);
 }
