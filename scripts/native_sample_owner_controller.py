@@ -364,6 +364,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     joint_rtl = getattr(args, 'joint_verilator_rtl', None)
     default_shadow = getattr(args, 'default_shadow_capability', False)
     blend_draws = indexed_blend or advanced_blend
+    dual_stage_msaa = public_multisample == 'dual-stage'
     rendered_msaa = gallium_textures == 'rendered-msaa'
     rendered_cube = gallium_textures == 'rendered-cube-array'
     rendered_texture = rendered_msaa or rendered_cube
@@ -472,7 +473,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or public_gles_textures in ('3.1 dual-stage-indexed draw',
+        if blend_draws or dual_stage_msaa or public_gles_textures in ('3.1 dual-stage-indexed draw',
                 '3.1 shared-edge-clip draw', '3.1 shared-edge-clip-cw draw',
                 '3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-stencil draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 four-attachments-independent-blend draw', '3.1 four-attachments-independent-blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
@@ -580,13 +581,15 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 elif rendered_texture:
                     verify_second = partial(verify_case, original_attachment=description['colors'][0])
                 else:
-                    verify_second = partial(verify_public_multisample_resolve, source_allocation=description['colors'][0],
+                    verify_second = partial(verify_public_multisample_resolve,
+                        source_allocation=description['colors'][1 if dual_stage_msaa else 0],
+                        dual_stage=dual_stage_msaa,
                         stencil=public_multisample == 'stencil', center=public_multisample == 'center',
                         textured=public_multisample == 'textures',
                         polygon_offset=public_multisample == 'polygon-offset',
                         sample_test=public_multisample if public_multisample in PUBLIC_SAMPLE_TESTS else None,
                         samples=args.samples or 4,
-                        same_rect=gles_sample_rate or public_multisample == 'polygon-offset')
+                        same_rect=gles_sample_rate or dual_stage_msaa or public_multisample == 'polygon-offset')
                 gl_color = continued_gl_job(directory, results, bridge, running, observed, args.timeout,
                     command_id, registers[0x14c], draw_image, draw_image_digest, owner_profile=owner_profile,
                     verify_case=verify_second, draw=two_draws, read_textures=rendered_msaa)
@@ -615,7 +618,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if public_gles_textures in ('native ASTC block modes', 'native ASTC sRGB block modes'):
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
-            if continued:
+            if continued and not dual_stage_msaa:
                 if depth_texture:
                     target = '1D' if depth_rows == 1 else '2D'
                     if shadow_compare == 'none':
@@ -1212,6 +1215,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-dual-stage-indexed-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 dual-stage-indexed draw',
                       help='replay both stages with independent MRT blending and scissored depth and stencil tests')
+    mode.add_argument('--public-gles31-dual-stage-msaa-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 dual-stage-msaa draw',
+                      help='replay a 4x full-resource draw with indexed blending and resolve color attachment 1')
     mode.add_argument('--public-gles31-dual-stage-split-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 dual-stage-split draw',
                       help='replay a public GLES 3.1 draw using 32 distinct textures across both stages')
@@ -1721,8 +1727,10 @@ def main(argv=None):
         return
 
     if args.public_gles_textures:
-        if not shared_profile or args.program or args.samples not in (None, 1):
-            parser.error('public textures require the shared Verilator model and their own 1x draw')
+        dual_stage_msaa = args.public_gles_textures == '3.1 dual-stage-msaa draw'
+        samples = 4 if dual_stage_msaa else 1
+        if not shared_profile or args.program or args.samples not in (None, samples):
+            parser.error(f'public textures require the shared Verilator model and their own {samples}x draw')
         if args.public_gles_textures == '3.1 geometry draw':
             run_public_geometry_live(args)
             print('Public OpenGL ES 3.1 geometry draw matched the joint submission, cleared targets, '
@@ -1906,6 +1914,9 @@ def main(argv=None):
             '3.1 dual-stage-indexed draw': (partial(verify_public_gles31_full_resource_combo_draw,
                                                       dual_stage=True, indexed=True),
                                               'both stages, indexed blending and D24S8 writeback'),
+            '3.1 dual-stage-msaa draw': (partial(verify_public_gles31_full_resource_combo_draw,
+                                                  dual_stage=True, split=True, indexed=True, samples=4),
+                                           'all MRT and D24S8 samples and the attachment-one resolve'),
             '3.1 dual-stage-split draw': (partial(verify_public_gles31_full_resource_combo_draw, dual_stage=True, split=True),
                                                '32 distinct textures and 24 uniform blocks'),
             '3.1 dual-stage-resources draw': (partial(verify_public_gles31_full_resource_combo_draw, dual_stage=True),
@@ -2179,7 +2190,8 @@ def main(argv=None):
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_case, owner_profile=shared_profile),
-            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, public_gles_textures=args.public_gles_textures)
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=not dual_stage_msaa,
+            public_multisample='dual-stage' if dual_stage_msaa else None, public_gles_textures=args.public_gles_textures)
         api = 'OpenGL' if args.public_gles_textures in PUBLIC_DESKTOP_TEXTURE_CASES else 'OpenGL ES'
         print(f'Public {api} {args.public_gles_textures} matched {inputs}, all pixels, '
               'API readback and observed cleanup: PASS')
