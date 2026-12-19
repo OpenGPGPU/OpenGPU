@@ -232,7 +232,7 @@ def add_stage_precision(shaders):
     float product=a*b;
     precise float separate=product+({bias});
     precise float fused=fma(a,b,{bias});
-    uint proof=floatBitsToUint(fused)^floatBitsToUint(separate);
+    uint proof=floatBitsToUint(fused)^(floatBitsToUint(separate)>>1u);
 '''
         channels = ['0u'] * 4
         channels[stage % 4] = 'proof'
