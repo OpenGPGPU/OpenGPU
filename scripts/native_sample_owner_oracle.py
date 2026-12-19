@@ -904,6 +904,31 @@ def public_multisample_pixels(clear, shade, stencil=False):
     return (clear * (4 * first) + pixel * (4 - first)) * 4
 
 
+def public_dither_image(slot, enabled):
+    """Four RGBA8 targets and D24S8. The shader constants are exact multiples of 1/256."""
+    require(type(enabled) is bool and 0 <= slot <= 4, 'invalid GLES dither selection')
+    ranks = (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
+    components = (63, 128, 192, 192)
+    order = ((0, 1, 2, 3), (1, 2, 0, 3), (2, 0, 1, 3), (3, 2, 0, 1))
+    clear = bytes(4) if slot < 4 else struct.pack('<I', 0x5affffff)
+    result = bytearray()
+    for pixel, rank in enumerate(ranks):
+        if pixel % 4 == 0:
+            result.extend(clear * 4)
+            continue
+        if slot < 4:
+            def quantize(value):
+                if enabled:
+                    return (value * 255 + (2 * rank + 1) * 8) // 256
+                return round(value * 255 / 256)
+            value = bytes(quantize(components[index]) for index in order[slot])
+        else:
+            value = struct.pack('<I', 0x5a800000)
+        # Inverted sample coverage excludes sample 0. Alpha 0.75 excludes sample 3.
+        result.extend(clear + value + value + clear)
+    return bytes(result)
+
+
 def public_multisample_stencil(complete):
     clear = (0x5affffff, 0x41ffffff, 0x5a400000, 0x5affffff)
     if not complete:
@@ -12429,7 +12454,7 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
 
 def verify_public_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
                                    *, stencil=False, center=False, textured=False, polygon_offset=False,
-                                   sample_test=None, samples=4,
+                                   sample_test=None, samples=4, dither=None,
                                    owner_profile=SAMPLE_RASTER_MASK_PROFILE):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
                                                              owner_profile=owner_profile, samples=samples)
@@ -12457,7 +12482,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
         expected_state = ((version, samples.bit_length() - 1, 15, 0, 1, 1, 0, 1, 0) if sample_test else
                           (4, 2, 15, 0, 1, 1, 0, 1, 0) if textured else
                           (4, samples.bit_length() - 1, 15, 1, 1, 1, 6, 1, 1) if center else
-                          (4, 2, 15, 0x1e, 2, 1, 0, 1, int(stencil)))
+                          (4, 2, 15, 0x1e, 4 if dither else 2, 1, 0, 1, int(stencil)))
         require(tuple(field(state, sc, name) for name in (
             'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
             'tests.version', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite', 'tests.stencilEnable')) ==
@@ -12528,6 +12553,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
                         b''.join(public_center_pixel(slot, x, y) * samples for y in range(4) for x in range(4))
                         if center else public_multisample_stencil(True) if stencil_slot else
                         public_gl_sample_test_image(slot, samples, sample_test) if sample_test else
+                        public_dither_image(slot, dither) if dither is not None else
                         public_multisample_pixels(clear, shade, stencil))
         for y in range(4):
             start = physical + y * pitch
@@ -12853,7 +12879,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
                                       *, stencil=False, center=False, textured=False, polygon_offset=False,
-                                      sample_test=None, samples=4, dual_stage=False,
+                                      sample_test=None, samples=4, dual_stage=False, dither=None,
                                       owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
@@ -12877,6 +12903,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
         if write:
             public_multisample_writable(space, writable, base, limit)
     expected_source = (b''.join(dual_stage_sample_row(1, y, samples) for y in range(4)) if dual_stage else
+                       public_dither_image(0, dither) if dither is not None else
                        (bytes((255, 0, 0, 255)) * (16 * samples)) if polygon_offset else
                        public_gl_sample_test_image(0, samples, sample_test) if sample_test else
                        b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
@@ -12899,7 +12926,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
         for y, (start, end) in enumerate(pixels):
             if polygon_offset:
                 expected = bytes((255, 0, 0, 255)) * 4
-            elif sample_test or dual_stage:
+            elif sample_test or dual_stage or dither is not None:
                 row = expected_source[y * row_bytes:(y + 1) * row_bytes]
                 expected = b''.join(resolve_rgba8_pixel(row[x:x + 4 * samples], samples)
                                     for x in range(0, row_bytes, 4 * samples))

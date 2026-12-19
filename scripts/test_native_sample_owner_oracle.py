@@ -151,6 +151,28 @@ class NormalizedPackingOracleTests(unittest.TestCase):
 
 
 class SampleByteOracleTests(unittest.TestCase):
+    def test_dither_ranks_coverage_and_resolved_colors(self):
+        enabled = [oracle.public_dither_image(i, True) for i in range(5)]
+        disabled = [oracle.public_dither_image(i, False) for i in range(5)]
+        self.assertEqual(enabled[4], disabled[4])
+        self.assertEqual(enabled[4], oracle.public_multisample_pixels(
+            struct.pack('<I', 0x5affffff), struct.pack('<I', 0x5a800000)))
+        for slot, color in enumerate(((63, 128, 191, 191), (128, 191, 63, 191),
+                                      (191, 63, 128, 191), (191, 191, 63, 128))):
+            self.assertEqual(disabled[slot], oracle.public_multisample_pixels(bytes(4), bytes(color)))
+            self.assertNotEqual(enabled[slot], disabled[slot])
+            self.assertEqual(len(enabled[slot]), 256)
+        # Test row zero and row one on both sides of the red, green and blue thresholds.
+        self.assertEqual(enabled[0][36:40], bytes((62, 127, 191, 191)))
+        self.assertEqual(enabled[0][100:104], bytes((63, 128, 192, 192)))
+        for image, red in ((enabled[0], 31), (disabled[0], 32)):
+            for y in range(3):
+                for x in range(4):
+                    start = (4 * y + x) * 16
+                    resolved = oracle.resolve_rgba8_pixel(image[start:start + 16], 4)
+                    expected = bytes((red if x == 2 and y != 1 else 32, 64, 96, 96)) if x else bytes(4)
+                    self.assertEqual(resolved, expected)
+
     @classmethod
     def setUpClass(cls):
         (ROOT / '.artifacts').mkdir(exist_ok=True)

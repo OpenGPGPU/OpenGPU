@@ -227,10 +227,11 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
                                      SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE,
-                                     SAMPLE_JOINT_GEOMETRY_PROFILE)
+                                     SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_DESKTOP_TEXTURE_CASES = ('texture gather', 'multisample texture fetch', 'combined texture targets')
+DITHER_CASES = ('dither-on', 'dither-off')
 
 
 def require(value, message):
@@ -375,7 +376,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     rendered_texture = rendered_msaa or rendered_cube
     rgb_columns = args.gallium_resolve in RGB_COLUMN_RESOLVES
     two_draws = depth_texture or blend_draws or rendered_texture
-    require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
+    dither_test = public_multisample in DITHER_CASES
+    require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
+            'the ordered dither draw requires an explicit GSS7 profile')
+    require((joint_rtl is not None) == (owner_profile in (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE)),
             'joint sample replays require the matching shared Verilator RTL and profile')
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
     require(shadow_compare != 'none' or joint_rtl is not None,
@@ -426,9 +430,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     def qualified(log):
         if joint_rtl is not None:
             selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl,
-                                                                      require_advanced_blend=advanced_blend)
+                require_advanced_blend=advanced_blend, ordered_dither=dither_test)
             require(selected == executor and sample_transport,
-                    'replay requires the exact shared GSS6 and joint geometry executor')
+                    'replay requires the matching shared sample and joint geometry executor')
             check_inputs(capability_inputs)
             return
         if backend is not None:
@@ -459,7 +463,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
         if (attachmentless or shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
-                public_multisample == 'polygon-offset' or gallium_textures or (indexed_blend and depth_bits == 32)):
+                public_multisample == 'polygon-offset' or dither_test or gallium_textures or (indexed_blend and depth_bits == 32)):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
             if gallium_textures in ('sampler-array', 'special-textures') or rendered_msaa:
@@ -598,9 +602,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         stencil=public_multisample == 'stencil', center=public_multisample == 'center',
                         textured=public_multisample == 'textures',
                         polygon_offset=public_multisample == 'polygon-offset',
+                        dither=(public_multisample == 'dither-on') if dither_test else None,
                         sample_test=public_multisample if public_multisample in PUBLIC_SAMPLE_TESTS else None,
                         samples=args.samples or 4,
-                        same_rect=gles_sample_rate or dual_stage_msaa or public_multisample == 'polygon-offset')
+                        same_rect=gles_sample_rate or dual_stage_msaa or public_multisample == 'polygon-offset' or dither_test)
                 gl_color = continued_gl_job(directory, results, bridge, running, observed, args.timeout,
                     command_id, registers[0x14c], draw_image, draw_image_digest, owner_profile=owner_profile,
                     verify_case=verify_second, draw=two_draws, read_textures=rendered_msaa)
@@ -659,7 +664,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 elif rendered_cube:
                     confirmation = 'Gallium cube-array face draw and sampling retired with observed GPU mapping cleanup.'
                 else:
-                    api = 'OpenGL ES' if gles_sample_rate or public_multisample == 'polygon-offset' else 'OpenGL'
+                    api = 'OpenGL ES' if gles_sample_rate or public_multisample == 'polygon-offset' or dither_test else 'OpenGL'
                     confirmation = f'Public {api} {args.samples or 4}x draw and resolve completed with device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text(),
                         'OpenGL producer did not confirm device replay')
@@ -947,6 +952,8 @@ def main(argv=None):
                       help='replay four different renderbuffer dimensions in one OpenGL draw')
     mode.add_argument('--public-gl-multisample', action='store_const', const='coverage',
                       help='replay an original 4x OpenGL draw and resolve in the same protected context')
+    mode.add_argument('--public-gles-multisample-dither', dest='public_gl_multisample', choices=DITHER_CASES,
+                      help='replay the 4x GLES dither and coverage draw on the shared GSS7/GJP6 model')
     mode.add_argument('--public-gl-multisample-stencil', dest='public_gl_multisample',
                       action='store_const', const='stencil',
                       help='replay the 4x OpenGL draw and resolve with independent front and back stencil state')
@@ -2309,13 +2316,16 @@ def main(argv=None):
     if args.public_gl_multisample:
         center = args.public_gl_multisample == 'center'
         polygon_offset = args.public_gl_multisample == 'polygon-offset'
+        dither = args.public_gl_multisample in DITHER_CASES
+        if dither and not shared_profile:
+            parser.error('ordered dithering requires shared GSS7/GJP6 discovery')
         if args.program or (args.samples and ((not center and not polygon_offset) or args.samples == 1)):
             parser.error('public GL multisample uses its own programs and only the center and polygon-offset cases accept 2 or 4 samples')
         stencil = args.public_gl_multisample == 'stencil'
         textured = args.public_gl_multisample == 'textures'
         sample_count = args.samples or 4
         if shared_profile:
-            profile = shared_profile
+            profile = SAMPLE_JOINT_DITHER_PROFILE if dither else shared_profile
         else:
             profile = strict_json(regular(args.executor_qualification.absolute())).get('profile')
             require(profile == SAMPLE_CENTER_COVERAGE_PROFILE or (not center and profile == SAMPLE_RASTER_MASK_PROFILE),
@@ -2323,10 +2333,11 @@ def main(argv=None):
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_public_multisample_draw, stencil=stencil, center=center, textured=textured,
+                                dither=(args.public_gl_multisample == 'dither-on') if dither else None,
                                 polygon_offset=polygon_offset, samples=sample_count, owner_profile=profile),
             context=GALLIUM_SAMPLE_IDENTITY, public_multisample=args.public_gl_multisample)
         checked = 'color/depth/stencil samples' if stencil or center else 'color/depth samples'
-        api = 'OpenGL ES' if polygon_offset else 'OpenGL'
+        api = 'OpenGL ES' if polygon_offset or dither else 'OpenGL'
         print(f'Public {api} {sample_count}x {args.public_gl_multisample} draw and resolve matched coverage, '
               f'{checked}, pixel readback, '
               f'both GNY2 completions and observed context cleanup on one DUT: PASS')
