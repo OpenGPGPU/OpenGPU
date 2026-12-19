@@ -127,6 +127,10 @@ red 40. The [sampler object](TEXTURE_OFFSETS.md#sampler-overrides-and-mip-update
 uses both levels in a swizzled trilinear draw. Mip generation uses mapped
 transfers on the host. Sampling and rendering run on the device.
 
+On dual-CU GSS6/GJP6 all original mip rows, 16 filtered pixels and
+`glReadPixels` matched. Retirement and context cleanup passed. Negative
+controls rejected each of the five stale lower-level texels.
+
 ```sh
 CC="cc -fsanitize=address,undefined -fno-omit-frame-pointer" python3 -B scripts/test_gallium_transfers.py
 python3 -B scripts/test_native_sample_owner.py
