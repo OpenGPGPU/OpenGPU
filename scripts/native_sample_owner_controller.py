@@ -105,6 +105,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_discard_draw,
                                         verify_public_gles31_projective_draw,
                                         verify_public_gles31_mip_sampler_draw,
+                                        GLES_UPLOAD_FORMATS, verify_public_gles31_uploads,
                                         verify_public_gles32_fragment_draw,
                                         verify_public_gles31_pointcoord_draw,
                                         verify_public_gles31_index_offset_draw,
@@ -1253,6 +1254,10 @@ def main(argv=None):
     mode.add_argument('--public-gles31-mip-sampler-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 mip-sampler draw',
                       help='check trilinear filtering with a bound sampler, LOD limits and a swizzled mip update')
+    for group in GLES_UPLOAD_FORMATS:
+        mode.add_argument(f'--public-gles31-uploads-{group}', dest='public_gles_textures',
+                          action='store_const', const=f'3.1 {group} uploads',
+                          help=f'check protected uploads and sampling of {group} textures')
     mode.add_argument('--public-gles32-helper-derivatives-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 helper-derivatives draw',
                       help='replay a GLES 3.2 draw with helper lanes, quad differences and discard')
@@ -1960,6 +1965,9 @@ def main(argv=None):
                                            'projected offsets, mip size and offset integer fetch'),
             '3.1 mip-sampler draw': (verify_public_gles31_mip_sampler_draw,
                                      'subimage updates, sampler overrides and trilinear LOD limits'),
+            **{f'3.1 {group} uploads': (partial(verify_public_gles31_uploads, group=group),
+                                        f'all {group} texture uploads and nearest samples')
+               for group in GLES_UPLOAD_FORMATS},
             '3.2 helper-derivatives draw': (partial(verify_public_gles32_fragment_draw, case='helpers'),
                                              'quad gathers, helper derivatives and discard'),
             '3.2 fused-rounding draw': (partial(verify_public_gles32_fragment_draw, case='rounding'),

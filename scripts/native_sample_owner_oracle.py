@@ -11924,6 +11924,81 @@ def verify_public_gles31_multisample_draw(initial, returned, description, progra
     return command
 
 
+# Native storage ID, bytes per texel and red endpoint in the original
+# little-endian GEM. Depth uploads use GL packing at the API boundary.
+GLES_UPLOAD_FORMATS = {
+    'normalized': ((0, 1, 255), (1, 2, 255), (2, 3, 255), (3, 4, 255),
+                   (4, 2, 0xf800), (5, 2, 0xf000), (6, 2, 0xf800), (7, 4, 1023), (8, 4, 255),
+                   (36, 1, 127), (37, 2, 127), (38, 3, 127), (39, 4, 127), (46, 3, 255)),
+    'float': tuple((28 + 2 * (channels - 1) + i, channels * width, value)
+                   for channels in range(1, 5) for i, (width, value) in
+                   enumerate(((2, 0x3c00), (4, 0x3f800000)))) + ((47, 4, 0x3c0), (48, 4, 0x80000100)),
+    'signed': tuple((first + 2 * i, channels * width, (1 << (8 * width)) - 1)
+                    for first, channels in ((9, 1), (15, 2), (21, 4), (40, 3))
+                    for i, width in enumerate((1, 2, 4))),
+    'unsigned': tuple((first + 2 * i, channels * width, 1)
+                      for first, channels in ((10, 1), (16, 2), (22, 4), (41, 3))
+                      for i, width in enumerate((1, 2, 4))) + ((27, 4, 1),),
+    'depth': ((49, 2, 0xffff), (50, 4, 0xffffff), (51, 4, 0x3f800000),
+              (52, 4, 0xffffff), (53, 8, 0x3f800000)),
+}
+
+
+def gles_upload_row(fmt, size, red, slot):
+    stencil = {52: 0x5a000000, 53: 0x5a00000000}.get(fmt, 0)
+    return b''.join((stencil | (red if (slot + 1) >> x & 1 else 0)).to_bytes(size, 'little') for x in range(4))
+
+
+def verify_public_gles31_uploads(initial, returned, description, programs, capture_data, observed_profile,
+                                  *, owner_profile, group):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
+    formats = GLES_UPLOAD_FORMATS[group]
+    count = len(formats)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(len(views) == count and root[:8] == (0x47585201, 128, 1, *ident, 1, count),
+            'wrong number of original uncompressed texture bindings')
+    outputs = [(word >> 26, word >> 12 & 7) for word, in struct.iter_unpack('<I', programs[1])
+               if word & 127 == 0x2b and word >> 26 in (4, 5, 6, 28, 29)]
+    require(outputs == [(4, 0)] * count, f'wrong {group} checked sample instructions {outputs}')
+    kind = {'signed': 2, 'unsigned': 1}.get(group, 0)
+    sources = set()
+    pixels = bytearray(16)
+    for slot, ((fmt, size, red), view) in enumerate(zip(formats, views, strict=True)):
+        binding = struct.unpack('<16I', space.read(root[8] + 64 * slot, 64))
+        sampler = struct.unpack('<16I', space.read(root[14] + 64 * slot, 64))
+        image = struct.unpack('<32I', space.read(root[11] + 128 * slot, 128))
+        require(binding[:11] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, kind) and not any(binding[11:]),
+                f'wrong original texture slot or numeric class for format {fmt}')
+        require(sampler[:12] == (0x47585301, 64, 1, *ident, slot, 0, 0, 1, 1, 0) and not any(sampler[14:]),
+                f'wrong nearest sampler for format {fmt}')
+        require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, 4, 1, 1, 1),
+                f'wrong storage for format {fmt}')
+        base, extent = image[15], 4 * size
+        pitch = extent if fmt == 3 else 64
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        require(image[16:18] == (base + extent, 0) and
+                level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + extent, 0, base, 4, 1, 1, 1, pitch, 0)
+                and level[24] == size, f'invalid upload view for format {fmt}')
+        source, allocation = original_gem(initial, view['allocation'])
+        require(view['bytes'] == extent and view['offset'] == 0 and extent <= allocation and
+                space.physical(base, extent) == source and source not in sources and
+                all(b <= source or a >= source + allocation for a, b in writable),
+                f'format {fmt} lost its read-only input')
+        sources.add(source)
+        actual = space.read(base, extent)
+        require(actual == gles_upload_row(fmt, size, red, slot),
+                f'format {fmt} changed the uploaded texels {actual.hex()}')
+        channel, bit = divmod(slot, 4)
+        for x in range(4):
+            if (slot + 1) & (1 << x):
+                pixels[4 * x + channel] |= 17 << bit
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       bytes(pixels), height=1)
+    return command
+
+
 def verify_public_gles_astc_draw(initial, returned, description, programs, capture_data, observed_profile,
                                 *, owner_profile, matrix=False, srgb=False, etc2=False, block_modes=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
