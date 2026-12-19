@@ -122,6 +122,7 @@ static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
     uint64_t source_offset, destination_offset, source_bytes, destination_bytes;
     unsigned source_step, destination_step;
+    bool recycle;
 } resolve_expected;
 static const char *sample_live_directory;
 static struct drm_opengpu_native_draw_plan sample_live_plan;
@@ -2831,7 +2832,12 @@ static int submit_joint_or_sample(unsigned long ioctl, void *arg)
 static int sample_fixture_wait(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    if (!sample_live_directory)
+    if (resolve_expected.source && resolve_expected.recycle) {
+        struct bo *source = &bos[resolve_expected.source];
+        assert(source->native_owned && source->handle && !source->maps && !resolve_expected.source_step);
+        source->data = native_sample_recycle_resolve(session, sample_live_directory,
+            resolve_expected.source, resolve_expected.destination);
+    } else if (!sample_live_directory)
         assert(!native_kernel_retire(session, 0, 0));
     else if (resolve_expected.source) {
         const bool columns = resolve_expected.source_step != 0;
@@ -3028,6 +3034,7 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const unsigned passes = columns ? (sample_live_directory ? 2 : 3) : 1;
     resolve_expected.source = handle_of(source);
     resolve_expected.destination = handle_of(destination);
+    resolve_expected.recycle = fixture->name && !strcmp(fixture->name, "color-3-reuse");
     resolve_expected.width = width;
     resolve_expected.height = height;
     resolve_expected.sample_mode = columns ? 0 : samples == 4 ? 2 : 1;
@@ -4278,6 +4285,13 @@ int main(int argc, char **argv)
             {"d32f", PIPE_FORMAT_Z32_FLOAT, 2, false, 3, 0},
             {"d32fs8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, 4, false, 5, 0},
         };
+        if (!strcmp(name, "color-3-reuse")) {
+            const struct sample_resolve_fixture fixture = {
+                .name = name, .format = PIPE_FORMAT_R8G8B8A8_UNORM, .samples = 4,
+                .color_format = OPENGPU_TEXTURE_FORMAT_RGBA8,
+            };
+            return sample_fixture(NULL, argv[2], live ? argv[3] : NULL, SAMPLE_DRAW_COVERAGE, &fixture, 0);
+        }
         for (unsigned id = 0; id <= OPENGPU_TEXTURE_FORMAT_RGBA32F; ++id) {
             char key[16];
             snprintf(key, sizeof(key), "color-%u", id);
