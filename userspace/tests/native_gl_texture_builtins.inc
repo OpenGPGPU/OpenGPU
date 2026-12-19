@@ -958,6 +958,202 @@ static int public_gles_compressed_matrix(const char *path, const char *directory
     return 0;
 }
 
+/* GLES 3.0 sized, uncompressed 2D uploads. Each unit writes one
+ * distinguishable bit per pixel to the resulting RGBA8 row. */
+struct public_texture_upload {
+    GLenum internal, external, type;
+    unsigned native;
+    uint32_t red;
+};
+#define UPLOAD(gl, channels, type, format, one) \
+    {GL_##gl, GL_##channels, GL_##type, OPENGPU_TEXTURE_FORMAT_##format, one}
+static const struct public_texture_upload normalized_uploads[] = {
+    UPLOAD(R8, RED, UNSIGNED_BYTE, R8, 255),
+    UPLOAD(RG8, RG, UNSIGNED_BYTE, RG8, 255),
+    UPLOAD(RGB8, RGB, UNSIGNED_BYTE, RGB8, 255),
+    UPLOAD(RGBA8, RGBA, UNSIGNED_BYTE, RGBA8, 255),
+    UPLOAD(RGB565, RGB, UNSIGNED_SHORT_5_6_5, RGB565, 0xf800),
+    UPLOAD(RGBA4, RGBA, UNSIGNED_SHORT_4_4_4_4, RGBA4, 0xf000),
+    UPLOAD(RGB5_A1, RGBA, UNSIGNED_SHORT_5_5_5_1, RGB5_A1, 0xf800),
+    UPLOAD(RGB10_A2, RGBA, UNSIGNED_INT_2_10_10_10_REV, RGB10_A2, 1023),
+    UPLOAD(SRGB8_ALPHA8, RGBA, UNSIGNED_BYTE, SRGB8_ALPHA8, 255),
+    UPLOAD(R8_SNORM, RED, BYTE, R8_SNORM, 127),
+    UPLOAD(RG8_SNORM, RG, BYTE, RG8_SNORM, 127),
+    UPLOAD(RGB8_SNORM, RGB, BYTE, RGB8_SNORM, 127),
+    UPLOAD(RGBA8_SNORM, RGBA, BYTE, RGBA8_SNORM, 127),
+    UPLOAD(SRGB8, RGB, UNSIGNED_BYTE, SRGB8, 255),
+};
+#define FLOAT_UPLOADS(prefix, channels) \
+    UPLOAD(prefix##16F, channels, HALF_FLOAT, prefix##16F, 0x3c00), \
+    UPLOAD(prefix##32F, channels, FLOAT, prefix##32F, 0x3f800000)
+static const struct public_texture_upload float_uploads[] = {
+    FLOAT_UPLOADS(R, RED), FLOAT_UPLOADS(RG, RG), FLOAT_UPLOADS(RGB, RGB), FLOAT_UPLOADS(RGBA, RGBA),
+    UPLOAD(R11F_G11F_B10F, RGB, UNSIGNED_INT_10F_11F_11F_REV, R11F_G11F_B10F, 0x3c0),
+    UPLOAD(RGB9_E5, RGB, UNSIGNED_INT_5_9_9_9_REV, RGB9_E5, 0x80000100),
+};
+#define INTEGER_UPLOADS(prefix, channels, suffix, byte_type, short_type, int_type, one) \
+    UPLOAD(prefix##8##suffix, channels, byte_type, prefix##8##suffix, (one) & 255), \
+    UPLOAD(prefix##16##suffix, channels, short_type, prefix##16##suffix, (one) & 65535), \
+    UPLOAD(prefix##32##suffix, channels, int_type, prefix##32##suffix, one)
+#define INTEGER_CHANNELS(suffix, byte_type, short_type, int_type, one) \
+    INTEGER_UPLOADS(R, RED_INTEGER, suffix, byte_type, short_type, int_type, one), \
+    INTEGER_UPLOADS(RG, RG_INTEGER, suffix, byte_type, short_type, int_type, one), \
+    INTEGER_UPLOADS(RGBA, RGBA_INTEGER, suffix, byte_type, short_type, int_type, one), \
+    INTEGER_UPLOADS(RGB, RGB_INTEGER, suffix, byte_type, short_type, int_type, one)
+static const struct public_texture_upload signed_uploads[] = {
+    INTEGER_CHANNELS(I, BYTE, SHORT, INT, UINT32_MAX),
+};
+static const struct public_texture_upload unsigned_uploads[] = {
+    INTEGER_CHANNELS(UI, UNSIGNED_BYTE, UNSIGNED_SHORT, UNSIGNED_INT, 1),
+    UPLOAD(RGB10_A2UI, RGBA_INTEGER, UNSIGNED_INT_2_10_10_10_REV, RGB10_A2UI, 1),
+};
+static const struct public_texture_upload depth_uploads[] = {
+    UPLOAD(DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT, DEPTH_COMPONENT16, 0xffff),
+    UPLOAD(DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT, DEPTH_COMPONENT24, UINT32_MAX),
+    UPLOAD(DEPTH_COMPONENT32F, DEPTH_COMPONENT, FLOAT, DEPTH_COMPONENT32F, 0x3f800000),
+    UPLOAD(DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, DEPTH24_STENCIL8, 0xffffff00),
+    UPLOAD(DEPTH32F_STENCIL8, DEPTH_STENCIL, FLOAT_32_UNSIGNED_INT_24_8_REV, DEPTH32F_STENCIL8, 0x3f800000),
+};
+#undef INTEGER_CHANNELS
+#undef INTEGER_UPLOADS
+#undef FLOAT_UPLOADS
+#undef UPLOAD
+
+static const struct public_texture_upload *public_uploads;
+static int submit_public_uploads(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *request = argument;
+    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
+    assert(list && list->count == public_texture_count && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    for (unsigned slot = 0; slot < list->count; ++slot) {
+        const struct drm_opengpu_joint_texture_binding *entry = &entries[slot].binding;
+        const unsigned format = public_uploads[slot].native;
+        if (entry->view.format != format)
+            fprintf(stderr, "unexpected storage for GL 0x%x, got %u expected %u\n",
+                    public_uploads[slot].internal, entry->view.format, format);
+        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == slot &&
+               !entries[slot].border_flags && entry->view.format == format &&
+               entry->view.width == WIDTH && entry->view.height == 1 && entry->view.level_count == 1 &&
+               entry->texels.handle && entry->texels.bytes == WIDTH * opengpu_compute_texture_formats[format].block_bytes);
+        public_texture_views[slot] = entry->texels;
+    }
+    return submit_public_textured_draw(request);
+}
+
+static int public_gles_uploads(const char *path, const char *compute, const char *directory, const char *mode)
+{
+    static const struct {
+        const char *name, *prefix;
+        const struct public_texture_upload *items;
+        unsigned count;
+    } groups[] = {
+        {"normalized", "", normalized_uploads, ARRAY_SIZE(normalized_uploads)},
+        {"float", "", float_uploads, ARRAY_SIZE(float_uploads)},
+        {"signed", "i", signed_uploads, ARRAY_SIZE(signed_uploads)},
+        {"unsigned", "u", unsigned_uploads, ARRAY_SIZE(unsigned_uploads)},
+        {"depth", "", depth_uploads, ARRAY_SIZE(depth_uploads)},
+    };
+    unsigned group = 0;
+    while (group < ARRAY_SIZE(groups) && strcmp(groups[group].name, mode))
+        ++group;
+    if (group == ARRAY_SIZE(groups))
+        return 2;
+    public_uploads = groups[group].items;
+    public_texture_count = groups[group].count;
+    assert(public_texture_count <= 15 && WIDTH == 4);
+    rendered_compute.host = native_rendered_compute_open(compute);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, path, directory, submit_public_uploads, false);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    GLuint framebuffer, textures[15];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint buffer = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    glGenTextures(public_texture_count, textures);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    GLint units[15];
+    GLubyte expected[WIDTH][4] = {{0}};
+    char fragment[2048];
+    size_t length = snprintf(fragment, sizeof(fragment),
+        "#version 300 es\n precision highp float;precision highp int;"
+        "uniform highp %ssampler2D images[%u];out vec4 color;"
+        "void main(){vec2 p=vec2(gl_FragCoord.x*0.25,0.5);color=vec4(0.0);",
+        groups[group].prefix, public_texture_count);
+    assert(length < sizeof(fragment));
+    for (unsigned slot = 0; slot < public_texture_count; ++slot) {
+        const struct public_texture_upload *item = public_uploads + slot;
+        const unsigned size = opengpu_compute_texture_formats[item->native].block_bytes;
+        unsigned weight = 17u << (slot % 4);
+        GLubyte data[WIDTH * 16] = {0};
+        for (unsigned x = 0; x < WIDTH; ++x) {
+            GLubyte *texel = data + x * size;
+            if ((slot + 1) & (1u << x)) {
+                memcpy(texel, &item->red, size < 4 ? size : 4);
+                expected[x][slot / 4] += weight;
+            }
+            if (item->internal == GL_DEPTH24_STENCIL8)
+                texel[0] = 0x5a;
+            if (item->internal == GL_DEPTH32F_STENCIL8)
+                texel[4] = 0x5a;
+        }
+        units[slot] = slot;
+        glActiveTexture(GL_TEXTURE0 + slot);
+        glBindTexture(GL_TEXTURE_2D, textures[slot]);
+        glTexImage2D(GL_TEXTURE_2D, 0, item->internal, WIDTH, 1, 0, item->external, item->type, data);
+        const GLenum error = glGetError();
+        if (error)
+            fprintf(stderr, "upload of GL 0x%x failed with 0x%x\n", item->internal, error);
+        assert(error == GL_NO_ERROR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        const int written = snprintf(fragment + length, sizeof(fragment) - length,
+            "color.%c+=float(texture(images[%u],p).r)*(%s%u.0/255.0);",
+            "rgba"[slot / 4], slot, public_uploads == signed_uploads ? "-" : "", weight);
+        assert(written > 0 && (size_t)written < sizeof(fragment) - length);
+        length += written;
+    }
+    assert(length + 2 <= sizeof(fragment));
+    memcpy(fragment + length, "}", 2);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    const GLuint program = link_gl_program(
+        "#version 300 es\n in vec4 a0;void main(){gl_Position=a0;}", fragment, 1, NULL);
+    glUseProgram(program);
+    glUniform1iv(glGetUniformLocation(program, "images[0]"), public_texture_count, units);
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLubyte pixels[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(pixels, expected, sizeof(expected)));
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(public_texture_count, textures);
+    glDeleteBuffers(1, &buffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    printf("Default OpenGL ES 3.1 %s uploads %s.\n", mode,
+           directory ? "completed with device readback" : "passed protected submission");
+    return 0;
+}
+
 static int submit_public_gl_gather(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);

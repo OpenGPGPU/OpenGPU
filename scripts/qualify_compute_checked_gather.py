@@ -55,12 +55,15 @@ GLES32_FRAGMENT_DRAWS = {
     '--gles32-fused-rounding-draw': 'fused and separate precise arithmetic on interpolated inputs',
     '--gles32-stage-precision-draw': 'vertex and fragment fused arithmetic with precise consumers',
 }
+UPLOAD_GROUPS = ('normalized', 'float', 'signed', 'unsigned', 'depth')
 GLES_RESOURCE_DRAWS = {
     **GLES_BLEND_DRAWS,
     **GLES32_FRAGMENT_DRAWS,
     '--gles31-projective-draw': 'projected coordinates, implicit and explicit LOD and gradients on three mips',
     '--gles31-projective-offset-draw': 'signed projected offsets and a mip-size-dependent integer fetch',
     '--gles31-mip-sampler-draw': 'a bound sampler object, trilinear LOD clamps, subimage updates and swizzle',
+    **{f'--gles31-uploads-{group}': f'{group} uncompressed texture uploads and sampling'
+       for group in UPLOAD_GROUPS},
     '--gles31-point-guard-band-draw': 'point footprints at extreme and partly visible coordinates',
     '--gles31-line-guard-band-draw': 'long lines across the raster guard band',
     '--gles31-d24-translated-planes-draw': 'two translated D24 planes near a half-depth tie',
@@ -836,7 +839,15 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             replay_case(gpu, source, directory, image, timeout, PUBLIC_COMPUTE_TEXTURES, None, None, executor,
                         identities, prepare=False, public_bridge=(argv, name, observed, mode))
         else:
-            subprocess.run(container + executable + profiles, check=True, timeout=timeout)
+            if mode == '--gles31-uploads':
+                failed = []
+                for group in UPLOAD_GROUPS:
+                    result = subprocess.run(container + [executable[0], f'{mode}-{group}'] + profiles, timeout=timeout)
+                    if result.returncode:
+                        failed.append(group)
+                require(not failed, f'failed texture upload preflights {failed}')
+            else:
+                subprocess.run(container + executable + profiles, check=True, timeout=timeout)
         check_inputs(identities)
     finally:
         remove_container(name)
@@ -1535,6 +1546,8 @@ def main():
                        help='submit a vertex-uniform-block draw through default GLES 3.1')
     cases.add_argument('--public-gles31-vertex-uniform-block-draw', action='store_true',
                        help='replay a public GLES 3.1 vertex-uniform-block draw on the shared model')
+    cases.add_argument('--public-gles31-uploads-preflight', dest='gles_preflight', action='store_const',
+                       const='--gles31-uploads', help='check all five uncompressed texture groups with one Mesa build')
     for option, description in GLES_RESOURCE_DRAWS.items():
         public = '--public-' + option[2:]
         version = '3.2' if option in GLES32_FRAGMENT_DRAWS else '3.1'
