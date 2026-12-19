@@ -6,25 +6,30 @@
 +#include "compiler/glsl/linker_util.h"
  #include "compiler/glsl/program.h"
 
-@@ -32,4 +33,52 @@
+@@ -32,4 +33,61 @@
  #include "st_shader_cache.h"
  #include "st_program.h"
 +
-+/* Count linked TCS outputs before varying packing. The invocation
++/* Count linked TCS and GS outputs before varying packing. The invocation
 + * dimension of a per-vertex array is accounted for by vertices_out.
 + * The two level arrays have separate storage. gl_BoundingBox consumes
 + * patch components like any other statically written patch output.
 + */
 +static bool
-+check_opengpu_tess_outputs(struct gl_context *ctx,
++check_opengpu_stage_outputs(struct gl_context *ctx,
 +                           struct gl_shader_program *prog,
 +                           struct gl_linked_shader *shader)
 +{
++   const bool tcs = shader->Stage == MESA_SHADER_TESS_CTRL;
 +   unsigned long long vertex = 0, patch = 0;
 +   foreach_in_list(ir_instruction, node, shader->ir) {
 +      const ir_variable *var = node->as_variable();
 +      if (!var || var->data.mode != ir_var_shader_out || !var->data.assigned)
 +         continue;
++      if (!tcs) {
++         vertex += var->type->component_slots();
++         continue;
++      }
 +      if (var->data.location == VARYING_SLOT_TESS_LEVEL_INNER ||
 +          var->data.location == VARYING_SLOT_TESS_LEVEL_OUTER)
 +         continue;
@@ -41,31 +46,35 @@
 +      }
 +   }
 +
-+   const unsigned max_vertex = ctx->Const.Program[MESA_SHADER_TESS_CTRL].MaxOutputComponents;
-+   const unsigned long long total =
-+      shader->Program->info.tess.tcs_vertices_out * vertex + patch;
++   const char *stage = tcs ? "TCS" : "GS";
++   const unsigned max_vertex = ctx->Const.Program[shader->Stage].MaxOutputComponents;
++   const unsigned max_total = tcs ? ctx->Const.MaxTessControlTotalOutputComponents
++                                  : ctx->Const.MaxGeometryTotalOutputComponents;
++   const unsigned count = tcs ? shader->Program->info.tess.tcs_vertices_out
++                              : shader->Program->info.gs.vertices_out;
++   const unsigned long long total = count * vertex + patch;
 +   if (vertex > max_vertex)
-+      linker_error(prog, "too many TCS per-vertex output components (%llu/%u)\n",
-+                   vertex, max_vertex);
-+   else if (patch > ctx->Const.MaxTessPatchComponents)
++      linker_error(prog, "too many %s per-vertex output components (%llu/%u)\n",
++                   stage, vertex, max_vertex);
++   else if (tcs && patch > ctx->Const.MaxTessPatchComponents)
 +      linker_error(prog, "too many TCS per-patch output components (%llu/%u)\n",
 +                   patch, ctx->Const.MaxTessPatchComponents);
-+   else if (total > ctx->Const.MaxTessControlTotalOutputComponents)
-+      linker_error(prog, "too many TCS total output components (%llu/%u)\n",
-+                   total, ctx->Const.MaxTessControlTotalOutputComponents);
++   else if (total > max_total)
++      linker_error(prog, "too many %s total output components (%llu/%u)\n",
++                   stage, total, max_total);
 +   else
 +      return true;
 +   return false;
 +}
 
  static GLboolean
-@@ -61,4 +110,9 @@
+@@ -61,4 +119,9 @@
        const struct gl_shader_compiler_options *options =
              &ctx->Const.ShaderCompilerOptions[stage];
 +
-+      if (stage == MESA_SHADER_TESS_CTRL &&
++      if ((stage == MESA_SHADER_TESS_CTRL || stage == MESA_SHADER_GEOMETRY) &&
 +          !strcmp(pscreen->get_name(pscreen), "opengpu") &&
-+          !check_opengpu_tess_outputs(ctx, prog, shader))
++          !check_opengpu_stage_outputs(ctx, prog, shader))
 +         return GL_FALSE;
 
        enum pipe_shader_type ptarget = pipe_shader_type_from_mesa(stage);

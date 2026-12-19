@@ -1977,6 +1977,63 @@ static void check_tess_output_queries(void)
     gl_require_integer(GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES, 2048);
 }
 
+static void check_stage_output_program(const GLuint *shaders, unsigned count, const char *failure)
+{
+    const GLuint program = glCreateProgram();
+    for (unsigned i = 0; i < count; ++i) {
+        glAttachShader(program, shaders[i]);
+        glDeleteShader(shaders[i]);
+    }
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    char message[2048];
+    glGetProgramInfoLog(program, sizeof(message), NULL, message);
+    if (!!linked != !failure || (failure && !strstr(message, failure)))
+        fprintf(stderr, "Stage output link expected %s, got %d, log %s\n",
+                failure ? failure : "success", linked, message);
+    assert(!!linked == !failure && (!failure || strstr(message, failure)));
+    glDeleteProgram(program);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+/* Account for gl_Position and an optional scalar gl_Layer alongside
+ * user varyings. max_vertices limits the whole invocation even if the
+ * shader emits just one point. */
+static void check_geometry_output_link(bool es32, unsigned vertices, unsigned vectors,
+                                       bool layer, const char *failure)
+{
+    const char *version = es32 ? "#version 320 es\n" : "#version 310 es\n";
+    char gs[GL_BLOCK_SHADER_BYTES], fs[GL_BLOCK_SHADER_BYTES];
+    size_t a = append_block_source(gs, 0, "%s%s"
+        "float checkLimits[(gl_MaxGeometryOutputComponents==64 && gl_MaxGeometryOutputVertices==256 &&"
+        "gl_MaxGeometryTotalOutputComponents==1024) ? 1 : -1];"
+        "layout(points) in; layout(points,max_vertices=%u) out;",
+        version, es32 ? "" : "#extension GL_OES_geometry_shader : require\n", vertices);
+    size_t b = append_block_source(fs, 0, "%sprecision highp float; out vec4 color;", version);
+    for (unsigned i = 0; i < vectors; ++i) {
+        a = append_block_source(gs, a, "out vec4 v%u;", i);
+        b = append_block_source(fs, b, "in vec4 v%u;", i);
+    }
+    a = append_block_source(gs, a, "void main(){vec4 x=gl_in[0].gl_Position;gl_Position=x;%s",
+                            layer ? "gl_Layer=0;" : "");
+    b = append_block_source(fs, b, "void main(){color=vec4(1.0);");
+    for (unsigned i = 0; i < vectors; ++i) {
+        a = append_block_source(gs, a, "v%u=x+%u.0;", i, i);
+        b = append_block_source(fs, b, "color+=v%u;", i);
+    }
+    append_block_source(gs, a, "EmitVertex();EndPrimitive();}");
+    append_block_source(fs, b, "}");
+    const GLuint shaders[] = {
+        compile_gl_shader(GL_VERTEX_SHADER, es32 ?
+            "#version 320 es\nin vec4 pos;void main(){gl_Position=pos;}" :
+            "#version 310 es\nin vec4 pos;void main(){gl_Position=pos;}"),
+        compile_gl_shader(GL_GEOMETRY_SHADER, gs),
+        compile_gl_shader(GL_FRAGMENT_SHADER, fs)
+    };
+    check_stage_output_program(shaders, ARRAY_SIZE(shaders), failure);
+}
+
 /* Exercise scalar limits with all outputs consumed by TES. The per-vertex
  * component count includes gl_Position. The implicit outer array counts
  * once per invocation. Tessellation levels do not consume patch storage. */
@@ -2010,7 +2067,7 @@ static void check_tess_output_link(bool es32, unsigned vertices, unsigned vertex
         b = append_block_source(tes, b, "patch in float extra;");
     }
     a = append_block_source(tcs, a, "void main(){vec4 x=gl_in[0].gl_Position;"
-                "gl_out[gl_InvocationID].gl_Position=x;");
+                            "gl_out[gl_InvocationID].gl_Position=x;");
     b = append_block_source(tes, b, "void main(){vec4 y=gl_in[%u].gl_Position;", vertices - 1);
     for (unsigned i = 0; i < vectors; ++i) {
         a = append_block_source(tcs, a, "v%u[gl_InvocationID]=x+%u.0;", i, i);
@@ -2043,27 +2100,16 @@ static void check_tess_output_link(bool es32, unsigned vertices, unsigned vertex
             "#version 320 es\nout highp vec4 c;void main(){c=vec4(1.0);}" :
             "#version 310 es\nout highp vec4 c;void main(){c=vec4(1.0);}")
     };
-    const GLuint program = glCreateProgram();
-    for (unsigned i = 0; i < 4; ++i) {
-        glAttachShader(program, shaders[i]);
-        glDeleteShader(shaders[i]);
-    }
-    glLinkProgram(program);
-    GLint linked;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    char message[2048];
-    glGetProgramInfoLog(program, sizeof(message), NULL, message);
-    if (!!linked != !failure || (failure && !strstr(message, failure)))
-        fprintf(stderr, "TCS %u x %u + %u box %d linked %d, expected %s, log %s\n",
-                vertices, vertex_components, patch_components, bounding_box, linked,
-                failure ? failure : "success", message);
-    assert(!!linked == !failure && (!failure || strstr(message, failure)));
-    glDeleteProgram(program);
-    assert(glGetError() == GL_NO_ERROR);
+    check_stage_output_program(shaders, ARRAY_SIZE(shaders), failure);
 }
 
-static void check_tess_output_links(bool es32)
+static void check_stage_output_links(bool es32)
 {
+    check_geometry_output_link(es32, 256, 0, false, NULL);
+    check_geometry_output_link(es32, 16, 15, false, NULL);
+    check_geometry_output_link(es32, 1, 15, true, "GS per-vertex output components (65/64)");
+    check_geometry_output_link(es32, 41, 5, false, NULL);
+    check_geometry_output_link(es32, 41, 5, true, "GS total output components (1025/1024)");
     check_tess_output_link(es32, 32, 64, 0, false, NULL);
     check_tess_output_link(es32, 32, 64, 1, false, "total output components (2049/2048)");
     check_tess_output_link(es32, 3, 65, 0, false, "per-vertex output components (65/64)");
@@ -2244,7 +2290,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.2", 13));
     check_multisample_line_queries(true);
     if (!directory)
-        check_tess_output_links(true);
+        check_stage_output_links(true);
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
@@ -2517,7 +2563,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
     }
-    check_tess_output_links(false);
+    check_stage_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();
     GLint viewport[2] = {0, 0};
