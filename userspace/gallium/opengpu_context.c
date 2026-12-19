@@ -6719,6 +6719,41 @@ static int sample_resolve_subview(struct opengpu_native_frame_image *image, unsi
     return 0;
 }
 
+/* The native resolver stores a complete sample. For a packed aspect,
+ * merge sample zero into the original destination after validating both
+ * clipped subviews. In particular D32FS8 has three padding bytes. */
+static int resolve_packed_aspect(struct opengpu_context *ctx, const struct pipe_blit_info *info,
+    const struct opengpu_native_frame_attachment *view, unsigned width, unsigned height)
+{
+    struct pipe_opengpu_resource *src = opengpu_resource(info->src.resource)->gpu;
+    struct pipe_opengpu_resource *dst = opengpu_resource(info->dst.resource)->gpu;
+    const unsigned bytes = util_format_get_blocksize(info->src.format);
+    const unsigned samples = info->src.resource->nr_samples;
+    const uint64_t bits = depth_stencil_mask(info->src.format, info->mask & PIPE_MASK_Z, info->mask & PIPE_MASK_S);
+    if (view->image.gem.handle == view->resolve.gem.handle || !bits || bytes > sizeof(bits)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (sync_mapped_resource(ctx, src) || sync_mapped_resource(ctx, dst))
+        return -1;
+    const uint8_t *from = pipe_opengpu_resource_map(src);
+    uint8_t *to = pipe_opengpu_resource_map(dst);
+    if (!from || !to)
+        return -1;
+    for (unsigned y = 0; y < height; ++y) {
+        const uint8_t *p = from + view->image.gem.offset + (size_t)y * view->image.row_pitch;
+        uint8_t *q = to + view->resolve.gem.offset + (size_t)y * view->resolve.row_pitch;
+        for (unsigned x = 0; x < width; ++x) {
+            uint64_t sample = 0, old = 0;
+            memcpy(&sample, p + (size_t)x * samples * bytes, bytes);
+            memcpy(&old, q + (size_t)x * bytes, bytes);
+            const uint64_t merged = (old & ~bits) | (sample & bits);
+            memcpy(q + (size_t)x * bytes, &merged, bytes);
+        }
+    }
+    return sync_mapped_resource(ctx, dst);
+}
+
 static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit_info *info)
 {
     struct pipe_resource *src = info->src.resource, *dst = info->dst.resource;
@@ -6739,7 +6774,8 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     const unsigned mask = depth ?
         (util_format_has_stencil(util_format_description(src->format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) : PIPE_MASK_RGBA;
     int format = depth ? opengpu_native_depth_format(src->format) : opengpu_native_color_format(src->format);
-    if (format < 0 || info->mask != mask || (depth && info->filter != PIPE_TEX_FILTER_NEAREST))
+    const bool aspect = depth && mask == PIPE_MASK_ZS && (info->mask == PIPE_MASK_Z || info->mask == PIPE_MASK_S);
+    if (format < 0 || (!aspect && info->mask != mask) || (depth && info->filter != PIPE_TEX_FILTER_NEAREST))
         goto unsupported;
     /* No 3-, 6- or 12-byte integer color attachment exists. A single
      * column at 1x preserves the native RGB bits, including float NaNs,
@@ -6779,6 +6815,8 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
         sample_resolve_subview(&view->image, sx, sy, width, height, pixel_bytes * samples) ||
         sample_resolve_subview(&view->resolve, dx, dy, width, height, pixel_bytes))
         return -1;
+    if (aspect)
+        return resolve_packed_aspect(octx(pipe), info, view, width, height);
     view->image.store = 0;
 
     /* Check both full rectangles before submitting any column. Every

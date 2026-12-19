@@ -2966,6 +2966,39 @@ static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixtur
     }
 }
 
+static void check_packed_resolve_masks(struct pipe_context *pipe, const struct pipe_blit_info *both,
+    unsigned width, unsigned height, unsigned src_pitch, unsigned dst_pitch)
+{
+    const unsigned bytes = util_format_get_blocksize(both->src.format);
+    const unsigned samples = both->src.resource->nr_samples;
+    const unsigned depth_bytes = bytes == 4 ? 3 : 4;
+    const unsigned src = handle_of(both->src.resource), dst = handle_of(both->dst.resource);
+    uint8_t *expected = malloc(bos[dst].size), *original = malloc(bos[src].size);
+    assert(expected && original && (bytes == 4 || bytes == 8));
+    memcpy(original, bos[src].data, bos[src].size);
+    for (unsigned depth = 0; depth <= 1; ++depth) {
+        struct pipe_blit_info partial = *both;
+        partial.mask = depth ? PIPE_MASK_Z : PIPE_MASK_S;
+        memset(expected, 0x5a, bos[dst].size);
+        memset(bos[dst].data, 0x5a, bos[dst].size);
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x) {
+                const unsigned aspect = depth ? 0 : depth_bytes;
+                const unsigned from = (2 + y) * src_pitch + (1 + x) * samples * bytes;
+                const unsigned to = (3 + y) * dst_pitch + (3 + x) * bytes;
+                memcpy(expected + to + aspect, original + from + aspect, depth ? depth_bytes : 1);
+            }
+        const unsigned submits = resolve_expected.submits, publishes = invalidates;
+        pipe->blit(pipe, &partial);
+        assert(resolve_expected.submits == submits && invalidates == publishes + 3);
+        assert(!memcmp(expected, bos[dst].data, bos[dst].size));
+        assert(!memcmp(original, bos[src].data, bos[src].size));
+    }
+    memset(bos[dst].data, 0x5a, bos[dst].size);
+    free(original);
+    free(expected);
+}
+
 static void sample_resolve_case(struct pipe_context *pipe, const struct sample_resolve_fixture *fixture)
 {
     const enum pipe_format format = fixture->format;
@@ -3007,7 +3040,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     resolve_expected.destination_step = columns ? bytes_per_sample : 0;
     resolve_expected.source_bytes = (height - 1) * source_pitch + width * (columns ? 1 : samples) * bytes_per_sample;
     resolve_expected.destination_bytes = (height - 1) * destination_pitch + width * bytes_per_sample;
-    if (sample_live_directory) {
+    const bool packed = depth && util_format_has_stencil(util_format_description(format));
+    if (sample_live_directory || packed) {
         uint8_t *pixels = (uint8_t *)bos[resolve_expected.source].data;
         memset(pixels, 0xa5, bos[resolve_expected.source].size);
         memset(bos[resolve_expected.destination].data, 0x5a, bos[resolve_expected.destination].size);
@@ -3025,6 +3059,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
         .scissor_enable = true, .scissor = {.minx = 3, .miny = 3,
             .maxx = typed ? 6 : columns ? 3 + passes : 21, .maxy = 3 + height},
     };
+    if (packed)
+        check_packed_resolve_masks(pipe, &blit, width, height, source_pitch, destination_pitch);
     const unsigned before = resolve_expected.submits;
     pipe->blit(pipe, &blit);
     assert(resolve_expected.submits == before + passes && sample_expected.waits == sample_expected.submits);
