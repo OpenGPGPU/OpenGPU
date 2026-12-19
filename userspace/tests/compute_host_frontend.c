@@ -32,7 +32,7 @@ static struct {void *data;uint64_t bytes;unsigned maps,closed;} bos[512];
 static unsigned next_bo=1,next_sync=1,submitted,retired;
 static const char *directory;
 static const char *loop_case;
-static bool fp32_case, half_packing_case;
+static bool fp32_case, fp32_edges_case, half_packing_case;
 static const char *integer_vector_case;
 static const char *normalized_packing_case;
 static const char *bitfield_case;
@@ -426,14 +426,14 @@ static void write_oracle(void)
   fputs(",\"output\":",f);
   source_window(f,output_handles[0],0,8192,0);
   fputs("}\n",f);
- }else if(indirect_draw_args || fp32_case || half_packing_case || normalized_packing_case || bitfield_case ||
+ }else if(indirect_draw_args || fp32_case || fp32_edges_case || half_packing_case || normalized_packing_case || bitfield_case ||
           integer_vector_case){
   fprintf(f,"{\"schema\":\"opengpu-compute-%s-oracle-v1\",\"output\":",
-      integer_vector_case?integer_vector_case:
+      integer_vector_case?integer_vector_case:fp32_edges_case?"fp32-edges":
       bitfield_case?"bitfield":normalized_packing_case?"normalized-packing":half_packing_case?"half-packing":
       fp32_case?"fp32-arithmetic":"indirect-draw-args");
   source_window(f,output_handles[0],0,8192,0);
-  if(half_packing_case || normalized_packing_case || bitfield_case || integer_vector_case){
+  if(fp32_edges_case || half_packing_case || normalized_packing_case || bitfield_case || integer_vector_case){
    fputs(",\"input\":",f);
    source_window(f,output_handles[1],0,8192,1);
   }
@@ -459,6 +459,7 @@ int main(int argc,char **argv)
  assert(argc>=5);uint64_t physical_base=0;
  indirect_draw_args=!strcmp(argv[4],"indirect-draw-args");
  fp32_case=!strcmp(argv[4],"fp32-arithmetic");
+ fp32_edges_case=!strcmp(argv[4],"fp32-edges");
  half_packing_case=!strcmp(argv[4],"half-packing");
  if(!strcmp(argv[4],"pack-unorm2x16") || !strcmp(argv[4],"pack-snorm2x16") ||
     !strcmp(argv[4],"pack-unorm4x8") || !strcmp(argv[4],"pack-snorm4x8"))
@@ -470,7 +471,7 @@ int main(int argc,char **argv)
  if(!strcmp(argv[4],"integer-carry-borrow") || !strcmp(argv[4],"integer-minmax") ||
     !strcmp(argv[4],"integer-abs-sign"))
   integer_vector_case=argv[4];
- const bool word_input_case=half_packing_case || normalized_packing_case || bitfield_case || integer_vector_case;
+ const bool word_input_case=fp32_edges_case || half_packing_case || normalized_packing_case || bitfield_case || integer_vector_case;
  p12_combined_coexist=!strcmp(argv[4],"p12-combined-coexist");
  storage_parse_case(argv[4]);publication_parse_case(argv[4]);
  image_publication_parse_case(argv[4]);texture_publication_parse_case(argv[4]);
@@ -643,6 +644,20 @@ int main(int argc,char **argv)
  if(storage_loop_case){
   uint32_t *input=pipe_opengpu_resource_map(opengpu_resource(output[1])->gpu);
   for(unsigned lane=0;lane<128;lane++)input[lane]=uniform_value(1,lane);
+ }
+ if(fp32_edges_case){
+  const uint32_t inputs[16][3]={
+   {0x3f800001,0x3f7ffffe,0xbf800000}, {0xbf800001,0x3f7ffffe,0x3f800000},
+   {0x7f7fffff,0x40000000,0xff7fffff}, {0xff7fffff,0x40000000,0x7f7fffff},
+   {0x00000001,0x3f000000,0x00000001}, {0x80000001,0x3f000000,0x80000001},
+   {0x00800000,0x3f7ffffe,0x00000001}, {0x00000003,0x3f000000,0x80000001},
+   {0x80000000,0x40000000,0x80000000}, {0x00000000,0xc0000000,0x00000000},
+   {0x7f800000,0x00000000,0x3f800000}, {0xff800000,0x3f800000,0x7f800000},
+   {0xbf800000,0x7f800000,0x40000000}, {0x40000000,0x3f000000,0xff800000},
+   {0x7f800001,0x40000000,0x00000000}, {0x3f800000,0x3f800000,0xffc12345},
+  };
+  void *input=pipe_opengpu_resource_map(opengpu_resource(output[1])->gpu);
+  memcpy(input,inputs,sizeof(inputs));
  }
  if(half_packing_case){
   const uint32_t inputs[16][3]={

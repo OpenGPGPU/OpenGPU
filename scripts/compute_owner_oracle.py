@@ -9,7 +9,7 @@ import mmap
 from pathlib import Path
 import struct
 from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_SCHEMA, COMPUTE_LOOP_SCHEMAS, FP32_SCHEMA,
-    INTEGER_ABS_SIGN_SCHEMA, INTEGER_MINMAX_SCHEMA,
+    FP32_EDGES_SCHEMA, INTEGER_ABS_SIGN_SCHEMA, INTEGER_MINMAX_SCHEMA,
     HALF_PACKING_SCHEMA, INDEXED_UNIFORM_LOOP_CASE, LOOP_BARRIER_CASE,
     MASKED_STORAGE_LOOP_CASE, NESTED_LOOP_CASE, NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA,
     SHARED_BARRIER_MASK_CASE, STORAGE_LOOP_CASE,
@@ -302,6 +302,64 @@ def bitfield_results(case, a, b, offset, width):
     return a.bit_length() - 1, b.bit_length() - 1, signed_a.bit_length() - 1, signed_b.bit_length() - 1
 
 
+def fp32_fma_bits(a, b, c):
+    """One binary32 rounding of a*b+c using integer multiples of 2**-298."""
+    sign, infinity, nan = 1 << 31, 0x7f800000, 0x7fc00000
+    x, y, z = (word & (sign - 1) for word in (a, b, c))
+    product_sign = (a ^ b) & sign
+    if max(x, y, z) > infinity:
+        return nan
+    if infinity in (x, y):
+        if not x or not y or (z == infinity and (c & sign) != product_sign):
+            return nan
+        return product_sign | infinity
+    if z == infinity:
+        return c
+
+    def units(word):
+        # Every finite input is an integer multiple of 2**-149.
+        exponent, mantissa = divmod(word & (sign - 1), 1 << 23)
+        if exponent:
+            mantissa = (mantissa | (1 << 23)) << (exponent - 1)
+        return -mantissa if word & sign else mantissa
+
+    total = units(a) * units(b) + (units(c) << 149)
+    if not total:
+        # Exact cancellation gives +0, except when adding two negative zeros.
+        return product_sign & c if not z else 0
+    magnitude = abs(total)
+    shift = max(149, magnitude.bit_length() - 24)
+    rounded, remainder = divmod(magnitude, 1 << shift)
+    half = 1 << (shift - 1)
+    if remainder > half or (remainder == half and rounded & 1):
+        rounded += 1
+    # The hidden bit supplies the first exponent step. A carry can cross
+    # the subnormal boundary, renormalize a significand or overflow.
+    encoded = ((shift - 149) << 23) + rounded
+    return (sign if total < 0 else 0) | min(encoded, infinity)
+
+
+def fp32_edge_results(data):
+    one, half, two, neg = 0x3f800000, 0x3f000000, 0x40000000, 1 << 31
+    normal, maximum, inf = 1 << 23, 0x7f7fffff, 0x7f800000
+    inputs = (
+        (one + 1, one - 2, neg | one), (neg | (one + 1), one - 2, one),
+        (maximum, two, neg | maximum), (neg | maximum, two, maximum),
+        (1, half, 1), (neg | 1, half, neg | 1), (normal, one - 2, 1), (3, half, neg | 1),
+        (neg, two, neg), (0, neg | two, 0),
+        (inf, 0, one), (neg | inf, one, inf), (neg | one, inf, two), (two, half, neg | inf),
+        (inf + 1, two, 0), (one, one, 0xffc12345),
+    )
+    if tuple(struct.iter_unpack('<3I', data)) != inputs:
+        raise ValueError('wrong original FP32 operands')
+    expected = bytearray()
+    for a, b, c in inputs:
+        # Add a zero of the product's sign to preserve a negative zero.
+        product = fp32_fma_bits(a, b, (a ^ b) & neg)
+        expected.extend(struct.pack('<3I', product, fp32_fma_bits(product, one, c), fp32_fma_bits(a, b, c)))
+    return expected
+
+
 def verify(initial, returned, description):
     if [(a, b) for a, b, _ in initial.ranges] != [(a, b) for a, b, _ in returned.ranges]:
         raise ValueError('DUT memory replaced original physical allocations')
@@ -379,6 +437,16 @@ def verify(initial, returned, description):
             expected.extend(struct.pack('<5f2I', x + y, x / y, -epsilon**2, clamped,
                                         root + 1 / root, integer, predicates))
         verify_byte_changes(initial, returned, [(output, expected)])
+        return
+    if schema == FP32_EDGES_SCHEMA:
+        output = allocation_window(initial, description.get('output'), 8192, 0)
+        source = allocation_window(initial, description.get('input'), 8192, 1)
+        guard = struct.pack('<I', 0xdeadbeef)
+        size = 16 * 3 * 4
+        if (abs(source - output) < 8192 or initial.read(output, 8192) != guard * 2048 or
+                initial.read(source + size, 8192 - size) != guard * (2048 - size // 4)):
+            raise ValueError('FP32 edges require distinct original buffers with intact guards')
+        verify_byte_changes(initial, returned, [(output, fp32_edge_results(initial.read(source, size)))])
         return
     if schema == HALF_PACKING_SCHEMA:
         output = allocation_window(initial, description.get('output'), 8192, 0)

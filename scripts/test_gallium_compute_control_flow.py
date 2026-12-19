@@ -35,6 +35,32 @@ void main()
 ''')
 
 
+def write_fp32_edges_source(out):
+    from compute_owner_cases import FP32_EDGES_CASE
+
+    (out / (FP32_EDGES_CASE + '.comp')).write_text('''#version 320 es
+precision highp float;
+precision highp int;
+layout(local_size_x=16) in;
+layout(std430, binding=0) writeonly buffer Output { uint words[]; } result;
+layout(std430, binding=1) readonly buffer Input { uint words[]; } sourceData;
+
+void main()
+{
+    uint base = 3u * gl_LocalInvocationID.x;
+    float a = uintBitsToFloat(sourceData.words[base]);
+    float b = uintBitsToFloat(sourceData.words[base + 1u]);
+    float c = uintBitsToFloat(sourceData.words[base + 2u]);
+    float product = a * b;
+    precise float separate = product + c;
+    precise float fused = fma(a, b, c);
+    result.words[base] = floatBitsToUint(product);
+    result.words[base + 1u] = floatBitsToUint(separate);
+    result.words[base + 2u] = floatBitsToUint(fused);
+}
+''')
+
+
 def write_half_packing_source(out):
     from compute_owner_cases import HALF_PACKING_CASE
 

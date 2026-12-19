@@ -19,7 +19,8 @@ from compute_rendered_attachment import run_attachment
 from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_CASE, CARRY_BORROW_SCHEMA,
                                  CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
                                  CHECKED_GATHER_ATTACHMENT_CASES,
-                                 FP32_CASE, FP32_SCHEMA, HALF_PACKING_CASE, HALF_PACKING_SCHEMA,
+                                 FP32_CASE, FP32_SCHEMA, FP32_EDGES_CASE, FP32_EDGES_SCHEMA,
+                                 HALF_PACKING_CASE, HALF_PACKING_SCHEMA,
                                  INTEGER_ABS_SIGN_CASE, INTEGER_ABS_SIGN_SCHEMA, INTEGER_MINMAX_CASE, INTEGER_MINMAX_SCHEMA,
                                  NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA, checked_gather_shader)
 from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
@@ -67,6 +68,7 @@ GLES_RESOURCE_DRAWS = {
 PLAIN_COMPUTE_SCHEMAS = {
     'indirect-draw-args': 'opengpu-compute-indirect-draw-args-oracle-v1',
     FP32_CASE: FP32_SCHEMA,
+    FP32_EDGES_CASE: FP32_EDGES_SCHEMA,
     HALF_PACKING_CASE: HALF_PACKING_SCHEMA,
     **dict.fromkeys(NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA),
     **dict.fromkeys(BITFIELD_CASES, BITFIELD_SCHEMA),
@@ -1056,6 +1058,7 @@ def main():
     cases.add_argument('--indirect-draw-args', action='store_true',
                        help='verify the compute producer of both original indirect draw command layouts')
     cases.add_argument('--fp32', action='store_true', help='replay arithmetic from the original ESSL compute shader')
+    cases.add_argument('--fp32-edges', action='store_true', help='replay fused and separate FP32 boundary cases')
     cases.add_argument('--half-packing', action='store_true', help='replay half packing from the original ESSL compute shader')
     cases.add_argument('--normalized-packing', action='store_true',
                        help='replay signed and unsigned 2x16 and 4x8 packing from original ESSL compute shaders')
@@ -2107,6 +2110,7 @@ def main():
     args = parser.parse_args()
     cases = (['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
+             [FP32_EDGES_CASE] if args.fp32_edges else
              [HALF_PACKING_CASE] if args.half_packing else
              list(NORMALIZED_PACKING_FORMATS) if args.normalized_packing else
              (args.integer_bitfields or list(BITFIELD_CASES)) if args.integer_bitfields is not None else
