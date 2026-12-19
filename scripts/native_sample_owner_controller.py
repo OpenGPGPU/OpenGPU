@@ -221,7 +221,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
-                                        verify_public_indexed_blend_draw,
+                                        verify_public_indexed_blend_draw, verify_public_typed_mrt, TYPED_MRT_GROUPS,
                                         verify_public_multisample_draw, verify_public_attachmentless_draw,
                                         verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
@@ -361,6 +361,7 @@ def continued_gl_job(directory, results, bridge, running, observed, timeout, fir
 
 def run(args, *, owner_profile, input_name, source_paths, verify_case, context, backend=None,
         geometry_feedback=False, gl_color_readback=False, public_multisample=None, depth_texture=False,
+        typed_mrt=None,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
         gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_textures=None,
         gallium_textures=None, attachmentless=False):
@@ -463,7 +464,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
         if (attachmentless or shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
-                public_multisample == 'polygon-offset' or dither_test or gallium_textures or (indexed_blend and depth_bits == 32)):
+                typed_mrt is not None or public_multisample == 'polygon-offset' or dither_test or
+                gallium_textures or (indexed_blend and depth_bits == 32)):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
             if gallium_textures in ('sampler-array', 'special-textures') or rendered_msaa:
@@ -485,7 +487,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
-        if blend_draws or dual_stage_msaa or public_gles_textures in ('3.1 dual-stage-indexed draw',
+        if blend_draws or dual_stage_msaa or typed_mrt is not None or public_gles_textures in ('3.1 dual-stage-indexed draw',
                 '3.1 shared-edge-clip draw', '3.1 shared-edge-clip-cw draw',
                 '3.1 additive-blend draw', '3.1 blend-separate draw', '3.1 blend-constant draw', '3.1 blend-color-clamp draw', '3.1 blend-color-clamp draw', '3.1 blend-constant-alpha draw', '3.1 blend-inv-constant-color draw', '3.1 blend-inv-constant-alpha draw', '3.1 blend-mask draw', '3.1 blend-subtract draw', '3.1 blend-depth draw', '3.1 invalid-blend-state draw', '3.1 blend-depth-scissor draw', '3.1 blend-alpha draw', '3.1 blend-reverse-subtract draw', '3.1 blend-minmax draw', '3.1 blend-dst-color draw', '3.1 blend-src-color draw', '3.1 blend-inv-src-color draw', '3.1 blend-dst-alpha draw', '3.1 blend-inv-dst-alpha draw', '3.1 blend-src-alpha-fract draw', '3.1 blend-stencil draw', '3.1 blend-depth-stencil draw', '3.1 four-attachments-blend-depth draw', '3.1 four-attachments-blend-depth-stencil draw', '3.1 four-attachments-blend-depth-scissor draw', '3.1 four-attachments-independent-blend draw', '3.1 four-attachments-independent-blend-depth-stencil draw', '3.1 blend-alpha-subtract draw', '3.1 blend-reverse-alpha draw', '3.1 blend-inv-dst-color draw', '3.1 blend-cull draw', '3.1 blend-src-alpha-saturate draw', '3.1 color-mask-zero draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
@@ -634,6 +636,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if public_gles_textures in ('native ASTC block modes', 'native ASTC sRGB block modes'):
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
+            if typed_mrt is not None:
+                confirmation = f'GLES typed MRT {typed_mrt} passed device readback.'
+                require(confirmation in (directory / 'bridge.log').read_text().splitlines(),
+                        'typed MRT producer did not confirm all four readbacks')
             if args.gallium_resolve:
                 confirmation = f'Gallium {args.gallium_resolve} resolve retired with observed GPU mapping cleanup.'
                 require(confirmation in (directory / 'bridge.log').read_text().splitlines(),
@@ -950,6 +956,8 @@ def main(argv=None):
                       help='replay four GLES instances using the selected public draw path')
     mode.add_argument('--public-gl-mixed-framebuffer', action='store_true',
                       help='replay four different renderbuffer dimensions in one OpenGL draw')
+    mode.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)),
+                      help='check a scissored draw to four typed GLES attachments')
     mode.add_argument('--public-gl-multisample', action='store_const', const='coverage',
                       help='replay an original 4x OpenGL draw and resolve in the same protected context')
     mode.add_argument('--public-gles-multisample-dither', dest='public_gl_multisample', choices=DITHER_CASES,
@@ -1726,6 +1734,16 @@ def main(argv=None):
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
+    if args.public_gles_typed_mrt is not None:
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('typed MRT requires the shared Verilator model, producer programs and a single sample')
+        group = args.public_gles_typed_mrt
+        run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=partial(verify_public_typed_mrt, owner_profile=shared_profile, group=group),
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, typed_mrt=group)
+        print(f'Public GLES typed MRT {group} matched four original attachments, guards, GNY2 and cleanup: PASS')
+        return
     if shared_profile and not (args.public_gl_attachmentless or args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
                                args.public_gles_advanced_blend or args.public_gles_textures or
