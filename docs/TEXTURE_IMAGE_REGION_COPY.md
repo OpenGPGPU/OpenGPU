@@ -114,6 +114,35 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-multisample-copy-draw
 ```
 
+## Scaling and format conversion
+
+The typed Gallium blit reads the clipped source before changing the
+destination. It supports one mip and layer per view. Nearest copies in
+the same format preserve the original bits. Format conversion uses the
+Mesa unpack and pack operations, with per-channel storage masks. Linear
+interpolation operates on decoded floating components, including sRGB.
+Integer blits require nearest filtering and matching signedness.
+
+Linux ASan and UBSan checks exercised a flipped, scissored blit between
+array layers and an overlapping row in mip 1 for each of the 36 native
+color formats. The checker compared each complete allocation. Separate
+cases checked masked RGB565 bits, signed and unsigned clamping, a
+linear-light sRGB mean and preservation of a floating-point NaN payload.
+
+An explicit GLES 3.2 context scaled horizontally reversed RGBA16F inputs
+to 4×4, 2×2 and 1×1 RGBA8 mips. Each destination column had a separate
+scissor. The test read back every level, deleted the source, then used
+projected lookups in a 4×4 draw on the two-CU GSS6/GJP6 model. The
+original shader inputs, output bytes, GLES readback and acknowledged
+cleanup matched. The scaling and conversion ran on mapped resources.
+The protected GPU draw checked visibility. The [P06 framebuffer blit
+checks](NATIVE_FRAMEBUFFER_BLIT_SAMPLE_OWNER.md#actual-complete-host-execution-p06)
+cover separate device blits, faults and delayed-response reset.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-typed-blit-draw
+```
+
 ## Remaining work
 
 The standalone RTL unit still lacks multisample and compressed-block
