@@ -17,8 +17,10 @@ static const struct typed_mrt_target typed_mrt_sets[][GL_COLOR_TARGETS] = {
     {{GL_RGBA16I, 23, 2}, {GL_RGBA16UI, 24, 1}, {GL_RGBA32I, 25, 2}, {GL_RGBA32UI, 26, 1}},
     {{GL_R16F, 28, 0}, {GL_R32F, 29, 0}, {GL_RG16F, 30, 0}, {GL_RG32F, 31, 0}},
     {{GL_RGBA16F, 34, 0}, {GL_RGBA32F, 35, 0}, {GL_RGBA8UI, 22, 1}, {GL_RGBA8, 3, 0}},
+    {{GL_RGB8, 3, 0}, {GL_RGBA8, 3, 0}, {GL_RGBA8I, 21, 2}, {GL_RGBA16F, 34, 0}},
 };
 static const struct typed_mrt_target *typed_mrt;
+static bool typed_mrt_blend;
 
 static int submit_typed_mrt(unsigned long ioctl, void *argument)
 {
@@ -82,10 +84,18 @@ static void typed_mrt_readback(unsigned slot)
                 assert(data.unsigned_int[y][x][0] == (covered ? 5 : 0));
             else if (type == 2)
                 assert(data.signed_int[y][x][0] == (covered ? -7 : 0));
+            else if (typed_mrt_blend && floating) {
+                const GLfloat expected[] = {covered ? -0.25f : 0, covered ? 0.125f : 0,
+                                            covered ? 0.75f : 0, covered ? 0.75f : 0.5f};
+                assert(!memcmp(data.fp[y][x], expected, sizeof(expected)));
+            } else if (typed_mrt_blend && typed_mrt[slot].format == GL_RGBA8)
+                assert(!memcmp(data.unorm[y][x], (GLubyte[4]){0}, 4));
             else if (floating)
                 assert(data.fp[y][x][0] == (covered ? -0.5f : 0.0f));
             else
                 assert(data.unorm[y][x][0] == (covered ? 255 : 0));
+            if (typed_mrt[slot].format == GL_RGB8)
+                assert(data.unorm[y][x][3] == 255);
         }
 }
 
@@ -95,6 +105,7 @@ static int public_typed_mrt(const char *group, const char *path, const char *dir
     assert(!getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
            !getenv("MESA_EXTENSION_OVERRIDE"));
     typed_mrt = typed_mrt_sets[group[0] - '0'];
+    typed_mrt_blend = group[0] == '9';
     gl_case = GL_TYPED_FRAMEBUFFER;
     sample_preflight_load(path);
     sample_live_directory = directory;
@@ -126,8 +137,14 @@ static int public_typed_mrt(const char *group, const char *path, const char *dir
             glClearBufferuiv(GL_COLOR, i, (GLuint[4]){0});
         else if (typed_mrt[i].type == 2)
             glClearBufferiv(GL_COLOR, i, (GLint[4]){0});
+        else if (typed_mrt_blend && typed_mrt[i].format == GL_RGBA16F)
+            glClearBufferfv(GL_COLOR, i, (GLfloat[4]){0, 0, 0, 0.5f});
         else
             glClearBufferfv(GL_COLOR, i, (GLfloat[4]){0});
+    }
+    if (typed_mrt_blend) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA);
     }
     glDisable(GL_DITHER);
     glViewport(0, 0, WIDTH, HEIGHT);
