@@ -409,7 +409,6 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     env = dict(os.environ, TMPDIR=str(directory), OPENGPU_NATIVE_HOST_TIMEOUT=str(args.timeout), PYTHONDONTWRITEBYTECODE='1')
     bridge = running = None
     locks = []
-    preserve = False
     def terminate(_signal, _frame):
         raise KeyboardInterrupt('sample qualification terminated')
     previous = signal.signal(signal.SIGTERM, terminate)
@@ -467,6 +466,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(95 <= count <= 128 and features & (1 << 10),
                         'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
+        if public_gles_textures in ('3.1 line-guard-band draw', '3.1 point-guard-band draw'):
+            packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
+                                                    kind='raster')
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
@@ -654,34 +656,39 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 print(path.read_text(errors='replace')[-10000:], end='')
         raise
     finally:
+        finish_replay(directory, running, bridge, args.bridge_container_name, locks, previous)
+
+
+def finish_replay(directory, running, bridge, container, locks, previous):
+    # Release IPC files only after both process groups and the named
+    # container have stopped. A failed cleanup must leave inputs intact.
+    try:
         try:
-            try:
-                stop_group(running)
-            finally:
-                try:
-                    stop_group(bridge)
-                finally:
-                    if args.bridge_container_name:
-                        remove_container(args.bridge_container_name)
-        except CleanupIncomplete:
-            preserve = True
-            print('Preserved inputs for a possibly active consumer: ' + str(directory))
-            raise
+            stop_group(running)
         finally:
             try:
-                for lock in locks:
-                    lock.close()
-                if not preserve:
-                    shutil.rmtree(directory)
+                stop_group(bridge)
             finally:
-                signal.signal(signal.SIGTERM, previous)
+                if container:
+                    remove_container(container)
+    except CleanupIncomplete:
+        print('Preserved inputs for a possibly active consumer: ' + str(directory))
+        raise
+    else:
+        shutil.rmtree(directory)
+    finally:
+        try:
+            for lock in locks:
+                lock.close()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def run_public_geometry_live(args, es32=False):
     """Public-entrypoint GS draw replay through the joint exchange.
 
-    The producer draws through the default ES 3.1 context; its modelled
-    kernel session exports the joint submission, this controller runs the
+    The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
+    kernel session exports the joint submission. This controller runs the
     shared Verilator executor in joint-geometry mode, verifies the
     protected submission graph and the cleared targets, and drives the
     oracle/final cleanup handshake.
@@ -723,7 +730,6 @@ def run_public_geometry_live(args, es32=False):
     parent = gpu / '.artifacts'; parent.mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='ns', dir=parent))
     joint = directory / 'joint'; session = joint / 'session'; results = joint / 'results'
-    session.mkdir(parents=True)  # the executor creates the results directory itself
     env = dict(os.environ, TMPDIR=str(directory), OPENGPU_NATIVE_HOST_TIMEOUT=str(args.timeout),
                PYTHONDONTWRITEBYTECODE='1')
     bridge = running = None
@@ -734,6 +740,7 @@ def run_public_geometry_live(args, es32=False):
 
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
+        session.mkdir(parents=True)  # the executor creates the results directory itself
         lock = regular(qualification.parent / VERILATOR_LOCK).open('rb')
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         check_inputs(identities)
@@ -750,9 +757,13 @@ def run_public_geometry_live(args, es32=False):
         packet = bridge_profile_bytes(strict_json(directory / 'sample-probe.json'),
                                       owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE,
                                       joint_profile=joint_profile)
-        texture = observe_graphics_capabilities(qualification.parent, directory, {},
+        packet += observe_graphics_capabilities(qualification.parent, directory, identities,
                                                 kind='fixed-depth-filtering')
-        atomic(directory / 'profile.bin', packet + texture)
+        if es32:
+            packet += observe_graphics_capabilities(qualification.parent, directory, identities, kind='raster')
+        atomic(directory / 'profile.bin', packet)
+        identities[directory / 'profile.bin'] = joint_digest(directory / 'profile.bin')
+        check_inputs(identities)
         with (directory / 'bridge.log').open('w') as log, (directory / 'execution.log').open('w') as output:
             bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command],
                                       env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -856,14 +867,15 @@ def run_public_geometry_live(args, es32=False):
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
         require(f'Default OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.' in
                 (directory / 'bridge.log').read_text(), 'producer did not confirm readback')
+    except BaseException:
+        for name in ('probe.log', 'bridge.log', 'execution.log'):
+            path = directory / name
+            if path.is_file():
+                print(path.read_text(errors='replace')[-10000:], end='')
+        raise
     finally:
-        if bridge is not None:
-            stop_group(bridge)
-        if running is not None:
-            stop_group(running)
-        if lock is not None:
-            lock.close()
-        signal.signal(signal.SIGTERM, previous)
+        locks = [lock] if lock is not None else []
+        finish_replay(directory, running, bridge, args.bridge_container_name, locks, previous)
 
 
 def main(argv=None):

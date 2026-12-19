@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
 import native_sample_owner_oracle as oracle
@@ -27,6 +27,39 @@ from test_native_sample_submit_bridge import build_bridge
 from test_native_sample_gny2_oracle import fixture as completion_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReplayCleanupTests(unittest.TestCase):
+    def test_only_proven_exit_releases_ipc(self):
+        for failure in (None, 'executor', 'bridge', 'container'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
+                directory = Path(root) / 'ipc'
+                directory.mkdir()
+                packet = directory / 'profile.bin'
+                packet.write_bytes(b'owned')
+                lock = Mock()
+                previous = object()
+
+                def stop(consumer):
+                    self.assertTrue(packet.exists())
+                    if failure == consumer:
+                        raise controller.CleanupIncomplete(consumer)
+
+                with patch.object(controller, 'stop_group', side_effect=stop) as groups, \
+                        patch.object(controller, 'remove_container', side_effect=stop) as docker, \
+                        patch.object(controller.signal, 'signal') as restore, redirect_stdout(StringIO()):
+                    args = directory, 'executor', 'bridge', 'container', [lock], previous
+                    if failure is None:
+                        controller.finish_replay(*args)
+                        self.assertFalse(directory.exists())
+                    else:
+                        with self.assertRaisesRegex(controller.CleanupIncomplete, failure):
+                            controller.finish_replay(*args)
+                        self.assertEqual(packet.read_bytes(), b'owned')
+                self.assertEqual(groups.call_args_list, [call('executor'), call('bridge')])
+                docker.assert_called_once_with('container')
+                lock.close.assert_called_once_with()
+                restore.assert_called_once_with(controller.signal.SIGTERM, previous)
 
 
 class VertexFetchOracleTests(unittest.TestCase):
