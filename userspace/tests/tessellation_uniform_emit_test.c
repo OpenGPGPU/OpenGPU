@@ -361,6 +361,88 @@ static void check_linked_patch_slot_capacity(void)
 
 /* Decode the x10 loads used by vmv.v.x. A small signed vmv.v.i must not
  * disturb the cached value. Changing only low bits must still reload it. */
+/* Validate the FACE source in a direct fragment MOV, including the sign
+ * Mesa tests with SGE. Other flag bits must never influence facing. */
+static uint32_t face_component(const struct opengpu_native_fragment_program_v2 *p, unsigned c, uint32_t flags)
+{
+    uint32_t x = 0, literal = 0;
+    bool loaded = false;
+    for (unsigned i = 0; i < p->words; ++i) {
+        const uint32_t w = p->code[i];
+        if ((w & 0xfff) == 0x537) literal = w & 0xfffff000u;
+        if (((w >> 7) & 31) != 22 + c) continue;
+        if ((w & 127) == 7) {
+            assert(!loaded);
+            x = flags;
+            loaded = true;
+        } else if ((w & 127) == 0x57) {
+            const unsigned imm = (w >> 15) & 31;
+            if ((w >> 26) == 0x17) {
+                assert(c && !loaded);
+                if (((w >> 12) & 7) == 3) return imm;
+                assert(((w >> 12) & 7) == 4 && imm == 10);
+                return literal;
+            }
+            assert(loaded && ((w >> 20) & 31) == 22 + c && (w & (1u << 25)));
+            if (((w >> 12) & 7) == 1) {
+                assert(w >> 26 == 0x12 && (imm == 2 || imm == 3));
+                float value = imm == 3 ? (float)(int32_t)x : (float)x;
+                memcpy(&x, &value, sizeof(x));
+            } else {
+                assert(((w >> 12) & 7) == 3);
+                const uint32_t value = (imm ^ 16u) - 16u;
+                switch (w >> 26) {
+                case 0: x += value; break;
+                case 9: x &= value; break;
+                case 11: x ^= value; break;
+                case 0x25: x <<= imm; break;
+                default: assert(0);
+                }
+            }
+        }
+    }
+    assert(loaded);
+    return x;
+}
+
+static void check_fragment_face(void)
+{
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        const bool system = mode & 1;
+        struct builder b = {0};
+        b.h = (void *)b.t;
+        *b.h = tgsi_build_header();
+        struct tgsi_processor p = tgsi_build_processor(PIPE_SHADER_FRAGMENT, b.h);
+        memcpy(b.t + 1, &p, sizeof(p));
+        const unsigned file = system ? TGSI_FILE_SYSTEM_VALUE : TGSI_FILE_INPUT;
+        struct tgsi_full_declaration d = tgsi_default_full_declaration();
+        d.Declaration.File = file;
+        d.Declaration.Semantic = 1;
+        d.Declaration.UsageMask = mode & 2 ? 15 : 1;
+        d.Semantic.Name = TGSI_SEMANTIC_FACE;
+        if (!system) {
+            d.Declaration.Interpolate = 1;
+            d.Interp.Interpolate = TGSI_INTERPOLATE_CONSTANT;
+        }
+        APPEND(&b, tgsi_build_full_declaration, d);
+        declaration(&b, TGSI_FILE_OUTPUT, 0, TGSI_SEMANTIC_COLOR, 0);
+        for (unsigned c = 0; c < 4; ++c)
+            tes_move(&b, TGSI_FILE_OUTPUT, 0, 1u << c, file, 0, c);
+        tes_program_end(&b);
+        struct opengpu_native_ordinary_fragment fs;
+        assert(!opengpu_native_fragment_uniform_compile_direct_textures(b.t, b.h->HeaderSize + b.h->BodySize,
+            mode & 2 ? 6 : 4, false, 0, NULL, &fs));
+        assert(fs.program.metadata.used_sysvals == OPENGPU_FRAGMENT_FRONT_FACING);
+        assert(face_component(&fs.program, 1, 0) == 0 && face_component(&fs.program, 2, 0) == 0);
+        assert(face_component(&fs.program, 3, 0) == (system ? 1u : 0x3f800000u));
+        for (unsigned flags = 0; flags < 128; ++flags) {
+            const uint32_t expected = system ? (flags & 1 ? UINT32_MAX : 0) :
+                (flags & 1 ? 0x3f800000u : 0xbf800000u);
+            assert(face_component(&fs.program, 0, flags) == expected);
+        }
+    }
+}
+
 static void check_ordinary_repeated_literals(void)
 {
     struct builder b = {0};
@@ -492,6 +574,7 @@ static void check_ordinary_texture_parameters(void)
 
 int main(void)
 {
+    check_fragment_face();
     check_ordinary_repeated_literals();
     check_ordinary_texture_parameters();
     check_tes_temporary_reuse();
