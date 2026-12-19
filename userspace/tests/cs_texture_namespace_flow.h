@@ -87,9 +87,9 @@ static void namespace_tgsi(const char *text,struct tgsi_token tokens[1024])
         struct tgsi_token t;memcpy(&t,tokens+pos,4);
         if(t.Type==TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction i;memcpy(&i,tokens+pos,4);
-            /* Mesa's text assembler omits the typed TXF return field. The
+            /* Mesa's text assembler omits the typed texture return field. The
              * real ESSL/NTT path supplies UINT; use that canonical encoding. */
-            if(i.Opcode==TGSI_OPCODE_TXF) {
+            if(i.Opcode==TGSI_OPCODE_TXF || i.Opcode==TGSI_OPCODE_TG4) {
                 assert(i.Texture&&!i.Label);
                 struct tgsi_instruction_texture *texture=(struct tgsi_instruction_texture *)(tokens+pos+1);
                 texture->ReturnType=TGSI_RETURN_TYPE_UINT;
@@ -324,6 +324,39 @@ static void texture_namespace_flow(const char *directory)
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+#include "opengpu_native_tess_uniform_emit.h"
+
+static void checked_texture_control_flow(void)
+{
+    const char *gather = "TG4 TEMP[0], IMM[0], IMM[0].xxxx, SAMP[0], 2D\n";
+    const struct opengpu_native_tess_texture_link link = {.samplers = 1, .units = {7}};
+    for (unsigned position = 0; position < 3; ++position) {
+        char text[1024];
+        struct tgsi_token tokens[1024];
+        struct opengpu_cs_program program, original;
+        struct opengpu_cs_texture_info info = {.targets = {0, 5}, .shadows = 2};
+        const struct opengpu_cs_texture_info before = info;
+        int length = snprintf(text, sizeof(text),
+            "COMP\nDCL SAMP[0]\nDCL SVIEW[0], 2D, UINT\nDCL TEMP[0]\n"
+            "DCL SV[0], THREAD_ID\nIMM[0] UINT32 {0,0,0,0}\n"
+            "%sUIF SV[0].xxxx\n%sENDIF\n%sEND\n",
+            position == 0 ? gather : "", position == 1 ? gather : "", position == 2 ? gather : "");
+        assert(length > 0 && (size_t)length < sizeof(text));
+        namespace_tgsi(text, tokens);
+        namespace_reject(tokens); /* No linked sampler. */
+        memset(&program, 0xa5, sizeof(program));
+        original = program;
+        int result = opengpu_cs_emit_linked_textures(tokens, NULL, &link, &program, NULL, &info);
+        if (position == 0) {
+            assert(!result && program.textures == 1 && info.mip_units == 1 &&
+                   !info.array_units && !info.multisample_units &&
+                   info.targets[1] == before.targets[1] && info.shadows == before.shadows);
+        } else {
+            assert(result < 0 && !memcmp(&program, &original, sizeof(program)) &&
+                   !memcmp(&info, &before, sizeof(info)));
+        }
+    }
+}
 #include "opengpu_six_stage_texture_abi.h"
 
 static uint32_t checked_count, checked_map, checked_epoch;
@@ -502,6 +535,7 @@ static void check_compute_gather_snapshot(const struct cs_buffer_kernel_input *i
 
 static void checked_compute_gather_flow(const char *directory)
 {
+    checked_texture_control_flow();
     char path[4096];
     assert(snprintf(path, sizeof(path), "%s/checked-gather.comp", directory) > 0);
     void *front = cs_frontend_compile_checked_textures(path, NULL);
