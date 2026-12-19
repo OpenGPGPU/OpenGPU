@@ -216,6 +216,21 @@ static bool exact_fragment_operation(unsigned op)
     }
 }
 
+static bool precise_fragment_operation(unsigned op)
+{
+    /* Mesa propagates precise through the integer producers of
+     * uintBitsToFloat. These RVV operations preserve all 32 bits.
+     * Keep the saturation and floating source modifier rules separate. */
+    switch (op) {
+    case TGSI_OPCODE_UADD: case TGSI_OPCODE_UMUL:
+    case TGSI_OPCODE_AND: case TGSI_OPCODE_OR: case TGSI_OPCODE_XOR:
+    case TGSI_OPCODE_SHL: case TGSI_OPCODE_USHR: case TGSI_OPCODE_ISHR:
+        return true;
+    default:
+        return exact_fragment_operation(op);
+    }
+}
+
 static bool float_source_modifiers(unsigned op)
 {
     switch (op) {
@@ -330,7 +345,7 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
             n = i.NrTokens + 1;
             if (count < 0 || (bias && (!stage || !texture)) ||
                 i.NumSrcRegs != (unsigned)count || i.NumDstRegs != !no_destination ||
-                (i.Precise && v2 && !exact_fragment_operation(i.Opcode)) ||
+                (i.Precise && v2 && !precise_fragment_operation(i.Opcode)) ||
                 (i.Saturate && !saturate) || i.Label || (i.Texture && !texture) ||
                 i.Memory || i.Padding || n > end - pos) {
                 return -1;
