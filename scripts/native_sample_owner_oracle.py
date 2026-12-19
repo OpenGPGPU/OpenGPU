@@ -41,6 +41,10 @@ GALLIUM_RESOLVE_CASES = {
     'rgba32f': (0, 35, 2, 16),
     'rgba32f-sample0': (0, 26, 2, 16),
     'd24s8': (4, 4, 4, 4),
+    'd16': (4, 1, 4, 2),
+    'd24': (4, 2, 2, 4),
+    'd32f': (4, 3, 2, 4),
+    'd32fs8': (4, 5, 4, 8),
 }
 RGB_COLUMN_RESOLVES = ('rgb8-sample0', 'rgb16f-sample0', 'rgb32f-sample0')
 SHADER_CASES = {
@@ -335,9 +339,14 @@ def resolve_source_sample(case, x, y, sample):
             return struct.pack('<4H', 0 if sample else 0x8000, 0x7e00 + index % 512,
                                index + 1, 0xbc00 + index)[:size]
         return struct.pack('<4I', (index & 1) << 31, 0x7fc00000 | index, 1 + 31 * index, 0xbf800000 + index)[:size]
-    require(case == 'd24s8', 'unknown Gallium resolve fixture')
-    depth = 0x290000 + 257 * x + 65537 * y + 7 * sample
     stencil = (0x53 + 5 * x + 7 * y + 11 * sample) & 255
+    if case == 'd16':
+        return struct.pack('<H', 0x2900 + 257 * x + 109 * y + 7 * sample)
+    if case in ('d32f', 'd32fs8'):
+        depth = struct.pack('<f', (1 + x + 32 * y + 3 * sample) / 1024)
+        return depth if case == 'd32f' else depth + bytes((stencil, 0xad, 0xdd, 0xba))
+    require(case in ('d24', 'd24s8'), 'unknown Gallium resolve fixture')
+    depth = 0x290000 + 257 * x + 65537 * y + 7 * sample
     return struct.pack('<I', depth | (stencil << 24))
 
 
@@ -358,7 +367,7 @@ def resolved_pixel(case, x, y):
 def resolve_dimensions(case):
     if case in RGB_COLUMN_RESOLVES:
         return 1, 17
-    return (3, 2) if case.startswith('color-') else (17, 17)
+    return (3, 2) if case.startswith('color-') or case in ('d16', 'd24', 'd32f', 'd32fs8') else (17, 17)
 
 
 def resolve_load_bytes(case):
@@ -431,7 +440,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     source_pixel = samples * sample_bytes
     source_pitch = (20 * source_pixel + 63) & ~63
     destination_pitch = 22 * sample_bytes
-    if slot != 4:
+    if slot != 4 or case in ('d16', 'd32f', 'd32fs8'):
         destination_pitch = (destination_pitch + 63) & ~63
     destination_offset = 3 * destination_pitch + (3 + index) * sample_bytes
     destination_row = width * sample_bytes
