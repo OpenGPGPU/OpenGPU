@@ -333,8 +333,16 @@ class SampleByteOracleTests(unittest.TestCase):
 
     def test_four_tile_gallium_resolve_load_bytes(self):
         expected = {'rgba8': 4624, 'rgba8-srgb': 4624, 'rgba8-srgb-sample0': 2312, 'rgba32f': 9248,
+                    'r8-sample0': 2312, 'rg8-sample0': 2312, 'rgba16f-sample0': 2312,
                     'rgba32f-sample0': 4624, 'd24s8': 2312}
         self.assertEqual({case: oracle.resolve_load_bytes(case) for case in oracle.GALLIUM_RESOLVE_CASES}, expected)
+
+    def test_sample_zero_preserves_half_payloads_and_short_pixels(self):
+        self.assertEqual(oracle.resolved_pixel('r8-sample0', 1, 2), bytes((7,)))
+        self.assertEqual(oracle.resolved_pixel('rg8-sample0', 17, 18), bytes((71, 82)))
+        self.assertEqual(oracle.resolved_pixel('rgba16f-sample0', 1, 2), bytes.fromhex('0080 527e 5300 52bc'))
+        self.assertEqual(oracle.resolve_source_sample('rgba16f-sample0', 1, 2, 1),
+                         bytes.fromhex('0000 537e 5400 53bc'))
 
     def test_srgb_resolve_distinguishes_linear_light_mean_and_sample_zero(self):
         self.assertEqual(oracle.resolved_pixel('rgba8-srgb', 3, 3), bytes((188, 137, 225, 18)))
