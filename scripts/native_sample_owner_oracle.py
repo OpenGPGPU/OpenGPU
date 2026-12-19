@@ -2575,16 +2575,23 @@ def projective_texel(level, x, y):
     return bytes(12 + 64 * level + 4 * y + x + 32 * c for c in range(4))
 
 
-def projective_pixel(x, y):
+def projective_pixel(x, y, *, offsets=False):
     # Implicit footprints are 1 or 1/2 texel in each quad. The explicit
     # gradients are in projected space and span two base-level texels.
     q = 2 if x < 2 else 4
     s, t = (Fraction(2 * i + 1, 4 * q) for i in (x, y))
 
-    def sample(level, u):
+    def sample(level, u, dx=0, dy=0):
         size = 4 >> level
-        return projective_texel(level, int((u % 1) * size), int((t % 1) * size))
+        return projective_texel(level, (int((u % 1) * size) + dx) % size,
+                                (int((t % 1) * size) + dy) % size)
 
+    if offsets:
+        # textureSize at mip one is (2,2). The integer fetch subtracts
+        # (0,1), then applies (-1,2) at mip zero without wrapping.
+        fetch = projective_texel(0, 2 - 1, 2 - 1 + 2)
+        return bytes((sample(0, s, -8, 7)[0], sample(1, s, -1, 1)[1],
+                      sample(1, s, 1, 0)[2], fetch[3]))
     return bytes((sample(0, s)[0], sample(2, s)[1], sample(1, s)[2], sample(0, -s)[3]))
 
 
@@ -2626,11 +2633,12 @@ def verify_projective_mips(initial, description, space, writable, root_va, root)
         start += 64 * width
 
 
-def verify_projective_program(program):
+def verify_projective_program(program, *, offsets=False):
     words = [word for word, in struct.iter_unpack('<I', program)]
     reciprocal = [i for i, word in enumerate(words) if word & 0xfe00707f == 0x82001057]
     require(len(reciprocal) == 1, 'lost shared projective reciprocal')
-    samples, pairs, mode = [], [], None
+    samples, pairs, sizes, mode = [], [], [], None
+    packed = (0x78, 0x1f, 0x01, 0x2f)
     for i, word in enumerate(words):
         # The emitter fills the eight captured pairs, sets the mode in v27
         # and uses v26 to select texture unit zero at each scalar channel.
@@ -2639,25 +2647,40 @@ def verify_projective_program(program):
         if word & 127 != 0x2b:
             continue
         function = word >> 26
-        if function == 3:
-            pairs.append((word >> 12) & 7)
-        elif function in (4, 5, 6, 28, 29):
+        channel = (word >> 12) & 7
+        if function == 6:
+            sizes.append(channel)
+        elif function == 3:
+            pairs.append(channel)
+            if offsets and channel == 6:
+                require(len(samples) < 4, 'extra offset capture')
+                # Word 13 is the right source of pair six. The gradient
+                # path preserves the last Z derivative in its left source.
+                register = word >> 20 & 31
+                value = packed[len(samples)]
+                if value == 1:
+                    require(register == 27 and words[i - 1] == 0x5e00bdd7, 'lost gradient offset')
+                else:
+                    require(register == 26 and words[i - 4:i - 2] == [value << 20 | 0x513, 0x5e054d57],
+                            'wrong packed signed offsets')
+        elif function in (4, 5, 28, 29):
             require(i > reciprocal[0] and pairs == list(range(8)) and
                     word >> 15 & 31 == 26 and word >> 20 & 31 == 27 and words[i - 1] == 0x5e003d57,
                     'invalid projected coordinate capture or sampler unit')
-            samples.append((function, word >> 12 & 7, mode))
+            samples.append((function, channel, mode))
             pairs, mode = [], None
-    require(samples == [(4, 0, 0), (4, 1, 1), (4, 2, 2), (4, 3, 0)],
+    require(sizes == ([0, 1] if offsets else []), 'wrong projected size query')
+    require(samples == [(4, 0, 0), (4, 1, 1), (4, 2, 2), (5 if offsets else 4, 3, 0)],
             'wrong projected component or LOD mode')
 
 
 def verify_public_gles31_projective_draw(initial, returned, description, programs, capture_data,
-                                         observed_profile, *, owner_profile):
+                                         observed_profile, *, owner_profile, offsets=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile)
     verify_projective_mips(initial, description, space, writable, root_va, root)
-    verify_projective_program(programs[1])
-    pixels = b''.join(projective_pixel(x, y) for y in range(4) for x in range(4))
+    verify_projective_program(programs[1], offsets=offsets)
+    pixels = b''.join(projective_pixel(x, y, offsets=offsets) for y in range(4) for x in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        pixels)
     return command
