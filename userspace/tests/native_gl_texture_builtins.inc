@@ -4846,6 +4846,44 @@ static void upload_fragment_mips(bool filtered, bool generate, bool pbo)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
+static void copy_compressed_pixels(PFNGLCOPYIMAGESUBDATAOESPROC copy)
+{
+    const PFNGLCOMPRESSEDTEXIMAGE2DPROC upload =
+        (PFNGLCOMPRESSEDTEXIMAGE2DPROC)_glapi_get_proc_address("glCompressedTexImage2D");
+    assert(upload);
+    GLuint images[2];
+    glGenTextures(2, images);
+    GLuint blocks[4][4], plain[3][3][4], result[3][3][4];
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j)
+            blocks[i][j] = 0x10203040u * i + 0x998877u * j;
+    glBindTexture(GL_TEXTURE_2D, images[0]);
+    upload(GL_TEXTURE_2D, 0, GL_COMPRESSED_RGBA8_ETC2_EAC, 8, 8, 0, sizeof(blocks), blocks);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, images[1]);
+    memset(plain, 0x5a, sizeof(plain));
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, 3, 3, 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT, plain);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+    /* Read two compressed blocks as raw pixels, then replace a different
+     * block from one of those pixels and read it back at another offset. */
+    copy(images[0], GL_TEXTURE_2D, 0, 0, 4, 0, images[1], GL_TEXTURE_2D, 0, 1, 1, 0, 8, 4, 1);
+    assert(glGetError() == GL_NO_ERROR);
+    copy(images[1], GL_TEXTURE_2D, 0, 2, 1, 0, images[0], GL_TEXTURE_2D, 0, 4, 0, 0, 1, 1, 1);
+    assert(glGetError() == GL_NO_ERROR);
+    copy(images[0], GL_TEXTURE_2D, 0, 4, 0, 0, images[1], GL_TEXTURE_2D, 0, 0, 2, 0, 4, 4, 1);
+    assert(glGetError() == GL_NO_ERROR);
+    memcpy(plain[1][1], blocks[2], sizeof(blocks[2]));
+    memcpy(plain[1][2], blocks[3], sizeof(blocks[3]));
+    memcpy(plain[2][0], blocks[3], sizeof(blocks[3]));
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, images[1], 0);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glReadPixels(0, 0, 3, 3, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+    assert(glGetError() == GL_NO_ERROR && !memcmp(plain, result, sizeof(plain)));
+    glDeleteTextures(2, images);
+}
+
 static void copy_fragment_mips(GLuint texture, GLuint draw_framebuffer)
 {
     const PFNGLCOPYIMAGESUBDATAOESPROC copy =
@@ -4905,6 +4943,8 @@ static void copy_fragment_mips(GLuint texture, GLuint draw_framebuffer)
         for (unsigned y = 0; y < width; y++)
             assert(!memcmp(result + y * width * 4, pixels[level][y + 1][1], width * 4));
     }
+    copy_compressed_pixels(copy);
+    glBindTexture(GL_TEXTURE_2D, texture);
     glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
     glDeleteFramebuffers(1, &read);
     glDeleteTextures(1, &source);

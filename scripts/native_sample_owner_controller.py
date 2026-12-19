@@ -484,7 +484,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                                     '3.2 stage-precision draw', '3.2 region-copy draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
-        if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
+        if public_gles_textures == '3.2 region-copy draw' or (
+                public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2'))):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
         if blend_draws or dual_stage_msaa or typed_mrt is not None or public_gles_textures in ('3.1 dual-stage-indexed draw',
