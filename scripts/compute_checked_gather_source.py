@@ -350,6 +350,12 @@ def verify_flow_program(program):
         require(not word >> 31 and not offset % 4, 'invalid forward SIMT branch')
         return pc + offset // 4
 
+    # The executable allocation has fixed capacity. Require just one CEASE,
+    # followed only by unused words.
+    cease = 0x30500073
+    fence = 0x0330000f
+    require(cease in program and not any(program[program.index(cease) + 1:]), 'missing or early termination')
+    program = program[:program.index(cease) + 1]
     sync = [i for i, word in enumerate(program) if word & 0x707f == 0x305b]
     exits = [i for i, word in enumerate(program) if word & 0x707f == 0x105b]
     jumps = [i for i, word in enumerate(program) if word & 0x7f == 0x6f]
@@ -364,14 +370,18 @@ def verify_flow_program(program):
             branch_target(loop) == branch_target(exits[0]) == marker,
             'wrong loop backedge or exit join')
     stores = [i for i, word in enumerate(program) if word & 0xfe007fff == 0x4200002b]
-    fences = [i for i, word in enumerate(program) if word == 0x0330000f]
-    require(len(stores) == 4 and len(fences) == 2 and program[-2:] == [0x0330000f, 0x30500073],
-            'lost a buffer write, fence or final termination')
+    captures = [i for i, word in enumerate(program) if word & 0xfe007fff == 0x3a00002b]
+    fences = [i for i, word in enumerate(program) if word == fence]
+    # Each STORE already ends in a fence. Require a separate MEMBAR at
+    # reconvergence, before either post-loop store, and the final fence.
+    require(len(stores) == 4 and captures == [pc - 1 for pc in stores] and
+            fences == sorted([pc + 1 for pc in stores] + [marker + 1, len(program) - 2]),
+            'lost a buffer capture, write or fence')
     join = branch_target(condition)
-    require(loop < exits[0] < stores[0] < condition < condition + 1 < stores[1] < join < jump and
+    require(loop < exits[0] < stores[0] < condition and condition + 1 < stores[1] < join < jump and
             program[condition + 1] & 0x707f == 0x005b and program[join] == 0x205b and
             stores[1] < branch_target(condition + 1) < join and
-            marker < fences[0] < stores[2] < stores[3] < fences[1], 'wrong conditional or publication order')
+            marker + 1 < stores[2] < stores[3] < len(program) - 2, 'wrong conditional or publication order')
 
 
 def public_gles31_ready(memory, description, data, profile, *, flow=False):
