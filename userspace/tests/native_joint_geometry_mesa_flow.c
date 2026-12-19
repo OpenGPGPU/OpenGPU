@@ -629,6 +629,9 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
     struct pipe_query *written = pipe->create_query(pipe, PIPE_QUERY_PRIMITIVES_EMITTED, 0);
     union pipe_query_result primitives = {0};
     assert(written && pipe->begin_query(pipe, written));
+    struct pipe_context *other = pipe->screen->context_create(pipe->screen, NULL, 0);
+    assert(other && opengpu_gallium_context_id(other) != opengpu_gallium_context_id(pipe));
+    assert(!other->begin_query(other, written) && !other->end_query(other, written));
     struct pipe_draw_info repeat = *info;
     repeat.take_index_buffer_ownership = false;
     pipe->draw_vbo(pipe, info, 0, NULL, draw, 1);
@@ -660,6 +663,11 @@ static void feedback_capture_draw(struct pipe_context *pipe, const struct pipe_d
         assert(pipe->stream_output_target_offset(targets[i]) == 32);
     assert(pipe->end_query(pipe, written) &&
            pipe->get_query_result(pipe, written, false, &primitives) && primitives.u64 == 2);
+    primitives.u64 = 31;
+    assert(!other->get_query_result(other, written, true, &primitives) && primitives.u64 == 31);
+    other->destroy_query(other, written);
+    other->destroy(other);
+    assert(pipe->get_query_result(pipe, written, true, &primitives) && primitives.u64 == 2);
 
     pipe->bind_rasterizer_state(pipe, raster);
     pipe->delete_rasterizer_state(pipe, discard_state);

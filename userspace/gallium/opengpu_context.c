@@ -165,6 +165,7 @@ struct opengpu_compute_state {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
 struct pipe_query {
     struct pipe_query *next;
+    struct pipe_context *owner;
     uint64_t value;
     uint32_t id, target;
     unsigned type;
@@ -7546,8 +7547,20 @@ static struct pipe_query **active_query_slot(struct opengpu_context *ctx, const 
                                                         &ctx->active_visibility_query;
 }
 
+/* Visibility IDs are context-local. Feedback queries have no kernel ID at
+ * all, so check the creating context even for cached results and paused scopes. */
+static bool query_owned_by(struct pipe_context *pipe, const struct pipe_query *query)
+{
+    if (query && query->owner == pipe)
+        return true;
+    errno = EINVAL;
+    return false;
+}
+
 static bool begin_query(struct pipe_context *pipe, struct pipe_query *query)
 {
+    if (!query_owned_by(pipe, query))
+        return false;
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_query **active = active_query_slot(ctx, query);
 
@@ -7565,6 +7578,8 @@ static bool begin_query(struct pipe_context *pipe, struct pipe_query *query)
 
 static bool end_query(struct pipe_context *pipe, struct pipe_query *query)
 {
+    if (!query_owned_by(pipe, query))
+        return false;
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_query **active = active_query_slot(ctx, query);
 
@@ -7581,9 +7596,8 @@ static bool end_query(struct pipe_context *pipe, struct pipe_query *query)
 static bool get_query_result(struct pipe_context *pipe, struct pipe_query *query, bool wait,
                              union pipe_query_result *result)
 {
-    (void)pipe;
     (void)wait; /* Results are published only after the device has retired the work. */
-    if (!query->ready)
+    if (!query_owned_by(pipe, query) || !query->ready || !result)
         return false;
     if (query->type == PIPE_QUERY_OCCLUSION_COUNTER || query->type == PIPE_QUERY_PRIMITIVES_EMITTED)
         result->u64 = query->value;
@@ -7599,22 +7613,28 @@ static void render_condition(struct pipe_context *pipe, struct pipe_query *query
 
     /* The query has retired at END. All modes use its whole-frame result. */
     (void)mode;
+    if (query && !query_owned_by(pipe, query))
+        return;
     ctx->discard_conditional_rendering = query && query->ready && (query->value != 0) == condition;
 }
 
 static void destroy_query(struct pipe_context *pipe, struct pipe_query *query)
 {
     struct opengpu_context *ctx = octx(pipe);
-    struct pipe_query **active = active_query_slot(ctx, query);
     struct pipe_query **link = &ctx->queries;
 
+    while (*link && *link != query)
+        link = &(*link)->next;
+    if (!*link) {
+        errno = EINVAL;
+        return;
+    }
+    struct pipe_query **active = active_query_slot(ctx, query);
     if (query->type != PIPE_QUERY_PRIMITIVES_EMITTED &&
         visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_DESTROY))
         gpu_failed("visibility query destruction");
     if (*active == query)
         *active = NULL;
-    while (*link != query)
-        link = &(*link)->next;
     *link = query->next;
     FREE(query);
 }
@@ -7649,6 +7669,7 @@ static struct pipe_query *create_query(struct pipe_context *pipe,
     struct pipe_query *query = CALLOC_STRUCT(pipe_query);
     if (!query)
         return NULL;
+    query->owner = pipe;
     query->type = query_type;
     query->target = target;
     if (!feedback && visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_CREATE)) {

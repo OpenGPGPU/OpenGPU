@@ -1272,6 +1272,24 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     visibility_fixture.pending = 10;
     assert(pipe->end_query(pipe, saturated));
     assert(pipe->get_query_result(pipe, saturated, false, &exact) && exact.u64 == UINT64_MAX);
+    struct pipe_context *peer = screen->context_create(screen, NULL, 0);
+    assert(peer && opengpu_gallium_context_id(peer) != opengpu_gallium_context_id(pipe));
+    exact.u64 = 37;
+    assert(!peer->get_query_result(peer, saturated, false, &exact) && exact.u64 == 37);
+    assert(!peer->get_query_result(peer, saturated, true, &exact) && exact.u64 == 37);
+    errno = 0;
+    peer->render_condition(peer, saturated, true, PIPE_RENDER_COND_WAIT);
+    assert(errno == EINVAL);
+    peer->set_active_query_state(peer, false);
+    assert(!peer->begin_query(peer, saturated));
+    peer->set_active_query_state(peer, true);
+    assert(!peer->begin_query(peer, saturated));
+    assert(!peer->end_query(peer, saturated));
+    errno = 0;
+    peer->destroy_query(peer, saturated);
+    assert(errno == EINVAL);
+    peer->destroy(peer);
+    assert(pipe->get_query_result(pipe, saturated, true, &exact) && exact.u64 == UINT64_MAX);
     pipe->destroy_query(pipe, saturated);
 
     struct pipe_query *conservative = pipe->create_query(pipe, PIPE_QUERY_OCCLUSION_PREDICATE_CONSERVATIVE, 0);
