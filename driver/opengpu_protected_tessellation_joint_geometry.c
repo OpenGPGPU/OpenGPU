@@ -336,13 +336,15 @@ static bool jg_fragment_semantics(const void *f,
     const struct opengpu_protected_tessellation_joint_geometry_source *s)
 {
     u32 payload=jg_get(f,JF(VERSION)),blend=jg_get(f,JF(BLEND_VERSION));
+    const u32 tests=jg_get(f,JF(TESTS_VERSION));
     u32 abi=jg_get(f,JF(FRAGMENT_VERSION));
     u32 interpolation=jg_get(f,JF(INTERPOLATIONPROGRAMVERSION));
     u32 varyings=jg_get(f,JF(FRAGMENT_VARYINGSLOTS)),colors=jg_get(f,JF(FRAGMENT_COLORSLOTS));
     u64 centroid=jg_wide(f,JF(FRAGMENT_CENTROIDMASK));
     if((interpolation && (!s->profile.sample_inputs ||
         interpolation!=OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION)) ||
-        jg_get(f,JF(TESTS_VERSION))!=1 ||
+        (tests!=1 && !(s->profile.sample_inputs && s->ordered_dither &&
+                       tests==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER)) ||
         !((payload==1 && blend!=2 && blend!=3) || (payload==2 && blend==2) ||
           (s->profile.advanced_blend && payload==3 && blend==3)))return false;
     if(jg_get(f,JF(ENGINECOUNT))!=s->profile.engines || varyings>16 || colors>4 ||
