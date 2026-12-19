@@ -818,7 +818,8 @@ static int texture_gather(struct build *b, const struct tgsi_full_instruction *i
     const unsigned target = in->Texture.Texture, slot = (unsigned)sampler->Register.Index;
     struct opengpu_checked_gather plan;
     unsigned operand;
-    if (b->cf || !in->Instruction.Texture || in->Instruction.NumSrcRegs != 3 ||
+    if ((b->cf && (!b->texture_link || b->cf_depth)) ||
+        !in->Instruction.Texture || in->Instruction.NumSrcRegs != 3 ||
         d->File != TGSI_FILE_TEMPORARY || (unsigned)d->Index >= CS_TEMPS ||
         (d->WriteMask & ~b->declared[d->Index]) ||
         !opengpu_checked_texture_operand(sampler, b->texture_link, &b->sampler_views,
@@ -928,7 +929,8 @@ static int texture(struct build *b, const struct tgsi_full_instruction *in)
     const bool filtered = filtered_texture_opcode(op);
     unsigned operand = index;
     struct tgsi_dst_register used_destination = *d;
-    if (b->cf || !i->Texture || i->Memory || i->NumDstRegs != 1 || i->NumSrcRegs != sources ||
+    if ((b->cf && (!b->texture_link || b->cf_depth || target != TGSI_TEXTURE_BUFFER)) ||
+        !i->Texture || i->Memory || i->NumDstRegs != 1 || i->NumSrcRegs != sources ||
         d->File != TGSI_FILE_TEMPORARY || d->Index < 0 || (unsigned)d->Index >= CS_TEMPS ||
         !d->WriteMask || (d->WriteMask & ~b->declared[d->Index]) ||
         unit->File != TGSI_FILE_SAMPLER || index >= 32 ||
@@ -998,7 +1000,7 @@ static int texture(struct build *b, const struct tgsi_full_instruction *in)
             splat(b, 23, 0);
         } else {
             /* Only buffer fetches can reuse a single unchanged coordinate. */
-            const bool reuse = coordinate_temp >= 0 && coordinate_temp == b->texture_coordinate_temp &&
+            const bool reuse = !b->cf && coordinate_temp >= 0 && coordinate_temp == b->texture_coordinate_temp &&
                 component == b->texture_coordinate_component;
             if (!reuse && source(b, &in->Src[0], 0, 22)) return -1;
             splat(b, 23, 0);
@@ -1634,7 +1636,9 @@ static void image_info(const struct build *b,struct opengpu_cs_image_info *image
 }
 
 static int control_program(const void *tokens, const struct opengpu_cs_shared *shared,
-                           struct opengpu_cs_program *out, struct opengpu_cs_image_info *images)
+                           const struct opengpu_native_tess_texture_link *textures,
+                           struct opengpu_cs_program *out, struct opengpu_cs_image_info *images,
+                           struct opengpu_cs_texture_info *texture_info)
 {
     struct build b;
     struct tgsi_parse_context p;
@@ -1644,6 +1648,11 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
     if (!ir) return -1;
     memset(&b, 0, sizeof(b)); b.cf = 1; b.next_reg = 2;
     b.shared = shared;
+    /* Direct linked fetches and gathers can feed structured control flow.
+     * Rebuild the parameters at each use and retain all destination channels.
+     * Straight-line texture liveness cannot be reused across a join. */
+    b.texture_link = textures;
+    b.texture_coordinate_temp = -1;
     if (tgsi_parse_init(&p, tokens) != TGSI_PARSE_OK) goto done;
     while (!tgsi_parse_end_of_tokens(&p)) {
         tgsi_parse_token(&p);
@@ -1735,7 +1744,13 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
         (!b.scoped_barrier || opengpu_shader_uniform_barriers(b.p.code, b.p.words - 1u)) &&
         (!shared || (b.shared_used && (b.p.shared_atomics || b.scoped_barrier) && b.p.fixed_block[0] &&
         b.p.fixed_block[0] <= 128 && b.p.fixed_block[1] == 1 && b.p.fixed_block[2] == 1 &&
-        !(b.p.fixed_block[0] % shared->lanes)))) { *out = b.p; image_info(&b,images); result = 0; }
+        !(b.p.fixed_block[0] % shared->lanes)))) {
+        *out = b.p;
+        image_info(&b, images);
+        if (texture_info)
+            *texture_info = (struct opengpu_cs_texture_info){.mip_units = b.mip_units};
+        result = 0;
+    }
 parsed:
     tgsi_parse_free(&p);
 done:
@@ -1806,14 +1821,9 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
              p.FullToken.FullInstruction.Instruction.Opcode == TGSI_OPCODE_BGNLOOP ||
              p.FullToken.FullInstruction.Instruction.Opcode == TGSI_OPCODE_ENDLOOP)) {
             tgsi_parse_free(&p);
-            if (sampler_array || checked_sample) return -1;
-            const int result = control_program(tokens, shared, out, images);
-            if (!result && texture_info) {
-                texture_info->array_units = 0;
-                texture_info->mip_units = 0;
-                texture_info->multisample_units = 0;
-            }
-            return result;
+            if (sampler_array || (shared && checked_sample)) return -1;
+            return control_program(tokens, shared, checked_sample ? textures : NULL,
+                                   out, images, texture_info);
         }
     }
     tgsi_parse_free(&p);
