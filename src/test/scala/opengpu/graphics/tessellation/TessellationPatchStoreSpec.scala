@@ -33,7 +33,9 @@ class TessellationPatchStoreSpec extends AnyFlatSpec {
           (1, 1, 0, 1, 0),
           (1, 1, 1, 65, 0),
           (1, 1, 1, 1, 121),
-          (1, 1, 31, 64, 65)
+          (1, 1, 31, 64, 65),
+          (32, 64, 32, 64, 1),
+          (32, 64, 32, 61, 97)
         )
       ) { layout(iv, ic, ov, oc, pc); begin(1); d.io.busy.expect(false.B) }
       layout(32, 64, 31, 64, 64); begin(0); d.io.busy.expect(true.B)
@@ -89,6 +91,21 @@ class TessellationPatchStoreSpec extends AnyFlatSpec {
       d.io.end.valid.poke(true.B); d.io.end.ready.expect(true.B); d.clock.step(); d.io.end.valid.poke(false.B)
       d.io.busy.expect(false.B); layout(1, 1, 1, 1, 0); begin(0); access(false, false, true, 0, 0, 123, 0);
       access(false, false, false, 0, 0, 0, 0, 123)
+      d.io.end.valid.poke(true.B); d.clock.step(); d.io.end.valid.poke(false.B); d.io.busy.expect(false.B)
+      // The public 32 x 61 + 96 layout uses all words without rounding
+      // the per-vertex tail up to a vec4. Rejected writes must not alias
+      // the next region or wrap the last patch word back to vertex zero.
+      layout(32, 64, 32, 61, 96); begin(0)
+      access(true, false, true, 0, 0, 11, 0)
+      access(true, false, true, 31, 60, 22, 0)
+      access(true, true, true, 0, 0, 33, 0)
+      access(true, true, true, 0, 95, 44, 0)
+      access(true, false, true, 31, 61, 55, 1)
+      access(true, true, true, 0, 96, 66, 1)
+      access(true, false, false, 0, 0, 0, 0, 11)
+      access(true, false, false, 31, 60, 0, 0, 22)
+      access(true, true, false, 0, 0, 0, 0, 33)
+      access(true, true, false, 0, 95, 0, 0, 44)
       d.io.end.valid.poke(true.B); d.clock.step(); d.io.end.valid.poke(false.B); d.io.busy.expect(false.B)
       // Tessellation levels remain available even when all 2,048 output words are allocated.
       layout(32, 64, 32, 64, 0); begin(0)
