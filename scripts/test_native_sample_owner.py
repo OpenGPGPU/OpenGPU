@@ -281,7 +281,7 @@ class SampleProtocolTests(unittest.TestCase):
 
     def test_public_projective_coordinates_lod_and_original_mip_views(self):
         from types import SimpleNamespace
-        from native_sample_owner_oracle import projective_pixel, verify_projective_mips
+        from native_sample_owner_oracle import projective_pixel, verify_rgba8_mips
 
         # The right quad divides by four. Negative S repeats in reverse.
         self.assertEqual([projective_pixel(x, 3) for x in range(4)], [
@@ -309,7 +309,7 @@ class SampleProtocolTests(unittest.TestCase):
         view = dict(allocation=dict(physical=base, bytes=4096), offset=0, bytes=388)
 
         def check(writable=()):
-            verify_projective_mips(space, dict(textures=[view]), space, writable, root, fields)
+            verify_rgba8_mips(space, dict(textures=[view]), space, writable, root, fields)
 
         check()
         with self.assertRaisesRegex(ValueError, 'read-only'):
