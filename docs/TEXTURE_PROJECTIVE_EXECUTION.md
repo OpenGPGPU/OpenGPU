@@ -39,8 +39,8 @@ emission and artifact hashes are verified; no duplicate synthesis is started
 for these test-only changes.
 
 Pending work includes combining the current integer/query/AXI qualification and completing texture
-banking, throughput, coherence and the remaining H0-H8 requirements. This does
-not claim compiler/API projective lowering or complete GLES conformance.
+banking, throughput, coherence and the remaining H0-H8 requirements. The component cases exercise native ISA. The linked and public cases below
+cover Mesa lowering separately.
 
 The scalar program profile explicitly enables the optional scalar FPU backend.
 The default harness profile leaves it disabled and routes scalar FP instructions
@@ -52,96 +52,67 @@ ISA remain unchanged. The first run also retained a previous2D texel in volume
 slice0;clearing each reused allocation fixes the fixture without relaxing the
 independent oracle. Both retained failures precede this explicit profile.
 
-## Linked Gallium 2D projective sampling
+## Linked Gallium projective sampling
 
-The checked five-stage graphics path lowers 2D texture projectors in Mesa
-NIR before TGSI emission. VS, TCS, TES and FS emit a vector reciprocal
-using `vfdiv.vv`. GS emits the scalar `fdiv.s`. The checked sampler receives
-the projected coordinates through its ordinary binding and LOD path.
+Mesa lowers projectors in linked NIR before TGSI emission. Each stage uses a
+uniform-derived divisor of 2. VS, TCS, TES and FS emit `vfdiv.vv` and GS
+emits `fdiv.s`. The verifier checks one reciprocal and the original checked
+sample instructions in each RX program. It checks the input allocations,
+protected views, uploaded texels and sampler state separately from the
+resulting image.
 
-All three original Gallium PATCHES domains passed Linux ASan/UBSan DRM and
-Sv32 preflight. Each of the five linked stage programs retained one
-uniform-derived division and an ordinary checked 2D sample. The 70 host
-oracle tests passed. GJP5 image verification and public GLES exposure
-remain pending.
+| ESSL operation | Input and expected result |
+|---|---|
+| `textureProj` on a 2D texture | Division selects the centers of texels (1,2), (0,1) and (1,0) in the isoline, triangle and quad domains of the 4×4 fixture. |
+| `textureProjLod` on a 3D texture | A 9×9×5 RGBA8 volume has a 4×4×2 mip. At level 1, mirrored R maps 3.5 / 2 to slice 0. GS also queries the mip depth. |
+| `textureProj` on a shadow texture | The projected reference is 0.5. A LESS comparison uses Z16 texels on both sides of 0.5 at three domain-specific positions. |
 
-```sh
-python3.13 -B scripts/test_native_joint_geometry_live_oracle.py
-python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
-  --geometry-pixel-mask --geometry-projective-textures --build "$out/build"
-for domain in 0 1 2; do
-  mkdir "$out/preflight-$domain"
-  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
-    "$out/preflight-$domain" "--ordinary-gather-textures-$domain"
-done
-```
+The three recipes use the same 4×4 masked Gallium PATCHES draw with four
+4× multisampled attachments. The image check applies the independent
+stage contributions only to covered samples 0 and 2, then compares every
+sample, allocation guards, retirement and producer cleanup.
 
-The 2D device recipe shares the 4×4 backing and sampler state of the gather
-fixture. Its independent image oracle selects the texel centers after
-division and checks the returned multisample attachments.
+## Public GLES 3.1 projection and mip uploads
 
-```sh
-for domain in isoline triangle quad; do
-  python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
-    --timeout 10800 --ordinary-projective-textures "$domain"
-done
-```
+A default GLES 3.1 context runs ESSL 3.00 over a 4×4 target. Three mutable
+RGBA8 `glTexImage2D` uploads use a six-pixel source stride and skip one row
+and one pixel. A single-level texture retains its packed layout. When Mesa
+grows the mip chain, the mapped region copy uses the stride and offset of
+each destination level. For this case the 4×4, 2×2 and 1×1 levels start at
+bytes 0, 256 and 384 with a 64-byte pitch and a 388-byte total view.
 
-## Linked Gallium 3D mip sampling
+The left and right quads divide by 2 and 4, respectively. Red samples
+level 0 using implicit derivatives. Green uses explicit level 2. Blue
+uses gradients spanning two base texels and selects level 1. Alpha uses
+negative S and repeat wrapping with a four-component projector. The
+independent verifier derives the coordinates as rational numbers. On
+dual-CU GSS6/GJP6 all 16 pixels, API readback, guards, retirement and
+cleanup passed. The verifier also checks each original row, mip extent,
+read-only source mapping and the component and LOD modes in the FS.
 
-The checked sampler path accepts RGBA8 volumes up to 256 texels per axis within
-the 128 MiB backing limit. Each mip retains its depth and slice pitch, and the
-sampler snapshot carries R wrapping. All five emitters capture R for projective
-3D lookup. The geometry shader can query mip depth.
+The transfer tests include packed-to-mip and mip-to-packed copies,
+non-power-of-two 5×3 layouts, final-byte bounds and rejection of invalid
+depth, layers, mip count and multisampling. These small-frame results do
+not establish general precision bounds, throughput or product conformance.
 
-The original `textureProjLod` draws passed Linux ASan/UBSan DRM and Sv32 preflight
-in all three tessellation domains. The independent graph check matched both
-levels of a 9×9×5 volume, the 4×4×2 mip, slice pitch, uploaded texels, mirrored R
-wrapping, and the actual instruction bytes from all five stages. The device
-oracle expects mip 1 and slice 0 after projection and mirrored wrapping.
-All 71 host oracle tests passed. Returned-image qualification remains pending.
-Use a fresh output directory for the volume preflight.
+## Reproduction
+
+Use the [shared dual-CU build](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+as `$DUT`. Run the transfer tests in the Linux Mesa environment.
 
 ```sh
-python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
-  --geometry-pixel-mask --geometry-volume-textures --build "$out/build"
-for domain in 0 1 2; do
-  mkdir "$out/preflight-$domain"
-  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
-    "$out/preflight-$domain" "--ordinary-volume-textures-$domain"
-done
-for domain in isoline triangle quad; do
-  python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
-    --timeout 10800 --ordinary-volume-textures "$domain"
-done
-```
-
-## Linked Gallium projected depth comparison
-
-The five linked stages use `textureProj` with `sampler2DShadow`. A
-uniform-derived divisor of 2 selects a different texel center in each
-tessellation domain. It also changes the comparison reference from 1.0 to
-0.5. The Z16 view contains depths on both sides of 0.5.
-
-All three domains passed Linux ASan/UBSan DRM and Sv32 preflight. The
-independent graph check matched the depth views, uploaded texels, LESS
-sampler state, and the original programs' reciprocal and depth-comparison
-instructions. All 72 host oracle tests passed. GJP5 returned-image qualification
-remains pending. Use a fresh output directory for this preflight.
-
-```sh
-python3.13 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
-  --geometry-pixel-mask --geometry-projective-shadow-textures --build "$out/build"
-for domain in 0 1 2; do
-  mkdir "$out/preflight-$domain"
-  "$out/build/native-five-geometry" "$out/build/sources" --cpu-preflight \
-    "$out/preflight-$domain" "--ordinary-projective-shadow-textures-$domain"
-done
-for domain in isoline triangle quad; do
-  python3.13 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-    --executor-build "$prepared/verilator" --dut-dir "$prepared/rtl" \
-    --timeout 10800 --ordinary-projective-shadow-textures "$domain"
+CC="cc -fsanitize=address,undefined -fno-omit-frame-pointer" python3 -B scripts/test_gallium_transfers.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-projective-draw-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-projective-draw
+for mode in projective volume projective-shadow; do
+  for domain in isoline triangle quad; do
+    python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+      --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
+      "--ordinary-$mode-textures" "$domain"
+  done
 done
 ```
