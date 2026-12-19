@@ -415,6 +415,39 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
+def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases):
+    """Run protected four-tile resolves with the existing shared sample owner."""
+    from native_sample_owner_controller import main as sample_replay
+
+    build = dut / 'verilator'
+    executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
+    require(sample and strict_json(regular(build / 'generation.json')).get('joint_sample_inputs') is True,
+            'Gallium resolves require shared GSS6/GJP6')
+    name = f'gpu-{directory.name}-resolve'
+    container = producer_container(gpu, source, directory, image, name, timeout)
+    try:
+        subprocess.run(container + ['python3', '-B', '/source/scripts/test_native_five.py',
+                       '--joint-geometry-producer', '--geometry-pixel-mask', '--sanitize', '--build', '/replay/build'],
+                       check=True, timeout=timeout)
+        producer_binary = regular(directory / 'build/native-five-geometry')
+        identities[producer_binary] = digest(producer_binary)
+        container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
+        container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
+        for case in cases:
+            check_inputs(identities)
+            bridge = directory / f'{case}-bridge.json'
+            argv = container + ['/replay/build/native-five-geometry', '--sample-resolve-live',
+                                '{ipc}/profile.bin', '{ipc}', case]
+            atomic(bridge, json.dumps(argv).encode() + b'\n')
+            sample_replay(['--gallium-resolve', case, '--executor', str(executor),
+                           '--executor-qualification', str(build / 'executor.json'),
+                           '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
+                           '--bridge-container-name', name, '--timeout', str(timeout)])
+            check_inputs(identities)
+    finally:
+        remove_container(name)
+
+
 def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute):
     name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
@@ -1078,10 +1111,14 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
 
 
 def main():
+    from native_sample_owner_oracle import GALLIUM_RESOLVE_CASES
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dut', type=Path, required=True, help='existing shared GSS6/GJP6 build with rtl and verilator')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--gallium-resolve', choices=GALLIUM_RESOLVE_CASES, action='append',
+                       help='replay a same-format Gallium resolve, repeat to share the Mesa build')
     cases.add_argument('--case', choices=CHECKED_GATHER_CASES, action='append',
                        help='repeat to replay multiple cases with the same compiled executor and Mesa frontend')
     cases.add_argument('--rendered-attachment', type=int, choices=(2, 4), action='append',
@@ -2150,7 +2187,7 @@ def main():
              [CARRY_BORROW_CASE] if args.carry_borrow else
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
-             args.case or ([] if (args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
+             args.case or ([] if (args.gallium_resolve or args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
                                   args.public_gles31_textures or args.public_gles31_compute or
                                   args.public_gles31_multisample_texture_fetch or
                                   args.public_gles31_cube_texture_fetch or
@@ -2319,6 +2356,8 @@ def main():
                                   args.public_gles31_full_resource_combo_draw)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
+    resolves = args.gallium_resolve or []
+    require(len(resolves) == len(set(resolves)), 'a resolve batch cannot repeat a case')
     indirect = args.gpu_indirect_draw or []
     if args.public_gl_indirect and not indirect:
         parser.error('--public-gl-indirect requires --gpu-indirect-draw')
@@ -2346,6 +2385,8 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if resolves:
+                return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
                    gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
