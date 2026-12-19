@@ -175,3 +175,64 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --public-gles32-stage-precision-draw
 python3 -B scripts/test_native_sample_owner.py -k public_fragment
 ```
+
+## Linked five-stage precision
+
+The 4×4 Gallium PATCHES draw links ESSL 3.20 VS, TCS, TES, GS and FS
+programs with the original default uniforms, UBOs and buffer textures.
+For stage index `i = 0..4`, let `d = (2i + 1) / 2^23`. The first default
+uniform supplies the low bits of the first operand. The shader multiplies
+`1 + d` by alternating signs of `1 - d` and cancels the signed unit.
+For the separate operations, only the sum consuming the product is
+marked `precise`. Each exact product is within 2^-25 of unit magnitude,
+so that path gives zero. The explicit `precise` FMA gives the exact residuals
+`(-1, +9, -25, +49, -81) × 2^-46`.
+
+Mesa can encode a fused NIR operation as TGSI MAD. The tessellation
+emitters load the addend into a separate destination before `vfmacc.vv`,
+including when the result aliases an input or a patch load needs scratch
+registers. GS transfers the three scalar operands without conversion and
+uses `fmadd.s` with round-to-nearest-even. The fragment validator admits
+the precise integer operations that construct the FP32 operands. Floating
+modifiers and saturation remain invalid on those integer operations.
+The changes use the existing ISA and require no LLVM encoding changes.
+
+The verifier checks the original RX words for fused and separately rounded
+instructions. It derives the expected bit patterns using rational arithmetic.
+The first four stages each modify a distinct channel of all four RGBA32UI
+outputs. FS also modifies red on attachment 2. Samples 0 and 2 of the covered
+pixel carry the results. The other samples, remaining pixels and allocation
+guards must keep their original bytes.
+
+The original draws passed on the dual-CU GJP6 model. The isoline, triangle
+and quad domains retired in 94,526, 103,774 and 139,576 service cycles,
+respectively. Each check covered all four multisampled attachments,
+retirement and producer cleanup. These are finite FP32 operand checks on
+small frames. General shader invariance and product performance have
+separate acceptance criteria.
+
+The recovery case translates the first 64-byte line of the FS default
+uniform view and injects a read error at its physical address. The failed
+writer retains its original four attachments. The retry uses the same
+device, context and Sv32 root with fresh attachments and a distinct
+command and sync object. On GJP6 the first isoline draw returned `EIO`
+after 79,702 service cycles. Both attachment sets retained their initial
+bytes. The repeat draw retired successfully in 94,478 service cycles with
+the expected sample values and acknowledged cleanup.
+
+Use the [shared dual-CU build](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+Run the emitter tests in the Linux Mesa environment.
+
+```sh
+python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+python3 -B scripts/test_native_geometry_emit.py --negative-controls
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+for domain in isoline triangle quad; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
+    --ordinary-stage-precision "$domain"
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
+  --ordinary-stage-precision-recovery isoline
+```
