@@ -957,6 +957,27 @@ static void sample_miss(struct tgsi_token *tokens)
     add_end(tokens, header);
 }
 
+static void check_immediate_bits(void)
+{
+    static const uint32_t patterns[] = {
+        0, 0x80000000u, 0x00000001u, 0x80000fffu, 0x3f8007ffu, 0x3f800800u,
+        0xbf800800u, 0xcc800000u, 0x7f800000u, 0xff800000u, 0x7fffffffu, 0xffffffffu
+    };
+    uint32_t code[] = { 0, 0, 19u << 7 };
+
+    for (unsigned i = 0; i < sizeof(patterns) / sizeof(patterns[0]); ++i) {
+        float value;
+        memcpy(&value, &patterns[i], sizeof(value));
+        opengpu_fs_patch_immediate(code, 0, value);
+        assert((code[0] & 0xfffu) == 0x3b7u);       /* lui x7 */
+        assert((code[1] & 0xfffffu) == 0x38393u);  /* addi x7, x7 */
+        assert(code[2] == 0xf00389d3u);            /* fmv.w.x f19, x7 */
+        const uint32_t low = code[1] >> 20;
+        const uint32_t extended = low & 0x800u ? low | 0xfffff000u : low;
+        assert((code[0] & 0xfffff000u) + extended == patterns[i]);
+    }
+}
+
 int main(void)
 {
     struct tgsi_token copy_tokens[MAX_TOKENS];
@@ -974,6 +995,7 @@ int main(void)
     const uint32_t resources[] = { 0, 0x01020204u };
     unsigned i;
 
+    check_immediate_bits();
     colour_copy(copy_tokens);
     assert(opengpu_fragment_lower_kind(copy_tokens, code, 256, &words) == 1);
 
