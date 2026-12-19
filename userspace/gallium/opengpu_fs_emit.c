@@ -363,13 +363,13 @@ static void release(struct bld *b, int v)
 
 static void materialize_words(float val, uint32_t out[3], unsigned rd)
 {
-    int32_t bits, hi, lo;
+    uint32_t bits;
 
     memcpy(&bits, &val, sizeof(bits));
-    hi = (bits + 0x800) >> 12;
-    lo = bits - (hi << 12);
-    out[0] = ((uint32_t)hi & 0xfffffu) << 12 | (7u << 7) | 0x37u;
-    out[1] = ((unsigned)lo & 0xfffu) << 20 | (7u << 15) | (7u << 7) | 0x13u;
+    /* ADDI sign-extends bit 11. Carry it into LUI modulo 2^32, including
+     * negative FP32 encodings and NaN payloads crossing the sign bit. */
+    out[0] = ((bits + 0x800u) & 0xfffff000u) | (7u << 7) | 0x37u;
+    out[1] = (bits << 20) | (7u << 15) | (7u << 7) | 0x13u;
     out[2] = fpu(0x1e, 0, 7, 0, rd);
 }
 
@@ -386,16 +386,14 @@ void opengpu_fs_patch_immediate(uint32_t *code, unsigned at, float val)
 
 static int materialize_f(struct bld *b, float val, int rd)
 {
-    int32_t bits, hi, lo;
+    uint32_t word[3];
 
-    memcpy(&bits, &val, sizeof(bits));
-    hi = (bits + 0x800) >> 12;
-    lo = bits - (hi << 12);
-    if (put(b, ((uint32_t)hi & 0xfffffu) << 12 | (7u << 7) | 0x37u))
+    materialize_words(val, word, (unsigned)rd);
+    if (put(b, word[0]))
         return -1;
-    if (lo && addi(b, 7, 7, lo))
+    if ((word[1] >> 20) && put(b, word[1]))
         return -1;
-    return put(b, fpu(0x1e, 0, 7, 0, (unsigned)rd));
+    return put(b, word[2]);
 }
 
 /* A draw-time constant past the eight-float tail. Three words so the
