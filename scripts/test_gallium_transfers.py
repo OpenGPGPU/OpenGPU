@@ -31,13 +31,15 @@ if sys.platform == 'darwin':
 elif sys.platform == 'linux':
     flags += ['-DHAVE_ENDIAN_H']
 link = ['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections']
+# Sanitizers can retain the shared llrint call in every context fixture.
+link.append('-lm')
 sources = [ROOT / 'userspace/tests/gallium_transfer_fixture.c',
            mesa / 'src/gallium/auxiliary/util/u_surface.c',
            mesa / 'src/gallium/auxiliary/util/u_transfer.c',
            mesa / 'src/util/format/u_format.c']
 with tempfile.TemporaryDirectory(prefix='opengpu-transfer-test-') as tmp:
     binary = Path(tmp) / 'test'
-    subprocess.run(compiler + flags + [str(x) for x in sources] + link + ['-lm', '-o', str(binary)], check=True)
+    subprocess.run(compiler + flags + [str(x) for x in sources] + link + ['-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
     depth_submit = Path(tmp) / 'depth-submit'
     subprocess.run(compiler + flags + [str(ROOT / 'userspace/tests/gallium_depth_submit_fixture.c')] +
@@ -49,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='opengpu-transfer-test-') as tmp:
     subprocess.run([str(depth_range)], check=True)
     viewport = Path(tmp) / 'viewport'
     subprocess.run(compiler + flags + [str(ROOT / 'userspace/tests/gallium_viewport_fixture.c')] +
-                   link + ['-lm', '-o', str(viewport)], check=True)
+                   link + ['-o', str(viewport)], check=True)
     subprocess.run([str(viewport)], check=True)
     sampler = Path(tmp) / 'sampler-views'
     subprocess.run(compiler + flags + [str(ROOT / 'userspace/tests/gallium_sampler_views.c')] +
