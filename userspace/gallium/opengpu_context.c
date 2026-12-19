@@ -6695,14 +6695,9 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     if (format < 0 || info->mask != mask || (depth && info->filter != PIPE_TEX_FILTER_NEAREST))
         goto unsupported;
     if (info->sample0_only && !depth) {
-        /* The integer resolve copies sample zero bit for bit. Use the same
-         * storage width when the caller requests sample zero from a float
-         * or normalized source.
-         */
-        if (format == OPENGPU_TEXTURE_FORMAT_RGBA8 || format == OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8)
-            format = OPENGPU_TEXTURE_FORMAT_RGBA8UI;
-        else if (format == OPENGPU_TEXTURE_FORMAT_RGBA32F)
-            format = OPENGPU_TEXTURE_FORMAT_RGBA32UI;
+        format = opengpu_gallium_sample_zero_format(format);
+        if (format < 0)
+            goto unsupported;
     }
 
     unsigned sx, sy, dx, dy;

@@ -78,6 +78,25 @@ static inline int opengpu_gallium_depth_texture_format(enum pipe_format format)
 #include "opengpu_compute_texture_format_info.h"
 #include "opengpu_texture_image_level_abi.h"
 
+/* Integer color resolves select the raw first sample. Keep the exact pixel
+ * width so that clipping, row pitches and the protected spans stay intact. */
+static inline int opengpu_gallium_sample_zero_format(unsigned format)
+{
+    if (format > OPENGPU_TEXTURE_FORMAT_RGBA32F)
+        return -1;
+    const struct opengpu_compute_texture_format_info *info = &opengpu_compute_texture_formats[format];
+    if (info->kind)
+        return format;
+    switch (info->block_bytes) {
+    case 1: return OPENGPU_TEXTURE_FORMAT_R8UI;
+    case 2: return OPENGPU_TEXTURE_FORMAT_R16UI;
+    case 4: return OPENGPU_TEXTURE_FORMAT_RGBA8UI;
+    case 8: return OPENGPU_TEXTURE_FORMAT_RGBA16UI;
+    case 16: return OPENGPU_TEXTURE_FORMAT_RGBA32UI;
+    default: return -1;
+    }
+}
+
 static inline unsigned opengpu_gallium_multisample_target(enum pipe_texture_target target)
 {
     return target == PIPE_TEXTURE_2D_ARRAY ? OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY :

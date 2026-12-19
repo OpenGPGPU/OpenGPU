@@ -563,8 +563,31 @@ static void check_compressed_layouts(struct opengpu_screen *screen)
     }
 }
 
+static void check_sample_zero_formats(void)
+{
+    /* Color attachment IDs 0..35. Three-channel byte and float storage
+     * has no equal-width integer attachment in this ABI. */
+    static const int expected[] = {
+        10, 12, -1, 22, 12, 12, 12, 22, 22,
+        9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+        12, 22, 22, 24, -1, -1, 24, 26,
+    };
+    _Static_assert(ARRAY_SIZE(expected) == OPENGPU_TEXTURE_FORMAT_RGBA32F + 1, "missing color format");
+    for (unsigned id = 0; id < ARRAY_SIZE(expected); ++id) {
+        int raw = opengpu_gallium_sample_zero_format(id);
+        assert(raw == expected[id]);
+        if (raw >= 0) {
+            assert(opengpu_compute_texture_formats[raw].kind);
+            assert(opengpu_compute_texture_formats[raw].block_bytes == opengpu_compute_texture_formats[id].block_bytes);
+        }
+    }
+    assert(opengpu_gallium_sample_zero_format(OPENGPU_TEXTURE_FORMAT_DEPTH_COMPONENT16) < 0);
+    assert(opengpu_gallium_sample_zero_format(UINT32_MAX) < 0);
+}
+
 int main(void)
 {
+    check_sample_zero_formats();
     check_compute_uniform_caps();
     struct opengpu_screen screen={0};
     struct pipe_resource t={0}, bad;
