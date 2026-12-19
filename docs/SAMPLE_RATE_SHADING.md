@@ -541,6 +541,34 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --gallium-resolve rgb16f-sample0 --gallium-resolve rgb32f-sample0
 ```
 
+### Depth and stencil resolves
+
+The two-CU GSS6/GJP6 model passed six Gallium sample-zero resolves.
+Each read a 20×19 multisample source at (1,2) and wrote a 22×21
+single-sample destination at (3,3). The scissor selected 17×17 pixels
+for 4× D24S8 and 3×2 pixels for 4× D16, S8 and D32FS8 and 2× D24X8
+and D32F. The checker compared the selected bytes, including unused
+storage bits, the source, all untouched bytes, the recorded read
+traffic and acknowledged cleanup. S8 used the separate stencil slot.
+The fixture also checked a clipped stencil clear across all samples.
+
+Before the full D24S8 and D32FS8 resolves, Gallium resolved each packed
+aspect separately through synchronized CPU mappings. Each operation
+preserved the other aspect and D32FS8 padding. Only the full packed
+resolve uses a native device command. The Linux ASan/UBSan preflight
+passed all 53 named resolve cases, including the six above.
+
+Use the same shared model and environment as for the color resolves.
+
+```sh
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gallium-resolve-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gallium-resolve d16 --gallium-resolve d24 --gallium-resolve d24s8 \
+  --gallium-resolve d32f --gallium-resolve d32fs8 --gallium-resolve s8
+```
+
 ### Mixed color draws
 
 Ten public GLES draws and one original indexed Gallium draw passed on the
@@ -1614,8 +1642,11 @@ without the FP32 bit rejected the float-depth formats.
 The CPU peer verified native 2× D32F and 4× D32FS8 resolve admission,
 including the typed format, row pitch, clipped original GEM range and
 modeled retirement. The focused Scala depth/stencil and resolve tests
-passed. Default public draw replay on the device and packed
-aspect-only multisample resolves remain pending.
+passed. The [protected device replay](INDEXED_DRAW_BUFFER_BLEND.md#protected-device-replay)
+exercised default OpenGL draws with 4× D32FS8. The
+[depth and stencil resolves](#depth-and-stencil-resolves) cover both
+formats and packed aspect selection. Standalone D32F sampling after
+the public mip draw remains a CPU preflight here.
 
 Use the same Mesa producer and an unextended `joint-samples.bin` from
 [the public language preflight](#public-shading-language-version-checks).
