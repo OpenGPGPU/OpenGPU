@@ -180,6 +180,28 @@ static int texture_relocate_stage(struct opengpu_private_snapshot *owner, u32 se
     return 0;
 }
 
+/* Check the same private namespace used to build the ordinary draw roots.
+ * Vertex and fragment sampler slots are direct indices on this path. */
+static bool direct_texture_scope_valid(
+    const struct opengpu_six_stage_texture_map maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
+    const struct opengpu_six_stage_texture_stage_source stages[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT])
+{
+    const u32 vertex = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
+    const u32 fragment = OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
+
+    if (!maps[vertex].active_mask && !maps[fragment].active_mask)
+        return false;
+    for (u32 stage = 0; stage < OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT; ++stage) {
+        const struct opengpu_six_stage_texture_map *map = &maps[stage];
+        if (stage > fragment && (map->active_mask || stages[stage].binding_count || stages[stage].bindings))
+            return false;
+        for (u32 i = 0; i < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++i)
+            if ((map->active_mask & (1u << i)) && map->units[i] != i)
+                return false;
+    }
+    return true;
+}
+
 static int texture_snapshot_append(struct opengpu_private_snapshot *owner,
     const struct opengpu_six_stage_texture_map maps[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
     const struct opengpu_six_stage_texture_stage_source stages[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT],
@@ -196,7 +218,8 @@ static int texture_snapshot_append(struct opengpu_private_snapshot *owner,
     if (!maps || !stages || !resolve || !roots || opengpu_private_snapshot_build_context(owner, context))
         return -EINVAL;
     memcpy(scope, maps, sizeof(scope));
-    if (!opengpu_six_stage_texture_namespace_valid(scope))
+    if (!opengpu_six_stage_texture_namespace_valid(scope) ||
+        (direct_draw && !direct_texture_scope_valid(scope, stages)))
         return -EINVAL;
     captured = kvcalloc(count, sizeof(*captured), GFP_KERNEL);
     if (!captured)
@@ -259,20 +282,8 @@ int opengpu_native_draw_texture_snapshot_append(struct opengpu_private_snapshot 
     opengpu_six_stage_texture_resolve resolve, void *resolve_context,
     struct opengpu_six_stage_texture_snapshot_roots *roots)
 {
-    const u32 vertex = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
-    const u32 fragment = OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT;
-
-    if (!source || (!source->maps[vertex].active_mask && !source->maps[fragment].active_mask))
+    if (!source)
         return -EINVAL;
-    for (u32 stage = 0; stage < OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT; ++stage) {
-        const struct opengpu_six_stage_texture_map *map = &source->maps[stage];
-        if (stage > fragment && (map->active_mask || source->stages[stage].binding_count ||
-                                 source->stages[stage].bindings))
-            return -EINVAL;
-        for (u32 i = 0; i < OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE; ++i)
-            if ((map->active_mask & (1u << i)) && map->units[i] != i)
-                return -EINVAL;
-    }
     return texture_snapshot_append(owner, source->maps, source->stages, context, pass, generation,
                                    resolve, resolve_context, roots, true);
 }
