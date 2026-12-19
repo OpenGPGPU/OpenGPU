@@ -18,6 +18,7 @@ from native_joint_geometry_mesa_oracle import (
     expected_image, feedback_step, mesa_case, mesa_records,
     observe_context_mapping, uniform_graph,
     tessellation_coordinate_words, verify_geometry_continuation, verify_mesa_images, verify_patch_variant_code,
+    verify_stage_precision_programs,
 )
 
 from native_graphics_uniform_oracle import SparseMemory
@@ -1445,6 +1446,36 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 # Replacing the 2D size (1) with the buffer size (2) toggles these bits.
                 expected[offset + sample * 16 + 8] ^= 1 ^ 2
             self.assertEqual(expected, buffers)
+
+    def test_five_stage_precision_changes_only_selected_samples(self):
+        offset = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
+        for attachment in range(4):
+            options = dict(pixel_mask=True, ordinary=True, checked_textures=True, buffer_textures=True)
+            expected = bytearray(expected_image(attachment, **options))
+            # -(1, 3, 5, 7, 9)^2 * 2^-46 with alternating signs.
+            masks = [bits(k * 2.0**-46) for k in (-1, 9, -25, 49)]
+            if attachment == 2:
+                masks[0] ^= bits(-81 * 2.0**-46)
+            for sample in (0, 2):
+                address = offset + sample * 16
+                values = struct.unpack_from('<4I', expected, address)
+                struct.pack_into('<4I', expected, address, *(word ^ mask for word, mask in zip(values, masks)))
+            self.assertEqual(expected, expected_image(attachment, stage_precision=True, **options))
+
+    def test_five_stage_precision_requires_both_roundings_in_every_stage(self):
+        vector = (0x923d9b57, 0x024d9b57, 0xb23d9b57)
+        scalar = (0x11bd0b53, 0x01bd0b53, 0xe1bd0b43)
+        programs = [struct.pack('<3I', *(scalar if stage == 3 else vector)) for stage in range(5)]
+        verify_stage_precision_programs(programs)
+        for stage in range(5):
+            original = scalar if stage == 3 else vector
+            for changed in (original[:2], original[1:], original[:1] + original[2:],
+                            (original[1], original[0], original[2]), original + (original[2],),
+                            (*original[:2], original[2] ^ (1 << 25))):
+                with self.subTest(stage=stage, changed=changed), self.assertRaises(ValueError):
+                    bad = programs.copy()
+                    bad[stage] = struct.pack(f'<{len(changed)}I', *changed)
+                    verify_stage_precision_programs(bad)
 
     def test_gather_offsets_select_distinct_original_texels(self):
         offset = IMAGE_OFFSET + POINT_Y * PIXEL_MASK_PITCH + POINT_X * 4 * 16
