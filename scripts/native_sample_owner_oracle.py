@@ -11949,6 +11949,18 @@ def gles_upload_row(fmt, size, red, slot):
     return b''.join((stencil | (red if (slot + 1) >> x & 1 else 0)).to_bytes(size, 'little') for x in range(4))
 
 
+def gles_upload_storage(fmt, size, red, slot):
+    # Mesa's RGB8, RGB8_SNORM and SRGB8 views use four bytes with a
+    # missing-alpha default. RGBA4 uses a renderable RGBA8 backing.
+    if fmt in (2, 38, 46):
+        alpha = 127 if fmt == 38 else 255
+        data = b''.join(bytes((red if (slot + 1) >> x & 1 else 0, 0, 0, alpha)) for x in range(4))
+        return {2: 3, 38: 39, 46: 8}[fmt], 4, data
+    if fmt == 5:
+        return 3, 4, gles_upload_row(3, 4, 255, slot)
+    return fmt, size, gles_upload_row(fmt, size, red, slot)
+
+
 def verify_public_gles31_uploads(initial, returned, description, programs, capture_data, observed_profile,
                                   *, owner_profile, group):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
@@ -11969,6 +11981,7 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
     sources = set()
     pixels = bytearray(16)
     for slot, ((fmt, size, red), view) in enumerate(zip(formats, views, strict=True)):
+        storage, size, data = gles_upload_storage(fmt, size, red, slot)
         binding = struct.unpack('<16I', space.read(root[8] + 64 * slot, 64))
         sampler = struct.unpack('<16I', space.read(root[14] + 64 * slot, 64))
         image = struct.unpack('<32I', space.read(root[11] + 128 * slot, 128))
@@ -11976,10 +11989,12 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
                 f'wrong original texture slot or numeric class for format {fmt}')
         require(sampler[:12] == (0x47585301, 64, 1, *ident, slot, minimum, 0, 1, 1, 0) and not any(sampler[14:]),
                 f'wrong nearest sampler for format {fmt}, got {sampler[6:12]}')
-        require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, 4, 1, 1, 1),
-                f'wrong storage for format {fmt}')
+        require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, storage, 0, 0, 4, 1, 1, 1),
+                f'wrong storage for format {fmt}, got {image[8]}')
+        if fmt == 2:
+            require(image[23:28] == (1, 0, 1, 2, 5), 'RGBX8 did not force the missing alpha to one')
         base, extent = image[15], 4 * size
-        pitch = extent if fmt == 3 else 64
+        pitch = extent if storage == 3 else 64
         level = struct.unpack('<32I', space.read(image[19], 128))
         require(image[16:18] == (base + extent, 0) and
                 level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + extent, 0, base, 4, 1, 1, 1, pitch, 0)
@@ -11991,7 +12006,7 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
                 f'format {fmt} lost its read-only input')
         sources.add(source)
         actual = space.read(base, extent)
-        require(actual == gles_upload_row(fmt, size, red, slot),
+        require(actual == data,
                 f'format {fmt} changed the uploaded texels {actual.hex()}')
         channel, bit = divmod(slot, 4)
         for x in range(4):
