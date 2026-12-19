@@ -82,6 +82,7 @@ class GeometryOutputAssemblerSpec extends AnyFlatSpec {
           (257, 4, 0, 0),
           (16, 65, 0, 0),
           (17, 64, 0, 0),
+          (41, 25, 0, 0),
           (1, 4, 32, 0),
           (1, 4, 0, 3)
         )
@@ -110,6 +111,7 @@ class GeometryOutputAssemblerSpec extends AnyFlatSpec {
   it should "count built-in outputs against both geometry limits" in {
     simulate(new GeometryOutputAssembler) { d =>
       init(d)
+      start(d, 0, 41, 24, builtins = 1); finish(d, 1, 0)
       start(d, 0, 16, 62, builtins = 3); command(d, 2); finish(d, 0, 0)
       start(d, 0, 1, 63, builtins = 3); finish(d, 1, 0)
       start(d, 0, 17, 63, builtins = 1); finish(d, 1, 0)
