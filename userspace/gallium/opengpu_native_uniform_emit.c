@@ -848,7 +848,10 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
      * pairs until another texture operation writes them. Only reuse an
      * identical immediate (including its swizzle and explicit LOD). The
      * sampler and control registers still have to be set for every use. */
-    const bool immediate = b->direct_textures && target == TGSI_TEXTURE_2D &&
+    uint32_t offset = 0;
+    if (!gather && !opengpu_checked_texel_offset(in, b->immediate, b->immediates, &offset))
+        return -1;
+    const bool immediate = !offset && b->direct_textures && target == TGSI_TEXTURE_2D &&
         (operation == TGSI_OPCODE_TEX || operation == TGSI_OPCODE_TXL) &&
         coord->Register.File == TGSI_FILE_IMMEDIATE;
     const bool reuse = immediate && b->immediate_sample_op == operation &&
@@ -909,7 +912,8 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
             custom1_vector(b, 3, 5, 0, 26, single_row ? 28 : 27);
             if (has_z && source(b, &in->Src[2], 2, 26, false))
                 return -1;
-            custom1_vector(b, 3, 6, 0, has_z ? 26 : 28, 28);
+            if (offset) splat(b, 27, offset);
+            custom1_vector(b, 3, 6, 0, has_z ? 26 : 28, offset ? 27 : 28);
             custom1_vector(b, 3, 7, 0, 28, 28);
         } else {
             if (shadow && explicit_lod) splat(b, 27, 0);
@@ -918,8 +922,9 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
             if (shader_bias && source(b, coord + separate_bias, separate_bias ? 0 : 3, 26, false))
                 return -1;
             custom1_vector(b, 3, 3, 0, multisample || shader_bias ? 26 : 27, 27);
+            if (offset) splat(b, 26, offset);
             for (unsigned pair = 4; pair < 8; ++pair)
-                custom1_vector(b, 3, pair, 0, 27, 27);
+                custom1_vector(b, 3, pair, 0, 27, pair == 6 && offset ? 26 : 27);
         }
         if (sample_lod || shadow || gradients)
             splat(b, 27, (gradients ? 2u : sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));

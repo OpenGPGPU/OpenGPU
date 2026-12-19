@@ -651,8 +651,12 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
         if (multisample && source(b, coordinate, 3, 26))
             return -1;
         texture_word(b, 3, 3, 0, multisample ? 26 : 27, 27);
+        uint32_t offset;
+        if (!opengpu_checked_texel_offset(in, b->imm, b->nimm, &offset))
+            return -1;
+        if (offset) splat(b, 26, offset);
         for (unsigned pair = 4; pair < 8; ++pair)
-            texture_word(b, 3, pair, 0, 27, 27);
+            texture_word(b, 3, pair, 0, 27, pair == 6 && offset ? 26 : 27);
         if (sample_lod || shadow)
             splat(b, 27, (sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));
     }

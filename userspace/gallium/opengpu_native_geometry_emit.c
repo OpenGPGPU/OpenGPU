@@ -526,7 +526,12 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
         put(b,geo(3,0,shadow ? 26 : 0,explicit_lod ? 27 : 0)|(2u<<12));
         if(multisample&&source(b,coord,3,26,&unused))return -1;
         put(b,geo(3,0,multisample ? 26 : 0,0)|(3u<<12));
-        for(unsigned pair=4;pair<8;++pair)put(b,geo(3,0,0,0)|(pair<<12));
+        uint32_t offset;
+        if (!opengpu_checked_texel_offset(in, b->immediate, b->nimm, &offset))
+            return -1;
+        if (offset) constant(b, 26, offset);
+        for (unsigned pair = 4; pair < 8; ++pair)
+            put(b, geo(3, 0, 0, pair == 6 && offset ? 26 : 0) | (pair << 12));
         if (sample_lod || shadow) {
             constant(b, 27, (sample_lod ? 1u : 0u) | (shadow ? 4u : 0u));
             control = 27;
