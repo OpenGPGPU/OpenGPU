@@ -429,10 +429,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
         profiles = ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin']
         if mode in GLES_RENDERED_DEPTH:
             bits, comparison = GLES_RENDERED_DEPTH[mode]
-            executable = [executable[0], '--gles31-depth-texture', comparison]
-            if bits == 24:
-                executable.append('d24')
-            profiles = profiles[:1]
+            executable = [executable[0], '--gles31-depth-texture', comparison, f'd{bits}']
         if dut:
             from native_sample_owner_controller import main as sample_replay
 

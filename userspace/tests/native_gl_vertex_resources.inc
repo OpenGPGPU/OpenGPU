@@ -1406,9 +1406,20 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
         return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, GL_SAMPLE_D16, false, false, false);
-    const bool gles_depth = argc >= 4 && !strcmp(argv[1], "--gles31-depth-texture");
-    if (gles_depth || (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") ||
-                                   !strcmp(argv[1], "--depth-texture-public")))) {
+    if (argc >= 2 && !strcmp(argv[1], "--gles31-depth-texture")) {
+        assert(argc == 6 || argc == 7);
+        const bool lequal = !strcmp(argv[2], "lequal");
+        const bool d24 = !strcmp(argv[3], "d24");
+        assert((lequal || !strcmp(argv[2], "gequal")) && (d24 || !strcmp(argv[3], "d16")));
+        rendered_compute.host = native_rendered_compute_open(argv[5]);
+        native_compute_ioctl = rendered_compute_request;
+        char *args[] = {argv[1], argv[4], argc == 7 ? argv[6] : NULL};
+        int result = public_gl_depth_texture(argc - 4, args, GL_TEXTURE_2D, lequal ? GL_LEQUAL : GL_GEQUAL,
+                                             d24 ? GL_SAMPLE_D24 : GL_SAMPLE_D16, false, false, true);
+        assert(!compute_host_destroy(rendered_compute.host));
+        return result;
+    }
+    if (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") || !strcmp(argv[1], "--depth-texture-public"))) {
         const bool filter = !strcmp(argv[2], "none");
         assert(filter || !strcmp(argv[2], "lequal") || !strcmp(argv[2], "gequal"));
         enum public_depth_case depth = GL_SAMPLE_D16;
@@ -1424,7 +1435,7 @@ int main(int argc, char **argv)
         return public_gl_depth_texture(argc - start, argv + start,
             !strcmp(argv[1], "--depth-texture-public-1d") ? GL_TEXTURE_1D : GL_TEXTURE_2D,
             filter ? GL_NONE : !strcmp(argv[2], "lequal") ? GL_LEQUAL : GL_GEQUAL,
-            depth, legacy_clamp, filter, gles_depth);
+            depth, legacy_clamp, filter, false);
     }
     if (argc >= 2 && !strcmp(argv[1], "--draw-buffers"))
         gl_case = GL_DRAW_BUFFERS;
