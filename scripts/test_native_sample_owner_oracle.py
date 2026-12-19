@@ -74,6 +74,13 @@ class VertexFetchOracleTests(unittest.TestCase):
 
 
 class ScreenLinearOracleTests(unittest.TestCase):
+    def test_notequal_compares_stored_codes_on_both_sides_of_clear(self):
+        positions, colors, codes = oracle.d24_notequal_columns()
+        self.assertEqual(len(positions), 24)
+        self.assertEqual([z for _, _, z, _ in positions[::6]], [2**-22, 2**-23, 0, -2**-24])
+        self.assertEqual(colors, bytes.fromhex('ff0000ff 00000000 00000000 ff0000ff'))
+        self.assertEqual(codes, bytes.fromhex('01008000 00008000 00008000 ffff7f00'))
+
     def test_d24_plane_translation_straddles_the_half_depth_tie(self):
         positions = oracle.d24_plane_positions()
         self.assertEqual(oracle.d24_plane_codes(positions), (0x7fffff, 0x800000))

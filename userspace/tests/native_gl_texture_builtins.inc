@@ -11529,7 +11529,7 @@ static int public_es31_depth_range_clamp(const char *graphics_profile, const cha
 
 
 
-static int submit_public_es31_depth_greater(unsigned long ioctl, void *argument)
+static int submit_public_es31_textured_depth(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
     struct drm_opengpu_submit_native_binned *request = argument;
@@ -11567,7 +11567,7 @@ static int public_es31_depth_greater(const char *graphics_profile, const char *c
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_depth_greater, false);
+                                                             submit_public_es31_textured_depth, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
 
@@ -11646,7 +11646,7 @@ static int public_es31_invalid_depth_state(const char *graphics_profile, const c
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_depth_greater, false);
+                                                             submit_public_es31_textured_depth, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
 
@@ -15413,37 +15413,6 @@ static int public_es31_depth_never(const char *graphics_profile, const char *com
 
 
 
-static int submit_public_es31_depth_notequal(unsigned long ioctl, void *argument)
-{
-    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
-    struct drm_opengpu_submit_native_binned *request = argument;
-    assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
-    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    assert(list && list->count == 1 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
-    public_texture_count = 1;
-    public_texture_views[0] = ((const struct drm_opengpu_joint_texture_binding_v2 *)(uintptr_t)list->bindings)[0].binding.texels;
-    /* Capture only the color image; the depth attachment is not read back. */
-    const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
-    for (unsigned i = 0; i < request->resource_count; ++i) {
-        if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE || images[i].index)
-            continue;
-        assert(!public_texture_color && images[i].access == 3);
-        public_texture_color = images[i].gem_handle;
-    }
-    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
-    sample_live_plan = plan->draw;
-    assert(public_texture_color && !native_kernel_syncobj_register(session, request->out_syncobj));
-    const int error = native_kernel_submit(session, request, NULL, NULL);
-    if (error) {
-        errno = -error;
-        return -1;
-    }
-    assert(request->fence_seqno);
-    sample_expected.syncobj = request->out_syncobj;
-    ++sample_expected.submits;
-    return 0;
-}
-
 static int public_es31_depth_notequal(const char *graphics_profile, const char *compute_profile,
     const char *directory)
 {
@@ -15451,7 +15420,7 @@ static int public_es31_depth_notequal(const char *graphics_profile, const char *
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_depth_notequal, false);
+                                                             submit_public_es31_textured_depth, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
 
@@ -15463,14 +15432,21 @@ static int public_es31_depth_notequal(const char *graphics_profile, const char *
     const GLuint depth = new_sample_renderbuffer(NULL, GL_DEPTH_COMPONENT24, 1, WIDTH, 4);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    /* Two full-height stripes with different depths against the 0.5 clear:
-     * left z=0.75 and right z=0.25. NOTEQUAL draws both; the default LESS would
-     * reject the left stripe. */
-    static const float notequal_positions[] = {
-        -1.0f, -1.0f, 0.75f, 1.0f, 0.0f, -1.0f, 0.75f, 1.0f, -1.0f, 1.0f, 0.75f, 1.0f,
-        0.0f, -1.0f, 0.75f, 1.0f, 0.0f, 1.0f, 0.75f, 1.0f, -1.0f, 1.0f, 0.75f, 1.0f,
-        0.0f, -1.0f, 0.25f, 1.0f, 1.0f, -1.0f, 0.25f, 1.0f, 0.0f, 1.0f, 0.25f, 1.0f,
-        1.0f, -1.0f, 0.25f, 1.0f, 1.0f, 1.0f, 0.25f, 1.0f, 0.0f, 1.0f, 0.25f, 1.0f};
+    /* Window depths are 0.5 + {2, 1, 0, -0.5} * 2^-24. The middle
+     * two columns have different float depths but share the clear code.
+     * NOTEQUAL must admit only the outer columns, one on each side. */
+    static const float ndc_z[] = {0x1p-22f, 0x1p-23f, 0, -0x1p-24f};
+    static const unsigned corners[] = {0, 1, 2, 1, 3, 2};
+    float notequal_positions[4 * 6][4];
+    for (unsigned x = 0; x < 4; ++x) {
+        for (unsigned i = 0; i < 6; ++i) {
+            float *v = notequal_positions[x * 6 + i];
+            v[0] = -1.0f + 0.5f * (x + (corners[i] & 1));
+            v[1] = corners[i] & 2 ? 1.0f : -1.0f;
+            v[2] = ndc_z[x];
+            v[3] = 1.0f;
+        }
+    }
     const GLuint vertex = bind_gl_positions(notequal_positions, sizeof(notequal_positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -15495,7 +15471,7 @@ static int public_es31_depth_notequal(const char *graphics_profile, const char *
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "tex"), 0);
     assert(glGetError() == GL_NO_ERROR);
-    glDrawArrays(GL_TRIANGLES, 0, 12);
+    glDrawArrays(GL_TRIANGLES, 0, 24);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
@@ -15504,7 +15480,7 @@ static int public_es31_depth_notequal(const char *graphics_profile, const char *
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = true;
+                const bool inside = x == 0 || x == 3;
                 assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
                        pixels[y][x][3] == (inside ? 255 : 0));
             }

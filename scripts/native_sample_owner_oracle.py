@@ -10816,54 +10816,6 @@ def verify_public_gles31_cull_front_draw(initial, returned, description, program
 
 
 
-def verify_public_gles31_depth_notequal_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                      *, owner_profile):
-    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=((-1, -1, 0.75, 1), (0, -1, 0.75, 1), (-1, 1, 0.75, 1),
-                                 (0, -1, 0.75, 1), (0, 1, 0.75, 1), (-1, 1, 0.75, 1),
-                                 (0, -1, 0.25, 1), (1, -1, 0.25, 1), (0, 1, 0.25, 1),
-                                 (1, -1, 0.25, 1), (1, 1, 0.25, 1), (0, 1, 0.25, 1)))
-    ident = GALLIUM_SAMPLE_IDENTITY
-    views = description['textures']
-    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
-            'wrong GLES depth-notequal resource table')
-    binding = struct.unpack('<16I', space.read(root[8], 64))
-    require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
-            'GLES depth-notequal selected a different protected texture')
-    image = struct.unpack('<32I', space.read(root[11], 128))
-    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
-            'GLES depth-notequal upload lost the native format or extent')
-    base = image[15]
-    view = views[0]
-    source, size = original_gem(initial, view['allocation'])
-    level = struct.unpack('<32I', space.read(image[19], 128))
-    require(image[16:18] == (base + 4, 0) and
-            level[:19] == (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 4, 0,
-                           base, 1, 1, 1, 1, 4, 0) and
-            level[21] == 0 and level[24] == 4 and level[30:32] == (0, 0) and
-            view['bytes'] == 4 and view['offset'] + 4 <= size and
-            space.physical(base, 4) == source + view['offset'] and
-            all(end <= source or start >= source + size for start, end in writable) and
-            space.read(base, 4) == bytes((255, 255, 255, 255)),
-            'GLES depth-notequal lost its original allocation or texel')
-    red = bytes((255, 0, 0, 255))
-    black = bytes(4)
-    sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
-    state = space.read(get('FRAME_STATES_BASE'), 512)
-    require(tuple(field(state, sc, name) for name in
-                  ('tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) == (1, 5, 1),
-            'GLES depth-notequal did not program the NOTEQUAL depth function')
-    rows = tuple(red * 4 for _ in range(4))
-    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       rows, height=4, width=4, depth_format=2)
-    return command
-
-
-
-
-
-
 def verify_public_gles31_depth_gequal_draw(initial, returned, description, programs, capture_data, observed_profile,
                                       *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
@@ -10979,14 +10931,28 @@ def verify_public_gles31_depth_lequal_draw(initial, returned, description, progr
 
 
 
+def d24_notequal_columns():
+    # Work in window depth. The two inner columns share a D24 code
+    # despite having different binary32 values.
+    half = Fraction(1, 2)
+    clear = round(half * 0xffffff)
+    positions, pixels, words = [], bytearray(), []
+    for x, delta in enumerate((4, 2, 0, -1)):
+        z = half + Fraction(delta, 1 << 25)
+        left, right = x / 2 - 1, (x + 1) / 2 - 1
+        positions.extend((u, v, 2 * z - 1, 1) for u, v in (
+            (left, -1), (right, -1), (left, 1), (right, -1), (right, 1), (left, 1)))
+        code = round(z * 0xffffff)
+        pixels.extend((255, 0, 0, 255) if code != clear else bytes(4))
+        words.append(code)
+    return positions, bytes(pixels), struct.pack('<4I', *words)
+
+
 def verify_public_gles31_depth_notequal_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                      *, owner_profile):
+                                             *, owner_profile):
+    positions, colors, codes = d24_notequal_columns()
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=((-1, -1, 0.75, 1), (0, -1, 0.75, 1), (-1, 1, 0.75, 1),
-                                 (0, -1, 0.75, 1), (0, 1, 0.75, 1), (-1, 1, 0.75, 1),
-                                 (0, -1, 0.25, 1), (1, -1, 0.25, 1), (0, 1, 0.25, 1),
-                                 (1, -1, 0.25, 1), (1, 1, 0.25, 1), (0, 1, 0.25, 1)))
+        initial, description, programs, capture_data, observed_profile, owner_profile, positions=positions)
     ident = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
@@ -11015,16 +10981,18 @@ def verify_public_gles31_depth_notequal_draw(initial, returned, description, pro
     require(tuple(field(state, sc, name) for name in
                   ('tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) == (1, 5, 1),
             'GLES depth-notequal did not program the NOTEQUAL depth function')
-    red = bytes((255, 0, 0, 255))
-    black = bytes(4)
-    rows = tuple(red * 4 for _ in range(4))
+    require(tuple(get('FRAME_IMAGE_VIEWS4_' + key) for key in
+                  ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+            (4, 4, 16, 1, 1, 1), 'wrong NOTEQUAL depth view')
+    first, end = public_multisample_writable(space, writable, get('FRAME_IMAGE_VIEWS4_BASE'),
+                                             get('FRAME_IMAGE_VIEWS4_LIMIT'))
+    require(end - first == 64 and initial.read(first, 64) == struct.pack('<I', 0x800000) * 16,
+            'wrong NOTEQUAL clear depth')
+    if returned is not None:
+        require(returned.read(first, 64) == codes * 4, 'wrong NOTEQUAL D24 writeback')
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       rows, height=4, width=4, depth_format=2)
+                                       colors * 4, depth_format=2)
     return command
-
-
-
-
 
 
 def verify_public_gles31_wide_line_draw(initial, returned, description, programs, capture_data, observed_profile,
