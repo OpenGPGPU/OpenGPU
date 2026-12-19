@@ -7,6 +7,7 @@ static struct {
     bool buffer_float;
     bool border;
     bool msaa;
+    bool flow;
     void *storage[ARRAY_SIZE(bos)];
     bool owned[ARRAY_SIZE(bos)];
 } public_compute;
@@ -186,6 +187,17 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         public_compute.border ? "gathered = textureGatherOffset(gatherView,vec2(0.5),ivec2(2));" :
         "gathered = textureGatherOffset(gatherView,vec2(0.5),ivec2(0));");
     assert(fetch_length > 0 && (size_t)fetch_length < sizeof(gather_fetch));
+    /* Gather red is 27. The runtime trip count is 0, 1, 2 or 3. Y
+     * records the last iteration and Z records only odd iterations.
+     * X and W are written by every lane after reconvergence. */
+    const char *loop =
+        "uint trips=(lane+gathered.x+1u)&3u;"
+        "uint acc=value+uint(count);"
+        "for(uint i=0u;i<trips;i++){"
+        "acc=acc*3u+gathered.y+i; pixels[lane].y=acc;"
+        "if((i&1u)!=0u) pixels[lane].z=acc;}"
+        "memoryBarrierBuffer();"
+        "pixels[lane].x=acc; pixels[lane].w=trips+gathered.x;";
     const int source_length = snprintf(source_buffer, sizeof(source_buffer),
         "#version 310 es\n #extension GL_OES_texture_buffer : require\n"
         "%s"
@@ -195,14 +207,15 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "layout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
-        "uvec4 gathered; %s"
-        "pixels[lane]=uvec4(%s,uint(count),gathered.xy);}",
+        "uvec4 gathered; %s %s}",
         public_compute.msaa ? "#extension GL_OES_texture_storage_multisample_2d_array : require\n" : "",
         public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
         public_compute.msaa ? "sampler2DMSArray" : "usampler2D",
         public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
         gather_fetch,
-        public_compute.buffer_float ? "floatBitsToUint(value)" : "uint(value)");
+        public_compute.flow ? loop : public_compute.buffer_float ?
+            "pixels[lane]=uvec4(floatBitsToUint(value),uint(count),gathered.xy);" :
+            "pixels[lane]=uvec4(uint(value),uint(count),gathered.xy);");
     assert(source_length > 0 && (size_t)source_length < sizeof(source_buffer));
     const char *source = source_buffer;
     const GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
@@ -222,7 +235,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     glGenBuffers(ARRAY_SIZE(data), data);
     glGenTextures(ARRAY_SIZE(textures), textures);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
-    const uint32_t initial[16] = {0};
+    uint32_t initial[16] = {0};
+    if (public_compute.flow)
+        for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
+            initial[i] = 0xdeadbeef;
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
     glBindBuffer(GL_TEXTURE_BUFFER_OES, data[1]);
@@ -264,6 +280,12 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     }
     assert(glGetError() == GL_NO_ERROR);
     dispatch(1, 1, 1);
+    if (public_compute.flow) {
+        const PFNGLMEMORYBARRIERPROC barrier =
+            (PFNGLMEMORYBARRIERPROC)_glapi_get_proc_address("glMemoryBarrier");
+        assert(barrier);
+        barrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    }
     glFinish();
     assert(directory && glGetError() == GL_NO_ERROR && rendered_compute.syncobj &&
            sync_status[rendered_compute.syncobj] == 1);
@@ -282,7 +304,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, sizeof(words), GL_MAP_READ_BIT);
         assert(mapped && glGetError() == GL_NO_ERROR);
         memcpy(words, mapped, sizeof(words));
-        unmap_buffer(GL_SHADER_STORAGE_BUFFER);
+        assert(unmap_buffer(GL_SHADER_STORAGE_BUFFER));
         const GLuint gathered_first = public_compute.border ? 77 : 27;
         const GLuint gathered_second = public_compute.border ? 77 : 43;
         /* Seeded msaa reds by (layer=lane&1, sample=lane>>1): 21,34,32,45,
@@ -296,7 +318,14 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
-        const GLuint *expected = public_compute.msaa ? expected_msaa : plain_expected;
+        static const GLuint expected_flow[16] = {
+            65547, 0xdeadbeef, 0xdeadbeef, 27,
+            196762, 196762, 0xdeadbeef, 28,
+            590096, 590096, 590096, 29,
+            1771035, 1771035, 590330, 30
+        };
+        const GLuint *expected = public_compute.flow ? expected_flow :
+                                 public_compute.msaa ? expected_msaa : plain_expected;
         assert(glGetError() == GL_NO_ERROR && !memcmp(words, expected, sizeof(words)));
         puts("Default GLES 3.1 compute SSBO read back through the public API.");
         fflush(stdout);
@@ -308,8 +337,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     return 0;
 }
 
-static int public_compute_textures(const char *graphics_profile, const char *compute_profile, const char *directory)
+static int public_compute_textures(const char *graphics_profile, const char *compute_profile, const char *directory,
+                                   bool flow)
 {
+    public_compute.flow = flow;
     public_compute.buffer_signed = false;
     public_compute.buffer_float = false;
     public_compute.border = false;

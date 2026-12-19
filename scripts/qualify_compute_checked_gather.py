@@ -33,6 +33,14 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
+PUBLIC_COMPUTE_MODES = {
+    '': 'buffer lookup and gather',
+    '-i': 'signed RGB32I buffer lookup',
+    '-f': 'floating-point RGB32F buffer lookup',
+    '-border': 'integer border-color gather',
+    '-msaa': 'multisample array lookup',
+    '-flow': 'divergent loop, conditional SSBO stores and buffer fence',
+}
 GLES_BLEND_DRAWS = {
     '--gles31-dual-stage-msaa-draw': '32 textures and 24 full blocks with 4x masked indexed blending and resolve',
     '--gles31-dual-stage-indexed-draw': 'both stages with indexed blending, depth, stencil and scissor',
@@ -98,9 +106,8 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=False,
-           gles_sampler_array=False, gles_runtime_gather=False, gles_compute_i=False, gles_compute_f=False,
-           gles_compute_border=False, gles_compute_msaa=False, gles_multisample_texture=False,
+           public_gl_indirect=False, *, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
+           gles_sampler_array=False, gles_runtime_gather=False, gles_multisample_texture=False,
            gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False, gles_scissor_clamp_draw=False, gles_scissor_empty_draw=False, gles_scissor_outside_draw=False, gles_scissor_negative_origin_draw=False,
            gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False, gles_viewport_negative_draw=False, gles_viewport_boundary_draw=False, gles_viewport_min_origin_draw=False, gles_viewport_clamp_draw=False,
            gles_line_draw=False, gles_line_endpoint_precision_draw=False, gles_point_draw=False, gles_point_subpixel_boundary_draw=False, gles_point_size_clamp_draw=False, gles_nan_point_size_draw=False, gles_zero_point_size_draw=False, gles_point_max_draw=False, gles_point_sizes_draw=False, gles_wide_line_draw=False, gles_invalid_line_width_draw=False, gles_wide_line_max_draw=False,
@@ -150,7 +157,6 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
     combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or
-                            gles_compute_i or gles_compute_f or gles_compute_border or gles_compute_msaa or
                             gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or
                             gles_scissor_draw or gles_scissor_clamp_draw or gles_scissor_empty_draw or gles_scissor_outside_draw or gles_scissor_negative_origin_draw or gles_geometry_draw or gles_es32_geometry_draw or
                             gles_viewport_draw or gles_viewport_negative_draw or gles_viewport_boundary_draw or gles_viewport_min_origin_draw or gles_viewport_clamp_draw or gles_line_draw or gles_line_endpoint_precision_draw or gles_point_draw or gles_point_subpixel_boundary_draw or gles_point_size_clamp_draw or gles_nan_point_size_draw or gles_zero_point_size_draw or gles_point_max_draw or gles_point_sizes_draw or
@@ -169,11 +175,10 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     for name, profile in profiles.items():
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
-    if gles_preflight or gles_live or gles_compute or gles_compute_i or gles_compute_f or gles_compute_border or \
-            gles_compute_msaa or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
+    if gles_preflight or gles_live or gles_compute or gles_multisample_texture or gles_cube_texture or gles_cube_array_texture or \
             gles_scissor_draw or gles_scissor_clamp_draw or gles_scissor_empty_draw or gles_scissor_outside_draw or gles_scissor_negative_origin_draw or gles_geometry_draw or gles_es32_geometry_draw or gles_viewport_draw or gles_viewport_negative_draw or gles_viewport_boundary_draw or gles_viewport_min_origin_draw or gles_viewport_clamp_draw or \
             gles_line_draw or gles_line_endpoint_precision_draw or gles_point_draw or gles_point_subpixel_boundary_draw or gles_point_size_clamp_draw or gles_nan_point_size_draw or gles_zero_point_size_draw or gles_point_max_draw or gles_point_sizes_draw or gles_wide_line_draw or gles_invalid_line_width_draw or gles_wide_line_max_draw or gles_polygon_offset_draw or gles_polygon_offset_equal_draw or gles_polygon_offset_subunit_draw or gles_polygon_offset_factor_draw or gles_polygon_offset_units_draw or gles_polygon_offset_stencil_only_bypass_draw or gles_d32f_polygon_offset_draw or gles_polygon_offset_point_bypass_draw or gles_polygon_offset_line_bypass_draw or gles_polygon_offset_no_depth_bypass_draw or gles_polygon_offset_frag_depth_bypass_draw or gles_polygon_offset_positive_draw or gles_polygon_offset_slope_draw or gles_facing_cull_draw or gles_base_vertex_draw or gles_restart_draw or gles_ubyte_restart_draw or gles_ubyte_restart_offset_draw or gles_instanced_restart_draw or gles_uint_restart_draw or gles_uint_restart_offset_draw or gles_instanced_draw or gles_first_vertex_instanced_draw or gles_indexed_instanced_draw or gles_combined_input_draw or gles_divisor_draw or gles_depth_range_draw or gles_depth_range_reversed_draw or gles_depth_range_clamp_draw or gles_vec3_attribute_draw or gles_triangle_fan_draw or gles_offset_attribute_draw or gles_triangle_strip_draw or gles_line_loop_draw or gles_line_strip_draw or gles_first_vertex_draw or gles_vec2_attribute_draw or gles_uint_index_draw or gles_ubyte_index_draw or gles_invalid_index_draw or gles_invalid_instanced_draw or gles_normalized_attribute_draw or gles_offset_normalized_draw or gles_normalized_divisor_draw or gles_mixed_attributes_divisor_draw or gles_offset_normalized_divisor_draw or gles_divisor2_draw or gles_s8_normalized_draw or gles_f16_draw or gles_s8_raw_draw or gles_u8_raw_draw or gles_unorm16_draw or gles_snorm16_draw or gles_s16_raw_draw or gles_u16_raw_draw or gles_u32_raw_draw or gles_s32_raw_draw or gles_unorm32_draw or gles_snorm32_draw or gles_unorm2101010_draw or gles_uint2101010_draw or gles_fixed16_draw or gles_mediump_draw or gles_edge_tie_draw or gles_fragcoord_draw or gles_discard_draw or gles_pointcoord_draw or gles_index_offset_draw or gles_uint_index_offset_draw or gles_indexed_strip_offset_draw or gles_lowp_draw or gles_depth_greater_draw or gles_invalid_depth_state_draw or gles_frontfacing_draw or gles_s32_pure_draw or gles_u32_pure_draw or gles_u16_pure_draw or gles_s16_pure_draw or gles_u8_pure_draw or gles_s8_pure_draw or gles_depth_always_draw or gles_depth_never_draw or gles_depth_notequal_draw or gles_depth_gequal_draw or gles_depth_lequal_draw or gles_depth_equal_draw or gles_depth_write_mask_draw or gles_d24_depth_quantization_draw or gles_color_mask_draw or gles_color_mask_zero_draw or gles_blend_minmax_draw or gles_blend_dst_color_draw or gles_blend_src_color_draw or gles_blend_inv_src_color_draw or gles_blend_dst_alpha_draw or gles_blend_inv_dst_alpha_draw or gles_blend_src_alpha_fract_draw or gles_blend_alpha_subtract_draw or gles_blend_reverse_subtract_draw or gles_blend_reverse_alpha_draw or gles_blend_inv_dst_color_draw or gles_blend_src_alpha_saturate_draw or gles_blend_cull_draw or gles_blend_depth_stencil_draw or gles_blend_alpha_draw or gles_invalid_vertex_binding_draw or gles_invalid_attribute_binding_draw or gles_invalid_attribute_state_draw or gles_additive_blend_draw or gles_blend_separate_draw or gles_blend_constant_draw or gles_blend_color_clamp_draw or gles_blend_constant_alpha_draw or gles_blend_inv_constant_color_draw or gles_blend_inv_constant_alpha_draw or gles_blend_mask_draw or gles_blend_subtract_draw or gles_blend_depth_draw or gles_blend_depth_scissor_draw or gles_stencil_test_draw or gles_stencil_always_draw or gles_stencil_scissor_draw or gles_stencil_lequal_draw or gles_stencil_gequal_draw or gles_stencil_greater_draw or gles_stencil_less_draw or gles_stencil_notequal_draw or gles_invalid_stencil_state_draw or gles_stencil_two_sided_draw or gles_stencil_ops_wrap_draw or gles_blend_stencil_draw or gles_depth_stencil_combo_draw or gles_depth_stencil_scissor_draw or gles_invalid_blend_state_draw or gles_four_attachments_draw or gles_four_attachments_scissor_draw or gles_clip_draw or gles_viewport_scissor_clip_draw or gles_invalid_viewport_scissor_draw or gles_clip_state_combo_draw or gles_line_clip_draw or gles_clip_boundary_draw or gles_line_clip_varying_draw or gles_invalid_clip_state_draw or gles_side_clip_draw or gles_point_clip_draw or gles_perspective_clip_draw or gles_perspective_extreme_varying_draw or gles_perspective_extreme_clip_draw or gles_clip_varying_draw or gles_scissor_clear_draw or gles_scissor_clear_empty_draw or gles_scissor_outside_clear_draw or gles_cull_front_draw or gles_cull_front_cw_draw or gles_invalid_cull_state_draw or gles_flat_varying_draw or gles_flat_multi_draw or gles_flat_clip_draw or gles_cull_back_draw or gles_cull_front_back_draw or gles_uniform_block_draw or gles_vertex_uniform_block_draw or gles_ubo_alias_limit_draw or gles_full_resource_combo_draw or gles_four_attachments_blend_depth_draw or gles_four_attachments_blend_depth_stencil_draw or gles_four_attachments_blend_depth_scissor_draw or gles_four_attachments_independent_blend_draw or gles_four_attachments_independent_blend_depth_stencil_draw:
-        mode = gles_preflight or gles_resource_draw or ('--gles31-sampler-array' if gles_sampler_array else
+        mode = gles_preflight or gles_compute or gles_resource_draw or ('--gles31-sampler-array' if gles_sampler_array else
                                   '--gles31-runtime-gather' if gles_runtime_gather else
                                   '--gles31-multisample-texture-fetch' if gles_multisample_texture else
                                   '--gles31-cube-texture-fetch' if gles_cube_texture else
@@ -372,14 +377,9 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles31-scissor-empty-draw' if gles_scissor_empty_draw else
                                   '--gles31-scissor-outside-draw' if gles_scissor_outside_draw else
                                   '--gles31-scissor-negative-origin-draw' if gles_scissor_negative_origin_draw else
-                                  '--gles31-compute-textures-i' if gles_compute_i else
-                                  '--gles31-compute-textures-f' if gles_compute_f else
-                                  '--gles31-compute-textures-border' if gles_compute_border else
-                                  '--gles31-compute-textures-msaa' if gles_compute_msaa else
-                                  '--gles31-compute-textures' if gles_compute else '--gles31-combined-textures')
+                                  '--gles31-combined-textures')
         replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
-                           (executor, observed) if (gles_compute or gles_compute_i or gles_compute_f or
-                                                    gles_compute_border or gles_compute_msaa) else None)
+                           (executor, observed) if gles_compute else None)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -1055,31 +1055,13 @@ def main():
     cases.add_argument('--public-gles31-runtime-gather-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-runtime-gather',
                        help='submit runtime and independent gather offsets through default GLES 3.1')
-    cases.add_argument('--public-gles31-compute-i-preflight', dest='gles_preflight', action='store_const',
-                       const='--gles31-compute-textures-i',
-                       help='check protected RGB32I buffer submission through glDispatchCompute')
-    cases.add_argument('--public-gles31-compute-f-preflight', dest='gles_preflight', action='store_const',
-                       const='--gles31-compute-textures-f',
-                       help='check protected RGB32F buffer submission through glDispatchCompute')
-    cases.add_argument('--public-gles31-compute-border-preflight', dest='gles_preflight', action='store_const',
-                       const='--gles31-compute-textures-border',
-                       help='check protected integer border-color gather submission through glDispatchCompute')
-    cases.add_argument('--public-gles31-compute-msaa-preflight', dest='gles_preflight', action='store_const',
-                       const='--gles31-compute-textures-msaa',
-                       help='check protected multisample-array submission through glDispatchCompute')
-    cases.add_argument('--public-gles31-compute-preflight', dest='gles_preflight', action='store_const',
-                       const='--gles31-compute-textures',
-                       help='check protected buffer and gather submission through glDispatchCompute')
-    cases.add_argument('--public-gles31-compute', action='store_true',
-                       help='replay default GLES 3.1 compute buffer and gather sampling on the shared model')
-    cases.add_argument('--public-gles31-compute-i', action='store_true',
-                       help='replay default GLES 3.1 signed RGB32I compute buffer sampling on the shared model')
-    cases.add_argument('--public-gles31-compute-f', action='store_true',
-                       help='replay default GLES 3.1 floating-point RGB32F compute buffer sampling on the shared model')
-    cases.add_argument('--public-gles31-compute-border', action='store_true',
-                       help='replay default GLES 3.1 integer border-color compute gather on the shared model')
-    cases.add_argument('--public-gles31-compute-msaa', action='store_true',
-                       help='replay default GLES 3.1 multisample-array compute sampling on the shared model')
+    for suffix, description in PUBLIC_COMPUTE_MODES.items():
+        option = '--public-gles31-compute' + suffix
+        mode = '--gles31-compute-textures' + suffix
+        cases.add_argument(option + '-preflight', dest='gles_preflight', action='store_const', const=mode,
+                           help=f'check GLES 3.1 {description} submission through glDispatchCompute')
+        cases.add_argument(option, dest='public_gles31_compute', action='store_const', const=mode,
+                           help=f'replay GLES 3.1 {description} on the shared model')
     cases.add_argument('--public-gles31-textures', action='store_true',
                        help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
     cases.add_argument('--public-gles31-sampler-array', action='store_true',
@@ -2109,8 +2091,6 @@ def main():
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
              args.case or ([] if (args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
                                   args.public_gles31_textures or args.public_gles31_compute or
-                                  args.public_gles31_compute_i or args.public_gles31_compute_f or
-                                  args.public_gles31_compute_border or args.public_gles31_compute_msaa or
                                   args.public_gles31_multisample_texture_fetch or
                                   args.public_gles31_cube_texture_fetch or
                                   args.public_gles31_cube_array_texture_fetch or
@@ -2499,10 +2479,6 @@ def main():
                    gles_compute=args.public_gles31_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,
                    gles_runtime_gather=args.public_gles31_runtime_gather,
-                   gles_compute_i=args.public_gles31_compute_i,
-                   gles_compute_f=args.public_gles31_compute_f,
-                   gles_compute_border=args.public_gles31_compute_border,
-                   gles_compute_msaa=args.public_gles31_compute_msaa,
                    gles_multisample_texture=args.public_gles31_multisample_texture_fetch,
                    gles_cube_texture=args.public_gles31_cube_texture_fetch,
                    gles_cube_array_texture=args.public_gles31_cube_array_texture_fetch,

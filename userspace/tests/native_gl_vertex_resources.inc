@@ -1260,7 +1260,9 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures"))
-        return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+        return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures-flow"))
+        return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures-i"))
         return public_compute_textures_i(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures-f"))
