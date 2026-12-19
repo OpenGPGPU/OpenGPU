@@ -103,6 +103,37 @@ for group in normalized float signed unsigned depth; do
 done
 ```
 
+## Immutable mip updates
+
+The public GLES 3.1 test allocates three RGBA8 levels with
+`glTexStorage2D`. It checks the immutable flag and level count. An
+attempt to redefine level 1 with `glTexImage2D` must return
+`GL_INVALID_OPERATION`. The program uploads only the 4×4 base, generates
+the two smaller levels, updates its central 2×2 rectangle and invokes
+`glGenerateMipmap` again.
+
+The Gallium blit maps the source and destination at their respective
+levels, takes a snapshot before writing, and publishes the result through
+the ordinary transfer path. The flat framebuffer blit descriptor has no
+level offset. It cannot express these pitched images. The Linux transfer
+test checks the entire 448-byte allocation, including row padding, with
+the flat blit capability advertised. Out-of-range levels must fail before
+any write.
+
+The reference averages the patched base texels in each footprint. All
+four components of each lower-level texel increase by exactly two. The
+red values at level 1 are 20, 28, 52 and 60 in row order. Level 2 has
+red 40. The [sampler object](TEXTURE_OFFSETS.md#sampler-overrides-and-mip-updates)
+uses both levels in a swizzled trilinear draw. Mip generation uses mapped
+transfers on the host. Sampling and rendering run on the device.
+
+```sh
+CC="cc -fsanitize=address,undefined -fno-omit-frame-pointer" python3 -B scripts/test_gallium_transfers.py
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-generated-mips-draw
+```
+
 ## Runtime discovery
 
 Native profiles expose the read-only eight-word GTF1 block at `0x220..0x23c`.
