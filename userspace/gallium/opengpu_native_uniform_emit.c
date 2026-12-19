@@ -424,7 +424,7 @@ static int declaration_v2(struct build *b,const struct tgsi_full_declaration *d)
                        loc==TGSI_INTERPOLATE_LOC_CENTER)b->center_inputs|=bits;
                     if(ordinary_sample&&loc==TGSI_INTERPOLATE_LOC_SAMPLE)b->sample_varyings|=bits;
                 }else if(name==TGSI_SEMANTIC_FACE){
-                    if(index||(mask&~1u))return -1;
+                    if(index)return -1;
                 }else if(name==TGSI_SEMANTIC_PCOORD){
                     /* Actual Mesa ESSL PointCoord is PCOORD/PERSPECTIVE at
                      * center. Its kind selects the existing geometry point
@@ -557,7 +557,12 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
     unsigned kind=file==TGSI_FILE_SYSTEM_VALUE?b->system_kind[i]:b->input_kind[i];
     unsigned decl=file==TGSI_FILE_SYSTEM_VALUE?b->system_decl[i]:b->input_decl[i];
     unsigned array=file==TGSI_FILE_SYSTEM_VALUE?b->system_array[i][c]:b->input[i][c];
-    if(kind==TGSI_SEMANTIC_FACE&&c){splat(b,to,0);return 0;}
+    if (kind == TGSI_SEMANTIC_FACE && c) {
+        /* Both TGSI FACE vectors have the form (F, 0, 0, 1). Mesa can
+         * reference the constant channels even with an X-only mask. */
+        splat(b, to, c == 3 ? (file == TGSI_FILE_SYSTEM_VALUE ? 1u : 0x3f800000u) : 0);
+        return 0;
+    }
     if(!(decl&(1u<<c))||(centroid&&kind!=TGSI_SEMANTIC_GENERIC))return -1;
     uint32_t bit=0;
     switch(kind){
@@ -587,11 +592,20 @@ static int source_v2(struct build *b,unsigned file,unsigned i,unsigned c,unsigne
     case TGSI_SEMANTIC_PRIMID:if(c)return -1;bit=OPENGPU_FRAGMENT_PRIMITIVE_ID;break;
     case TGSI_SEMANTIC_LAYER:if(c)return -1;bit=OPENGPU_FRAGMENT_LAYER_ZERO;break;
     case TGSI_SEMANTIC_FACE:
-        if(c)return -1;
-        b->v2->used_sysvals|=OPENGPU_FRAGMENT_FRONT_FACING;
-        load(b,to,4);
-        word(b,vec(9,3,to,1,to));
-        word(b,vec(0x12,1,to,2,to));
+        b->v2->used_sysvals |= OPENGPU_FRAGMENT_FRONT_FACING;
+        load(b, to, 4);
+        word(b, vec(9, 3, to, 1, to));  /* bit 0 of the fragment flags */
+        if (file == TGSI_FILE_SYSTEM_VALUE) {
+            /* Integer TGSI system value, all ones for a front face. */
+            word(b, vec(11, 3, to, 31, to));
+            word(b, vec(0, 3, to, 1, to));
+        } else {
+            /* Mesa lowers the floating input with FACE >= 0. Map the
+             * flag to signed 2*bit - 1 before the float conversion. */
+            word(b, vec(0x25, 3, to, 1, to));
+            word(b, vec(0, 3, to, 31, to));
+            word(b, vec(0x12, 1, to, 3, to));
+        }
         return 0;
     case TGSI_SEMANTIC_HELPER_INVOCATION:if(c)return -1;bit=OPENGPU_FRAGMENT_HELPER;break;
     case TGSI_SEMANTIC_PCOORD:
