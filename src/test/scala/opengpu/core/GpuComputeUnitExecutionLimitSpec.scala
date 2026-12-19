@@ -126,13 +126,21 @@ class GpuComputeUnitExecutionLimitSpec extends AnyFlatSpec {
           for (_ <- 0 until 7) { assert(d.io.completion.bits.peek().litValue == held); tick() }
           d.io.completion.ready.poke(true.B); tick(); d.io.completion.ready.poke(false.B)
         }
-        def interruptWhileOwned(address: Int): Unit = {
+        def drainOwned(address: Int, interrupt: Boolean): Unit = {
           until(requests.contains(BigInt(address)))
-          d.io.execution.get.interrupt.poke(true.B); tick(); d.io.execution.get.interrupt.poke(false.B)
-          for (_ <- 0 until 61) {
-            assert(pending.exists(_.address == address))
-            d.io.trap.valid.expect(false.B); d.io.completion.valid.expect(false.B); tick()
+          assert(pending.exists(_.address == address))
+          val start = cycle
+          d.io.execution.get.interrupt.poke(interrupt.B)
+          until {
+            val owned = pending.exists(_.address == address)
+            if (owned) {
+              d.io.trap.valid.expect(false.B)
+              d.io.completion.valid.expect(false.B)
+              if (cycle != start) d.io.execution.get.interrupt.poke(false.B)
+            }
+            !owned
           }
+          assert(cycle - start >= 179)
         }
 
         memory(0x1000) = Memory(loop)
@@ -148,25 +156,29 @@ class GpuComputeUnitExecutionLimitSpec extends AnyFlatSpec {
         launch(0x2000, 0); finish(Set.empty)
         assert(writes.toSeq == Seq((0, 10, BigInt(7))))
 
-        // An admitted load/store must receive its real completion before the next fetch stops.
-        for (
-          (code, data, store, fault) <- Seq(
-            (0x3000, 0x9000, false, false),
-            (0x4000, 0xa000, false, true),
-            (0x5000, 0xb000, true, false)
-          )
-        ) {
+        // The final admitted instruction owns its reply even when both a
+        // pending interrupt and an exhausted quota would stop the next PC.
+        val accesses = for {
+          (quota, interrupt) <- Seq((0, true), (2, false), (2, true))
+          store <- Seq(false, true)
+          fault <- Seq(false, true)
+        } yield (quota, interrupt, store, fault)
+        for (((quota, interrupt, store, fault), i) <- accesses.zipWithIndex) {
+          val code = 0x10000 + i * 0x1000
+          val data = 0x20000 + i * 0x1000
           val lui = BigInt(data | (12 << 7) | 0x37)
           val access = BigInt(if (store) "00062023" else "00062503", 16)
           memory(code) = Memory(line(0 -> lui, 4 -> access, 8 -> BigInt("00900593", 16), 12 -> cease))
           memory(data) = Memory(0x123, fault = fault, latency = 180, write = store)
-          launch(code, 0); interruptWhileOwned(data)
+          launch(code, quota); drainOwned(data, interrupt)
+          val accessFault = if (store) TrapCause.storeAccessFault else TrapCause.loadAccessFault
+          val stop = if (interrupt) TrapCause.shaderInterrupted else TrapCause.shaderInstructionLimit
           finish(
             Set(
               Trap(
                 0,
                 code + (if (fault) 4 else 8),
-                if (fault) TrapCause.loadAccessFault else TrapCause.shaderInterrupted,
+                if (fault) accessFault else stop,
                 if (fault) data else code + 8
               )
             )
@@ -177,7 +189,7 @@ class GpuComputeUnitExecutionLimitSpec extends AnyFlatSpec {
 
         for ((code, fault) <- Seq((0x6000, false), (0x7000, true))) {
           memory(code) = Memory(finite, fault = fault, latency = 180)
-          launch(code, 0); interruptWhileOwned(code)
+          launch(code, 0); drainOwned(code, interrupt = true)
           finish(
             Set(
               Trap(
@@ -201,7 +213,7 @@ class GpuComputeUnitExecutionLimitSpec extends AnyFlatSpec {
         launch(0x2000, 2, warps = 2); finish(Set.empty)
         assert(writes.toSet == Set((0, 10, BigInt(7)), (1, 10, BigInt(7))) && writes.size == 2)
         info(
-          s"CU_EXECUTION_LIMITS fpu=$fpu kernels=11 exactQuota=true snapshot=true twoWarps=true zeroUnlimited=true heldTrap=true heldCompletion=true delayedLoad=true delayedStore=true delayedFetch=true realFaultPriority=true barrierPeer=true healthyReuse=true"
+          s"CU_EXECUTION_LIMITS fpu=$fpu kernels=${8 + accesses.size} exactQuota=true snapshot=true twoWarps=true zeroUnlimited=true heldTrap=true heldCompletion=true delayedLoad=true delayedStore=true delayedFetch=true realFaultPriority=true barrierPeer=true healthyReuse=true"
         )
       }
     }
