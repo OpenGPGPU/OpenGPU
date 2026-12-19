@@ -230,6 +230,7 @@ struct opengpu_context {
     unsigned attachmentless_samples, attachmentless_layers;
     struct pipe_fence_handle *joint_fence;
     bool joint_fence_complete;
+    int server_wait_error;
     struct pipe_stream_output_target *joint_targets[PIPE_MAX_SO_BUFFERS];
     unsigned joint_target_count;
     int joint_feedback_error;
@@ -392,6 +393,10 @@ static void draw_queries_failed(struct opengpu_context *ctx)
 static int wait_joint_draw(struct opengpu_context *ctx)
 {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    if (ctx->server_wait_error) {
+        errno = ctx->server_wait_error;
+        return -1;
+    }
     if (!ctx->joint_fence || ctx->joint_fence_complete)
         return 0;
     const struct pipe_fence_handle *fence = ctx->joint_fence;
@@ -8378,6 +8383,26 @@ invalid:
     ctx->cs_image_error=1;errno=EINVAL;gpu_failed("invalid compute image view");
 }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+/* A submit can outlive its issuing thread's finite wait. This backend has
+ * no asynchronous dependency queue, so order commands on the waiting
+ * context by waiting here, including when the issuer has been destroyed. */
+static void fence_server_sync(struct pipe_context *pipe, struct pipe_fence_handle *fence)
+{
+    if (!fence)
+        return;
+    while (!pipe->screen->fence_finish(pipe->screen, pipe, fence, PIPE_TIMEOUT_INFINITE)) {
+        if (errno == EINTR || errno == ETIME || errno == ETIMEDOUT)
+            continue;
+        /* The callback has no error return. Never issue dependent commands
+         * on a context that lost its ordering guarantee. */
+        octx(pipe)->server_wait_error = errno ? errno : EIO;
+        gpu_failed("server fence wait");
+        return;
+    }
+}
+#endif
+
 static void flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
                   unsigned flags)
 {
@@ -8945,6 +8970,9 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->base.launch_grid = launch_grid;
     ctx->base.clear = clear;
     ctx->base.flush = flush;
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    ctx->base.fence_server_sync = fence_server_sync;
+#endif
     ctx->base.create_blend_state = (void *(*)(struct pipe_context *,
                                               const struct pipe_blend_state *))
         create_blend;
