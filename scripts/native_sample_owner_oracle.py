@@ -2604,8 +2604,11 @@ def gles32_stage_precision_pixel(x, y):
     # so clipping preserves the plane evaluated at these sample centers.
     def cancellation(d, sign):
         product = sign * (1 + d) * (1 - d)
-        require(abs(product - sign) < Fraction(1, 1 << 25), 'expected separate product to round to unity')
-        return (product - sign) * -sign * (1 << 26), (sign - sign) * (1 << 26)
+        # All products are in [1/2, 1] in magnitude. Adjacent FP32 values
+        # in that interval are spaced by 2^-24.
+        require(Fraction(1, 2) <= abs(product) <= 1, 'unexpected precision product')
+        rounded = Fraction(round(product * (1 << 24)), 1 << 24)
+        return (product - sign) * -sign * (1 << 26), (rounded - sign) * (1 << 26)
 
     def vertex(coord, sign):
         return cancellation(Fraction(coord + 1, 32768), sign)
@@ -2676,7 +2679,9 @@ def verify_gles32_fragment_program(code, *, helpers):
 
 
 def verify_public_gles32_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                      *, owner_profile, helpers, staged=False):
+                                      *, owner_profile, case):
+    require(case in ('helpers', 'rounding', 'staged'), 'unknown GLES 3.2 fragment fixture')
+    helpers, staged = case == 'helpers', case == 'staged'
     extent = 1 if helpers else 3
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile,
@@ -2695,6 +2700,7 @@ def verify_public_gles32_fragment_draw(initial, returned, description, programs,
         smooth = 0xf if staged else 0x3
         require((mask, flat) in ((0x10 | smooth, 0x10), ((smooth << 4) | 1, 1)),
                 f'wrong block interpolation: mask={mask:#x}, flat={flat:#x}')
+
     def pixel(x, y):
         return gles32_stage_precision_pixel(x, y) if staged else gles32_fragment_pixel(x, y, helpers=helpers)
 
