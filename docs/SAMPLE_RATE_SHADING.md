@@ -495,6 +495,52 @@ for each of 1, 2 and 4 samples. The other 4× draws use
 with the respective `--sample-draw-mask-live`, `--sample-draw-pixel-mask-live` or
 `--sample-draw-discard-live` bridge option.
 
+### Gallium typed color resolves
+
+Gallium accepts the 36 native color attachment formats (IDs 0–35) for
+same-format resolves. The Linux ASan/UBSan producer passed protected
+admission on the shared GSS6 profile for the 48 named cases, each of the
+36 sample-zero formats at both 2× and 4×, and resolves following indexed
+draws. This checks the source and destination rights, byte ranges, empty
+scissors and retirement fences.
+
+All 36 standard 4× cases passed device replay on the two-CU GSS6/GJP6
+model. The scissor leaves a 3×2 region starting at (1,2) in a 20×19
+source and (3,3) in a 22×21 destination.
+Independent byte checks distinguish integer sample selection, normalized
+and FP16/FP32 averages of ¼ and ¾, and sRGB encoding of linear RGB
+with linear alpha. The 17×17 four-tile sRGB replay returned RGB
+(188,137,225) for linear averages of (½,¼,¾). The controller also checks
+the original source, untouched destination bytes, row padding, sample
+loads, GNY2 completion and acknowledged cleanup.
+
+For explicit sample zero, an equal-width integer view preserves all bits
+of 1-, 2-, 4-, 8- and 16-byte samples. The 17×17 R8, RG8, sRGB RGBA8 and
+RGBA16F replays cover narrow partial words, shared words, negative zero,
+subnormals and NaN payloads. RGB8, RGB16F and RGB32F have no matching
+integer view. The driver checks both full rectangles and rejects a shared
+GEM before submitting one 1× view per column with the original pitches.
+The cost scales with clipped width. Each RGB replay verified two adjacent
+17-pixel columns in the same GEMs on the same device. The second submission
+preserved the first column, and Gallium read back both. CPU preflight
+checks three columns. Format conversion and scaled blits are separate.
+
+Use the [shared dual-CU model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+as `DUT`. Repeating `--gallium-resolve` shares the sanitized producer build.
+
+```sh
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gallium-resolve-preflight
+set --
+for id in $(seq 0 35); do set -- "$@" --gallium-resolve "color-$id"; done
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 "$@" \
+  --gallium-resolve rgba8-srgb --gallium-resolve rgba8-srgb-sample0 \
+  --gallium-resolve r8-sample0 --gallium-resolve rg8-sample0 \
+  --gallium-resolve rgba16f-sample0 --gallium-resolve rgb8-sample0 \
+  --gallium-resolve rgb16f-sample0 --gallium-resolve rgb32f-sample0
+```
+
 ### Public shading language version checks
 
 Gallium reports sample shading on the checked GSS6 transport. The Mesa
