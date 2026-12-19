@@ -405,7 +405,9 @@ class Fp32FragmentInterpolator(
     val an = a.negative && a.significand.orR; val bn = b.negative && b.significand.orR
     Mux(an =/= bn, an, Mux(an, magnitudeLess(b, a), magnitudeLess(a, b)))
   }
-  private val clampSourceDepth = input.depthRoundTowardZero && insideDepth
+  // Rounded edge products can overshoot a vertex by one code at an UNORM
+  // tie. Bound interior triangles before applying bias for every attachment.
+  private val clampSourceDepth = insideDepth && (input.depthRoundTowardZero || primitive.kind === 2.U)
   private val belowSourceDepth = finiteLess(mathValue, minimumDepth)
   private val aboveSourceDepth = finiteLess(maximumDepth, mathValue)
   private val boundedDepth = Mux(
