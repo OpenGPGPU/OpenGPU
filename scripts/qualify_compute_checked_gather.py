@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from compute_checked_gather_source import public_gles31_ready, ready, verify, verify_public_gles31
 from compute_indirect_draw import run_indirect_draw
+from compute_indirect_oracle import Originals
 from compute_rendered_attachment import run_attachment
 from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_CASE, CARRY_BORROW_SCHEMA,
                                  CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
@@ -122,9 +123,10 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     generation = strict_json(regular(build / 'generation.json'))
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GSS6/GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
-    driver = ('compute_indirect_draw_driver' if indirect_layouts else
+    publication = gles_compute == '--gles31-compute-textures-flow'
+    driver = ('compute_indirect_draw_driver' if indirect_layouts or publication else
               'compute_rendered_attachment_driver' if rendered_samples else 'compute_owner_driver')
-    if rendered_samples or indirect_layouts:
+    if rendered_samples or indirect_layouts or publication:
         for dependency in ('compute_owner_driver.cpp', 'native_sample_owner_runtime.hpp'):
             path = regular(source / 'scripts' / dependency)
             identities[path] = digest(path)
@@ -973,6 +975,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
             verify_outputs = verify_compute
+            execution = [executor, '--active-owner', session / 'union.memory']
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
                 description['gather'] = strict_json(session / 'gather-input.json')
@@ -983,9 +986,22 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                     'compute inputs disagree with the requested GLES case')
                 flow = suffix == '-flow'
                 with SparseMemory(session / 'union.memory') as initial:
-                    public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
-                                        observed, flow=flow)
-                verify_outputs = partial(verify_public_gles31, flow=flow)
+                    command = public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
+                                                  observed, flow=flow)
+                    if flow:
+                        inputs['originals.bytes'] = input_digest(session / 'originals.bytes')
+                        originals = Originals((session / 'originals.bytes').read_bytes())
+                        originals.verify(initial, 0, 0, command)
+                        require(any(o.physical == description['outputPhysical'] for o in originals.objects.values()),
+                                'missing original SSBO for publication')
+                        execution = [executor, '--active-ssbo-publication']
+
+                def verify_outputs(before, after, oracle):
+                    verify_public_gles31(before, after, oracle, flow=flow)
+                    if flow:
+                        data = (session / 'results/record-0.originals').read_bytes()
+                        originals.verify_returned(data, after)
+                        atomic(session / 'returned.bytes', data)
             elif case in PLAIN_COMPUTE_SCHEMAS:
                 require(description.get('schema') == PLAIN_COMPUTE_SCHEMAS[case],
                         'producer supplied a different compute result schema')
@@ -998,7 +1014,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 verify_outputs = verify
             results = session / 'results'
             env = dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout))
-            running = subprocess.Popen([executor, '--active-owner', session / 'union.memory', results, session],
+            running = subprocess.Popen([*execution, results, session],
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
