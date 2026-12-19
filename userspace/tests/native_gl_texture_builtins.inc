@@ -4510,7 +4510,31 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION };
+enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION };
+
+static void upload_projective_mips(void)
+{
+    /* Keep a border of unused data around every source rectangle. */
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 6);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    for (unsigned level = 0; level < 3; ++level) {
+        const unsigned width = 4 >> level;
+        GLubyte data[6][6][4];
+        memset(data, 0xee, sizeof(data));
+        for (unsigned y = 0; y < width; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                for (unsigned c = 0; c < 4; ++c)
+                    data[y + 1][x + 1][c] = 12 + level * 64 + 4 * y + x + 32 * c;
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, width, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    }
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+}
 
 static void check_fragment_operand_links(const char *vs)
 {
@@ -4539,7 +4563,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    const bool es32 = test != FRAGMENT_DISCARD;
+    const bool es32 = test != FRAGMENT_DISCARD && test != FRAGMENT_PROJECTIVE;
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
@@ -4563,9 +4587,13 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    const GLubyte white[4] = {255, 255, 255, 255};
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    if (test == FRAGMENT_PROJECTIVE) {
+        upload_projective_mips();
+    } else {
+        const GLubyte white[4] = {255, 255, 255, 255};
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
     const char *label = "3.1 discard";
@@ -4574,7 +4602,19 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
         "void main(){if(gl_FragCoord.x>2.5)discard; color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}";
-    if (test == FRAGMENT_HELPER) {
+    if (test == FRAGMENT_PROJECTIVE) {
+        label = "3.1 projective";
+        vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
+        /* The divisor is uniform within a quad. Only the implicit samples
+         * derive their gradients from the divided coordinates. */
+        fs = "#version 300 es\n precision highp float; uniform highp sampler2D tex;"
+             "layout(location=0) out vec4 color; void main(){"
+             "vec2 n=0.5*gl_FragCoord.xy; float q=gl_FragCoord.x<2.0?2.0:4.0;"
+             "vec3 p=vec3(n,q);"
+             "color=vec4(textureProj(tex,p).r,textureProjLod(tex,p,2.0).g,"
+             "textureProjGrad(tex,p,vec2(0.5,0.0),vec2(0.0,0.5)).b,"
+             "textureProj(tex,vec4(-n.x,n.y,7.0,q)).a);}";
+    } else if (test == FRAGMENT_HELPER) {
         /* Evaluate derivatives and implicit sampling before any nonuniform discard.
          * On the diagonal the uncovered quad neighbor alternates between X and Y. */
         label = "3.2 helper-derivatives";
@@ -4653,7 +4693,11 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
                 const GLubyte *pixel = pixels[y][x];
-                if (test == FRAGMENT_ROUNDING) {
+                if (test == FRAGMENT_PROJECTIVE) {
+                    const unsigned shift = x >= 2, u = x >> shift, v = y >> shift;
+                    assert(pixel[0] == 12 + 4 * v + u && pixel[1] == 172 &&
+                           pixel[2] == 140 + 4 * (v / 2) + u / 2 && pixel[3] == 108 + 4 * v + 3 - u);
+                } else if (test == FRAGMENT_ROUNDING) {
                     static const GLubyte rounded[] = {4, 36, 100, 195};
                     assert(pixel[0] == rounded[x] && pixel[1] == rounded[y] &&
                            pixel[2] == 128 && pixel[3] == 128);

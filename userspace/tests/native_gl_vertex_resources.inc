@@ -1005,6 +1005,8 @@ int main(int argc, char **argv)
         return public_es31_fragcoord(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-discard-draw"))
         return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_DISCARD);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-projective-draw"))
+        return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_PROJECTIVE);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-helper-derivatives-draw"))
         return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_HELPER);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-fused-rounding-draw"))
