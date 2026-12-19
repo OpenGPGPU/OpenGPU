@@ -80,6 +80,20 @@ GS and FS. Division by 2 selects (2,0,1) in the 4×4×2 mip. Adding
 the packed value `0x21f` in each original program and all samples of
 four 4× attachments. The draw retired in 95,954 service cycles.
 
+The gradient case used `textureProjGradOffset` in VS and FS and kept
+explicit level 1 in TCS, TES and GS. Only dR/dy was nonzero. Its value
+of 0.5 with a base depth of 5 selected mip 1. Both original gradient
+programs retained dR/dy and the three signed offsets in the same operand
+pair. All four attachments matched and the draw retired in 100,272
+service cycles.
+
+In the recovery case the executor failed a physical read on the FS
+texture line containing (1,1,0) of mip 1. The original attachments stayed
+unchanged and the producer received `EIO`. A second draw used the same
+device, address space and physical texture line. It matched the healthy
+image and completed retirement and cleanup. The failed and successful
+draws took 89,188 and 95,906 service cycles respectively.
+
 In a public GLES 3.1 compute dispatch, two `textureLodOffset` calls used
 the same (0.25,0.25) coordinate in a 2×2 unsigned RGBA8 texture. Repeat
 wrapping took (−1,1) to (1,1) and (1,−2) to (1,0). The original program
@@ -119,7 +133,7 @@ for mode in projective-offset-draw mip-sampler-draw compute-offset; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles31-$mode"
 done
-for mode in volume-offsets volume-offset-recovery; do
+for mode in volume-offsets volume-gradients volume-offset-recovery; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
     --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
     "--ordinary-$mode" isoline
