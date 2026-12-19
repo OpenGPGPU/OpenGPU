@@ -69,8 +69,53 @@ the outstanding line request before publishing status 4.
 sbt 'testOnly opengpu.graphics.TextureImageRegionCopyUnitSpec'
 ```
 
+## Gallium and GLES region transfers
+
+The Gallium callback waits for pending joint draws and uses the original
+mapped resources. It validates both levels and block ranges, snapshots
+the entire source rectangle across all layers, and publishes the writes
+before a later draw. It can translate 2× and 4× samples between planes
+and interleaved pixels. This is a driver copy. The GPU consumes the
+resulting texture through its protected bindings. This path does not
+submit the standalone RTL copy unit above.
+
+The Linux transfer fixture passed under ASan and UBSan. It exercised
+all four layout pairs for each sample count, overlapping layers, partial
+compressed edges, compressed and plain blocks with equal byte widths,
+out-of-range and misaligned requests, and publication failure. The
+resource fixture checked mip attachments for all 36 color IDs and the
+256-layer limit. This includes integer attachments needed for framebuffer
+readback after a copy.
+
+Two original public GLES 3.2 draws passed on the two-CU GSS6/GJP6 model
+with the explicit test context. Both matched the protected input views,
+shader results, API readback and retirement checks.
+
+- In a 6×6×4 RGBA8 array, a disjoint same-image copy ended at the last
+  pixel of layer 3. Two halves of that rectangle populated mip zero.
+  Two other layers supplied the 2×2 and 1×1 levels. GLES read back all
+  four layers and three levels and rejected out-of-range layer and mip
+  requests. The GPU sampled the three levels after source deletion.
+  A separate host readback compared raw ETC2/EAC blocks after a round
+  trip through an RGBA32UI texture. Mesa advertises compressed/plain
+  copies only with both native sample and compressed texture discovery.
+- A 4× multisample copy moved a three-pixel strip from the last row of
+  a 5×3 image to a 4×2 image. The checker compared all 128 original
+  bytes including the green clear outside the strip. The shader fetched
+  sample indices 0 through 3 and returned green, red, blue and red.
+
+Use the [shared GSS6/GJP6 build](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and the pinned Linux Mesa environment for the host tests.
+
+```sh
+python3 -B scripts/test_gallium_resource_shapes.py
+CC='cc -fsanitize=address,undefined -fno-omit-frame-pointer' python3 -B scripts/test_gallium_transfers.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-region-copy-draw
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-multisample-copy-draw
+```
+
 ## Remaining work
 
-Multisample and compressed-block copies, format conversion, overlapping-span detection, command/driver/API exposure, composed
-four-CU product execution and physical qualification remain open. The
-per-texel line loop favors exactness over throughput.
+The standalone RTL unit still lacks multisample and compressed-block
+copies, format conversion, overlap handling and direct API submission.
+Physical timing and product throughput remain separate qualifications.
