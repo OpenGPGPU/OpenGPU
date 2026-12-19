@@ -39,8 +39,13 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-draw': 'two clipped triangles sharing an edge at large W',
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
+GLES32_FRAGMENT_DRAWS = {
+    '--gles32-helper-derivatives-draw': 'quad derivatives at a primitive edge and conditional discard',
+    '--gles32-fused-rounding-draw': 'fused and separate precise arithmetic on interpolated inputs',
+}
 GLES_RESOURCE_DRAWS = {
     **GLES_BLEND_DRAWS,
+    **GLES32_FRAGMENT_DRAWS,
     '--gles31-point-guard-band-draw': 'point footprints at extreme and partly visible coordinates',
     '--gles31-line-guard-band-draw': 'long lines across the raster guard band',
     '--gles31-d24-translated-planes-draw': 'two translated D24 planes near a half-depth tie',
@@ -139,7 +144,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                 '--gles31-blend-subtract-draw', '--gles31-blend-depth-draw', '--gles31-four-attachments-blend-depth-draw', '--gles31-four-attachments-blend-depth-stencil-draw', '--gles31-four-attachments-blend-depth-scissor-draw', '--gles31-four-attachments-independent-blend-draw', '--gles31-four-attachments-independent-blend-depth-stencil-draw',
                                 '--gles31-invalid-blend-state-draw', '--gles31-blend-depth-scissor-draw', '--gles31-blend-alpha-draw', '--gles31-blend-reverse-subtract-draw', '--gles31-blend-minmax-draw', '--gles31-blend-stencil-draw', '--gles31-blend-alpha-subtract-draw', '--gles31-blend-reverse-alpha-draw', '--gles31-blend-inv-dst-color-draw', '--gles31-blend-src-alpha-saturate-draw', '--gles31-blend-cull-draw', '--gles31-blend-depth-stencil-draw', '--gles31-color-mask-zero-draw') else b'')
     # Live draws build their own bridge packet from a fresh sample probe.
-    if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw',
+    if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', *GLES32_FRAGMENT_DRAWS,
                          '--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
@@ -1518,10 +1523,11 @@ def main():
                        help='replay a public GLES 3.1 vertex-uniform-block draw on the shared model')
     for option, description in GLES_RESOURCE_DRAWS.items():
         public = '--public-' + option[2:]
+        version = '3.2' if option in GLES32_FRAGMENT_DRAWS else '3.1'
         cases.add_argument(public + '-preflight', dest='gles_preflight',
-                           action='store_const', const=option, help=f'submit a GLES 3.1 draw with {description}')
+                           action='store_const', const=option, help=f'submit a GLES {version} draw with {description}')
         cases.add_argument(public, dest='gles_resource_draw',
-                           action='store_const', const=option, help=f'replay a GLES 3.1 draw with {description}')
+                           action='store_const', const=option, help=f'replay a GLES {version} draw with {description}')
     cases.add_argument('--public-gles31-full-resource-combo-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles31-full-resource-combo-draw',
                        help='submit a combined ordinary-resource draw through default GLES 3.1')

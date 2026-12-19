@@ -4498,7 +4498,7 @@ static int public_es31_frontfacing(const char *graphics_profile, const char *com
 
 
 
-static int submit_public_es31_discard(unsigned long ioctl, void *argument)
+static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
     struct drm_opengpu_submit_native_binned *request = argument;
@@ -4510,16 +4510,21 @@ static int submit_public_es31_discard(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_discard(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_HELPER, FRAGMENT_ROUNDING };
+
+static int public_fragment_draw(const char *graphics_profile, const char *compute_profile,
+                                const char *directory, enum public_fragment_case test)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_discard, false);
+    const bool es32 = test != FRAGMENT_DISCARD;
+    if (es32)
+        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+                                                                submit_public_fragment_draw, false, es32);
     gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MINOR_VERSION, es32 ? 2 : 1);
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
@@ -4527,9 +4532,9 @@ static int public_es31_discard(const char *graphics_profile, const char *compute
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    static const float discard_positions[] = {-1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f,
-                                             -1.0f, 3.0f, 0.0f, 1.0f};
-    const GLuint vertex = bind_gl_positions(discard_positions, sizeof(discard_positions), 0, 4);
+    const float extent = test == FRAGMENT_HELPER ? 1.0f : 3.0f;
+    const float positions[] = {-1, -1, 0, 1, extent, -1, 0, 1, -1, extent, 0, 1};
+    const GLuint vertex = bind_gl_positions(positions, sizeof(positions), 0, 4);
     glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -4542,13 +4547,47 @@ static int public_es31_discard(const char *graphics_profile, const char *compute
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
-    const GLuint program = link_gl_program(
-        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+    const char *label = "3.1 discard";
+    const char *vs = "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}";
+    const char *fs =
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
-        "void main(){if(gl_FragCoord.x>2.5)discard; color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}", 1, NULL);
+        "void main(){if(gl_FragCoord.x>2.5)discard; color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}";
+    if (test == FRAGMENT_HELPER) {
+        /* Evaluate derivatives and implicit sampling before any nonuniform discard.
+         * On the diagonal the uncovered quad neighbor alternates between X and Y. */
+        label = "3.2 helper-derivatives";
+        vs = "#version 320 es\n in vec4 a0; void main(){gl_Position=a0;}";
+        fs = "#version 320 es\n precision highp float; uniform highp sampler2D tex;"
+             "layout(location=0) out vec4 color;"
+             "void main(){"
+             "vec2 p=gl_FragCoord.xy; float h=gl_HelperInvocation?1.0:0.0;"
+             "vec4 c=vec4(dFdx(p.x*p.x)*0.125,dFdy(p.y*p.y)*0.125,"
+             "            dFdx(h)*0.25+dFdy(h)*0.75,0.25+fwidth(h)*0.5);"
+             "color=c*texture(tex,vec2(0.5));"
+             "if(p.x+p.y<1.5)discard;}";
+    } else if (test == FRAGMENT_ROUNDING) {
+        /* A smooth varying supplies the odd numerators 1, 3, 5 and 7. The
+         * texture supplies a runtime 1.0 to both sides of the cancellation. */
+        label = "3.2 fused-rounding";
+        vs = "#version 320 es\n in vec4 a0; out highp vec2 v;"
+             "void main(){gl_Position=a0;v=a0.xy*4.0+4.0;}";
+        fs = "#version 320 es\n precision highp float; uniform highp sampler2D tex;"
+             "in highp vec2 v; layout(location=0) out vec4 color;"
+             "void main(){"
+             "precise float one=texture(tex,vec2(0.5)).r;"
+             "precise vec2 d=v*(1.0/65536.0);"
+             "precise vec2 a=one+d; precise vec2 b=(one-d)*vec2(1.0,-1.0);"
+             "precise vec2 bias=vec2(-one,one);"
+             "precise vec2 fused=fma(a,b,bias);"
+             "precise vec2 separate=a*b+bias;"
+             "color=vec4(fused*vec2(-67108864.0,67108864.0),0.5+separate*67108864.0);}";
+    }
+    const GLuint program = link_gl_program(vs, fs, 1, NULL);
     glUseProgram(program);
-    glUniform1i(glGetUniformLocation(program, "tex"), 0);
+    const GLint sampler = glGetUniformLocation(program, "tex");
+    assert(sampler >= 0);
+    glUniform1i(sampler, 0);
     assert(glGetError() == GL_NO_ERROR);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
@@ -4559,9 +4598,19 @@ static int public_es31_discard(const char *graphics_profile, const char *compute
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
-                const bool inside = x < 3;
-                assert(pixels[y][x][0] == (inside ? 255 : 0) && !pixels[y][x][1] && !pixels[y][x][2] &&
-                       pixels[y][x][3] == (inside ? 255 : 0));
+                const GLubyte *pixel = pixels[y][x];
+                if (test == FRAGMENT_ROUNDING) {
+                    static const GLubyte rounded[] = {4, 36, 100, 195};
+                    assert(pixel[0] == rounded[x] && pixel[1] == rounded[y] &&
+                           pixel[2] == 128 && pixel[3] == 128);
+                } else if (test == FRAGMENT_HELPER && x + y > 0 && x + y <= 3) {
+                    const bool edge = x + y == 3;
+                    assert(pixel[0] == (x < 2 ? 64 : 191) && pixel[1] == (y < 2 ? 64 : 191) &&
+                           pixel[2] == (edge ? (x & 1 ? 191 : 64) : 0) && pixel[3] == (edge ? 191 : 64));
+                } else {
+                    const GLubyte red = test == FRAGMENT_DISCARD && x < 3 ? 255 : 0;
+                    assert(pixel[0] == red && !pixel[1] && !pixel[2] && pixel[3] == red);
+                }
             }
     }
     glUseProgram(0);
@@ -4572,8 +4621,8 @@ static int public_es31_discard(const char *graphics_profile, const char *compute
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 discard draw completed with device readback." :
-                     "Default OpenGL ES 3.1 discard draw passed protected submission.");
+    printf("Default OpenGL ES %s draw %s.\n", label,
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 
