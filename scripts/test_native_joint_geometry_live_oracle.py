@@ -939,6 +939,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual('OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY=1' in command, recovery)
             self.assertNotIn('OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY=1', command)
 
+    def test_volume_recovery_selects_the_same_projected_offset_program(self):
+        import qualify_native_joint_geometry_live as controller
+        for recovery in (False, True):
+            command = controller.docker_command(
+                Path('/joint-out'), 'geometry-volume-offset', 30, mesa_root=Path('/gpu'), pixel_mask=True,
+                ordinary_domain=0, volume_textures='offset', volume_recovery=recovery)
+            self.assertIn('--geometry-volume-offsets', command[-1])
+            self.assertTrue(command[-1].endswith('--ordinary-volume-textures-0'))
+            self.assertEqual('OPENGPU_TEST_VOLUME_READ_FAULT_RECOVERY=1' in command, recovery)
+            self.assertNotIn('OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY=1', command)
+            self.assertNotIn('OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY=1', command)
+
     def test_controller_recipe_is_synthetic_and_has_no_mesa_mounts(self):
         import qualify_native_joint_geometry_live as controller
         command = controller.docker_command(Path('/joint-out'), 'geometry-test', 30)
@@ -2099,7 +2111,7 @@ class JointGeometryLiveOracle(unittest.TestCase):
             sparse(memory, {image['allocation']: expected_image(i % 4, pixel_mask=True, ordinary=True, rendered=False)
                             for i, image in enumerate(images)})
             with SparseMemory(memory) as before:
-                for name in ('compressed', 'precision'):
+                for name in ('compressed', 'precision', 'volume'):
                     with self.subTest(recipe=name):
                         recipe = dict(layout, **{name + 'ReadFaultRecovery': True})
                         flags = dict(options, **{name + '_recovery': True})
@@ -2117,6 +2129,8 @@ class JointGeometryLiveOracle(unittest.TestCase):
                             mesa_records(dict(recipe, records=[rows[0], aliased]), before, **flags)
                 with self.assertRaisesRegex(ValueError, 'one live ordinary draw'):
                     mesa_records(layout, before, precision_recovery=True, compressed_recovery=True, **options)
+                with self.assertRaisesRegex(ValueError, 'one live ordinary draw'):
+                    mesa_records(layout, before, volume_recovery=True, compressed_recovery=True, **options)
 
     def test_geometry_continuation_rejects_republished_old_ram(self):
         root, leaf, allocation, added = (0x1000, 0x2000, 0x3000, 0x4000)

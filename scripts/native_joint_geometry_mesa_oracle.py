@@ -171,12 +171,13 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False, precision_recovery=False,
+                 volume_recovery=False,
                  indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
                  attachmentless_sample_mode=None):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
-    read_recovery = compressed_recovery or precision_recovery
+    read_recovery = compressed_recovery or precision_recovery or volume_recovery
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
     attachmentless = attachmentless_sample_mode is not None
@@ -217,9 +218,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         required_flags(value, dict(framebufferBarrier=True))
         fields.add('framebufferBarrier')
     if read_recovery:
-        require(ordinary and not preflight and not (precision_recovery and compressed_recovery),
+        require(ordinary and not preflight and sum((precision_recovery, compressed_recovery, volume_recovery)) == 1,
                 'read recovery requires one live ordinary draw recipe')
-        field = 'precisionReadFaultRecovery' if precision_recovery else 'compressedReadFaultRecovery'
+        name = 'volume' if volume_recovery else 'precision' if precision_recovery else 'compressed'
+        field = name + 'ReadFaultRecovery'
         required_flags(value, {field: True})
         fields.add(field)
     if cross_context:
@@ -829,7 +831,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
         stride = sample_pitch * ms_layers * sample_count
     original_page = None
     ordinary_pages = set()
-    compressed_fragment_line = None
+    fragment_line = None
     for stage, color in enumerate(colors):
         first = (181 + 10 * stage) if stage < 3 else (226 + 10 * (stage - 3))
         root, active, *mapping = geometry[first:first + 10]
@@ -1025,7 +1027,12 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                     if compressed and stage == 1:
                         # The original nearest lookup is at (0.97, 0.96), in the bottom-right block.
                         mip_address, mip_data = (address, expected) if domain == 1 else (second_address, mip)
-                        compressed_fragment_line = (mip_address + len(mip_data) - texel_bytes) & ~63
+                        fragment_line = (mip_address + len(mip_data) - texel_bytes) & ~63
+                    elif volume and stage == 1:
+                        # At mip 1 the projected offset selects (1,1,3).
+                        # R mirrors to slice zero. Translate that texel,
+                        # independently of the line requested by the DUT.
+                        fragment_line = (second_address + second[17] + 4) & ~63
                 require(image[23:28] == (1, 0, 1, 2, 3) and address % 4096 == offset and
                         address >> 12 not in ordinary_pages and memory.read(address, length) == expected,
                         f'ordinary stage {stage} changed the original view or texels for slot {unit}')
@@ -1069,7 +1076,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
                 original_page = address & ~4095
             require(address & ~4095 == original_page and memory.read(address, length) == expected,
                     f'checked stage {stage} changed the original texels for unit {unit}')
-    return compressed_fragment_line
+    return fragment_line
 
 
 def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
@@ -1264,12 +1271,12 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
             'published GGA directory changed')
     geometry = words(job[37] + 64, 256)
     require(geometry[:8] == (0, 0, domain, 0, *identity, 0), 'wrong geometry attachment for original invocation')
-    compressed_fragment_line = None
+    fragment_line = None
     if attachmentless or indexed_blend or advanced_blend or row.get('ordinaryGsDraw', False):
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'original untextured fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
-        compressed_fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
+        fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
     gng = words(geometry[12], 256)
     triangle_output = 'depth' in row or row.get('jointSampleInputs', False)
     output_topology = 2 if triangle_output else int(row.get('wideRasterShape') == 'line')
@@ -1353,8 +1360,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         # first line of the validated 4096-byte view independently.
         last = uniform_lines[UNIFORM_TARGETS['fs'][0]]['default']
         physical_lines['fs']['precision'] = physical(memory, satp, last + 64 - 4096, 64, 3)
-    if compressed_fragment_line is not None:
-        physical_lines['fs']['compressed'] = compressed_fragment_line
+    if fragment_line is not None:
+        physical_lines['fs']['volume' if row.get('volumeTextures') else 'compressed'] = fragment_line
     if row.get('pairedRecovery'):
         # Use the last original indexed vertex. The input graph above verified
         # all 32 positions and the signed base vertex in the captured draw.
