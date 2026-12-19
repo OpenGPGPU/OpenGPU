@@ -388,13 +388,19 @@ def verify_offset_program(program):
     """Require two independent signed offset captures before the filtered reads."""
     # ADDI x10,x0,packed, VMV.V.X v22,x10 and three zero pairs precede
     # capture pair 6 (v25,v22). No coordinate may reuse an earlier offset.
-    packed = []
+    captures, reads = [], []
     for i, word in enumerate(program):
+        if word & 0xfe00707f == 0x1200002b:
+            reads.append(i)
         if word == 0x0f6ce02b:
-            require(i >= 5 and program[i - 4] == 0x5e054b57 and program[i - 5] & 0xfffff == 0x513,
+            require(i >= 5 and program[i - 5] & 0xfffff == 0x513 and
+                    program[i - 4:i + 2] == [0x5e054b57, 0x0f9cb02b, 0x0f9cc02b, 0x0f9cd02b,
+                                              0x0f6ce02b, 0x0f9cf02b],
                     'missing immediate offset in the compute sampler')
-            packed.append(program[i - 5] >> 20)
-    require(packed == [0x1f, 0xe1], f'wrong signed compute offsets {packed}')
+            captures.append((i, program[i - 5] >> 20))
+    require([value for _, value in captures] == [0x1f, 0xe1] and len(reads) == 2 and
+            captures[0][0] < reads[0] < captures[1][0] < reads[1],
+            f'wrong signed compute offsets or sample order {captures}, {reads}')
 
 
 def public_gles31_ready(memory, description, data, profile, *, flow=False):
