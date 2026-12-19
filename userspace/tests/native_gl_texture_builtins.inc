@@ -4511,11 +4511,11 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
 }
 
 enum public_fragment_case {
-    FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_PROJECTIVE_OFFSET,
+    FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_PROJECTIVE_OFFSET, FRAGMENT_MIP_SAMPLER,
     FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION
 };
 
-static void upload_projective_mips(void)
+static void upload_fragment_mips(bool filtered)
 {
     /* Keep a border of unused data around every source rectangle. */
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 6);
@@ -4528,8 +4528,18 @@ static void upload_projective_mips(void)
         for (unsigned y = 0; y < width; ++y)
             for (unsigned x = 0; x < width; ++x)
                 for (unsigned c = 0; c < 4; ++c)
-                    data[y + 1][x + 1][c] = 12 + level * 64 + 4 * y + x + 32 * c;
+                    data[y + 1][x + 1][c] = (filtered ? 8 + 16 * y + 4 * x : 12 + 4 * y + x) +
+                        level * 64 + 32 * c;
         glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, width, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    }
+    if (filtered) {
+        GLubyte update[4][6][4];
+        memset(update, 0xdd, sizeof(update));
+        for (unsigned y = 1; y <= 2; ++y)
+            for (unsigned x = 1; x <= 2; ++x)
+                for (unsigned c = 0; c < 4; ++c)
+                    update[y][x][c] = 16 + 16 * y + 4 * x + 32 * c;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 1, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, update);
     }
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
@@ -4537,6 +4547,35 @@ static void upload_projective_mips(void)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+}
+
+static GLuint bind_mip_sampler(void)
+{
+    const GLenum channels[] = {GL_BLUE, GL_RED, GL_ALPHA, GL_GREEN};
+    for (unsigned c = 0; c < 4; ++c)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R + c, channels[c]);
+    GLuint name;
+    glGenSamplers(1, &name);
+    glBindSampler(0, name);
+    glSamplerParameteri(name, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glSamplerParameteri(name, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(name, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
+    glSamplerParameteri(name, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glSamplerParameterf(name, GL_TEXTURE_MIN_LOD, 0.5f);
+    glSamplerParameterf(name, GL_TEXTURE_MAX_LOD, 1.5f);
+    assert(glIsSampler(name) && glGetError() == GL_NO_ERROR);
+    gl_require_integer(GL_SAMPLER_BINDING, name);
+    glSamplerParameteri(name, GL_TEXTURE_MAG_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    assert(glGetError() == GL_INVALID_ENUM);
+    GLint mag = 0, texture_filter = 0;
+    glGetSamplerParameteriv(name, GL_TEXTURE_MAG_FILTER, &mag);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &texture_filter);
+    assert(mag == GL_LINEAR && texture_filter == GL_NEAREST_MIPMAP_NEAREST);
+    GLfloat lod[2];
+    glGetSamplerParameterfv(name, GL_TEXTURE_MIN_LOD, lod);
+    glGetSamplerParameterfv(name, GL_TEXTURE_MAX_LOD, lod + 1);
+    assert(lod[0] == 0.5f && lod[1] == 1.5f && glGetError() == GL_NO_ERROR);
+    return name;
 }
 
 static void check_fragment_operand_links(const char *vs)
@@ -4567,7 +4606,8 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET;
-    const bool es32 = test != FRAGMENT_DISCARD && !projective;
+    const bool filtered = test == FRAGMENT_MIP_SAMPLER;
+    const bool es32 = test != FRAGMENT_DISCARD && !projective && !filtered;
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
@@ -4591,8 +4631,8 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    if (projective) {
-        upload_projective_mips();
+    if (projective || filtered) {
+        upload_fragment_mips(filtered);
     } else {
         const GLubyte white[4] = {255, 255, 255, 255};
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
@@ -4600,13 +4640,21 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     assert(glGetError() == GL_NO_ERROR);
+    const GLuint sampler_object = filtered ? bind_mip_sampler() : 0;
     const char *label = "3.1 discard";
     const char *vs = "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}";
     const char *fs =
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
         "void main(){if(gl_FragCoord.x>2.5)discard; color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}";
-    if (projective) {
+    if (filtered) {
+        label = "3.1 mip-sampler";
+        vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
+        fs = "#version 300 es\n precision highp float; uniform highp sampler2D tex;"
+             "layout(location=0) out vec4 color; void main(){"
+             "vec2 uv=0.5*gl_FragCoord.xy-vec2(0.5);"
+             "color=vec4(textureLod(tex,uv,-1.0).rg,textureLod(tex,uv+vec2(0.25),4.0).ba);}";
+    } else if (projective) {
         label = "3.1 projective";
         vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
         /* The divisor is uniform within a quad. Only the implicit samples
@@ -4708,7 +4756,14 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
                 const GLubyte *pixel = pixels[y][x];
-                if (test == FRAGMENT_PROJECTIVE_OFFSET) {
+                if (filtered) {
+                    /* Half-level blends at LOD 0.5 and 1.5, respectively. */
+                    static const GLubyte low_rows[] = {41, 46, 70, 73}, high_columns[] = {0, 1, 2, 1};
+                    unsigned low = low_rows[y] + (x >= 2 ? 6 : 0);
+                    unsigned high = 104 + high_columns[x] + 4 * (y > 2 ? 2 : y);
+                    assert(pixel[0] == low + 64 && pixel[1] == low &&
+                           pixel[2] == high + 96 && pixel[3] == high + 32);
+                } else if (test == FRAGMENT_PROJECTIVE_OFFSET) {
                     const unsigned shift = x >= 2, u = x >> shift, v = y >> shift;
                     assert(pixel[0] == 12 + 4 * ((v + 3) % 4) + u &&
                            pixel[1] == 108 + 4 * (1 - v / 2) + (1 - u / 2) &&
@@ -4734,6 +4789,11 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
                     assert(pixel[0] == red && !pixel[1] && !pixel[2] && pixel[3] == red);
                 }
             }
+    }
+    if (sampler_object) {
+        glDeleteSamplers(1, &sampler_object);
+        gl_require_integer(GL_SAMPLER_BINDING, 0);
+        assert(!glIsSampler(sampler_object) && glGetError() == GL_NO_ERROR);
     }
     glUseProgram(0);
     glDeleteProgram(program);
