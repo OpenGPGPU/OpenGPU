@@ -778,15 +778,50 @@ cases distinguish a 2048-word store from one that rounds each vertex
 to a multiple of four components. The [focused RTL tests](#focused-rtl-resource-boundaries)
 exercise physical storage and admission separately.
 
+The ASan/UBSan original Mesa producer also passed DRM and Sv32 preflight
+for the 32 × 64 and 32 × 60 + 120 layouts in all three domains. Each
+case uses 16 vertex attributes. These six submissions stop at a pending
+fence. The [earlier endpoint runs](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#full-capacity-original-tes-patch-endpoints)
+cover actual dynamic reads on the device.
+
+Run staging and the original Mesa preflights in the pinned Linux
+environment.
+
 ```sh
+mkdir -p .artifacts
+out="$(mktemp -d "$PWD/.artifacts/p25-mesa.XXXXXX")"
 python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
-  --out "$(mktemp -d "$PWD/.artifacts/p25-mesa.XXXXXX")/staging"
+  --out "$out/staging"
+for layout in full mixed; do
+  build="$out/$layout"
+  python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+    --geometry-pixel-mask --geometry-attribute-capacity "--geometry-$layout-patch" \
+    --geometry-patch-endpoints --build "$build" || exit
+  for domain in 0 1 2; do
+    mkdir "$build/session-$domain"
+    "$build/native-five-geometry" "$build/sources" --cpu-preflight "$build/session-$domain" \
+      "--ordinary-$layout-patch-attributes-$domain" --gjp4-profile || exit
+  done
+done
+```
+
+The public ES 3.1 and ES 3.2 five-stage 4×4 draws also passed on the
+shared model. They check the TCS constants in the shader and the matching
+queries on the live context. Each geometry shader ends a triangle strip
+after a single vertex. The four cleared targets, API readback, retirement
+and cleanup matched. The capacity link tests above run in preflight.
+
+```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-resource-limits-preflight --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-stage-interfaces-preflight --timeout 10800
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
-  --public-gles32-geometry-draw-preflight --timeout 10800
+for version in gles31 gles32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-$version-geometry-draw-preflight" --timeout 10800 || exit
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-$version-geometry-draw" --timeout 10800 || exit
+done
 ```
 
 ### Public OpenGL uniform blocks
