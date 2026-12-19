@@ -12623,14 +12623,18 @@ def verify_public_typed_mrt(initial, returned, description, programs, capture_da
     allowed, images = [], []
     for slot, (allocation, fmt) in enumerate(zip(description['colors'], TYPED_MRT_GROUPS[group], strict=True)):
         kind, texel = typed_mrt_texel(fmt)
+        # GL_RGB8 is a Mesa RGBX8 renderbuffer. Preserve the fourth byte
+        # independently of its initial contents and suppress alpha stores.
+        storage, mask = (3, 7) if fmt == 2 else (fmt, 15)
+        size_bytes = COLOR_RESOLVE_BYTES[storage]
         color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
         require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==
-                (1, fmt, 15, 0) and field(state, sc, f'fragment.colorTypes[{slot}]') == kind,
+                (1, storage, mask, 0) and field(state, sc, f'fragment.colorTypes[{slot}]') == kind,
                 f'wrong typed MRT slot {slot} format, shader type, write mask or load')
         physical, size = original_gem(initial, allocation)
         require(all(physical + size <= a or physical >= b for a, b in images), 'typed MRT colors overlap')
         images.append((physical, physical + size))
-        row_bytes = 4 * len(texel)
+        row_bytes = 4 * size_bytes
         pitch = (row_bytes + 63) & ~63
         extent = 3 * pitch + row_bytes
         view = f'FRAME_IMAGE_VIEWS{slot}_'
@@ -12641,13 +12645,17 @@ def verify_public_typed_mrt(initial, returned, description, programs, capture_da
                 (physical, physical + extent), f'wrong typed MRT view at slot {slot}')
         for y in range(4):
             start = physical + y * pitch
-            require(initial.read(start, row_bytes) == bytes(row_bytes), f'wrong clear at slot {slot}, row {y}')
-            if y in (1, 2):
-                allowed.append((start + len(texel), start + row_bytes))
+            for x in range(4):
+                address = start + x * size_bytes
+                require(initial.read(address, len(texel)) == bytes(len(texel)),
+                        f'wrong clear at slot {slot}, pixel {x},{y}')
+                if not x or y not in (1, 2):
+                    continue
+                allowed.append((address, address + len(texel)))
                 if returned is not None:
-                    actual = returned.read(start + len(texel), 3 * len(texel))
-                    require(actual == texel * 3,
-                            f'typed MRT format {fmt}, row {y}: {actual.hex()} expected {texel.hex()} per texel')
+                    actual = returned.read(address, len(texel))
+                    require(actual == texel,
+                            f'typed MRT format {fmt}, pixel {x},{y}: {actual.hex()} expected {texel.hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command
 

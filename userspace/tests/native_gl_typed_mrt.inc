@@ -8,7 +8,7 @@ struct typed_mrt_target {
 };
 
 static const struct typed_mrt_target typed_mrt_sets[][GL_COLOR_TARGETS] = {
-    {{GL_R8, 0, 0}, {GL_RG8, 1, 0}, {GL_RGB8, 2, 0}, {GL_RGBA8, 3, 0}},
+    {{GL_R8, 0, 0}, {GL_RG8, 1, 0}, {GL_RGB8, 3, 0}, {GL_RGBA8, 3, 0}},
     {{GL_RGB565, 4, 0}, {GL_RGBA4, 5, 0}, {GL_RGB5_A1, 6, 0}, {GL_RGB10_A2, 7, 0}},
     {{GL_SRGB8_ALPHA8, 8, 0}, {GL_R8I, 9, 2}, {GL_R8UI, 10, 1}, {GL_RGB10_A2UI, 27, 1}},
     {{GL_R16I, 11, 2}, {GL_R16UI, 12, 1}, {GL_R32I, 13, 2}, {GL_R32UI, 14, 1}},

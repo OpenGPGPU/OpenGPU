@@ -5713,7 +5713,8 @@ static int capture_sample_attachment(const struct opengpu_context *ctx, struct p
     struct pipe_resource *texture = surface->texture;
     const bool stencil_only = depth && surface->format == PIPE_FORMAT_S8_UINT;
     const int format = stencil_only ? 6 : depth ? opengpu_native_depth_format(surface->format) :
-                                                opengpu_native_color_format(surface->format);
+                       surface->format == PIPE_FORMAT_R8G8B8X8_UNORM ? OPENGPU_TEXTURE_FORMAT_RGBA8 :
+                       opengpu_native_color_format(surface->format);
     if (!texture || texture->screen != ctx->base.screen || format < 0 ||
         ctx->width > surface->width || ctx->height > surface->height) {
         errno = ENOTSUP;
@@ -5762,6 +5763,18 @@ static int plan_sample_frame(struct opengpu_native_frame_request *frame, struct 
     return 0;
 }
 
+/* Mesa stores RGB8 renderbuffers in four bytes. The sample owner can write
+ * the RGB lanes of RGBA8, but the padding byte is never destination alpha. */
+static unsigned rgbx_blend_factor(unsigned factor)
+{
+    switch (factor) {
+    case PIPE_BLENDFACTOR_DST_ALPHA: return PIPE_BLENDFACTOR_ONE;
+    case PIPE_BLENDFACTOR_INV_DST_ALPHA:
+    case PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE: return PIPE_BLENDFACTOR_ZERO;
+    default: return factor;
+    }
+}
+
 static int capture_sample_frame(const struct opengpu_context *ctx, const struct opengpu_native_sample_runtime *runtime,
     struct opengpu_native_sample_frame_request *request, struct opengpu_native_joint_blend *blend_state,
     struct opengpu_native_tile_layout *tile)
@@ -5785,6 +5798,13 @@ static int capture_sample_frame(const struct opengpu_context *ctx, const struct 
         if (advanced && i)
             goto unsupported;
         struct pipe_rt_blend_state blend = ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
+        if (surface->format == PIPE_FORMAT_R8G8B8X8_UNORM) {
+            if (advanced)
+                goto unsupported;
+            blend.colormask &= PIPE_MASK_R | PIPE_MASK_G | PIPE_MASK_B;
+            blend.rgb_src_factor = rgbx_blend_factor(blend.rgb_src_factor);
+            blend.rgb_dst_factor = rgbx_blend_factor(blend.rgb_dst_factor);
+        }
         const bool bypass = util_format_is_pure_integer(surface->format) || !blend.colormask;
         if (bypass)
             blend.blend_enable = 0;
