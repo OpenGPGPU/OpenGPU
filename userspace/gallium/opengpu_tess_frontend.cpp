@@ -71,7 +71,8 @@ void opengpu_tess_frontend_limits(gl_context *ctx)
     ctx->Const.MaxTransformFeedbackInterleavedComponents = 64;
 #endif
     ctx->Const.MaxTessGenLevel = 64; ctx->Const.MaxPatchVertices = 32;
-    ctx->Const.MaxTessPatchComponents = 120; ctx->Const.MaxTessControlTotalOutputComponents = 2048;
+    ctx->Const.MaxTessPatchComponents = OPENGPU_TESS_PATCH_COMPONENTS;
+    ctx->Const.MaxTessControlTotalOutputComponents = 2048;
     /* The checked patch backend consumes levels as compact patch inputs.
      * Mesa's NIR path cannot lower array-valued tessellation sysvals. This is
      * compiler configuration, independent of public screen capabilities. */

@@ -22,6 +22,7 @@ ES_GPU_SHADER5_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-gpu-shader5.patch"
 ES_CUBE_ARRAY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-cube-array.patch"
 ES_GEOMETRY_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-geometry-shader.patch"
 ES_TESSELLATION_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-tessellation-shader.patch"
+TESS_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-tessellation-limits.patch"
 ES32_VERSION_GATES_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-version-gates.patch"
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
 TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
@@ -53,6 +54,7 @@ ES_CUBE_ARRAY_POSTIMAGE = "7463b9dc75dd802cc4feb400bc0ad2b04f1fe42da09adf42419fb
 ES_GEOMETRY_SHADER_POSTIMAGE = "b9f073dd4473dc5dbb8223786477d5f61569ecb9725d9b9c756b372cd06768ce"
 ES_TESSELLATION_SHADER_POSTIMAGE = "a86e587412c01d7076d612d8d17ed7f16493f307b4c271a296f7314a6f271a30"
 ES32_VERSION_GATES_POSTIMAGE = "c967d07b166cd954ecf6c90b5c9e347e83e877482483d1f94164e3978a0ae743"
+TESS_LIMITS_POSTIMAGE = "7d52aa82bc552bb67e3f79b030ae19ecbe4a9ff778cc993a5bd2bbb2c19492b6"
 SOURCES = {
     "st_extensions.h": (
         "28dd91cdfa72dbfd8c9a175d63fad1273cb79080b7535e70f8dfdfcc20d83888",
@@ -68,7 +70,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        ES32_VERSION_GATES_POSTIMAGE,
+        TESS_LIMITS_POSTIMAGE,
     ),
 }
 PRIOR_POSTIMAGES = {
@@ -77,7 +79,7 @@ PRIOR_POSTIMAGES = {
                         ES_SAMPLE_POSTIMAGE, OCCLUSION_QUERY_POSTIMAGE, ES_TEXTURE_FORMATS_POSTIMAGE,
                         DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE, ES_GPU_SHADER5_POSTIMAGE,
                         ES_CUBE_ARRAY_POSTIMAGE, ES_GEOMETRY_SHADER_POSTIMAGE,
-                        ES_TESSELLATION_SHADER_POSTIMAGE),
+                        ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE),
 }
 SINGLE_FILE_PATCHES = {
     VERTEX_ARRAY_OBJECT: (VERTEX_ARRAY_PREIMAGE, VERTEX_ARRAY_POSTIMAGE, VERTEX_ARRAY_PATCH),
@@ -155,6 +157,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, ES_TESSELLATION_SHADER_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_TESSELLATION_SHADER_POSTIMAGE:
         apply_patch(target, ES32_VERSION_GATES_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_VERSION_GATES_POSTIMAGE:
+        apply_patch(target, TESS_LIMITS_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
