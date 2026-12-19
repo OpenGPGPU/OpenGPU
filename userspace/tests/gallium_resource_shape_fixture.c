@@ -367,6 +367,24 @@ static void check_sample_only_color_mips(void)
     fragment_textures = false;
 }
 
+static void check_pixel_buffer_layout(void)
+{
+    struct opengpu_screen screen = {.sample_frame = {.width = 640, .height = 480, .samples = 4}};
+    struct pipe_resource info = {
+        .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM, .usage = PIPE_USAGE_STAGING,
+        .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW,
+        .width0 = 165, .height0 = 1, .depth0 = 1, .array_size = 1,
+    };
+    const unsigned before = buffer_allocations;
+    struct pipe_resource *r = resource_create(&screen.base, &info);
+    assert(r && buffer_allocations == before + 1 && r->width0 == 165 && backing.bytes == 192);
+    assert(!opengpu_resource(r)->image.levels && !opengpu_resource(r)->joint_color &&
+           !opengpu_resource(r)->joint_depth);
+    resource_destroy(&screen.base, r);
+    info.nr_samples = info.nr_storage_samples = 2;
+    assert(!resource_create(&screen.base, &info) && buffer_allocations == before + 1);
+}
+
 static void check_uncompressed_sampler_layouts(void)
 {
     const enum pipe_texture_target targets[] = {
@@ -709,6 +727,7 @@ int main(void)
     check_compressed_layouts(&screen);
     check_color_mip_layouts();
     check_sample_only_color_mips();
+    check_pixel_buffer_layout();
     check_uncompressed_sampler_layouts();
     check_array_layer_limit();
     check_cube_array_attachment_layouts();
