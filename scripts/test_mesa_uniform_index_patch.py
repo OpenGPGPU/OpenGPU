@@ -18,6 +18,7 @@ from apply_mesa_gles_uniform_patch import (
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
     STAGE_LINK_OBJECT, STAGE_LINK_POSTIMAGE, CSO_OBJECT, CSO_POSTIMAGE, VERTEX_ARRAY_OBJECT, VERTEX_ARRAY_POSTIMAGE,
+    CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_PATCH,
 )
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
 
@@ -81,6 +82,10 @@ def main():
     context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "--reverse",
                "--directory", str(mesa), "--input"]
+    run([*reverse, str(CSO_CALLBACK_PATCH)])
+    assert hashlib.sha256((mesa / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE
+    run(stage)
+    assert hashlib.sha256((mesa / CSO_OBJECT).read_bytes()).hexdigest() == CSO_POSTIMAGE
     run([*reverse, str(TESS_LIMITS_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_VERSION_GATES_POSTIMAGE
     run(stage)

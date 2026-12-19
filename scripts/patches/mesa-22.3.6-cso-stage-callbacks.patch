@@ -1,0 +1,19 @@
+--- a/src/gallium/auxiliary/cso_cache/cso_context.c
++++ b/src/gallium/auxiliary/cso_cache/cso_context.c
+@@ -289,7 +289,7 @@
+     * without reporting instruction budgets through the Gallium shader
+-    * param (which would downgrade the context). Other drivers keep the
+-    * core rule. */
++    * param (which would downgrade the context). Only joint contexts
++    * install these callbacks. Ordinary sample contexts omit them. */
+    if (pipe->screen->get_shader_param(pipe->screen, PIPE_SHADER_GEOMETRY,
+                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
+-       !strcmp(pipe->screen->get_name(pipe->screen), "opengpu")) {
++       (pipe->bind_gs_state && !strcmp(pipe->screen->get_name(pipe->screen), "opengpu"))) {
+       ctx->has_geometry_shader = TRUE;
+@@ -298,3 +298,4 @@
+                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
+-       !strcmp(pipe->screen->get_name(pipe->screen), "opengpu")) {
++       (pipe->bind_tcs_state && pipe->bind_tes_state &&
++        !strcmp(pipe->screen->get_name(pipe->screen), "opengpu"))) {
+       ctx->has_tessellation = TRUE;

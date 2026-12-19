@@ -212,6 +212,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-tessellation-limits.patch',
     'scripts/patches/mesa-22.3.6-stage-link-limits.patch',
     'scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch',
+    'scripts/patches/mesa-22.3.6-cso-stage-callbacks.patch',
     'userspace/tests/cs_callback_flow.c', 'userspace/tests/native_joint_geometry_mesa_flow.c',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.vert',
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
