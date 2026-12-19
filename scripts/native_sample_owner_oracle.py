@@ -2571,6 +2571,74 @@ def verify_public_gles31_discard_draw(initial, returned, description, programs, 
     return command
 
 
+def projective_texel(level, x, y):
+    return bytes(12 + 64 * level + 4 * y + x + 32 * c for c in range(4))
+
+
+def projective_pixel(x, y):
+    # Implicit footprints are 1 or 1/2 texel in each quad. The explicit
+    # gradients are in projected space and span two base-level texels.
+    q = 2 if x < 2 else 4
+    s, t = (Fraction(2 * i + 1, 4 * q) for i in (x, y))
+
+    def sample(level, u):
+        size = 4 >> level
+        return projective_texel(level, int((u % 1) * size), int((t % 1) * size))
+
+    return bytes((sample(0, s)[0], sample(2, s)[1], sample(1, s)[2], sample(0, -s)[3]))
+
+
+def verify_projective_mips(initial, description, space, writable, root_va, root):
+    ident = GALLIUM_SAMPLE_IDENTITY
+    require(len(description['textures']) == 1 and root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and
+            root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
+                           root_va + 320, 0, root_va + 384, 0) and not any(root[18:]),
+            'wrong projected fragment resource table')
+    binding = struct.unpack('<16I', space.read(root[8], 64))
+    require(binding[:10] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0) and not any(binding[10:]),
+            'projected sample changed its texture unit')
+    sampler = struct.unpack('<16I', space.read(root[14], 64))
+    lo, hi = struct.unpack('<ff', struct.pack('<II', *sampler[12:14]))
+    require(sampler[:12] == (0x47585301, 64, 1, *ident, 0, 2, 0, 0, 0, 0) and
+            lo <= 0 and hi >= 2 and sampler[14:] == (0, 0), 'wrong projective mip sampler')
+    image = struct.unpack('<32I', space.read(root[11], 128))
+    base = image[15]
+    extent = 6 * 64 + 4
+    view = description['textures'][0]
+    source, size = original_gem(initial, view['allocation'])
+    require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 2, 4, 4, 1, 1) and
+            image[16:23] == (base + extent, 0, 1, root[16], root[16] + 16 * 128, 0, 0) and
+            image[23:28] == (1, 0, 1, 2, 3) and not any(image[28:]) and
+            view['offset'] == 0 and view['bytes'] == extent <= size and
+            space.physical(base, extent) == source and
+            all(end <= source or start >= source + size for start, end in writable),
+            'wrong projective RGBA8 mip image or read-only mapping')
+    start = base
+    for mip in range(3):
+        width = 4 >> mip
+        level = struct.unpack('<32I', space.read(image[19] + mip * 128, 128))
+        require(level[:19] == (0x47584c01, 128, 1, *ident, mip, 0, mip, base, base + extent, 0,
+                               start, width, width, 1, 1, 64, 0) and not any(level[19:24]) and
+                level[24] == 4 and not any(level[25:]), f'wrong projective mip {mip} layout')
+        for y in range(width):
+            row = b''.join(projective_texel(mip, x, y) for x in range(width))
+            require(space.read(start + 64 * y, len(row)) == row, f'wrong projective mip {mip} row {y}')
+        start += 64 * width
+
+
+def verify_public_gles31_projective_draw(initial, returned, description, programs, capture_data,
+                                         observed_profile, *, owner_profile):
+    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile)
+    verify_projective_mips(initial, description, space, writable, root_va, root)
+    words = [word for word, in struct.iter_unpack('<I', programs[1])]
+    require(any(word & 0xfe00707f == 0x82001057 for word in words), 'lost projective reciprocal')
+    pixels = b''.join(projective_pixel(x, y) for y in range(4) for x in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       pixels)
+    return command
+
+
 def gles32_fragment_pixel(x, y, *, helpers):
     if helpers:
         # Pixel centers on the diagonal x+y=3 belong to this triangle.
