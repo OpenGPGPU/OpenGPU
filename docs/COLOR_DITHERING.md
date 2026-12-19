@@ -100,9 +100,7 @@ sRGB. The state reader suite passed 24 checks.
 The Linux ASan/UBSan Mesa producer verified 24 public desktop GL draws
 with modeled retirement, covering ordinary and joint contexts, GSS6 and
 GSS7, 1×, 2× and 4×, and both `GL_DITHER` settings. The Mesa overlay
-also handles teardown when only the ordinary stages are present. The
-protected replay and GL admission checks are separate. End-to-end GLES
-device readback and dither on joint geometry draws remain open.
+also handles teardown when only the ordinary stages are present.
 
 ```sh
 sbt -Dopengpu.simJobs=3 'set Test / parallelExecution := false' \
@@ -127,4 +125,32 @@ for the sanitized producer. Set `BUILD` to a new directory in `.artifacts`.
 python3 -B scripts/test_native_five.py --public-gl-vertex-producer --rendered-attachment-compute \
   --sanitize --build "$BUILD"
 python3 -B scripts/test_native_sample_dither.py "$BUILD/native-gl-vertex"
+```
+
+## Public GLES readback
+
+The two-CU GSS7/GJP6 Verilator model passed both settings of `GL_DITHER`
+using the same GLES shader, four 4×4 RGBA8 attachments and D24S8 at 4×.
+The shader discards the first column. Inverted sample coverage and alpha
+to coverage leave samples 1 and 2 in the other three columns. The checker
+compares each original color and depth/stencil sample, row padding and
+untouched memory. The protected state selects version 2 with dithering
+off and version 4 with it on.
+
+The red input of 63/256 produces 62 at Bayer ranks 0–3 and 63 elsewhere.
+After the clipped resolve, `glReadPixels` returned red 31 instead of 32 at
+(2,0) and (2,2) with dithering on. Both runs checked the surrounding green
+clear, protected retirement and resource cleanup.
+
+Set `FIRTOOL` as in the [local environment](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+and use a fresh model directory.
+
+```sh
+DUT=.artifacts/gss7
+python3 -B scripts/prepare_joint_geometry_verilator.py --ordered-dither \
+  --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles-ordered-dither
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_native_sample_owner_oracle.py
 ```
