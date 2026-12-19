@@ -319,7 +319,7 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     const struct tgsi_dst_register *d=&in->Dst[0].Register;unsigned op=in->Instruction.Opcode,mask=d->WriteMask,n=1;
     if(in->Instruction.NumDstRegs!=1||!mask)return -1;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
-    case TGSI_OPCODE_UCMP:n=3;break;
+    case TGSI_OPCODE_UCMP:case TGSI_OPCODE_MAD:case TGSI_OPCODE_FMA:n=3;break;
     case TGSI_OPCODE_UMIN:case TGSI_OPCODE_IMIN:case TGSI_OPCODE_UMAX:case TGSI_OPCODE_IMAX:n=2;break;
     case TGSI_OPCODE_UADD:case TGSI_OPCODE_UMUL:case TGSI_OPCODE_XOR:case TGSI_OPCODE_AND:case TGSI_OPCODE_OR:
     case TGSI_OPCODE_IMUL_HI:case TGSI_OPCODE_UMUL_HI:
@@ -346,6 +346,17 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
             continue;
         }
         if(source(b,in->Src+1,c,27,&z))return -1;
+        if(op==TGSI_OPCODE_MAD||op==TGSI_OPCODE_FMA){
+            /* Mesa may translate ffma to MAD. Load all three original
+             * channels before committing any swizzled output component. */
+            if(source(b,in->Src+2,c,r,&q))return -1;
+            put(b,0xf0000053u|26u<<15|26u<<7);
+            put(b,0xf0000053u|27u<<15|27u<<7);
+            put(b,0xf0000053u|r<<15|28u<<7);
+            put(b,28u<<27|27u<<20|26u<<15|r<<7|0x43u); /* fmadd.s, RNE */
+            put(b,0xe0000053u|r<<15|r<<7);
+            continue;
+        }
         if (op == TGSI_OPCODE_UMIN || op == TGSI_OPCODE_IMIN ||
             op == TGSI_OPCODE_UMAX || op == TGSI_OPCODE_IMAX) {
             const bool signed_compare = op == TGSI_OPCODE_IMIN || op == TGSI_OPCODE_IMAX;
