@@ -28,7 +28,10 @@ GALLIUM_RESOLVE_CASES = {
     # Attachment slot, native format, samples and bytes per sample.
     'rgba8': (0, 3, 4, 4),
     'rgba8-srgb': (0, 8, 4, 4),
+    'r8-sample0': (0, 10, 4, 1),
+    'rg8-sample0': (0, 12, 4, 2),
     'rgba8-srgb-sample0': (0, 22, 4, 4),
+    'rgba16f-sample0': (0, 24, 2, 8),
     'rgba32f': (0, 35, 2, 16),
     'rgba32f-sample0': (0, 26, 2, 16),
     'd24s8': (4, 4, 4, 4),
@@ -280,13 +283,16 @@ def verify_sample_completion(result, expected):
 
 
 def resolve_source_sample(case, x, y, sample):
-    if case == 'rgba8':
-        return bytes(x + 3 * y + 11 * component + 4 * sample for component in range(4))
+    if case in ('rgba8', 'r8-sample0', 'rg8-sample0'):
+        return bytes(x + 3 * y + 11 * component + 4 * sample for component in range(GALLIUM_RESOLVE_CASES[case][3]))
     if case in ('rgba8-srgb', 'rgba8-srgb-sample0'):
         phase = ((x ^ y) + sample) % 4
         return bytes((255 * (phase in (1, 3)), 255 * (phase == 0), 255 * (phase < 3), x + 3 * y + 4 * sample))
     if case == 'rgba32f':
         return struct.pack('<4f', *((x + 3 * y + 11 * c + sample * (3 + 2 * c) - 57) / 4 for c in range(4)))
+    if case == 'rgba16f-sample0':
+        index = 40 * y + 2 * x + sample
+        return struct.pack('<4H', (1 - sample) << 15, 0x7e00 + index % 512, index + 1, 0xbc00 + index)
     if case == 'rgba32f-sample0':
         index = 2 * (20 * y + x) + sample
         return struct.pack('<4I', (index & 1) << 31, 0x7fc00000 | index, 1 + 31 * index, 0xbf800000 + index)
@@ -311,8 +317,8 @@ def resolved_pixel(case, x, y):
 def resolve_load_bytes(case):
     _, _, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
     selected_samples = 1 if case.endswith('-sample0') or case == 'd24s8' else samples
-    # Each fixture pixel starts at a word boundary. A cold resolve credits
-    # whole 64-bit words covering the selected samples.
+    # Each selected span fits one aligned 64-bit word or a whole number
+    # of words. R8 sample zero can start at byte 0 or 4 of such a word.
     bytes_per_pixel = (selected_samples * sample_bytes + 7) & ~7
     return 17 * 17 * bytes_per_pixel
 
