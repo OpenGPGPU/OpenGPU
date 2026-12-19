@@ -347,7 +347,7 @@ static int frame(struct opengpu_native_joint_build_source *s,const struct opengp
 }
 static void state(struct opengpu_native_joint_build_source *s, unsigned index, unsigned engines,
     const struct opengpu_native_joint_blend *blend, const struct opengpu_native_joint_depth_test *depth,
-    bool ordered_dither)
+    bool ordered_dither, bool alpha_to_coverage)
 {
     uint32_t *f=s->states+(size_t)index*128;
     const struct opengpu_native_fragment_metadata_v2 *m=&s->program.fragment.metadata;
@@ -366,7 +366,11 @@ static void state(struct opengpu_native_joint_build_source *s, unsigned index, u
         for (unsigned i = 0; i < 4; ++i)
             f[F(BLEND_CONSTANT0) + i] = fp32(blend->constant[i]);
     }
-    f[F(TESTS_VERSION)]=ordered_dither ? OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER : 1;
+    if (ordered_dither)
+        f[F(TESTS_VERSION)] = alpha_to_coverage ? OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE :
+            OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER;
+    else
+        f[F(TESTS_VERSION)] = alpha_to_coverage ? OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE : 1;
     f[F(ENGINECOUNT)]=engines;
     f[F(TESTS_DEPTHENABLE)] = depth->enabled;
     f[F(TESTS_DEPTHFUNCTION)] = depth->function;
@@ -540,7 +544,8 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
     size_t texture_stride = sizeof(struct drm_opengpu_joint_texture_binding);
     struct opengpu_native_joint_build_source *s=NULL;
     if ((!r.feedback_id && r.feedback_discard) ||
-        (r.ordered_dither && (!driver_profile || !geometry || !runtime->sample_inputs)) ||
+        ((r.ordered_dither || r.alpha_to_coverage) && (!driver_profile || !geometry || !runtime->sample_inputs)) ||
+        (r.alpha_to_coverage && r.frame.samples <= 1) ||
         (r.feedback_id && (!driver_profile || !geometry || !r.range_count)) ||
         (r.texture_count && (!r.textures || !driver_profile || !geometry || !r.range_count || r.feedback_id)) ||
         r.texture_count > OPENGPU_SIX_STAGE_TEXTURE_MAX_COMBINED_BINDINGS) {
@@ -612,7 +617,8 @@ struct opengpu_native_joint_build_source *opengpu_native_joint_encode_source(
             r.frame.attachments[4].format > 5 || depth->function > GPU_DEPTH_FUNC_NEVER)) ||
         frame(s,&r.frame,runtime))
         goto fail;
-    for(unsigned i=0;i<r.state_count;i++)state(s,i,runtime->engines,&r.blend,depth,r.ordered_dither);
+    for(unsigned i=0;i<r.state_count;i++)
+        state(s,i,runtime->engines,&r.blend,depth,r.ordered_dither,r.alpha_to_coverage);
     for(unsigned i=0;i<r.draw_count;i++)if(draw(s,draws+i,i))goto fail;
     for(unsigned i=0;i<r.range_count;i++)if(sequence(s,ranges+i,draws))goto fail;
     if(coverage(s,draws))goto fail;
