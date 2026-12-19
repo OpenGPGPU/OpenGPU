@@ -1009,6 +1009,8 @@ int main(int argc, char **argv)
         return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_PROJECTIVE);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-projective-offset-draw"))
         return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_PROJECTIVE_OFFSET);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-mip-sampler-draw"))
+        return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_MIP_SAMPLER);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-helper-derivatives-draw"))
         return public_fragment_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, FRAGMENT_HELPER);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-fused-rounding-draw"))
