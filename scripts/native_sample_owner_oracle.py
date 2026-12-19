@@ -12010,7 +12010,7 @@ def verify_public_gles31_cube_draw(initial, returned, description, programs, cap
 
 
 def verify_public_gles31_multisample_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                          *, owner_profile):
+                                          *, owner_profile, copied=False):
     command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1, width=4)
     ident = GALLIUM_SAMPLE_IDENTITY
@@ -12027,7 +12027,12 @@ def verify_public_gles31_multisample_draw(initial, returned, description, progra
     view = views[0]
     source, size = original_gem(initial, view['allocation'])
     level = struct.unpack('<32I', space.read(image[19], 128))
-    seeded = b''.join(bytes((21 + 11 * sample, 0, 0, 255)) for sample in range(4))
+    if copied:
+        green, red, blue = bytes((0, 255, 0, 255)), bytes((255, 0, 0, 255)), bytes((0, 0, 255, 255))
+        expected = green + red + blue + red
+        samples = green * 4 + red * 4 + blue * 4 + red * 4 + green * 16
+    else:
+        expected = samples = b''.join(bytes((21 + 11 * sample, 0, 0, 255)) for sample in range(4))
     require(image[16:18] == (base + 128, 0) and
             level[:19] == (0x47584c01, 128, 1, *ident, 0, 6, 0, base, base + 128, 0,
                            base, 4, 2, 1, 1, 64, 0) and
@@ -12035,10 +12040,10 @@ def verify_public_gles31_multisample_draw(initial, returned, description, progra
             view['bytes'] == 128 and view['offset'] + 128 <= size and
             space.physical(base, 128) == source + view['offset'] and
             all(end <= source or start >= source + size for start, end in writable) and
-            space.read(base, 16) == seeded,
-            'GLES multisample lost its original allocation or seeded samples')
+            space.read(base, len(samples)) == samples,
+            'GLES multisample lost its original allocation or expected samples')
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
-                                       seeded, height=1, width=4)
+                                       expected, height=1, width=4)
     return command
 
 
