@@ -162,6 +162,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS'] = 'minimum' if joint_sample_inputs == 'minimum' else 'qualifiers'
     if joint_dither is not None:
         environment['OPENGPU_TEST_JOINT_DITHER'] = joint_dither
+    if indexed_blend == 'signed':
+        environment['OPENGPU_TEST_JOINT_SIGNED_MRT'] = '1'
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -190,6 +192,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             build_recipe += ' --geometry-pixel-mask'
         if indexed_blend:
             build_recipe += ' --geometry-indexed-blend'
+            if indexed_blend == 'signed':
+                build_recipe += ' signed'
         elif advanced_blend:
             build_recipe += f' --geometry-advanced-blend {advanced_blend}'
             if joint_sample_inputs:
@@ -1131,9 +1135,10 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             model_advanced_blend = advanced_blend is not None
             model_sample_transport = False
+            use_gss7 = joint_dither is not None or indexed_blend == 'signed'
             if verilator:
                 executable, identities, model_advanced_blend, model_sample_transport = verilator_qualification(
-                    build, dut, require_advanced_blend=model_advanced_blend, ordered_dither=joint_dither is not None)
+                    build, dut, require_advanced_blend=model_advanced_blend, ordered_dither=use_gss7)
             else:
                 executable, identities = driver_qualification(build, dut)
             require(not joint_then_sample or model_sample_transport,
@@ -1157,7 +1162,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                       checked_textures=gjp5 or ordinary_gs_draw,
                                       advanced_blend=model_advanced_blend, sample_transport=model_sample_transport,
                                       joint_sample_inputs=True if joint_sample_inputs else None,
-                                      ordered_dither=joint_dither is not None)
+                                      ordered_dither=use_gss7)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
             formats = observe_graphics_capabilities(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)
@@ -1357,6 +1362,8 @@ def main():
                          help='ordinary non-PATCHES draw with GS bound through the joint route on GJP3')
     fixture.add_argument('--ordinary-indexed-blend', choices=MESA_DOMAINS,
                          help='verify indexed blend and float, sRGB and integer MRT samples on GJP5')
+    fixture.add_argument('--ordinary-signed-indexed-blend', choices=MESA_DOMAINS,
+                         help='verify simultaneous float, sRGB, unsigned and signed MRT on the GSS7/GJP6 model')
     fixture.add_argument('--ordinary-advanced-blend', choices=MESA_DOMAINS,
                          help='verify original advanced blend on an advanced-enabled GJP5 host')
     parser.add_argument('--advanced-blend-equation', choices=ADVANCED_BLEND_EQUATIONS)
@@ -1472,7 +1479,7 @@ def main():
     ordinary_arrays = args.ordinary_sampler_arrays or args.ordinary_sampler_array_attributes
     precision_recovery = args.ordinary_stage_precision_recovery is not None
     ordinary_draw = (args.ordinary_draw or args.ordinary_gs_draw or args.ordinary_stage_precision_recovery or
-                     args.ordinary_attribute_capacity or args.ordinary_indexed_blend or
+                     args.ordinary_attribute_capacity or args.ordinary_indexed_blend or args.ordinary_signed_indexed_blend or
                      args.ordinary_advanced_blend or
                      ordinary_arrays or args.ordinary_buffer_textures or args.ordinary_stage_precision or
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
@@ -1499,7 +1506,9 @@ def main():
     texture_extents = 'volume' if args.ordinary_volume_extent else args.ordinary_texture_extents is not None
     shadow_gather_textures = args.ordinary_shadow_gather_textures is not None
     border_textures = args.border_textures or args.ordinary_border_textures is not None
-    indexed_blend = args.ordinary_indexed_blend is not None
+    indexed_blend = 'signed' if args.ordinary_signed_indexed_blend else args.ordinary_indexed_blend is not None
+    if args.ordinary_signed_indexed_blend and (not args.verilator or args.build_only):
+        parser.error('--ordinary-signed-indexed-blend requires a live --verilator model')
     advanced_blend = (args.advanced_blend_equation or 'multiply') if args.ordinary_advanced_blend else None
     if not advanced_blend and (args.advanced_blend_equation or args.advanced_blend_srgb or args.advanced_blend_barrier):
         parser.error('advanced blend options require --ordinary-advanced-blend')

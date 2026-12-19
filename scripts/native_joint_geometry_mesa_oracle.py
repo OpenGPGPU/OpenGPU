@@ -185,7 +185,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(attachmentless_sample_mode in (0, 1, 2) and ordinary_domain == 1 and
                 not (indexed_blend or advanced_blend or polygon_offset or read_recovery),
                 'attachmentless replay requires an unblended triangular patch')
-    require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
+    require(not indexed_blend or (ordinary and (indexed_blend is True or indexed_blend == 'signed')),
+            'indexed blend requires an ordinary Gallium draw with known output types')
     require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
             'invalid advanced blend draw')
     require(not joint_sample_inputs or (advanced_blend and not (advanced_srgb or advanced_barrier)),
@@ -311,7 +312,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         if ordinary:
             rows[-1]['ordinaryDraw'] = True
         if indexed_blend:
-            rows[-1]['indexedBlend'] = True
+            rows[-1]['indexedBlend'] = indexed_blend
         if advanced_blend:
             rows[-1].update(advancedBlend=advanced_blend, advancedSrgb=advanced_srgb,
                             jointSampleInputs=joint_sample_inputs)
@@ -1317,7 +1318,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(state[117] == 1 and {0, 2, 3} <= selectors,
                 'original fragment GEM or protected GFS lost the center, sample or offset query')
     if indexed_blend:
-        verify_indexed_blend_state(frame, state)
+        verify_indexed_blend_state(frame, state, signed=indexed_blend == 'signed')
     if advanced_blend:
         format_id = 3 if 'jointDither' in row else 8 if row['advancedSrgb'] else 35
         require(state[93] == (3 if row.get('jointDither') else 1), 'wrong protected joint dither state')
@@ -2013,17 +2014,18 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
     return bytes(expected)
 
 
-def verify_indexed_blend_state(frame, state):
+def verify_indexed_blend_state(frame, state, *, signed=False):
     buffers = (
         1 | 11 << 1 | 1 << 5 | 1 << 9 | 2 << 17 | 13 << 23,
         1 | 4 << 1 | 5 << 5 | 1 << 9 | 1 << 13 | 4 << 20 | 14 << 23,
         1 | 1 << 5 | 1 << 13 | 3 << 23,
         12 << 23,
     )
-    require((state[94], state[27], state[30], state[32:36]) == (2, 2, 15, (0, 0, 1, 1)) and
+    formats = (*INDEXED_BLEND_FORMATS[:3], 25) if signed else INDEXED_BLEND_FORMATS
+    require((state[94], state[27], state[30], state[32:36]) == (2, 2, 15, (0, 0, 1, 2 if signed else 1)) and
             state[8:12] == buffers and state[16:20] == tuple(bits(c) for c in INDEXED_BLEND_CONSTANT),
             'protected GFS lost the original indexed blend controls, constant or output types')
-    require(frame[74:102:9] == INDEXED_BLEND_FORMATS and frame[68:96:9] == INDEXED_BLEND_MASKS,
+    require(frame[74:102:9] == formats and frame[68:96:9] == INDEXED_BLEND_MASKS,
             'protected frame lost the typed MRT formats or write masks')
 
 
@@ -2179,7 +2181,7 @@ def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_samp
             'advanced blend changed an unshaded sample or allocation guard')
 
 
-def indexed_blend_image(attachment, *, rendered=True):
+def indexed_blend_image(attachment, *, rendered=True, signed=False):
     if attachment == 0:
         clear = (0.125, -0.25, 0.5, 0.375)
         # Reverse subtract using the constant RGB factor; use source alpha.
@@ -2196,6 +2198,8 @@ def indexed_blend_image(attachment, *, rendered=True):
     else:
         clear = FRAME_CLEAR[attachment]
         signature = functools.reduce(operator.xor, STAGE_SUMS)
+        if signed and attachment == 3:
+            signature ^= 0x13579bdf
         # Integer outputs bypass configured arithmetic, and still honor the mask.
         rgba = tuple(signature if INDEXED_BLEND_MASKS[attachment] & (1 << c) else old
                      for c, old in enumerate(clear))
@@ -2253,7 +2257,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 if preserve:
                     expected = before.read(start, end - start)
                 elif row.get('indexedBlend', False):
-                    expected = indexed_blend_image(index)
+                    expected = indexed_blend_image(index, signed=row['indexedBlend'] == 'signed')
                 elif (advanced_blend := row.get('advancedBlend')):
                     previous = before.read(start, end - start) if barrier and row['record'] else None
                     verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'],

@@ -316,6 +316,10 @@ def write_geometry_sources(directory, *, vertex_mutation=False, full_patch=False
                 .replace('color1=color0;color2=color0;color3=color0;',
                          'color0=vec4(0.5,-0.125,1.5,0.75);color1=vec4(0.25,0.125,0.625,0.5);'
                          'color2=signature;color3=signature;'))
+            if indexed_blend == 'signed':
+                fragment.write_text(fragment.read_text()
+                    .replace('out uvec4 color3;', 'out ivec4 color3;')
+                    .replace('color3=signature;', 'color3=ivec4(signature^uvec4(0x13579bdfu));'))
         elif advanced_blend:
             text = re.sub(r'layout\(location=[1-3]\) out uvec4 color[1-3];', '', fragment.read_text())
             sample_colors = '0.375,0.0625'
@@ -765,7 +769,7 @@ def main():
                                    help='select the projected 3D mip by an explicit R gradient in VS and FS')
     ap.add_argument('--geometry-compressed-format-matrix', action='store_true',
                     help='record all sampled components in the original compressed-draw outputs')
-    geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',
+    geometry_textures.add_argument('--geometry-indexed-blend', nargs='?', const='unsigned', choices=('unsigned', 'signed'),
                                    help='generate original fragment exports for float, sRGB and integer MRT')
     geometry_textures.add_argument('--geometry-advanced-blend', nargs='?', const='multiply', choices=ADVANCED_BLEND_EQUATIONS,
                                    help='generate an original equation-qualified float fragment output')

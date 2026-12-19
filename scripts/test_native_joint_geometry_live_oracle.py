@@ -989,6 +989,13 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('--memory-swap=4096m', blended)
         self.assertIn('--geometry-indexed-blend', blended[-1])
         self.assertTrue(blended[-1].endswith('--ordinary-indexed-blend-1'))
+        self.assertNotIn('OPENGPU_TEST_JOINT_SIGNED_MRT=1', blended)
+        signed = controller.docker_command(Path('/joint-out'), 'geometry-signed-blend', 30,
+                                           mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=0,
+                                           indexed_blend='signed')
+        self.assertIn('OPENGPU_TEST_JOINT_SIGNED_MRT=1', signed)
+        self.assertIn('--geometry-indexed-blend signed', signed[-1])
+        self.assertTrue(signed[-1].endswith('--ordinary-indexed-blend-0'))
         advanced = controller.docker_command(Path('/joint-out'), 'geometry-advanced-blend', 30,
                                              mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=2,
                                              advanced_blend='hsl_luminosity', advanced_srgb=True)
@@ -1812,6 +1819,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
             self.assertEqual(actual[:point] + actual[point + 4 * width:],
                              clear[:point] + clear[point + 4 * width:])
             self.assertEqual(actual[64 * width:], b'\xa5' * (4096 - 64 * width))
+
+    def test_signed_mrt_keeps_masked_channels_and_writes_negative_values(self):
+        from native_joint_geometry_mesa_oracle import indexed_blend_image
+
+        for i in range(3):
+            self.assertEqual(indexed_blend_image(i, signed=True), indexed_blend_image(i))
+        expected = bytearray(indexed_blend_image(3, rendered=False))
+        for sample in (0, 2):
+            struct.pack_into('<2i', expected, (5 * 4 + sample) * 16 + 8, -1781622370, -1781622370)
+        self.assertEqual(indexed_blend_image(3, signed=True), expected)
 
     def test_advanced_blend_oracle_distinguishes_every_equation_and_preserves_guards(self):
         from native_joint_geometry_mesa_oracle import (
