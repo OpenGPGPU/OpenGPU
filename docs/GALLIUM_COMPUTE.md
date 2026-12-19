@@ -1114,6 +1114,10 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
 
 Use `--public-gles31-compute-preflight`, `--public-gles31-compute-f-preflight`, `--public-gles31-compute-border-preflight` or `--public-gles31-compute-msaa-preflight` for the host submission check.
 
+The [per-lane loop case](SIMT_INSTRUCTION_CONTROL.md#checked-textures-before-a-compute-loop)
+uses these same inputs to control divergent exits, conditional stores and
+buffer publication through the public GLES 3.1 context.
+
 ### Legacy version queries
 
 The sanitizer-enabled `test_gallium_compute_control_flow.py` run calls the

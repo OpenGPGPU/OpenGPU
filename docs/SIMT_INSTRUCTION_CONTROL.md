@@ -93,6 +93,76 @@ inside control flow proved uniform across the workgroup. For loops, Linux
 admission checks the condition at the backedge and requires each exit to be
 uniform. The proof tracks vector values and packed masks independently.
 
+## Checked textures before a compute loop
+
+The linked Gallium compute path admits direct gathers and their accompanying
+buffer fetches and size queries before the first conditional or loop. It
+preserves the linked texture targets and shadow mask and rebuilds the fetch
+parameters at each use. The Linux validator requires checked texture units,
+storage access and the full launch vector length. Existing operand, descriptor
+and parameter checks still apply. The first SIMT boundary discards the
+parameter state. Indirect samplers, filtered samples, shared memory combined
+with checked sampling, and texture operations inside or after a scope remain
+outside this compiler path. The ISA and capability bits are unchanged.
+
+The public GLES 3.1 shader uses the [original buffer and gather inputs](GALLIUM_COMPUTE.md#public-gles-31-compute-texture-replay).
+For lane `j`, the trip count is `(j + 27 + 1) & 3`. The starting accumulator
+is 65,536 plus the first or last buffer texel, 11 or 37. Iteration `i` updates
+it to `3 * acc + 43 + i` and writes Y. Only odd iterations write Z. After
+`memoryBarrierBuffer()`, every lane writes X and W. A dash denotes the
+unchanged initial word `0xdeadbeef`.
+
+| Lane | Trips | X | Y | Z | W |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 65,547 | — | — | 27 |
+| 1 | 1 | 196,762 | 196,762 | — | 28 |
+| 2 | 2 | 590,096 | 590,096 | 590,096 | 29 |
+| 3 | 3 | 1,771,035 | 1,771,035 | 590,330 | 30 |
+
+The oracle decodes the loop backedge, exit and nested conditional in the
+original code allocation. It checks the four storage captures and stores,
+their individual fences, the distinct post-loop fence and the final fence
+before `CEASE`. It evaluates each lane using a weighted sum and checks the
+remaining physical bytes. The producer uses `glMemoryBarrier` with
+`GL_BUFFER_UPDATE_BARRIER_BIT`, `glFinish` and `glMapBufferRange` to
+check the returned SSBO. After command retirement and the independent byte
+checks, the controller returns each original GEM under its original handle
+and physical extent. The barrier must submit a single 64-byte invalidate
+on the compute context. Its completion, POP and IRQ acknowledgement precede
+API readback. The executor checks that the invalidate leaves RAM unchanged
+and requires PTE revocation, shootdowns and context closure.
+
+The assertion-enabled dual-CU GSS6/GJP6 replay passed with a 204-word
+program including `CEASE`, four invocations and 19,569 service cycles
+through compute retirement. The ordinary texture case took 15,603 cycles.
+Both passed all 16 results, physical guards, API readback and cleanup. The
+cycle counts exclude the subsequent publication and cleanup commands.
+This single workgroup checks divergent control flow and buffer visibility.
+Cross-workgroup ordering and execution-time fault injection in this dispatch
+remain separate.
+
+Use the [pinned Mesa environment and shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+Run the two compiler fixtures in the Linux producer environment.
+
+```sh
+python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays \
+  --sanitize --build .artifacts/compute-textures
+python3 -B scripts/test_gallium_compute_control_flow.py --sanitize --build .artifacts/compute-control
+cc -std=c11 -O2 -Wall -Wextra -Werror -Idriver driver/tests/opengpu_compute_simt_validator_test.c \
+  -o .artifacts/compute-simt-validator && .artifacts/compute-simt-validator
+python3 -B scripts/test_compute_owner_oracle.py
+python3 -B scripts/test_compute_indirect_owner.py
+python3 -B scripts/test_compute_host.py --sample-stage
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-compute-flow-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-compute-flow
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-compute
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gpu-indirect-draw arrays --gpu-indirect-draw elements --public-gl-indirect
+```
+
 ## Indexed uniforms inside a masked loop
 
 The `indexed-uniform-loop` fixture compiles through Mesa to 191 native
