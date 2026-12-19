@@ -93,7 +93,7 @@ class NativeGeometryVertexViewportPipeline(
     )
   )
   private val feedback = if (transformFeedback) Some(Module(new GeometryTransformFeedbackStage(config, p))) else None
-  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
+  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes, rasterGuard = true))
   private val prep = Module(new Fp32ViewportStage(p, viewport))
   private val task = Reg(new NativeGeometryVertexViewportTask(p, shared.taskIdWidth))
   private val ordinaryTask = if (allowOrdinary) Some(Reg(Bool())) else None
@@ -137,6 +137,7 @@ class NativeGeometryVertexViewportPipeline(
   when(source.io.task.fire) { offered := false.B; started := true.B }
   source.io.cancel := active && started && stop
   clip.io.cancel := active && stop; prep.io.cancel := active && stop
+  clip.io.guard.get := RasterGuardBand(task.viewport, viewport)
   clip.io.linearMask := task.linearMask
   io.shared <> source.io.shared; io.memoryRequest <> source.io.memoryRequest
   source.io.memoryResponse <> io.memoryResponse

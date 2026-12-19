@@ -30,9 +30,11 @@ class GeometryPrimitiveClipClient(
     p: VertexShaderStageConfig,
     commandIdWidth: Int,
     numComputeUnits: Int,
-    useSramBlackBoxes: Boolean = false
+    useSramBlackBoxes: Boolean = false,
+    rasterGuard: Boolean = false
 ) extends Module {
   val io = IO(new Bundle {
+    val guard = Option.when(rasterGuard)(Input(new RasterGuardBand))
     val task = Flipped(Decoupled(new GeometrySharedShaderTask(config, p, commandIdWidth)))
     val out = Decoupled(new GeometryClippedPrimitive(p))
     val completion = Decoupled(new GeometryPrimitiveClipResult)
@@ -44,7 +46,8 @@ class GeometryPrimitiveClipClient(
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
   })
   private val client = Module(new GeometrySharedShaderClient(config, p, commandIdWidth, numComputeUnits))
-  private val clipper = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
+  private val clipper = Module(new PrimitiveClipStage(p, useSramBlackBoxes, rasterGuard))
+  clipper.io.guard.foreach(_ := io.guard.get)
   private val active = RegInit(false.B); private val sourceDone = RegInit(false.B); private val done = RegInit(false.B)
   private val status = RegInit(0.U(3.W)); private val source = Reg(new GeometryPrimitivePipelineResult)
   private val result = Reg(new GeometryPrimitiveClipResult)

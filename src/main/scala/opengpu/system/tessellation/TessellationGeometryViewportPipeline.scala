@@ -214,7 +214,7 @@ class TessellationGeometryViewportPipeline(
     )
   )
   private val feedback = Option.when(transformFeedback)(Module(new GeometryTransformFeedbackStage(config, p)))
-  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
+  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes, rasterGuard = true))
   private val prep = Module(new Fp32ViewportStage(p, viewport))
   private val counts = Reg(new TessellationGeometryViewportCounts)
   private val clipGeometry = Reg(new WindowPrimitiveGeometryMetadata)
@@ -239,6 +239,7 @@ class TessellationGeometryViewportPipeline(
   io.busy := owner.io.busy; io.drained := owner.io.drained
   when(io.task.fire) { counts := 0.U.asTypeOf(counts) }
   clip.io.cancel := owner.io.downstreamCancel; prep.io.cancel := owner.io.downstreamCancel
+  clip.io.guard.get := RasterGuardBand(owner.io.saved.viewport, viewport)
   clip.io.linearMask := 0.U
   private val active = owner.io.active; private val stop = owner.io.stopped
   private val mapped = Wire(Decoupled(new GeometryMappedPrimitive(p)))

@@ -46,7 +46,7 @@ class GeometryPrimitiveViewportClient(
     val invalidateDone = Decoupled(new CacheLineInvalidate(config))
   })
   private val source = Module(
-    new GeometryPrimitiveClipClient(config, p, commandIdWidth, numComputeUnits, useSramBlackBoxes)
+    new GeometryPrimitiveClipClient(config, p, commandIdWidth, numComputeUnits, useSramBlackBoxes, rasterGuard = true)
   )
   private val prep = Module(new Fp32ViewportStage(p, viewport))
   private val active = RegInit(false.B); private val sourceDone = RegInit(false.B); private val done = RegInit(false.B)
@@ -74,6 +74,7 @@ class GeometryPrimitiveViewportClient(
   }
   source.io.cancel := active && stop; prep.io.cancel := active && stop
   prep.io.in.valid := active && !stop && source.io.out.valid && prep.io.in.ready
+  source.io.guard.get := RasterGuardBand(descriptor, viewport)
   prep.io.in.bits.clipped := source.io.out.bits.clipped; prep.io.in.bits.viewport := descriptor
   source.io.out.ready := active && (stop || prep.io.in.ready)
   when(prep.io.in.fire) {

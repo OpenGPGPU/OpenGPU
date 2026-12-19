@@ -34,12 +34,13 @@ object PrimitiveClipStage {
   private[graphics] def equal(a: UInt, b: UInt): Bool = a === b || (a(30, 0) === 0.U && b(30, 0) === 0.U)
   private[graphics] def less(a: UInt, b: UInt): Bool = !equal(a, b) &&
     Mux(a(31) === b(31), Mux(a(31), a(30, 0) > b(30, 0), a(30, 0) < b(30, 0)), a(31))
-  private[graphics] def inside(v: ShadedVertexRecord, plane: UInt): Bool = {
-    val coordinate = v.position((plane >> 1).pad(2)); val w = v.position(3)
-    Mux(plane(0), !less(w, coordinate), !less(coordinate, w ^ "h80000000".U))
+  private def comparePlane(coordinate: UInt, limit: UInt, high: Bool): (Bool, Bool) = {
+    val bound = limit ^ Mux(high, 0.U, "h80000000".U)
+    val accept = Mux(high, !less(bound, coordinate), !less(coordinate, bound))
+    (accept, equal(coordinate, bound))
   }
-  private[graphics] def boundary(v: ShadedVertexRecord, plane: UInt): Bool =
-    equal(v.position((plane >> 1).pad(2)), v.position(3) ^ Mux(plane(0), 0.U, "h80000000".U))
+  private[graphics] def inside(v: ShadedVertexRecord, plane: UInt): Bool =
+    comparePlane(v.position((plane >> 1).pad(2)), v.position(3), plane(0))._1
 }
 
 /** One owned primitive, near/far point/line clipping and six-plane triangle clipping. Two nine-vertex SRAM banks bound
@@ -51,9 +52,16 @@ object PrimitiveClipStage {
   * geometry. Smooth varying special values follow the scalar math units; flat words retain their bits. Screen-linear
   * components are clipped as homogeneous products (value times W), with extended exponents retained until the final
   * vertices are exported. Intermediate vertices can cross W=0 without a premature division.
+  *
+  * Render clients optionally supply a viewport guard band to discard distant points and bound long lines after near/far
+  * clipping. The standalone clipper keeps unbounded XY for both primitive kinds.
   */
-class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(), useSramBlackBoxes: Boolean = false)
-    extends Module {
+class PrimitiveClipStage(
+    p: VertexShaderStageConfig = VertexShaderStageConfig(),
+    useSramBlackBoxes: Boolean = false,
+    rasterGuard: Boolean = false,
+    guardLines: Boolean = true
+) extends Module {
   import PrimitiveClipStage._
   private val storedBits = (new StoredClipVertex(p)).getWidth
   private val ordinaryBits = (new ShadedVertexRecord(p)).getWidth + 1
@@ -68,6 +76,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new AssembledPrimitive(p)))
     val linearMask = Input(UInt((4 * p.varyings).W))
+    val guard = Option.when(rasterGuard)(Input(new RasterGuardBand))
     val out = Decoupled(new ClippedPrimitive(p))
     val completion = Decoupled(new PrimitiveClipCompletion)
     val cancel = Input(Bool()); val busy = Output(Bool())
@@ -78,7 +87,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
         haveDenominator, weightInside, haveWeightInside, weightOutside, haveWeightOutside, interpolateField,
         productOutside, combine, storeField, intersectionReady, appendVertex, appended, exportStart, exportLoad,
         exportLoaded, normalizeExport, saveExportValue, emit, readIssue, readReply, writeChunk, waitMath, abort, finish,
-        complete = Value
+        complete, crossStart, crossWait = Value
   }
   private val phase = RegInit(State.idle)
   private val output = Reg(new ClippedPrimitive(p)); private val result = Reg(new PrimitiveClipCompletion)
@@ -106,6 +115,30 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   private val triangle = output.primitive.kind === AssembledPrimitiveKind.triangle.U
   private val line = output.primitive.kind === AssembledPrimitiveKind.line.U
   private val metadata = output.primitive
+  private val guard = io.guard.map(g => RegEnable(g, io.in.fire))
+  // Triangle and quad tessellators can also emit points, but never
+  // lines. They need the conservative rejection test only.
+  // Keep the viewport's existing status-7 diagnostic when a source
+  // vertex survives near/far clipping with Z = W = 0.
+  private val undefinedProjection = (0 until 2)
+    .map { i =>
+      val position = metadata.vertices(i).position
+      i.U < metadata.vertexCount && !position(2)(30, 0).orR && !position(3)(30, 0).orR
+    }
+    .reduce(_ || _)
+  private val guardSides =
+    guard.map(g => g.enabled && !triangle && (guardLines.B || !line) && !undefinedProjection).getOrElse(false.B)
+  private val guardLine = guardSides && line && guardLines.B
+  private val guardCrossing = guardLine && plane < 4.U
+  private val shift = guard.map(g => Mux(guardCrossing, g.shift(plane(1)), 0.U)).getOrElse(0.U(5.W))
+  private def classify(v: ShadedVertexRecord, q: UInt): (Bool, Bool) = {
+    val w = v.position(3)
+    val limit = guard match {
+      case None    => w
+      case Some(g) => Mux(guardSides && q < 4.U, RasterGuardBand.limit(w, g.shift(q.pad(3)(1))), w)
+    }
+    comparePlane(v.position((q >> 1).pad(2)), limit, q(0))
+  }
   private val arithmetic = Module(new ClipFloatArithmetic())
   private val mathOffered = RegInit(false.B); private val mathPending = RegInit(false.B)
   private val mathRequest = Reg(new ClipFloatRequest(8)); private val mathReturn = Reg(State())
@@ -192,6 +225,30 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   private val insideNumber = Mux(fieldLinear, extendedWord(insideEndpoint, insideWord), ClipFloat.fromFp32(insideWord))
   private val outsideNumber =
     Mux(fieldLinear, extendedWord(outsideEndpoint, outsideWord), ClipFloat.fromFp32(outsideWord))
+  // At a plane x = s G w the intersection numerator for a component y
+  // is s (xo yi - xi yo) + G (wi yo - wo yi), where i and o denote the
+  // inside and outside endpoints. G is one for near/far. Screen-linear
+  // components are stored as value * W until export.
+  private val longLine = guardLine && affected(3, 0).orR
+  private val cancelling = insideNumber.special === 0.U && outsideNumber.special === 0.U &&
+    insideNumber.negative =/= outsideNumber.negative && insideNumber.significand.orR && outsideNumber.significand.orR
+  private val numerator = Option.when(rasterGuard && guardLines)(Module(new GuardIntersectionNumerator))
+  numerator.foreach { unit =>
+    unit.io.start := phase === State.crossStart
+    unit.io.cancel := stop
+    unit.io.coefficients(0) := outsideCoordinate
+    unit.io.coefficients(0).negative := outsideCoordinate.negative ^ !plane(0)
+    unit.io.coefficients(1) := insideCoordinate
+    unit.io.coefficients(1).negative := insideCoordinate.negative ^ !plane(0)
+    unit.io.coefficients(2) := RasterGuardBand.scale(insideW, shift)
+    unit.io.coefficients(3) := RasterGuardBand.scale(outsideW, shift)
+    unit.io.values(0) := insideNumber
+    unit.io.values(1) := outsideNumber
+    when(unit.io.result.valid) {
+      operations := operations + 1.U
+      arithmeticFlags := arithmeticFlags | unit.io.inexact.asUInt
+    }
+  }
   private val initialValue = Wire(new StoredClipVertex(p))
   initialValue := 0.U.asTypeOf(initialValue); initialValue.vertex := metadata.vertices(initial)
   for (v <- 0 until p.varyings; c <- 0 until 4)
@@ -230,11 +287,17 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
   snapped.vertex.position(3) := snappedW
   for (axis <- 0 until 3) {
     val coordinate = intersection.vertex.position(axis)
-    val low = snappedW ^ "h80000000".U
-    val boundedLow = Mux((triangle || (axis == 2).B) && plane >= (2 * axis).U && less(coordinate, low), low, coordinate)
+    val limit =
+      if (axis == 2 || !rasterGuard || !guardLines) snappedW
+      else Mux(guardCrossing, RasterGuardBand.limit(snappedW, guard.get.shift(axis)), snappedW)
+    val low = limit ^ "h80000000".U
+    val used = triangle || guardCrossing || (axis == 2).B
+    // Guard planes follow near/far clipping, so Z is already bounded.
+    val depthDone = guardCrossing && (axis == 2).B
+    val boundedLow = Mux(used && (depthDone || plane >= (2 * axis).U) && less(coordinate, low), low, coordinate)
     val bounded =
-      Mux((triangle || (axis == 2).B) && plane >= (2 * axis + 1).U && less(snappedW, boundedLow), snappedW, boundedLow)
-    snapped.vertex.position(axis) := Mux((plane >> 1) === axis.U, Mux(plane(0), snappedW, low), bounded)
+      Mux(used && (depthDone || plane >= (2 * axis + 1).U) && less(limit, boundedLow), limit, boundedLow)
+    snapped.vertex.position(axis) := Mux((plane >> 1) === axis.U, Mux(plane(0), limit, low), bounded)
   }
   io.in.ready := phase === State.idle && !io.cancel; io.busy := phase =/= State.idle
   io.out.valid := phase === State.emit; io.out.bits := output
@@ -281,16 +344,15 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
             i.U >= metadata.vertexCount || metadata.vertices(i).position.map(_(30, 23) =/= 255.U).reduce(_ && _)
           )
           .reduce(_ && _)
-        val planes = VecInit((0 until 6).map { q =>
-          val used = triangle || (q >= 4).B
-          used && (0 until 3).map(i => i.U < metadata.vertexCount && !inside(metadata.vertices(i), q.U)).reduce(_ || _)
-        }).asUInt
-        val rejected = (0 until 6)
-          .map(q =>
-            (triangle || (q >= 4).B) &&
-              (0 until 3).map(i => i.U >= metadata.vertexCount || !inside(metadata.vertices(i), q.U)).reduce(_ && _)
-          )
-          .reduce(_ || _)
+        val classifications = (0 until 6).map { q =>
+          val used = triangle || guardSides || (q >= 4).B
+          val outside = (0 until 3).map(i => !classify(metadata.vertices(i), q.U)._1)
+          val affected = outside.indices.map(i => i.U < metadata.vertexCount && outside(i)).reduce(_ || _)
+          val rejected = outside.indices.map(i => i.U >= metadata.vertexCount || outside(i)).reduce(_ && _)
+          (used && affected, used && rejected)
+        }
+        val planes = VecInit(classifications.map(_._1)).asUInt
+        val rejected = classifications.map(_._2).reduce(_ || _)
         when(
           !kindValid || !modeValid || !recordsValid || metadata.varyingSlots > p.varyings.U ||
             (metadata.flatMask >> (metadata.varyingSlots << 2)).orR ||
@@ -300,7 +362,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
         }.elsewhen(!finite) { status := 7.U; phase := State.abort }
           .otherwise {
             affected := planes; output.clipped := planes.orR
-            when(rejected || (metadata.kind === 0.U && planes.orR)) { culled := true.B; phase := State.finish }
+            when(rejected) { culled := true.B; phase := State.finish }
               .elsewhen(!planes.orR) {
                 for (i <- 0 until 3) {
                   when(i.U >= metadata.vertexCount) {
@@ -355,8 +417,9 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       is(State.loadPrevious) { previous := buffer; load(Mux(line, 1.U, 0.U), bank, State.loadCurrent) }
       is(State.loadCurrent) { current := buffer; phase := State.classify }
       is(State.classify) {
-        val pin = inside(previous.vertex, plane); val cin = inside(current.vertex, plane)
-        val onBoundary = Mux(pin, boundary(previous.vertex, plane), boundary(current.vertex, plane))
+        val (pin, previousBoundary) = classify(previous.vertex, plane)
+        val (cin, currentBoundary) = classify(current.vertex, plane)
+        val onBoundary = Mux(pin, previousBoundary, currentBoundary)
         when(line && pin && cin) { phase := State.planeAdvance }
           .elsewhen(line && !pin && !cin) { culled := true.B; phase := State.finish }
           .elsewhen(pin =/= cin && (line || !onBoundary)) {
@@ -373,7 +436,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       }
       is(State.distanceInside) {
         calculate(
-          insideW,
+          RasterGuardBand.scale(insideW, shift),
           insideCoordinate,
           Mux(plane(0), ClipFloatOperation.subtract.U, ClipFloatOperation.add.U),
           State.haveInside
@@ -385,7 +448,7 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       }
       is(State.distanceOutside) {
         calculate(
-          outsideW,
+          RasterGuardBand.scale(outsideW, shift),
           outsideCoordinate,
           Mux(plane(0), ClipFloatOperation.subtract.U, ClipFloatOperation.add.U),
           State.haveOutside
@@ -407,7 +470,16 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
             saveExtended(intersection, insideNumber); nextIntersectionField()
           }
           .elsewhen(!fieldLinear && insideWord === outsideWord) { saveField(insideWord) }
+          .elsewhen(longLine && (field < 2.U || cancelling)) { phase := State.crossStart }
           .otherwise { calculate(insideNumber, weightA, ClipFloatOperation.multiply, State.productOutside) }
+      }
+      is(State.crossStart) { phase := State.crossWait }
+      is(State.crossWait) {
+        numerator.foreach { unit =>
+          when(unit.io.result.valid) {
+            calculate(unit.io.result.bits, divisor, ClipFloatOperation.divide, State.storeField)
+          }
+        }
       }
       is(State.productOutside) {
         productA := mathValue; calculate(outsideNumber, weightB, ClipFloatOperation.multiply, State.combine)
@@ -450,7 +522,10 @@ class PrimitiveClipStage(p: VertexShaderStageConfig = VertexShaderStageConfig(),
       }
       is(State.planeAdvance) {
         when(count < Mux(triangle, 3.U, 2.U)) { culled := true.B; phase := State.finish }
-          .elsewhen(plane === 5.U) {
+          .elsewhen(guardLine && plane === 5.U && affected(3, 0).orR) {
+            plane := 0.U; phase := State.planeStart
+          }
+          .elsewhen(plane === 5.U || (guardLine && plane === 3.U)) {
             output.partIndex := 0.U; output.partCount := Mux(triangle, count - 2.U, 1.U); phase := State.exportStart
           }
           .otherwise { plane := plane + 1.U; phase := State.planeStart }

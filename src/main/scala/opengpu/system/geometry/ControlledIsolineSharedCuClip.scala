@@ -22,9 +22,11 @@ class ControlledIsolineSharedCuClip(
     p: VertexShaderStageConfig,
     commandIdWidth: Int,
     numComputeUnits: Int,
-    useSramBlackBoxes: Boolean = false
+    useSramBlackBoxes: Boolean = false,
+    rasterGuard: Boolean = false
 ) extends Module {
   val io = IO(new Bundle {
+    val guard = Option.when(rasterGuard)(Input(new RasterGuardBand))
     val task = Flipped(Decoupled(new ControlledIsolineSharedCuRendererTask(config, p, commandIdWidth)))
     val opened = Decoupled(UInt(2.W)); val load = Flipped(Decoupled(new TessellationPatchAccess))
     val sealInput = Flipped(Decoupled(Bool())); val access = Flipped(Decoupled(new TessellationInvocationAccess))
@@ -43,7 +45,8 @@ class ControlledIsolineSharedCuClip(
     val cancelCu = Output(Vec(numComputeUnits, Bool()))
   })
   private val source = Module(new ControlledIsolineSharedCuRenderer(config, p, commandIdWidth, numComputeUnits))
-  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes))
+  private val clip = Module(new PrimitiveClipStage(p, useSramBlackBoxes, rasterGuard))
+  clip.io.guard.foreach(_ := io.guard.get)
   private val active = RegInit(false.B); private val sourceDone = RegInit(false.B); private val done = RegInit(false.B)
   private val status = RegInit(0.U(3.W)); private val summary = Reg(new ControlledIsolineRendererCompletion)
   private val result = Reg(new ControlledIsolineSharedCuClipCompletion)
