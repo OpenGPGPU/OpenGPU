@@ -2,7 +2,7 @@
 
 static const GLfloat public_border_float[4] = {0, 1, 1, 0};
 static const GLuint public_border_uint[4] = {73, 11, 207, 199};
-static struct drm_opengpu_compute_uniform_view public_texture_views[OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
+static struct drm_opengpu_compute_uniform_view public_texture_views[2 * OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
 static unsigned public_texture_count, public_texture_color, public_mrt_colors[4];
 
 static int submit_public_textured_draw(struct drm_opengpu_submit_native_binned *request)
@@ -490,7 +490,7 @@ static int submit_public_texture_capacity(unsigned long ioctl, void *argument)
     struct drm_opengpu_submit_native_binned *request = argument;
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
     const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    const unsigned units = ARRAY_SIZE(public_texture_views);
+    const unsigned units = OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE;
     assert(list && list->count == 2 * units &&
            list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
@@ -536,7 +536,7 @@ static int public_texture_capacity(const char *path, const char *directory)
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
     printf("Default GLES reported %d vertex, %d fragment and %d combined texture units.\n", vertex_limit, limit, combined);
     fflush(stdout);
-    assert(limit == (GLint)ARRAY_SIZE(public_texture_views) && vertex_limit == limit &&
+    assert(limit == (GLint)OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE && vertex_limit == limit &&
            combined >= limit + vertex_limit && glGetError() == GL_NO_ERROR);
 
     const char *vertex =
@@ -573,7 +573,7 @@ static int public_texture_capacity(const char *path, const char *directory)
     assert(length > 0 && (size_t)length < sizeof(fragment_shader));
     glDeleteProgram(link_gl_program(vertex_shader, fragment_shader, 1, "Too many fragment shader texture samplers"));
 
-    GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
+    GLuint framebuffer, textures[OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, height);
@@ -1462,7 +1462,7 @@ static int submit_public_es31_sampler_array(unsigned long ioctl, void *argument)
     struct drm_opengpu_submit_native_binned *request = argument;
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
     const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)request->reserved[1];
-    const unsigned units = ARRAY_SIZE(public_texture_views);
+    const unsigned units = OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE;
     assert(list && list->count == units &&
            list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
@@ -1493,7 +1493,7 @@ static int public_es31_sampler_array(const char *graphics_profile, const char *c
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
 
-    const unsigned units = ARRAY_SIZE(public_texture_views);
+    const unsigned units = OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE;
     char fragment[1024];
     const int length = snprintf(fragment, sizeof(fragment),
         "#version 310 es\n #extension GL_EXT_gpu_shader5 : require\n"
@@ -1504,7 +1504,7 @@ static int public_es31_sampler_array(const char *graphics_profile, const char *c
         units, 1.0 / (double)WIDTH);
     assert(length > 0 && (size_t)length < sizeof(fragment));
 
-    GLuint framebuffer, textures[ARRAY_SIZE(public_texture_views)];
+    GLuint framebuffer, textures[OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
@@ -4983,7 +4983,7 @@ static void enable_independent_blend(void)
     color_mask(3, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 }
 
-enum public_combo_mode { COMBO_FRAGMENT, COMBO_DUAL, COMBO_DUAL_INDEXED };
+enum public_combo_mode { COMBO_FRAGMENT, COMBO_DUAL, COMBO_SPLIT, COMBO_DUAL_INDEXED };
 
 static const GLubyte dual_stage_clear[4] = {32, 64, 72, 9};
 
@@ -5025,7 +5025,7 @@ enum { DUAL_STAGE_TEXTURE_BASE = 112 - PUBLIC_FULL_COMBO_TEXTURES };
 static void dual_stage_texels(unsigned index, GLubyte texels[8])
 {
     for (unsigned x = 0; x < 2; x++) {
-        texels[4 * x] = 1 + index + 16 * x;
+        texels[4 * x] = 1 + index % 16 + 4 * (index / 16) + 16 * x;
         texels[4 * x + 1] = 128 + index;
         texels[4 * x + 2] = 224 + x;
         texels[4 * x + 3] = 255;
@@ -5075,7 +5075,7 @@ static void dual_stage_shader(char source[GL_BLOCK_SHADER_BYTES], unsigned stage
     }
 }
 
-static GLuint bind_dual_stage_resources(GLuint *ubo)
+static GLuint bind_dual_stage_resources(GLuint *ubo, bool split)
 {
     gl_require_integer(GL_MAX_VERTEX_UNIFORM_VECTORS, GL_DEFAULT_VECTORS);
     gl_require_integer(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, PUBLIC_FULL_COMBO_TEXTURES);
@@ -5095,7 +5095,7 @@ static GLuint bind_dual_stage_resources(GLuint *ubo)
     for (unsigned stage = 0; stage < ARRAY_SIZE(images); ++stage) {
         GLint units[PUBLIC_FULL_COMBO_TEXTURES];
         for (unsigned i = 0; i < PUBLIC_FULL_COMBO_TEXTURES; ++i)
-            units[i] = DUAL_STAGE_TEXTURE_BASE + (stage ? 15 - i : i);
+            units[i] = (split && !stage ? 0 : DUAL_STAGE_TEXTURE_BASE) + (stage ? 15 - i : i);
         GLint first = glGetUniformLocation(program, images[stage]);
         assert(first >= 0);
         glUniform1iv(first, PUBLIC_FULL_COMBO_TEXTURES, units);
@@ -5104,7 +5104,7 @@ static GLuint bind_dual_stage_resources(GLuint *ubo)
     return program;
 }
 
-static void dual_stage_expected_pixel(unsigned slot, GLubyte pixel[4])
+static void dual_stage_expected_pixel(unsigned slot, GLubyte pixel[4], bool split)
 {
     for (unsigned c = 0; c < 4; ++c) {
         unsigned numerator = 0;
@@ -5119,33 +5119,39 @@ static void dual_stage_expected_pixel(unsigned slot, GLubyte pixel[4])
         if (slot < 2 && c >= 2) {
             unsigned x = c - 2;
             for (unsigned i = x * 8; i < x * 8 + 8; ++i)
-                value += 1 + (slot ? 15 - i : i) + 16 * x;
+                value += 1 + (slot ? 15 - i : i) + 16 * x + (split && slot ? 4 : 0);
         }
         assert(value <= 255);
         pixel[c] = value;
     }
 }
 
-static void verify_dual_stage_textures(const struct drm_opengpu_joint_texture_binding_v2 *entries)
+static void verify_dual_stage_textures(const struct drm_opengpu_joint_texture_binding_v2 *entries, bool split)
 {
-    for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit) {
-        const struct drm_opengpu_joint_texture_binding_v2 *v = &entries[unit];
-        const struct drm_opengpu_joint_texture_binding_v2 *f = &entries[31 - unit];
-        const struct drm_opengpu_compute_uniform_view *view = &v->binding.texels;
-        assert(v->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX && v->binding.unit == unit &&
-               f->binding.stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && f->binding.unit == 15 - unit &&
-               !v->border_flags && !f->border_flags && !memcmp(view, &f->binding.texels, sizeof(*view)) &&
-               !memcmp(&v->binding.view, &f->binding.view, sizeof(v->binding.view)));
-        assert(v->binding.view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && v->binding.view.width == 2 &&
-               v->binding.view.height == 1 && v->binding.view.level_count == 1);
+    for (unsigned i = 0; i < 2 * PUBLIC_FULL_COMBO_TEXTURES; ++i) {
+        const bool fragment = i >= PUBLIC_FULL_COMBO_TEXTURES;
+        const unsigned unit = i % PUBLIC_FULL_COMBO_TEXTURES;
+        const unsigned index = split ? i : unit;
+        const struct drm_opengpu_joint_texture_binding_v2 *entry = &entries[fragment ? 31 - unit : unit];
+        const struct drm_opengpu_compute_uniform_view *view = &entry->binding.texels;
+        assert(entry->binding.stage == (fragment ? OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT :
+                                                   OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX) &&
+               entry->binding.unit == (fragment ? 15 - unit : unit) && !entry->border_flags);
+        assert(!memcmp(&entries[unit].binding.view, &entry->binding.view, sizeof(entry->binding.view)));
+        assert(entry->binding.view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && entry->binding.view.width == 2 &&
+               entry->binding.view.height == 1 && entry->binding.view.level_count == 1);
+        if (fragment && !split) {
+            assert(!memcmp(view, &public_texture_views[unit], sizeof(*view)));
+            continue;
+        }
         GLubyte texels[8];
-        dual_stage_texels(unit, texels);
+        dual_stage_texels(index, texels);
         assert(view->handle && view->handle < next_bo && bos[view->handle].data &&
                view->bytes == sizeof(texels) && view->offset + sizeof(texels) <= bos[view->handle].size &&
                !memcmp(bos[view->handle].data + view->offset, texels, sizeof(texels)));
-        for (unsigned i = 0; i < unit; ++i)
-            assert(public_texture_views[i].handle != view->handle);
-        public_texture_views[unit] = *view;
+        for (unsigned previous = 0; previous < index; ++previous)
+            assert(public_texture_views[previous].handle != view->handle);
+        public_texture_views[index] = *view;
     }
 }
 
@@ -5220,10 +5226,10 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
            list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
     if (dual_stage)
-        verify_dual_stage_textures(entries);
+        verify_dual_stage_textures(entries, mode == COMBO_SPLIT);
     else
         verify_full_combo_textures(entries);
-    public_texture_count = PUBLIC_FULL_COMBO_TEXTURES;
+    public_texture_count = mode == COMBO_SPLIT ? list->count : PUBLIC_FULL_COMBO_TEXTURES;
 
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     unsigned found = 0, depth_handle = 0;
@@ -5242,7 +5248,7 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
         for (unsigned previous = 0; previous < slot; ++previous)
             if (found & (1u << previous))
                 assert(public_mrt_colors[previous] != images[i].gem_handle);
-        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+        for (unsigned unit = 0; unit < public_texture_count; ++unit)
             assert(public_texture_views[unit].handle != images[i].gem_handle);
         public_mrt_colors[slot] = images[i].gem_handle;
         found |= 1u << slot;
@@ -5264,7 +5270,7 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
                                  plan->draw.vertex_uniforms.defaults.handle};
     for (unsigned stage = 0; stage < (dual_stage ? 2 : 1); ++stage) {
         assert(defaults[stage] != ubo_handle);
-        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+        for (unsigned unit = 0; unit < public_texture_count; ++unit)
             assert(ubo_handle != public_texture_views[unit].handle &&
                    defaults[stage] != public_texture_views[unit].handle);
         for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
@@ -5278,7 +5284,7 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
                binding->handle != defaults[1]);
         for (unsigned previous = 0; previous < i; ++previous)
             assert(plan->draw.bindings[previous].handle != binding->handle);
-        for (unsigned unit = 0; unit < PUBLIC_FULL_COMBO_TEXTURES; ++unit)
+        for (unsigned unit = 0; unit < public_texture_count; ++unit)
             assert(public_texture_views[unit].handle != binding->handle);
         for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
             assert(public_mrt_colors[slot] != binding->handle);
@@ -5304,6 +5310,11 @@ static int submit_fragment_combo(unsigned long ioctl, void *argument)
 static int submit_dual_stage_combo(unsigned long ioctl, void *argument)
 {
     return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_DUAL);
+}
+
+static int submit_split_combo(unsigned long ioctl, void *argument)
+{
+    return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_SPLIT);
 }
 
 static int submit_dual_stage_indexed(unsigned long ioctl, void *argument)
@@ -5444,12 +5455,14 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     const char *directory, enum public_combo_mode mode)
 {
     const bool dual_stage = mode != COMBO_FRAGMENT;
+    const bool split = mode == COMBO_SPLIT;
     const bool indexed = mode == COMBO_DUAL_INDEXED;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-        indexed ? submit_dual_stage_indexed : dual_stage ? submit_dual_stage_combo : submit_fragment_combo, false);
+        indexed ? submit_dual_stage_indexed : split ? submit_split_combo :
+        dual_stage ? submit_dual_stage_combo : submit_fragment_combo, false);
     native_sync_wait = wait_public_mrt_textures;
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
@@ -5490,15 +5503,18 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
         glClear(GL_COLOR_BUFFER_BIT);
     }
 
-    GLuint textures[PUBLIC_FULL_COMBO_TEXTURES];
-    glGenTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
-    for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_TEXTURES; ++slot) {
+    GLuint textures[2 * PUBLIC_FULL_COMBO_TEXTURES];
+    const unsigned texture_count = (split ? 2 : 1) * PUBLIC_FULL_COMBO_TEXTURES;
+    glGenTextures(texture_count, textures);
+    for (unsigned slot = 0; slot < texture_count; ++slot) {
         GLubyte texel[8];
         if (dual_stage)
             dual_stage_texels(slot, texel);
         else
             public_full_combo_texel(slot, texel);
-        glActiveTexture(GL_TEXTURE0 + (dual_stage ? DUAL_STAGE_TEXTURE_BASE : 0) + slot);
+        const unsigned base = dual_stage && (!split || slot >= PUBLIC_FULL_COMBO_TEXTURES)
+            ? DUAL_STAGE_TEXTURE_BASE : 0;
+        glActiveTexture(GL_TEXTURE0 + base + slot % PUBLIC_FULL_COMBO_TEXTURES);
         glBindTexture(GL_TEXTURE_2D, textures[slot]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, dual_stage ? 2 : 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -5509,7 +5525,7 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     glActiveTexture(GL_TEXTURE0);
 
     GLuint ubo;
-    const GLuint program = dual_stage ? bind_dual_stage_resources(&ubo) : bind_fragment_combo_resources(&ubo);
+    const GLuint program = dual_stage ? bind_dual_stage_resources(&ubo, split) : bind_fragment_combo_resources(&ubo);
     GLuint buffers[PUBLIC_FULL_COMBO_ATTRIBUTES];
     glGenBuffers(PUBLIC_FULL_COMBO_ATTRIBUTES, buffers);
     for (unsigned i = 0; i < PUBLIC_FULL_COMBO_ATTRIBUTES; ++i) {
@@ -5535,7 +5551,7 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
                     {242, 72, 117, 238}, {186, 64, 53, 9}, {0, 24, 31, 51}, {40, 41, 42, 9}};
                 memcpy(expected, blended[slot], sizeof(expected));
             } else if (dual_stage) {
-                dual_stage_expected_pixel(slot, expected);
+                dual_stage_expected_pixel(slot, expected, split);
             } else {
                 public_full_combo_expected_pixel(slot, expected);
             }
@@ -5554,7 +5570,7 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     glDeleteProgram(program);
     glDeleteBuffers(1, &ubo);
     glDeleteBuffers(PUBLIC_FULL_COMBO_ATTRIBUTES, buffers);
-    glDeleteTextures(PUBLIC_FULL_COMBO_TEXTURES, textures);
+    glDeleteTextures(texture_count, textures);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(PUBLIC_FULL_COMBO_COLORS, colors);
     if (depth)
@@ -5562,7 +5578,8 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     printf("Default OpenGL ES 3.1 %s draw %s.\n",
-           indexed ? "dual-stage-indexed" : dual_stage ? "dual-stage-resources" : "full-resource-combo",
+           indexed ? "dual-stage-indexed" : split ? "dual-stage-split" :
+           dual_stage ? "dual-stage-resources" : "full-resource-combo",
            directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }

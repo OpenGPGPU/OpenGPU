@@ -9335,7 +9335,7 @@ def full_combo_default_bytes():
                                    for index in range(1024)))
 
 
-def dual_stage_pixel(slot):
+def dual_stage_pixel(slot, *, split=False):
     # Each group of four constant varyings supplies the base RGBA numerator.
     # Vertex contributions reach target 0 through v[0], fragment ones go to 1.
     totals = [sum(full_combo_varying_numerator(i, c) for i in range(4 * slot, 4 * slot + 4))
@@ -9347,6 +9347,9 @@ def dual_stage_pixel(slot):
     if slot < 2:
         # The two sampled columns have red bytes 1..16 and 17..32. Stage
         # reversal swaps the low and high halves selected for each texel.
+        if split and slot:
+            rgba[2] += 8 * 4
+            rgba[3] += 8 * 4
         rgba[2] += sum(range(9, 17) if slot else range(1, 9))
         rgba[3] += sum(range(17, 25) if slot else range(25, 33))
     return bytes(rgba)
@@ -9443,11 +9446,11 @@ def verify_dual_stage_program(code):
     require(units == list(range(16)) and not pairs, 'expected samples from all sixteen stage-local slots')
 
 
-def verify_combo_texture_table(initial, space, writable, source_gems, views, stage, root_va, root, dual_stage):
+def verify_combo_texture_table(initial, space, writable, source_gems, views, stage, root_va, root, dual_stage, *, split=False):
     ident = GALLIUM_SAMPLE_IDENTITY
     width = 2 if dual_stage else 1
     extent = width * 4
-    require(len(views) == 16, 'missing original GLES full-resource-combo textures')
+    require(len(views) == (32 if split else 16), 'missing original GLES full-resource-combo textures')
     bindings_va = root_va + 128
     images_va = bindings_va + 16 * 64
     samplers_va = images_va + 16 * 128
@@ -9458,8 +9461,11 @@ def verify_combo_texture_table(initial, space, writable, source_gems, views, sta
     texture_sources = set()
     for slot in range(16):
         index = 15 - slot if dual_stage and stage == 1 else slot
-        view = views[index]
-        expected = (bytes((index + 1, index + 128, 224, 255, index + 17, index + 128, 225, 255))
+        offset = 16 if split and stage == 1 else 0
+        view = views[index + offset]
+        red = index + 1 + offset // 4
+        green = index + 128 + offset
+        expected = (bytes((red, green, 224, 255, red + 16, green, 225, 255))
                     if dual_stage else full_combo_texel(index))
         binding = struct.unpack('<16I', space.read(bindings_va + slot * 64, 64))
         sampler = struct.unpack('<16I', space.read(samplers_va + slot * 64, 64))
@@ -9570,7 +9576,8 @@ def verify_fragment_combo_uniforms(initial, space, writable, description, vertex
 
 
 def verify_public_gles31_full_resource_combo_draw(initial, returned, description, programs, capture_data,
-                                                   observed_profile, *, owner_profile, dual_stage=False, indexed=False):
+                                                   observed_profile, *, owner_profile, dual_stage=False, indexed=False,
+                                                   split=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
         color_mask=15,
@@ -9619,16 +9626,21 @@ def verify_public_gles31_full_resource_combo_draw(initial, returned, description
 
     views = description['textures']
     texture_sources = verify_combo_texture_table(initial, space, writable, source_gems, views, 1,
-                                                 root_va, root, dual_stage)
+                                                 root_va, root, dual_stage, split=split)
     if dual_stage:
         vertex_va = vertex('RESOURCES_ADDRESS')
         require(vertex('RESOURCES_VERSION') == 1 and vertex_va != root_va and
                 vertex('UNIFORMS_VERSION') == field(state, sc, 'fragment.uniforms.version') == 1,
                 'missing separate vertex and fragment texture or uniform tables')
         vertex_root = struct.unpack('<32I', space.read(vertex_va, 128))
-        require(verify_combo_texture_table(initial, space, writable, source_gems, views, 0,
-                                           vertex_va, vertex_root, True) == texture_sources,
-                'vertex and fragment did not share the same sixteen original texture allocations')
+        vertex_sources = verify_combo_texture_table(initial, space, writable, source_gems, views, 0,
+                                                    vertex_va, vertex_root, True, split=split)
+        if split:
+            require(vertex_sources.isdisjoint(texture_sources), 'vertex and fragment textures alias')
+            texture_sources.update(vertex_sources)
+        else:
+            require(vertex_sources == texture_sources,
+                    'vertex and fragment did not share the same sixteen original texture allocations')
         for code in programs:
             verify_dual_stage_program(code)
         roots = (vertex('UNIFORMS_ADDRESS'), field(state, sc, 'fragment.uniforms.address'))
@@ -9640,7 +9652,11 @@ def verify_public_gles31_full_resource_combo_draw(initial, returned, description
 
     colors = description['colors']
     require(len(colors) == 4, 'missing original GLES full-resource-combo color attachments')
-    expected_pixel = dual_stage_indexed_pixel if indexed else dual_stage_pixel if dual_stage else full_combo_expected_pixel
+    def expected_pixel(slot):
+        if indexed:
+            return dual_stage_indexed_pixel(slot)
+        return dual_stage_pixel(slot, split=split) if dual_stage else full_combo_expected_pixel(slot)
+
     clear = DUAL_STAGE_CLEAR if indexed else bytes(4)
     masks = (15, 13, 15, 7) if indexed else (15,) * 4
     expected = [expected_pixel(slot) for slot in range(4)]
