@@ -1,12 +1,12 @@
-# Internal integer texture offsets
+# Signed texture offsets and sampler state
 
-Status: the 799-input qualification
-passes 124 distinct tests across 21 suites and nine unchanged ABI checks. Fresh
-axis, resolver and full-sampler synthesis pass at 1000ps. Core/I/O slack is
+The original 799-input component qualification passed 124 tests across
+21 suites and nine ABI checks. Axis, resolver and full-sampler synthesis
+passed at 1000ps. Core/I/O slack was
 +169.396/+632.673ps, +49.064/+477.467ps and +34.426/+411.929ps respectively.
 The full sampler maps 438,950 cells with library area 60,891.212160. Five
 standalone arithmetic profiles retain byte-identical positive synthesis.
-No native instruction, compiler builtin or capability is added here.
+The linked lowering below uses the existing captured operands and ISA.
 
 The internal descriptor-to-texel sampler accepts three signed offsets with an
 implemented range of -8 through +7, inclusive. It adds each offset to the integer
@@ -45,7 +45,7 @@ to the same edge, even for an extent of one. Fractions remain exact within the
 reachable interval; when both taps coincide their weighting cannot change the
 sample. Zero-offset clamping retains its earlier fraction convention.
 
-## Ownership and remaining work
+## Ownership
 
 The captured offset vector survives preparation, gradient resolution, shader
 bias, both selected mip levels, held completion and cancellation. Array layers
@@ -53,8 +53,75 @@ are selected independently. Each mip uses its own dimensions and the same
 integer offset. All accepted axis and memory operations retain their normal
 drain ownership.
 
-Native transport, compiler/validator support, integer texel-fetch offsets,
-texture-size queries and projective lowering remain open, alongside the other
-H0-H8 requirements. The fresh component synthesis screens qualify this changed RTL at the
-original clock; earlier positive screens retain their own frozen source.
-No whole-GPU clock, hold, power, routing or frame-rate result is claimed.
+## Linked texture offsets
+
+Mesa emits one constant offset token for an ordinary sample or integer
+fetch. The checked emitters validate its immediate index, swizzle and
+signed range before packing X, Y and Z into the low three nibbles of
+captured word 13. The layer and shadow reference remain separate. Explicit
+gradients retain their final component in word 12. Adjacent operations at
+the same coordinates must replace old offsets. Gather keeps its separate
+runtime and four-offset forms.
+
+On dual-CU GSS6/GJP6, a default GLES 3.1 context used ESSL 3.00 to sample
+the [three uploaded RGBA8 mips](TEXTURE_PROJECTIVE_EXECUTION.md#public-gles-31-projection-and-mip-uploads).
+All 16 pixels, API readback, original bindings and cleanup passed.
+
+| Channel | Operation | Offset | Selection |
+|---|---|---|---|
+| Red | `textureProjOffset` | (−8, 7) | Implicit level 0 with repeat |
+| Green | `textureProjLodOffset` | (−1, 1) | Explicit level 1 |
+| Blue | `textureProjGradOffset` | (1, 0) | Level 1 from projected gradients |
+| Alpha | `texelFetchOffset` | (−1, 2) | `textureSize(tex,1) − (0,1)` gives (2,1) before the offset, then (1,3) at level 0 |
+
+An isoline PATCHES draw applied `textureProjLodOffset` in VS, TCS, TES,
+GS and FS. Division by 2 selects (2,0,1) in the 4×4×2 mip. Adding
+(−1,1,2) gives (1,1,3), which mirrors to slice 0. The verifier checked
+the packed value `0x21f` in each original program and all samples of
+four 4× attachments. The draw retired in 95,954 service cycles.
+
+In a public GLES 3.1 compute dispatch, two `textureLodOffset` calls used
+the same (0.25,0.25) coordinate in a 2×2 unsigned RGBA8 texture. Repeat
+wrapping took (−1,1) to (1,1) and (1,−2) to (1,0). The original program
+captured `0x1f` and `0xe1` before the respective reads. All four lanes
+returned 43 and 19 alongside the cross-page buffer fetch and size. The
+64-byte SSBO, surrounding bytes and API map matched. The dispatch retired
+in 16,311 service cycles and context cleanup passed.
+
+## Sampler overrides and mip updates
+
+A second 4×4 GLES draw updated a 2×2 subimage of the base level with
+`glTexSubImage2D`. A bound sampler object overrode the texture's nearest
+filter with trilinear minification, linear magnification, mirrored S and
+clamped T. An invalid mipmapped magnification filter returned
+`GL_INVALID_ENUM` and preserved the previous setting. The texture supplied
+the B,R,A,G swizzle.
+
+The sampler clamped LOD −1 and 4 to 0.5 and 1.5 respectively. An
+independent rational reference calculated each bilinear tap at both
+selected levels, then interpolated between levels. All 16 pixels matched
+on the device and through `glReadPixels`. The checks also covered every
+uploaded row, the protected sampler and view, retirement and cleanup.
+These small-frame checks do not measure texture service rates.
+
+## Reproduction
+
+Set `DUT` to the [shared GSS6/GJP6 model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+Run the two emitter tests in the pinned Linux Mesa environment.
+
+```sh
+python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+python3 -B scripts/test_native_geometry_emit.py --negative-controls
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_compute_owner_oracle.py
+for mode in projective-offset-draw mip-sampler-draw compute-offset; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles31-$mode"
+done
+for mode in volume-offsets volume-offset-recovery; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
+    "--ordinary-$mode" isoline
+done
+```
