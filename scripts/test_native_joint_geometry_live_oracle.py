@@ -1007,6 +1007,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
                                           volume_textures='offset')
         self.assertIn('--geometry-volume-offsets', offset[-1])
         self.assertTrue(offset[-1].endswith('--ordinary-volume-textures-0'))
+        gradient = controller.docker_command(Path('/joint-out'), 'geometry-volume-gradients', 30,
+                                            mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=0,
+                                            volume_textures='gradient')
+        self.assertIn('--geometry-volume-gradients', gradient[-1])
+        self.assertTrue(gradient[-1].endswith('--ordinary-volume-textures-0'))
         layered = controller.docker_command(Path('/joint-out'), 'geometry-layered-textures', 30,
                                              mesa_root=Path('/gpu'), pixel_mask=True, layered_textures=True)
         self.assertIn('--geometry-layered-textures', layered[-1])
@@ -1559,18 +1564,21 @@ class JointGeometryLiveOracle(unittest.TestCase):
     def test_projective_volume_offsets_require_all_five_packed_sources(self):
         from native_joint_geometry_mesa_oracle import verify_projective_programs
 
-        def stage_code(stage, bad_offset=0, bad_reg=0):
+        def stage_code(stage, bad_offset=0, bad_reg=0, gradient=False, drdy_register=26):
             scalar = stage == 3
             opcode, shift = (0x0b, 25) if scalar else (0x0200002b, 26)
             words = [0x18000053 if scalar else 0x82001057]
             for pair in range(8):
-                if pair == 4:
+                if gradient and pair == 6:
+                    words.extend((0x21f00513 ^ bad_offset, 0x5e054dd7))
+                elif not gradient and pair == 4:
                     words.append((0x21f00d13 if scalar else 0x21f00513) ^ bad_offset)
                     if not scalar:
                         words.append(0x5e054d57)
-                source = (26 ^ bad_reg) if pair == 6 else 0
-                words.append(opcode | 3 << shift | source << 20 | pair << 12)
-            words.append(0x00100d93 if scalar else 0x5e00bdd7)
+                source = ((27 if gradient else 26) ^ bad_reg) if pair == 6 else 0
+                drdy = drdy_register if gradient and pair == 6 else 0
+                words.append(opcode | 3 << shift | source << 20 | drdy << 15 | pair << 12)
+            words.append(0x00100d93 if scalar else 0x5e013dd7 if gradient else 0x5e00bdd7)
             words.extend(opcode | 4 << shift | c << 12 for c in range(4))
             if scalar:
                 words.append(opcode | 6 << shift | 2 << 12)
@@ -1584,6 +1592,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 changed[i] = stage_code(i, 1 << bit if bit else 0, register)
                 with self.subTest(stage=i, bit=bit), self.assertRaisesRegex(ValueError, 'signed 3D offsets'):
                     verify_projective_programs(changed, volume='offset')
+        gradients = [stage_code(i, gradient=i in (0, 4)) for i in range(5)]
+        verify_projective_programs(gradients, volume='gradient')
+        for stage in (0, 4):
+            for replacement in (programs[stage], stage_code(stage, 1 << 24, gradient=True),
+                                stage_code(stage, bad_reg=1, gradient=True),
+                                stage_code(stage, gradient=True, drdy_register=24)):
+                changed = gradients.copy()
+                changed[stage] = replacement
+                with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, 'signed 3D offsets'):
+                    verify_projective_programs(changed, volume='gradient')
 
     def test_projective_shadow_compares_projected_reference_at_distinct_texels(self):
         address = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
