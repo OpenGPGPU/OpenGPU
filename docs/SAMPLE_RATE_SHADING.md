@@ -541,6 +541,33 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --gallium-resolve rgb16f-sample0 --gallium-resolve rgb32f-sample0
 ```
 
+### GLES pixel buffer layouts
+
+On the two-CU GSS6/GJP6 model, the public GLES 3.1 projected-offset draw
+uploaded RGBA8 levels of 4×4, 2×2 and 1×1 from pixel unpack buffers.
+Each starts at byte 13, skips one row and two pixels, and uses a row
+length of seven with eight-byte alignment. The resulting 32-byte pitch
+requires exactly 165, 93 and 57 bytes respectively. Mesa can request an
+R8 staging buffer with both sampler and render-target binds. Gallium
+preserves its byte length independently of attachment dimensions.
+
+The projected samples, mip size and integer fetch matched the independent
+pixel reference. A 3×3 read at (1,1) matched client-memory readback using
+a pack buffer with offset 17, two skipped rows, one skipped pixel, row
+length five and eight-byte alignment. The 24-byte stride, skipped bytes,
+padding and 11-byte tail were checked. All four transfers rejected a range
+one byte too short and a mapped buffer with `GL_INVALID_OPERATION`.
+The normalized upload group also passed sampling and readback for all 14
+formats. These checks cover two-dimensional transfers.
+
+```sh
+CC="cc -fsanitize=address,undefined -fno-omit-frame-pointer" python3 -B scripts/test_gallium_resource_shapes.py
+for test in projective-offset-draw-preflight projective-offset-draw uploads-normalized; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    --public-gles31-"$test"
+done
+```
+
 ### Public shading language version checks
 
 Gallium reports sample shading on the checked GSS6 transport. The Mesa
