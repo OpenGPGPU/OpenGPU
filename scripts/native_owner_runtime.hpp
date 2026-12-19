@@ -1253,18 +1253,24 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
 template<class Sim>
 void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const std::filesystem::path &output,const std::filesystem::path &session,std::chrono::milliseconds timeout,
-    bool append) {
+    bool append,bool vertex=false) {
   const auto profile=probe_joint_geometry_profile(sim,agent,bus);
-  require(std::any_of(profile.begin(),profile.end(),[](const auto &word) {
+  const auto magic=vertex ? OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_MAGIC :
+    OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC;
+  require(std::any_of(profile.begin(),profile.end(),[magic](const auto &word) {
     return word.address==OPENGPU_JOINT_GEOMETRY_PROFILE_BASE &&
-      word.value==OPENGPU_JOINT_GEOMETRY_PROFILE_FEEDBACK_MAGIC;
-  }),"feedback replay requires the exact GJP4 DUT");
+      word.value==magic;
+  }),"feedback draw does not match its geometry profile");
 
-  constexpr uint32_t control_opcode=GPU_UCMD_OP_TRANSFORM_FEEDBACK,geometry_opcode=GPU_UCMD_OP_TESSELLATION;
+  constexpr uint32_t control_opcode=GPU_UCMD_OP_TRANSFORM_FEEDBACK;
+  const uint32_t draw_opcode=vertex ? GPU_UCMD_OP_NATIVE_BINNED_RENDER : GPU_UCMD_OP_TESSELLATION;
+  const auto detail_address=[vertex](unsigned word) {
+    return vertex ? OPENGPU_NATIVE_BINNED_COMPLETION_BASE+4*word : joint_geometry_detail_address(word);
+  };
   struct Phase {uint32_t opcode,action;};
-  constexpr Phase phases[]={{control_opcode,OPENGPU_TF_ACTION_BEGIN},{geometry_opcode,0},
+  const Phase phases[]={{control_opcode,OPENGPU_TF_ACTION_BEGIN},{draw_opcode,0},
     {control_opcode,OPENGPU_TF_ACTION_PAUSE},{control_opcode,OPENGPU_TF_ACTION_EVICT},{0,0},
-    {control_opcode,OPENGPU_TF_ACTION_RESTORE},{control_opcode,OPENGPU_TF_ACTION_RESUME},{geometry_opcode,0},
+    {control_opcode,OPENGPU_TF_ACTION_RESTORE},{control_opcode,OPENGPU_TF_ACTION_RESUME},{draw_opcode,0},
     {control_opcode,OPENGPU_TF_ACTION_PAUSE},{control_opcode,OPENGPU_TF_ACTION_EVICT},{0,0}};
   std::map<uint32_t,uint32_t> staged;
   PtePages ptes;
@@ -1281,7 +1287,7 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
     const std::string stem="feedback-"+std::to_string(phase);
     const auto command_path=session/(stem+".request");
     wait_input(command_path,session,timeout);
-    const auto step=JointFeedbackStep::read(command_path);
+    const auto step=JointFeedbackStep::read(command_path,vertex);
     require(step.phase==phase && step.opcode==opcode,"joint feedback phase order changed");
     ptes.observe_tables(memory,step.actions);
     bus.begin_record(10000000);
@@ -1334,9 +1340,15 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
       } else {
         const auto flags=staged.at(GPU_REG_UCMD_FLAGS);
         require((flags&GPU_UCMD_FLAG_FEEDBACK_CAPTURE) &&
-          !(flags&~(GPU_UCMD_FLAG_FEEDBACK_CAPTURE|GPU_UCMD_FLAG_RASTER_DISCARD)) &&
-          staged.at(GPU_REG_UCMD_GRID_X)==program && staged.at(GPU_REG_UCMD_GRID_Y)==cookie &&
-          staged.at(GPU_REG_UCMD_HEIGHT)==context,"geometry draw lost the feedback scope");
+          !(flags&~(GPU_UCMD_FLAG_FEEDBACK_CAPTURE|GPU_UCMD_FLAG_RASTER_DISCARD)),
+          "invalid feedback capture flags");
+        if(vertex)
+          require(staged.at(GPU_REG_UCMD_WIDTH)==context && staged.at(GPU_REG_UCMD_HEIGHT)==program &&
+            staged.at(GPU_REG_UCMD_SOURCE_STRIDE)==cookie && !staged.at(GPU_REG_UCMD_DEST_STRIDE) &&
+            bool(flags&GPU_UCMD_FLAG_RASTER_DISCARD)==(phase==7),"vertex draw lost its feedback scope or discard");
+        else
+          require(staged.at(GPU_REG_UCMD_GRID_X)==program && staged.at(GPU_REG_UCMD_GRID_Y)==cookie &&
+            staged.at(GPU_REG_UCMD_HEIGHT)==context,"geometry draw lost the feedback scope");
       }
       require(bus.read(GPU_REG_UCMD_VECTOR_SATP)==root && bus.read(GPU_REG_UCMD_INSTRUCTION_SATP)==root,
         "feedback and geometry use different address spaces");
@@ -1368,23 +1380,32 @@ void active_joint_feedback(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
     const auto status=bus.read(GPU_REG_UCMD_STATUS),completion=bus.read(GPU_REG_UCMD_COMPLETION);
     const auto low=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_LO),high=bus.read(GPU_REG_UCMD_COMPLETION_BYTES_HI);
     const auto irq=bus.read(GPU_REG_IRQ);
-    std::array<uint32_t,OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS> result{};
+    std::vector<uint32_t> result(vertex ? OPENGPU_NATIVE_BINNED_COMPLETION_WORDS :
+      OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS);
     if(step.opcode) {
       require(GPU_UCMD_COMPLETION_ID(completion)==step.command &&
         GPU_UCMD_COMPLETION_OPCODE(completion)==step.opcode && GPU_UCMD_COMPLETION_SUCCESS(completion) &&
         !GPU_UCMD_COMPLETION_STATUS(completion) && irq==(GPU_IRQ_ENABLE|GPU_IRQ_PENDING),
-        "GJP4 completion did not match the active command");
+        "feedback completion did not match the active command");
       if(control && action==OPENGPU_TF_ACTION_EVICT)checkpoint_result={completion,low,high};
-      if(!control)for(unsigned n=0;n<result.size();++n)result[n]=bus.read(joint_geometry_detail_address(n));
+      if(!control) {
+        for(unsigned n=0;n<result.size();++n)result[n]=bus.read(detail_address(n));
+        if(vertex)
+          require(result[OPENGPU_NATIVE_BINNED_COMPLETION_MAGIC_WORD]==OPENGPU_NATIVE_BINNED_COMPLETION_MAGIC &&
+            result[OPENGPU_NATIVE_BINNED_COMPLETION_CONTEXT_WORD]==context &&
+            result[OPENGPU_NATIVE_BINNED_COMPLETION_PASS_WORD]==(phase==1 ? 1u : 2u) &&
+            result[OPENGPU_NATIVE_BINNED_COMPLETION_GENERATION_WORD]==(phase==1 ? 1u : 2u),
+            "vertex feedback completion belongs to a different draw");
+      }
     } else {
       // POP clears validity and the detail words. The raw completion retains
       // the last result until another command overwrites it.
       require(status==GPU_UCMD_STATUS_READY && irq==GPU_IRQ_ENABLE &&
         !sim.model->io_m_irq && agent.drained() && !agent.traffic.read_faults && !agent.traffic.write_faults &&
         std::array{completion,low,high}==checkpoint_result && checkpoint_hold>=32,
-        "GJP4 final retirement did not drain or lost the evicted completion");
+        "feedback retirement did not drain or lost the evicted completion");
       for(unsigned n=0;n<result.size();++n)
-        require(!bus.read(joint_geometry_detail_address(n)),"GJP4 final POP retained stale GNZ3 detail");
+        require(!bus.read(detail_address(n)),"feedback POP retained stale draw detail");
       memory.write((output/("record-"+std::to_string(phase==4 ? 0 : 1)+".memory")).string());
     }
     atomic_json(session/(stem+".response"),[&](auto &out) {
