@@ -776,7 +776,11 @@ int native_kernel_session_add_context(struct native_kernel_session *s,uint32_t i
 void *native_kernel_original_allocate(struct native_kernel_session *s,uint32_t h,uint64_t bytes)
 {
     struct native_original *o;
-    if(!s || !h || !bytes || (bytes&4095) || bytes>SIZE_MAX || original_handle(s,h))return NULL;
+    if(!s || !h || !bytes || (bytes&4095) || bytes>SIZE_MAX)return NULL;
+    /* DRM can recycle a closed handle while an older job holds the object.
+     * The newest allocation heads the lookup list. Jobs keep GEM pointers. */
+    o=original_handle(s,h);
+    if(o && o->visible)return NULL;
     running=s;o=calloc(1,sizeof(*o));if(!o)return NULL;
     if(opengpu_buffer_alloc(&s->gpu,&o->backing,(size_t)bytes)){free(o);return NULL;}
     o->gem.base=(struct drm_gem_object){.resv=&o->resv,.size=(size_t)bytes};
@@ -1064,11 +1068,12 @@ static struct opengpu_native_frame_gem test_gem(struct native_kernel_session *s,
     u32 h=++test_next_handle;assert(native_kernel_original_allocate(s,h,(bytes+4095u)&~4095u));
     return (struct opengpu_native_frame_gem){h,0,bytes};
 }
-static void test_record_init(struct native_kernel_session *s,struct native_test_record *r,u32 code,u32 defaults)
+static void test_record_context(struct native_kernel_session *s,struct native_test_record *r,
+    u32 code,u32 defaults,u32 id)
 {
     const struct opengpu_native_binned_host_caps caps={{0x474e4303,8,0x474e4a01,0x08000200,0xc2100800,0x08000800,0xe4908000,0x902}};
     struct opengpu_native_frame_request request={.caps=&caps,.width=4,.height=4,.samples=1,
-        .color_mask=1,.context=s->context.id,.pass=8,.generation=9,.state_count=1,.scratch_stride=8192};
+        .color_mask=1,.context=id,.pass=8,.generation=9,.state_count=1,.scratch_stride=8192};
     memset(r,0,sizeof(*r));
     request.attachments[0].format=26;request.attachments[0].channel_mask=15;
     request.attachments[0].image=(struct opengpu_native_frame_image){.gem=test_gem(s,1024),.row_pitch=64,.store=1};
@@ -1077,12 +1082,12 @@ static void test_record_init(struct native_kernel_session *s,struct native_test_
     assert(!opengpu_native_frame_encode(&request,&r->encoded));
     const u32 j[]={0x474e4a01,512,1,16,16,16,4,4},d[]={0x474e4401,2048,1,16,16,16,4,4};
     memcpy(r->job,j,sizeof(j));memcpy(r->draw,d,sizeof(d));
-    r->job[17]=1;r->job[20]=2048;r->job[24]=s->context.id;r->job[25]=9;r->job[26]=8;
-    r->draw[31]=1;r->draw[311]=3;r->draw[314]=s->context.id;r->draw[315]=9;r->draw[316]=8;
+    r->job[17]=1;r->job[20]=2048;r->job[24]=id;r->job[25]=9;r->job[26]=8;
+    r->draw[31]=1;r->draw[311]=3;r->draw[314]=id;r->draw[315]=9;r->draw[316]=8;
     r->draw[325]=1;r->draw[327]=2;r->draw[346]=1;
     r->state[0]=0x47465301;r->state[1]=512;r->state[2]=1;r->state[3]=4;
-    r->state[4]=s->context.id;r->state[5]=8;r->state[6]=9;r->state[27]=1;r->state[28]=4;
-    r->state[30]=1;r->state[31]=1;r->state[32]=1;r->state[36]=s->context.id;r->state[37]=9;
+    r->state[4]=id;r->state[5]=8;r->state[6]=9;r->state[27]=1;r->state[28]=4;
+    r->state[30]=1;r->state[31]=1;r->state[32]=1;r->state[36]=id;r->state[37]=9;
     r->state[38]=8;r->state[56]=1;r->state[93]=1;r->state[94]=1;
     r->plan.vertex_program=(struct drm_opengpu_native_program_view){.handle=code,.bytes=4};
     r->plan.fragment_program=r->plan.vertex_program;
@@ -1090,30 +1095,36 @@ static void test_record_init(struct native_kernel_session *s,struct native_test_
     r->plan.fragment_uniforms=r->plan.vertex_uniforms;
     struct opengpu_native_frame_gem vs=test_gem(s,4096);
     r->plan.vertex_scratch=(struct drm_opengpu_compute_uniform_view){.handle=vs.handle,.bytes=4096};
-    r->submit=(struct drm_opengpu_submit_native_binned){.version=1,.context_id=s->context.id,.out_syncobj=2,
+    r->submit=(struct drm_opengpu_submit_native_binned){.version=1,.context_id=id,.out_syncobj=2,
         .job=(uintptr_t)r->job,.frame=(uintptr_t)&r->encoded.frame,.draws=(uintptr_t)r->draw,.draws_bytes=sizeof(r->draw),
         .states=(uintptr_t)r->state,.states_bytes=sizeof(r->state),.plans=(uintptr_t)&r->plan,.plan_count=1,
         .plan_stride=sizeof(r->plan),.resources=(uintptr_t)r->encoded.resources,
         .resource_count=r->encoded.resource_count,.resource_stride=sizeof(r->encoded.resources[0]),.fence_seqno=0xfeed};
 }
+static void test_record_init(struct native_kernel_session *s,struct native_test_record *r,u32 code,u32 defaults)
+{test_record_context(s,r,code,defaults,s->context.id);}
 static unsigned test_observations;
 static void test_observe(void *record,u32 h,u64 offset,u32 bytes,const void *data)
 {assert(record==&test_observations && h && bytes && data);(void)offset;++test_observations;}
-static u32 test_read_va(struct native_kernel_session *s,u32 va)
+static u32 test_context_read_va(struct opengpu_render_context *context,u32 va)
 {
-    const struct opengpu_buffer *l1=vm_live_l1(&s->context.vm,va/MMU_SUPERPAGE_SIZE);assert(l1);
+    const struct opengpu_buffer *l1=vm_live_l1(&context->vm,va/MMU_SUPERPAGE_SIZE);assert(l1);
     u32 leaf=((u32 *)l1->cpu)[(va%MMU_SUPERPAGE_SIZE)/4096];assert(leaf&2u);
     u64 pa=((u64)(leaf>>10)<<12)+(va&4095);
     for(struct fixture_buffer_record *b=fixture_buffers;b;b=b->next)if(pa>=b->dma && pa+4<=b->dma+b->size){
         const u8 *p=(const u8 *)b->cpu+(pa-b->dma);return (u32)p[0]|((u32)p[1]<<8)|((u32)p[2]<<16)|((u32)p[3]<<24);
     }assert(0);return 0;
 }
+static u32 test_read_va(struct native_kernel_session *s,u32 va)
+{return test_context_read_va(&s->context,va);}
 static u32 test_default_word(struct native_kernel_session *s,unsigned index)
 {
     struct opengpu_sched_job *job=native_record(s,index);u32 va;assert(job);
     assert(!opengpu_private_snapshot_native_job_address(job->native_owner,job->native_job_segment,&va));
-    u32 draws=test_read_va(s,va+16*4),root=test_read_va(s,draws+507*4);
-    return test_read_va(s,test_read_va(s,test_read_va(s,root+13*4)+8*4));
+    struct opengpu_render_context *context=job->context;
+    u32 draws=test_context_read_va(context,va+16*4),root=test_context_read_va(context,draws+507*4);
+    u32 table=test_context_read_va(context,root+13*4);
+    return test_context_read_va(context,test_context_read_va(context,table+8*4));
 }
 static struct opengpu_sched_job *test_ordinary_queue(struct native_kernel_session *s,
     struct opengpu_render_context *context)
@@ -1351,6 +1362,39 @@ static void test_joint_geometry_texture_submit(void)
     puts("checked texture ioctl: combined96, compressed ASTC footprint, border color, producer wait and retirement PASS (C only)");
 }
 
+static void test_reused_native_handle(void)
+{
+    struct native_kernel_session *s=native_kernel_session_create(7);
+    assert(s && !native_kernel_session_add_context(s,8));
+    u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle;
+    struct native_original *old=original_handle(s,defaults);
+    struct native_test_record a,b;
+    word(original_handle(s,code)->gem.vaddr,0,0x30500073u);
+    word(old->gem.vaddr,4,0x11223344u);
+    test_record_init(s,&a,code,defaults);
+    test_record_context(s,&b,code,defaults,8);
+    assert(!native_kernel_submit(s,&a.submit,NULL,NULL) && old->refs==2);
+    assert(!native_kernel_original_allocate(s,defaults,4096));
+    assert(!native_kernel_original_close(s,defaults) && old->refs==1);
+    assert(native_kernel_submit(s,&b.submit,NULL,NULL)==-ENOENT);
+    assert(s->count==1 && b.submit.fence_seqno==0xfeed && s->alternate_context.references==1);
+    assert(native_kernel_original_allocate(s,defaults,4096));
+    struct native_original *newer=original_handle(s,defaults);
+    assert(newer!=old && newer->backing.dma!=old->backing.dma);
+    word(newer->gem.vaddr,4,0x55667788u);
+    b.state[4]=s->context.id;
+    assert(native_kernel_submit(s,&b.submit,NULL,NULL)==-EINVAL && newer->refs==1 && s->count==1);
+    b.state[4]=s->alternate_context.id;
+    assert(!native_kernel_submit(s,&b.submit,NULL,NULL));
+    assert(native_record(s,0)->context==&s->context && native_record(s,1)->context==&s->alternate_context);
+    assert(!native_kernel_original_close(s,defaults) && old->refs==1 && newer->refs==1);
+    assert(test_default_word(s,0)==0x11223344u && test_default_word(s,1)==0x55667788u);
+    assert(!native_kernel_retire(s,1,-ECANCELED));
+    assert(!newer->refs && old->refs==1 && test_default_word(s,0)==0x11223344u);
+    assert(!native_kernel_retire(s,0,0) && !old->refs);
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+}
+
 static void test_rejected_native_quarantine(void)
 {
     struct native_kernel_session *s=native_kernel_session_create(7);
@@ -1401,6 +1445,7 @@ int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
 {
     native_test_profile();
     test_rejected_native_quarantine();
+    test_reused_native_handle();
     struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
 #ifndef OPENGPU_NATIVE_MMIO
     test_geometry_async_dispatch(s);
