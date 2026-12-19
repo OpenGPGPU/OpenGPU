@@ -1123,9 +1123,13 @@ static int public_gles_uploads(const char *path, const char *compute, const char
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        /* Require one for the missing alpha even when RGBX padding is zero. */
+        const bool rgb = item->internal == GL_RGB8 || item->internal == GL_SRGB8 ||
+                         item->internal == GL_RGB8_SNORM;
         const int written = snprintf(fragment + length, sizeof(fragment) - length,
-            "color.%c+=float(texture(images[%u],p).r)*(%s%u.0/255.0);",
-            "rgba"[slot / 4], slot, public_uploads == signed_uploads ? "-" : "", weight);
+            "{%svec4 t=texture(images[%u],p);color.%c+=float(t.r)%s*(%s%u.0/255.0);}",
+            groups[group].prefix, slot, "rgba"[slot / 4], rgb ? "*t.a" : "",
+            public_uploads == signed_uploads ? "-" : "", weight);
         assert(written > 0 && (size_t)written < sizeof(fragment) - length);
         length += written;
     }
