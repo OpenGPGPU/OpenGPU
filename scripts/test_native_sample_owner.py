@@ -348,6 +348,24 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual(sampler_pixel(2, 2), bytes((140, 76, 210, 146)))
         self.assertEqual(sampler_pixel(3, 3), bytes((143, 79, 209, 145)))
 
+    def test_public_texture_uploads_cover_exact_storage_widths_and_depth_packing(self):
+        from native_sample_owner_oracle import GLES_UPLOAD_FORMATS, gles_upload_row
+
+        self.assertCountEqual([fmt for group in GLES_UPLOAD_FORMATS.values() for fmt, _, _ in group], range(54))
+        payloads = {}
+        for group in GLES_UPLOAD_FORMATS.values():
+            self.assertLessEqual(len(group), 15)
+            for slot, (fmt, size, red) in enumerate(group):
+                row = gles_upload_row(fmt, size, red, slot)
+                self.assertEqual(len(row), 4 * size)
+                payloads[fmt] = [int.from_bytes(row[i:i + size], 'little') for i in range(0, len(row), size)]
+        self.assertEqual(payloads[4], [0xf800, 0, 0xf800, 0])
+        self.assertEqual(payloads[5], [0, 0xf000, 0xf000, 0])
+        self.assertEqual(payloads[46], [0, 255, 255, 255])
+        self.assertEqual(payloads[44], [0, 0, 0xffffffff, 0xffffffff])
+        self.assertEqual(payloads[52], [0x5a000000, 0x5a000000, 0x5affffff, 0x5a000000])
+        self.assertEqual(payloads[53], [0x5a3f800000, 0x5a00000000, 0x5a3f800000, 0x5a00000000])
+
     def test_split_fragment_texture_table_requires_reversed_high_units(self):
         from types import SimpleNamespace
         from native_sample_owner_oracle import verify_combo_texture_table

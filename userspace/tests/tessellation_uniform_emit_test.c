@@ -558,6 +558,18 @@ static void check_ordinary_repeated_literals(void)
 static void check_texel_offsets(void)
 {
     struct tgsi_full_instruction in = tgsi_default_full_instruction();
+    const unsigned kinds[] = {TGSI_RETURN_TYPE_SINT, TGSI_RETURN_TYPE_UINT};
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(*kinds); ++i) {
+        in.Texture.ReturnType = kinds[i];
+        in.Texture.Texture = TGSI_TEXTURE_CUBE;
+        assert(opengpu_checked_texture_token(TGSI_OPCODE_TEX, &in.Texture));
+        assert(!opengpu_checked_texture_token(TGSI_OPCODE_TXF, &in.Texture));
+        in.Texture.Texture = TGSI_TEXTURE_SHADOWCUBE;
+        assert(!opengpu_checked_texture_token(TGSI_OPCODE_TEX, &in.Texture));
+        in.Texture.Texture = TGSI_TEXTURE_3D;
+        assert(opengpu_checked_texture_token(TGSI_OPCODE_TXL, &in.Texture));
+        assert(opengpu_checked_texture_token(TGSI_OPCODE_TXF, &in.Texture));
+    }
     in.Texture.NumOffsets = 1;
     in.Texture.ReturnType = TGSI_RETURN_TYPE_FLOAT;
     in.TexOffsets[0] = (struct tgsi_texture_offset){
