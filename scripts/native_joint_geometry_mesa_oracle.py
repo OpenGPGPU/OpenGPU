@@ -1618,7 +1618,7 @@ def verify_projective_programs(code, *, volume=False, shadow=False):
         if volume and stage == 3:
             require((6, 2) in texture_program_outputs(program, stage, (6,)),
                     'original geometry shader lost its 3D mip depth query')
-        if volume == 'offset':
+        if volume in ('offset', 'gradient'):
             # Projection precedes the signed texel displacement. Validate
             # the scalar GS and four vector programs independently of the
             # final texel, which can alias under repeat or mirrored repeat.
@@ -1629,12 +1629,17 @@ def verify_projective_programs(code, *, volume=False, shadow=False):
             opcode, shift = (0x0b, 25) if stage == 3 else (0x2b, 26)
             pair = next(i for i, w in enumerate(words) if w & 127 == opcode and
                         w >> shift == 3 and w >> 12 & 7 == 6)
-            # x=-1, y=+1, z=+2 in word 13. GS loads x26 directly,
-            # the other stages first broadcast x10 to v26.
-            setup = [0x21f00d13] if stage == 3 else [0x21f00513, 0x5e054d57]
-            require(words[pair - 2 - len(setup):pair - 2] == setup and
-                    words[pair] >> 20 & 31 == 26, f'original stage {stage} lost the signed 3D offsets')
-            verify_texture_control(program, stage, 4, 1)
+            # For gradients, dR/dy stays in v26 alongside the packed
+            # offset in v27. Other modes load the offset into x26 or v26.
+            gradient = volume == 'gradient' and stage in (0, 4)
+            if gradient:
+                valid = (words[pair - 2:pair] == [0x21f00513, 0x5e054dd7] and
+                         words[pair] >> 15 & 0x3ff == (27 << 5 | 26))
+            else:
+                setup = [0x21f00d13] if stage == 3 else [0x21f00513, 0x5e054d57]
+                valid = words[pair - 2 - len(setup):pair - 2] == setup and words[pair] >> 20 & 31 == 26
+            require(valid, f'original stage {stage} lost the signed 3D offsets')
+            verify_texture_control(program, stage, 4, 2 if gradient else 1)
         if shadow:
             verify_texture_control(program, stage, 4, 4)
         divider = 0x18000053 if stage == 3 else 0x82001057
