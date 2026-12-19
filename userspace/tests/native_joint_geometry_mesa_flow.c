@@ -3871,12 +3871,37 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
 
 static int image_extent_preflight(void)
 {
+    /* A sampled 2D chain can also be a render target. Its two smaller
+     * levels still own complete, independently pitched rows. */
+    struct pipe_resource rgba = {
+        .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R8G8B8A8_UNORM, .last_level = 2,
+        .width0 = 5, .height0 = 3, .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW,
+    };
+    struct opengpu_image_layout layout;
+    assert(opengpu_gallium_sampled_mip_layout(&rgba, &layout));
+    assert(layout.levels == 3 && layout.bytes == 320 && layout.level[0].row_pitch == 64 &&
+        layout.level[1].offset == 192 && layout.level[1].width == 2 && layout.level[1].height == 1 &&
+        layout.level[2].offset == 256 && layout.level[2].width == 1 && layout.level[2].height == 1);
+    rgba.bind |= PIPE_BIND_RENDER_TARGET;
+    assert(opengpu_gallium_sampled_mip_layout(&rgba, &layout));
+    const struct pipe_box texel = {.width = 1, .height = 1, .depth = 1};
+    uint64_t first = 0, end = 0;
+    assert(opengpu_gallium_image_region(&layout, &layout.level[2], &texel, &first, &end));
+    assert(first == 256 && end == 260);
+    rgba.last_level++;
+    assert(!opengpu_gallium_sampled_mip_layout(&rgba, &layout));
+    rgba.last_level--;
+    rgba.array_size = 2;
+    assert(!opengpu_gallium_sampled_mip_layout(&rgba, &layout));
+    rgba.array_size = 1;
+    rgba.nr_samples = rgba.nr_storage_samples = 2;
+    assert(!opengpu_gallium_sampled_mip_layout(&rgba, &layout));
+
     struct pipe_resource image = {
         .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_ASTC_4x4,
         .width0 = 2048, .height0 = 2048, .depth0 = 1, .array_size = 1,
         .bind = PIPE_BIND_SAMPLER_VIEW,
     };
-    struct opengpu_image_layout layout;
     assert(opengpu_gallium_sampled_mip_layout(&image, &layout));
     assert(layout.levels == 1 && layout.level[0].row_pitch == 8192 &&
         layout.level[0].plane_pitch == 4194304 && layout.bytes == 4194304);
@@ -3894,7 +3919,6 @@ static int image_extent_preflight(void)
     assert(layout.levels == 12 && layout.bytes == 33555840 && tail->offset == 33555456 &&
         tail->width == 1 && tail->height == 1 && tail->planes == 6 && tail->plane_pitch == 64);
     struct pipe_box last_face = {.z = 5, .width = 1, .height = 1, .depth = 1};
-    uint64_t first = 0, end = 0;
     assert(opengpu_gallium_image_region(&layout, tail, &last_face, &first, &end));
     assert(first == 33555776 && end == 33555792);
     last_face.z = 6;
