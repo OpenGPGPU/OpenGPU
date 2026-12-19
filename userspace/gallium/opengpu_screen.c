@@ -247,6 +247,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return opengpu_screen_vertex_feedback(screen) ? OPENGPU_TF_SEPARATE_COMPONENTS : 0;
     case PIPE_CAP_MAX_STREAM_OUTPUT_INTERLEAVED_COMPONENTS:
         return opengpu_screen_vertex_feedback(screen) ? OPENGPU_TF_INTERLEAVED_COMPONENTS : 0;
+    case PIPE_CAP_DITHERING: {
+        const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
+        return sample && opengpu_native_sample_ordered_dither(&sample->limits);
+    }
     case PIPE_CAP_SAMPLE_SHADING:
     case PIPE_CAP_FORCE_PERSAMPLE_INTERP: {
         const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
