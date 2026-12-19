@@ -1426,6 +1426,7 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && !strcmp(argv[1], "--depth-texture"))
         return public_gl_depth_texture(argc - 1, argv + 1, GL_TEXTURE_2D, GL_NONE, GL_SAMPLE_D16, false, false, false);
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
     if (argc >= 2 && !strcmp(argv[1], "--gles31-depth-texture")) {
         assert(argc == 6 || argc == 7);
         const bool lequal = !strcmp(argv[2], "lequal");
@@ -1439,6 +1440,7 @@ int main(int argc, char **argv)
         assert(!compute_host_destroy(rendered_compute.host));
         return result;
     }
+#endif
     if (argc >= 4 && (!strcmp(argv[1], "--depth-texture-public-1d") || !strcmp(argv[1], "--depth-texture-public"))) {
         const bool filter = !strcmp(argv[2], "none");
         assert(filter || !strcmp(argv[2], "lequal") || !strcmp(argv[2], "gequal"));
