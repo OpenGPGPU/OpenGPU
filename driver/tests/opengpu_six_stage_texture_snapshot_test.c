@@ -99,6 +99,40 @@ static void verify_texture_stage(struct opengpu_private_snapshot *owner,
     assert(((u64)(pte >> 10) << 12) + texels - base == physical);
 }
 
+static void check_direct_texture_scope(struct opengpu_render_context *context, struct texture_fixture *fixture,
+    const struct opengpu_six_stage_texture_binding_source *bindings)
+{
+    const u32 vs = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
+    const u32 tcs = OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
+    const struct opengpu_six_stage_texture_snapshot_roots untouched = {.stage_mask = 0xabcdef};
+    struct opengpu_six_stage_texture_source source = {0};
+    struct opengpu_six_stage_texture_snapshot_roots roots = untouched;
+    struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(context->gpu, context);
+    const u32 before = fixture->resolves;
+
+    assert(!IS_ERR(owner));
+    assert(opengpu_native_draw_texture_snapshot_append(owner, &source, 7, 11, 13,
+        resolve_texture, fixture, &roots) == -EINVAL);
+    source.stages[vs] = (struct opengpu_six_stage_texture_stage_source){bindings, 32};
+    source.maps[vs].active_mask = 1u << 17;
+    source.maps[vs].units[17] = 95;
+    assert(opengpu_native_draw_texture_snapshot_append(owner, &source, 7, 11, 13,
+        resolve_texture, fixture, &roots) == -EINVAL);
+    source.maps[vs].units[17] = 17;
+    source.stages[tcs] = source.stages[vs];
+    assert(opengpu_native_draw_texture_snapshot_append(owner, &source, 7, 11, 13,
+        resolve_texture, fixture, &roots) == -EINVAL);
+    assert(fixture->resolves == before && !memcmp(&roots, &untouched, sizeof(roots)));
+    source.stages[tcs] = (struct opengpu_six_stage_texture_stage_source){0};
+    assert(!opengpu_native_draw_texture_snapshot_append(owner, &source, 7, 11, 13,
+        resolve_texture, fixture, &roots));
+    assert(roots.stage_mask == (1u << vs) && fixture->resolves == before + 1);
+    assert(!opengpu_private_snapshot_prepare(owner));
+    assert(!opengpu_private_snapshot_publish(owner));
+    assert(!opengpu_private_snapshot_retire(owner));
+    assert(context->references == 1 && !context->vm.reservations && !context->gpu->mmu.snapshot_leases);
+}
+
 int main(void)
 {
     enum { tcs = OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS, tes = OPENGPU_SIX_STAGE_TEXTURE_STAGE_TES };
@@ -136,6 +170,7 @@ int main(void)
         .sampler = {.min_filter = 4},
         .levels = levels, .level_count = 2,
     };
+    check_direct_texture_scope(&context, &fixture, control);
     evaluation[31] = control[17];
     evaluation[31].texels.handle = 2;
     evaluation[31].texels.offset = 64;
