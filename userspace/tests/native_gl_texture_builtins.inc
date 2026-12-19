@@ -17605,6 +17605,8 @@ static int public_es31_line_clip(const char *graphics_profile, const char *compu
                                                              submit_public_es31_clip, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
+    if (guard)
+        check_multisample_line_queries(false);
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
@@ -18067,6 +18069,8 @@ static int public_es31_point_clip(const char *graphics_profile, const char *comp
                                                              submit_public_es31_clip, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
+    if (guard)
+        check_multisample_line_queries(false);
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
