@@ -308,8 +308,8 @@ class SampleProtocolTests(unittest.TestCase):
                                 ranges=[(base, base + 4096, 0)])
         view = dict(allocation=dict(physical=base, bytes=4096), offset=0, bytes=388)
 
-        def check(writable=()):
-            verify_rgba8_mips(space, dict(textures=[view]), space, writable, root, fields)
+        def check(writable=(), *, filtered=False):
+            verify_rgba8_mips(space, dict(textures=[view]), space, writable, root, fields, filtered=filtered)
 
         check()
         with self.assertRaisesRegex(ValueError, 'read-only'):
@@ -319,6 +319,34 @@ class SampleProtocolTests(unittest.TestCase):
             with self.subTest(address=address), self.assertRaises(ValueError):
                 check()
             data[address] ^= 1
+
+        # Bind a separate sampler and replace the middle of level zero.
+        struct.pack_into('<5Iff', data, sampler + 28, 5, 1, 2, 1, 0, 0.5, 1.5)
+        struct.pack_into('<4I', data, image + 96, 2, 0, 3, 1)
+        for offset, rows in (
+            (0, ((8, 12, 16, 20), (24, 36, 40, 36), (40, 52, 56, 52), (56, 60, 64, 68))),
+            (256, ((72, 76), (88, 92))),
+            (384, ((136,),)),
+        ):
+            for y, row in enumerate(rows):
+                for x, value in enumerate(row):
+                    struct.pack_into('4B', data, base + offset + y * 64 + x * 4,
+                                     value, value + 32, value + 64, value + 96)
+        check(filtered=True)
+        for address in (sampler + 28, sampler + 36, sampler + 40, sampler + 48, sampler + 52,
+                        image + 100, base + 68, base + 136, base + 324):
+            data[address] ^= 1
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                check(filtered=True)
+            data[address] ^= 1
+
+    def test_public_sampler_trilinear_mirror_clamp_and_swizzle(self):
+        from native_sample_owner_oracle import sampler_pixel
+
+        self.assertEqual(sampler_pixel(0, 0), bytes((105, 41, 200, 136)))
+        self.assertEqual(sampler_pixel(1, 1), bytes((110, 46, 205, 141)))
+        self.assertEqual(sampler_pixel(2, 2), bytes((140, 76, 210, 146)))
+        self.assertEqual(sampler_pixel(3, 3), bytes((143, 79, 209, 145)))
 
     def test_split_fragment_texture_table_requires_reversed_high_units(self):
         from types import SimpleNamespace
