@@ -158,8 +158,73 @@ static void check_uniform_barriers(void)
     scoped_barrier_check(p, false); /* First iteration can start uniform and then diverge. */
 }
 
+static void check_texture(struct program p, unsigned units, bool want)
+{
+    const uint32_t checked[] = {units, 0, 0};
+    emit(&p, OPENGPU_SHADER_CEASE);
+    for (unsigned shared = 0; shared <= 1; ++shared) {
+        bool valid = opengpu_compute_shader_validate_words_checked_textures(
+            p.w, p.n, 12, 4, false, false, true, true, false, false, false, false, false,
+            shared ? 0x10000000u : 0, shared ? 16384 : 0, shared ? 16 : 0, false, shared, checked);
+        if (valid != want)
+            fprintf(stderr, "texture prefix case %u, shared %u, expected %d got %d\n",
+                    checks, shared, want, valid);
+        assert(valid == want);
+        ++checks;
+    }
+}
+
+static void check_texture_prefix(void)
+{
+    const uint32_t param = 3u << 26 | 1u << 25 | 2u << 20 | 2u << 15 | 0x2bu;
+    const uint32_t size = 6u << 25 | 10u << 15 | 10u << 7 | 0x0bu;
+    const uint32_t operands = 1u << 25 | 2u << 20 | 2u << 15 | 3u << 7 | 0x2bu;
+    struct program p = start();
+    emit(&p, 10u << 7 | 0x13u);
+    emit(&p, size);
+    for (unsigned pair = 0; pair < 8; ++pair) emit(&p, param | pair << 12);
+    unsigned read = p.n;
+    emit(&p, 28u << 26 | operands);
+    unsigned sync = scope(&p, 1, 1, 0);
+    p.w[sync + 1] = branch(0, 3, 2, opengpu_shader_simt_displacement(p.w[sync + 1]));
+    check_texture(p, 1, true);
+    check_texture(p, 0, false); /* Legacy texture access. */
+    check_texture(p, 2, false); /* Scalar size query of an absent unit. */
+    struct program fetch = p;
+    fetch.w[read] = 5u << 26 | operands;
+    check_texture(fetch, 1, true);
+    struct program bad = p;
+    bad.w[read] |= 29u << 15; /* Undefined v31. */
+    check_texture(bad, 1, false);
+    bad = p;
+    bad.w[0] = 0xc100f057u;
+    memmove(bad.w + sync + 1, bad.w + sync, (bad.n - sync) * sizeof(bad.w[0]));
+    bad.w[sync] = 0x01007557u;
+    ++bad.n;
+    check_texture(bad, 1, false); /* Short VL at the read, restored before branching. */
+    bad = p;
+    bad.w[read - 1] = param | 6u << 12;
+    check_texture(bad, 1, false); /* Missing pair seven. */
+    bad = p;
+    bad.w[read] &= ~(1u << 25);
+    check_texture(bad, 1, false);
+    bad = p;
+    bad.w[read] = 4u << 26 | operands; /* Filtered sampling is outside this prefix. */
+    check_texture(bad, 1, false);
+    bad = p;
+    bad.w[sync + 2] = param;
+    check_texture(bad, 1, false);
+    emit(&p, param);
+    check_texture(p, 1, false); /* Even after reconvergence. */
+    p = start();
+    emit(&p, param);
+    scope(&p, 1, 1, 0);
+    check_texture(p, 1, false);
+}
+
 int main(void)
 {
+    check_texture_prefix();
     struct program p=start();scope(&p,1,1,0);emit(&p,v(0,4,4,0,3));check(p,1,0);
     p=start();scope(&p,0,0,0);check(p,1,0);
     p=start();scope(&p,1,0,0);emit(&p,v(0,4,4,0,3));check(p,0,0);
