@@ -481,7 +481,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += texture_capabilities
         if public_gles_textures in ('3.1 line-guard-band draw', '3.1 point-guard-band draw',
                                     '3.2 helper-derivatives draw', '3.2 fused-rounding draw',
-                                    '3.2 stage-precision draw'):
+                                    '3.2 stage-precision draw', '3.2 region-copy draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
@@ -1276,6 +1276,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-projective-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 projective draw',
                       help='check implicit, explicit and gradient LOD after projection')
+    mode.add_argument('--public-gles32-region-copy-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 region-copy draw',
+                      help='replay projected lookups after GLES 3.2 array and mip image copies')
     mode.add_argument('--public-gles31-projective-offset-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 projective-offset draw',
                       help='check signed texel offsets and an integer fetch driven by textureSize')
@@ -2008,6 +2011,8 @@ def main(argv=None):
                                  'the discard framebuffer output'),
             '3.1 projective draw': (verify_public_gles31_projective_draw,
                                     'projected lookups across three original mip levels'),
+            '3.2 region-copy draw': (verify_public_gles31_projective_draw,
+                                     'projected lookups across three copied original mip levels'),
             '3.1 projective-offset draw': (partial(verify_public_gles31_projective_draw, offsets=True),
                                            'projected offsets, mip size and offset integer fetch'),
             '3.1 mip-sampler draw': (verify_public_gles31_mip_sampler_draw,

@@ -51,6 +51,7 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
 GLES32_FRAGMENT_DRAWS = {
+    '--gles32-region-copy-draw': 'a layered image copy, three destination mips and projected lookups',
     '--gles32-helper-derivatives-draw': 'quad derivatives at a primitive edge and conditional discard',
     '--gles32-fused-rounding-draw': 'fused and separate precise arithmetic on interpolated inputs',
     '--gles32-stage-precision-draw': 'vertex and fragment fused arithmetic with precise consumers',
