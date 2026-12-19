@@ -7108,6 +7108,119 @@ static void blit(struct pipe_context *pipe, const struct pipe_blit_info *info)
         gpu_failed("unsupported or invalid image blit");
 }
 
+/* A raw image copy preserves every block and every sample. Renderable
+ * multisample images interleave samples per pixel, while sample-only
+ * textures store one plane per sample inside each array layer. */
+struct image_copy_view {
+    uint8_t *map;
+    size_t row, layer, pixel, sample;
+    unsigned bytes, samples;
+};
+
+static bool image_copy_view(struct opengpu_resource *res, unsigned mip,
+    unsigned x, unsigned y, unsigned z, unsigned columns, unsigned rows, unsigned layers,
+    struct image_copy_view *out)
+{
+    const struct opengpu_image_layout *image = &res->image;
+    if (!res->gpu || mip >= image->levels || mip >= ARRAY_SIZE(image->level) ||
+        !image->bytes || image->bytes > pipe_opengpu_resource_size(res->gpu))
+        return false;
+    const struct opengpu_image_level *level = &image->level[mip];
+    const unsigned bw = MAX2(image->block_width, 1u), bh = MAX2(image->block_height, 1u);
+    const unsigned samples = MAX2(res->base.nr_samples, 1u);
+    const bool interleaved = res->joint_color || res->joint_depth;
+    const unsigned packed = interleaved ? samples : 1;
+    const unsigned planes = samples / packed;
+    const unsigned bytes = image->block_bytes / packed;
+    if ((samples != 1 && samples != 2 && samples != 4) ||
+        samples != MAX2(res->base.nr_storage_samples, 1u) ||
+        (samples > 1 && (bw != 1 || bh != 1)) ||
+        !bytes || bytes > 16 || bytes * packed != image->block_bytes ||
+        x % bw || y % bh || x >= level->width || y >= level->height ||
+        z >= level->planes || layers > level->planes - z ||
+        columns > opengpu_gallium_block_count(level->width - x, bw) ||
+        rows > opengpu_gallium_block_count(level->height - y, bh) ||
+        ((uint64_t)x / bw + columns) * image->block_bytes > level->row_pitch ||
+        ((uint64_t)y / bh + rows) * level->row_pitch > level->plane_pitch / planes ||
+        level->plane_pitch % planes || level->offset > image->bytes ||
+        (uint64_t)level->planes * level->plane_pitch > image->bytes - level->offset)
+        return false;
+    uint8_t *map = pipe_opengpu_resource_map(res->gpu);
+    if (!map)
+        return false;
+    *out = (struct image_copy_view){
+        .map = map + opengpu_gallium_image_plane_offset(level, z) +
+            (size_t)(y / bh) * level->row_pitch + (size_t)(x / bw) * image->block_bytes,
+        .row = level->row_pitch, .layer = level->plane_pitch, .pixel = image->block_bytes,
+        .sample = interleaved ? bytes : level->plane_pitch / planes,
+        .bytes = bytes, .samples = samples,
+    };
+    return true;
+}
+
+static int copy_image_region(struct opengpu_context *ctx, struct opengpu_resource *dst,
+    unsigned dst_level, unsigned dstx, unsigned dsty, unsigned dstz,
+    struct opengpu_resource *src, unsigned src_level, const struct pipe_box *box)
+{
+    struct image_copy_view from, to;
+    if (!box || box->width <= 0 || box->height <= 0 || box->depth <= 0 ||
+        box->x < 0 || box->y < 0 || box->z < 0 ||
+        src->base.screen != ctx->base.screen || dst->base.screen != ctx->base.screen ||
+        src_level >= src->image.levels || src_level >= ARRAY_SIZE(src->image.level) ||
+        dst_level >= dst->image.levels || dst_level >= ARRAY_SIZE(dst->image.level) ||
+        dstx > INT_MAX || dsty > INT_MAX || dstz > INT_MAX)
+        goto invalid;
+    const unsigned bw = MAX2(src->image.block_width, 1u), bh = MAX2(src->image.block_height, 1u);
+    const unsigned columns = opengpu_gallium_block_count(box->width, bw);
+    const unsigned rows = opengpu_gallium_block_count(box->height, bh);
+    const bool same_blocks = bw == MAX2(dst->image.block_width, 1u) && bh == MAX2(dst->image.block_height, 1u);
+    const struct pipe_box target = {.x = dstx, .y = dsty, .z = dstz,
+        .width = box->width, .height = box->height, .depth = box->depth};
+    uint64_t offset, end;
+    if (!opengpu_gallium_image_region(&src->image, &src->image.level[src_level], box, &offset, &end) ||
+        (same_blocks && !opengpu_gallium_image_region(&dst->image, &dst->image.level[dst_level],
+                                                     &target, &offset, &end)) ||
+        !image_copy_view(src, src_level, box->x, box->y, box->z, columns, rows, box->depth, &from) ||
+        !image_copy_view(dst, dst_level, dstx, dsty, dstz, columns, rows, box->depth, &to) ||
+        from.samples != to.samples || from.bytes != to.bytes ||
+        (pipe_opengpu_resource_size(dst->gpu) & 63u))
+        goto invalid;
+
+    /* Both validated layouts contain the full region. Stage all layers
+     * before writing, including aliases of the same allocation. */
+    const size_t row_bytes = (size_t)columns * from.samples * from.bytes;
+    uint8_t *snapshot = malloc(row_bytes * rows * box->depth);
+    if (!snapshot)
+        return -1;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const struct image_copy_view *v = pass ? &to : &from;
+        uint8_t *cursor = snapshot;
+        for (int z = 0; z < box->depth; ++z)
+            for (unsigned y = 0; y < rows; ++y) {
+                uint8_t *row = v->map + z * v->layer + y * v->row;
+                if (v->samples == 1 || v->sample == v->bytes) {
+                    if (pass) memcpy(row, cursor, row_bytes);
+                    else memcpy(cursor, row, row_bytes);
+                    cursor += row_bytes;
+                    continue;
+                }
+                for (unsigned x = 0; x < columns; ++x)
+                    for (unsigned s = 0; s < v->samples; ++s) {
+                        uint8_t *sample = row + x * v->pixel + s * v->sample;
+                        if (pass) memcpy(sample, cursor, v->bytes);
+                        else memcpy(cursor, sample, v->bytes);
+                        cursor += v->bytes;
+                    }
+            }
+    }
+    free(snapshot);
+    return sync_mapped_resource(ctx, dst->gpu);
+
+invalid:
+    errno = EINVAL;
+    return -1;
+}
+
 static void resource_copy_region(struct pipe_context *pipe,
     struct pipe_resource *dst,unsigned dst_level,unsigned dstx,unsigned dsty,unsigned dstz,
     struct pipe_resource *src,unsigned src_level,const struct pipe_box *box)
@@ -7116,11 +7229,11 @@ static void resource_copy_region(struct pipe_context *pipe,
         gpu_failed("pending joint draw before resource copy");
         return;
     }
-    if ((src && src->nr_samples > 1 &&
-            (opengpu_resource(src)->joint_color || opengpu_resource(src)->joint_depth)) ||
-        (dst && dst->nr_samples > 1 &&
-            (opengpu_resource(dst)->joint_color || opengpu_resource(dst)->joint_depth))) {
-        reject("joint multisample attachments require a typed image copy");
+    if (src && dst && ((opengpu_resource(src)->image.levels && opengpu_resource(dst)->image.levels) ||
+                       src->nr_samples > 1 || dst->nr_samples > 1)) {
+        if (copy_image_region(octx(pipe), opengpu_resource(dst), dst_level, dstx, dsty, dstz,
+                              opengpu_resource(src), src_level, box))
+            gpu_failed("invalid image region or copy publication failure");
         return;
     }
     /* Copy-region transfers storage bytes without format conversion. In
