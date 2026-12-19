@@ -1635,6 +1635,15 @@ static void image_info(const struct build *b,struct opengpu_cs_image_info *image
     }
 }
 
+static void texture_usage(const struct build *b, struct opengpu_cs_texture_info *info)
+{
+    if (!info) return;
+    /* The linker has already populated the targets and shadow mask. */
+    info->array_units = b->array_units;
+    info->mip_units = b->mip_units;
+    info->multisample_units = b->multisample_units;
+}
+
 static int control_program(const void *tokens, const struct opengpu_cs_shared *shared,
                            const struct opengpu_native_tess_texture_link *textures,
                            struct opengpu_cs_program *out, struct opengpu_cs_image_info *images,
@@ -1644,6 +1653,7 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
     struct tgsi_parse_context p;
     struct cf_instruction *ir = calloc(512, sizeof(*ir));
     unsigned count = 0, depth = 0, stack[CS_IF_DEPTH], ended = 0;
+    bool saw_control = false;
     int result = -1;
     if (!ir) return -1;
     memset(&b, 0, sizeof(b)); b.cf = 1; b.next_reg = 2;
@@ -1680,6 +1690,8 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
             node->in = p.FullToken.FullInstruction; node->alternative = node->end = 512;
             const struct tgsi_instruction *in = &node->in.Instruction;
             unsigned op = in->Opcode;
+            if (in->Texture && saw_control) goto parsed;
+            if (op == TGSI_OPCODE_BGNLOOP || op == TGSI_OPCODE_UIF) saw_control = true;
             if (op == TGSI_OPCODE_BGNLOOP || op == TGSI_OPCODE_ENDLOOP) {
                 if (in->Memory || in->NumDstRegs || in->NumSrcRegs) goto parsed;
                 if (op == TGSI_OPCODE_BGNLOOP) {
@@ -1747,8 +1759,7 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
         !(b.p.fixed_block[0] % shared->lanes)))) {
         *out = b.p;
         image_info(&b, images);
-        if (texture_info)
-            *texture_info = (struct opengpu_cs_texture_info){.mip_units = b.mip_units};
+        texture_usage(&b, texture_info);
         result = 0;
     }
 parsed:
@@ -1894,11 +1905,7 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
         b.p.fixed_block[0] % shared->lanes))) return -1;
     *out = b.p;
     image_info(&b,images);
-    if (texture_info) {
-        texture_info->array_units = b.array_units;
-        texture_info->mip_units = b.mip_units;
-        texture_info->multisample_units = b.multisample_units;
-    }
+    texture_usage(&b, texture_info);
     return 0;
 }
 
