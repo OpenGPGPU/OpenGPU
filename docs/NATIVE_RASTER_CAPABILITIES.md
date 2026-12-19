@@ -228,7 +228,10 @@ rejects both GLES 3.2 multisample queries with `GL_INVALID_ENUM` and
 leaves the destination untouched. The opt-in GLES 3.2 geometry draw
 checks `GL_MULTISAMPLE_LINE_WIDTH_RANGE` and
 `GL_MULTISAMPLE_LINE_WIDTH_GRANULARITY` as integers and floats before
-drawing. Both paths check the observed GRI1 word. The qualification probe
+drawing. The default ES 3.1 geometry draw also exercises the original
+profile without the optional raster record. The two ES 3.1 guard draws
+and the ES 3.2 geometry draw require a fresh GRI1 observation in the live
+bridge packet, including after successful preflight. The qualification probe
 reads all eight words after validating descriptor preflight. The kernel
 fixture decodes word 7 with the driver helper and the ioctl callback
 forwards it to Gallium. The previous fallback also gave 1–64 but reported
@@ -236,7 +239,9 @@ zero granularity. The observed profile must report a step of one.
 
 ```sh
 set -e
-for check in gles31-raster-query-preflight gles32-geometry-draw-preflight gles32-geometry-draw
+for check in gles31-raster-query-preflight \
+             gles31-geometry-draw-preflight gles31-geometry-draw \
+             gles32-geometry-draw-preflight gles32-geometry-draw
 do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" "--public-$check" --timeout 10800
 done
