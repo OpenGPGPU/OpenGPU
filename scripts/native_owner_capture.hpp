@@ -783,15 +783,16 @@ struct JointFeedbackStep {
     for(unsigned byte=0;byte<4;++byte)word|=uint32_t(control.at(4*index+byte))<<(8*byte);
     return word;
   }
-  static JointFeedbackStep read(const std::filesystem::path &path) {
+  static JointFeedbackStep read(const std::filesystem::path &path,bool vertex=false) {
     std::ifstream in(path,std::ios::binary);
     magic(in,"OGGFT001");
     JointFeedbackStep step{};
     step.phase=read_le(in,4);step.opcode=read_le(in,4);step.command=read_le(in,4);
     step.physical=read_le(in,8);
     const auto count=read_le(in,4);
+    const auto draw_opcode=vertex ? GPU_UCMD_OP_NATIVE_BINNED_RENDER : GPU_UCMD_OP_TESSELLATION;
     require(count && count<=4096 && step.command<256 &&
-      (step.opcode==GPU_UCMD_OP_TESSELLATION || step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK ||
+      (step.opcode==draw_opcode || step.opcode==GPU_UCMD_OP_TRANSFORM_FEEDBACK ||
         (!step.opcode && !step.command)),"invalid joint feedback trace header");
     for(uint64_t n=0;n<count;++n) {
       Action action{static_cast<Kind>(read_le(in,4)),static_cast<uint32_t>(read_le(in,4)),

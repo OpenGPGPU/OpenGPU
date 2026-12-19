@@ -83,9 +83,14 @@ int main(int argc,char **argv) {
       output<<observed.str();output.close();require(bool(output),"cannot write profile output");
       sim.model->final();return 0;
     }
-    const bool feedback_append=mode=="--active-joint-feedback-append";
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+    const bool vertex_feedback=mode=="--active-vertex-feedback-append";
+#else
+    constexpr bool vertex_feedback=false;
+#endif
+    const bool feedback_append=mode=="--active-joint-feedback-append" || vertex_feedback;
     if(mode=="--active-joint-feedback" || feedback_append) {
-      require(argc==5,"usage: native_owner_driver --active-joint-feedback[-append] UNION.memory NEW_OUTPUT_DIR SESSION_DIR");
+      require(argc==5,"feedback replay requires UNION.memory NEW_OUTPUT_DIR SESSION_DIR");
       const std::filesystem::path output=argv[3],session=argv[4];
       require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),
         "invalid joint feedback session directory");
@@ -95,7 +100,10 @@ int main(int argc,char **argv) {
       sim.reset(Simulation::SramPresence::functional);
       Agent agent(memory);
       ReplayBus<Simulation> bus(sim,agent,100000);
-      active_joint_feedback(sim,agent,bus,memory,output,session,response_timeout,feedback_append);
+#ifdef OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE
+      if(vertex_feedback)(void)probe_sample_profile(sim,agent,bus);
+#endif
+      active_joint_feedback(sim,agent,bus,memory,output,session,response_timeout,feedback_append,vertex_feedback);
       sim.model->final();
       return 0;
     }
