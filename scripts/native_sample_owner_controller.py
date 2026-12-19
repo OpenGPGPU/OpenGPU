@@ -1278,6 +1278,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-projective-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 projective draw',
                       help='check implicit, explicit and gradient LOD after projection')
+    mode.add_argument('--public-gles32-typed-blit-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 typed-blit draw',
+                      help='sample three GLES 3.2 mip levels scaled from half-float framebuffers')
     mode.add_argument('--public-gles32-region-copy-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 region-copy draw',
                       help='replay projected lookups after GLES 3.2 array and mip image copies')
