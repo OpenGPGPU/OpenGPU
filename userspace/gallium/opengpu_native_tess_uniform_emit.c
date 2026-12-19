@@ -82,7 +82,8 @@ static int packets(const struct tgsi_token *t,unsigned n,unsigned stage,unsigned
         memcpy(&i,t+at,4);
         size=i.NrTokens+1;
             const unsigned max_sources=i.Texture?opengpu_checked_texture_sources(i.Opcode):
-                (i.Opcode==TGSI_OPCODE_MAD||((dynamic||linked_store)&&i.Opcode==TGSI_OPCODE_UCMP)?3u:2u);
+                (i.Opcode==TGSI_OPCODE_MAD||i.Opcode==TGSI_OPCODE_FMA||
+                 ((dynamic||linked_store)&&i.Opcode==TGSI_OPCODE_UCMP)?3u:2u);
             if(i.Memory||i.Saturate||i.Padding||i.NumDstRegs>1||
                 i.NumSrcRegs>max_sources||size>n-at||
                 (i.Label&&i.Opcode!=TGSI_OPCODE_UIF&&i.Opcode!=TGSI_OPCODE_ELSE))return -1;
@@ -688,7 +689,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
         if(!b->packing[0]||!b->packing[1])return -1;
         convert=op==TGSI_OPCODE_U2F?2:op==TGSI_OPCODE_I2F?3:op==TGSI_OPCODE_F2U?6:7;break;
     case TGSI_OPCODE_UCMP:if((b->p.layout.stage!=4&&b->p.layout.stage!=5)||(b->p.layout.version!=2&&b->p.layout.version!=3))return -1;count=3;break;
-    case TGSI_OPCODE_MAD:count=3;break;
+    case TGSI_OPCODE_MAD:case TGSI_OPCODE_FMA:count=3;break;
     case TGSI_OPCODE_UADD:count=2;
     break;
     case TGSI_OPCODE_UMIN:count=2;fn=0x04;break;
@@ -753,8 +754,11 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     /* The compact retry can write a single channel in place. Multi-channel
      * instructions must read every original component before overwriting any.
      * UCMP also stages its false value before reading the comparison operands. */
+    /* A fused operation reads its old destination. Always stage the bias
+     * in v22..v25 so a compact destination cannot clobber a multiplier. */
+    const bool fused=op==TGSI_OPCODE_MAD||op==TGSI_OPCODE_FMA;
     const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
-        !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!texture;
+        !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!fused&&!texture;
     if(texture&&texture_instruction(b,in,mask))return -1;
     for(unsigned c=0;!texture&&c<4;c++)if(mask&(1u<<c)){
         unsigned lhs=26,rhs=27;
@@ -775,11 +779,11 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
                 word(b,vec(0x19,3,0,0,lhs)); /* vmsne.vi condition,0 */
                 word(b,vec(23,0,22+c,rhs,28)&~(1u<<25));
             }
-            else if(op==TGSI_OPCODE_MAD){
-                word(b,vec(0x24,1,28,rhs,lhs)); /* v28 = lhs * rhs */
-                b->vertex_cached=0; /* v28 now holds the product. */
-                if(operand(b,&in->Src[2],c,&rhs))return -1;
-                word(b,vec(0,1,dest,rhs,28));
+            else if(fused){
+                /* NIR ffma also reaches the linked stages as TGSI MAD.
+                 * Patch reads may use v28/v29 while fetching the bias. */
+                if(source(b,&in->Src[2],c,dest))return -1;
+                word(b,vec(0x2c,1,dest,rhs,lhs)); /* vfmacc.vv */
             }
             else if(compare){word(b,vec(fn,0,0,rhs,lhs));
             splat(b,dest,0);
