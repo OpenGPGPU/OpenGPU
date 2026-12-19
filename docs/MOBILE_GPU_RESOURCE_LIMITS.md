@@ -197,17 +197,21 @@ allocation guards, GNY2 retirement and acknowledged context cleanup.
 The checked vertex emitter uses the allocated temporary registers directly,
 keeping these vertex programs within the existing 512-word limit.
 
-| Domain | Service cycles to retirement |
-| --- | ---: |
-| Isoline | 81,958 |
-| Triangle | 95,116 |
-| Quad | 127,280 |
+The same three draws passed on the assertion-enabled shared GSS6/GJP6
+two-CU model with 128 KiB L2. The columns give service cycles to retirement
+on each profile. These small draws establish resource capacity only.
 
-Prepare the
-[assertion-enabled GJP5 executor](NATIVE_TEXTURE_BINDING_CAPACITY.md#six-stage-checked-texture-namespace)
-using matching RTL and driver sources and set `GJP5` to its output directory.
-Run the preflight in the pinned Linux Mesa environment and the guarded
-replay with the prepared executor.
+| Domain | GJP5 | GJP6 |
+| --- | ---: | ---: |
+| Isoline | 81,958 | 107,386 |
+| Triangle | 95,116 | 120,578 |
+| Quad | 127,280 | 152,674 |
+
+Use the [shared model and pinned Mesa setup](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+Set `DUT` to its output directory for the GJP6 replays below. The
+[GJP5 setup](NATIVE_TEXTURE_BINDING_CAPACITY.md#six-stage-checked-texture-namespace)
+applies to the earlier revisions. Run the preflight in the pinned Linux
+environment and the guarded replay with the matching executor.
 
 ```sh
 OUT="$(mktemp -d "$PWD/.artifacts/p25-combined.XXXXXX")/build"
@@ -220,7 +224,7 @@ for domain in 0 1 2; do
 done
 for domain in isoline triangle quad; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-    --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
     --ordinary-sampler-array-attributes "$domain"
 done
 ```
@@ -253,6 +257,11 @@ into one interleaved attribute GEM and binding 15 supplies position. Linux
 ASan/UBSan preflight and independent GND1/Sv32 checks verified the 15 read-only
 aliases and each view's remaining length. The replay matched all four images
 and their allocation guards, with acknowledged retirement and context cleanup.
+The shared GJP6 model passed the 16-binding draw in 126,654 service cycles,
+including the 15 read-only aliases, all five stages and 60 linked components.
+The [maximum input and output patch replays](TESSELLATION_EXECUTION_GAPS.md#joint-qualification-results)
+and [uniform rebinding draws](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#original-mesa-uniform-sharing-and-rebinding)
+cover the 32-vertex layouts and 60 original UBO references across all stages.
 
 The five-stage compiler regression passed ABIs 5, 7 and 10 and verified the
 GS Layer load at its resolved warp-relative address. The scalar GS controls
@@ -261,8 +270,8 @@ either bound exceeded. The public GLES 3.1 complete resource-limit and
 linked stage-interface preflights are recorded in
 [Public GLES 3.1 resource limits and stage interfaces](#public-gles-31-resource-limits-and-stage-interfaces).
 
-Run the preflight in the pinned Linux Mesa environment. Use the prepared
-GJP5 executor for the device replay. The draws at `f0253bd4a` and
+Run the preflight in the pinned Linux Mesa environment. Use the shared
+GJP6 executor for the device replay. The draws at `f0253bd4a` and
 `5e60b0b17` use the same replay option at their respective revisions.
 
 ```sh
@@ -277,7 +286,7 @@ mkdir "$OUT/session"
 "$OUT/build/native-five-geometry" "$OUT/build/sources" --cpu-preflight "$OUT/session" \
   --ordinary-varying-capacity
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-  --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
   --ordinary-varying-capacity
 ```
 
@@ -645,10 +654,12 @@ and gather offsets are −8..7. The OES geometry and
 tessellation extensions report 12 uniform blocks, 1024 default uniform
 components and 50176 combined uniform components per stage, 16 texture
 units and 64 input/output components per stage; geometry also reports 256
-output vertices, 1024 total output components, 32 shader invocations and
-the tessellation stages report `MAX_TESS_GEN_LEVEL` 64, patch components
-128, total control output components 4096, and the same 16-output-stage
-binding limits. Indexed uniform and storage binding state is also checked:
+output vertices, 1024 total output components and 32 shader invocations.
+Tessellation reports 32 patch vertices, generation level 64, 120 patch
+components and 2048 total control output components. The joint screen
+exposes 30 patch vectors. The pinned Mesa state tracker applies the
+combined word limit to OpenGPU, matching the protected patch store.
+Indexed uniform and storage binding state is also checked:
 the same buffer aliases two binding points, the last bindings (71 for
 uniform, 3 for storage) accept aliases or ranges, and binding 72/4,
 misaligned offsets (32 against 64, 128 against 256) and zero sizes raise
@@ -682,10 +693,20 @@ blocks (`TessControlBlock.tc`, `TessEvalBlock.te`, `GeometryBlock.gb` and
 the four stage defaults). Invalid interfaces and pnames, out-of-range
 indices, negative buffer sizes, zero property counts, invalid properties,
 invalid location interfaces and unlinked programs are asserted to return
-their specified errors without altering valid results. Both preflights
-pass against the original Mesa 22.3.6 shared producer and modeled protected
-sample session on the prepared model; they do not render or perform a live
-replay.
+their specified errors without altering valid results.
+
+Two additional five-stage programs use 12 maximal 16 KiB blocks,
+256 default vectors and 16 samplers in **each** stage. The distinct
+layout uses all 60 bindings from 12 through 71. Sharing the first block
+across all five stages leaves 56 linked blocks and 60 stage references.
+The checks cover every member's block index, offset, stride, type and
+stage flags. After all uploads, the last default vector in each stage
+and all 80 sampler assignments on units 32–111 match their individual
+values. For each stage, a thirteenth block, a 257th vector or a 17th
+sampler fails linking with the corresponding stage and resource error.
+All 15 rejections passed. These programs exercise Mesa 22.3.6 linking
+and reflection. The five-stage device results above use the original
+Gallium programs.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
@@ -1748,8 +1769,8 @@ in each 4×4 attachment matched the independent reference and GLES
 context cleanup.
 
 Mesa uses instanced draw support as one of its GLES 3.0 requirements.
-Public GLES uniform blocks and the rest of the GLES 3.0 requirements
-remain pending.
+The [public uniform-block draws](#public-gles-31-uniform-blocks) exercise
+the separate block requirement.
 
 Use the [public GLES producer build and GSS4 setup](#public-gles-vertex-attributes).
 
@@ -1878,7 +1899,7 @@ retained their original bytes. OpenGL `glReadPixels` on the four original
 renderbuffers, GNY2 retirement and acknowledged context cleanup passed.
 
 Mixed framebuffer sizes satisfy one of Mesa's GLES 3.0 requirements.
-Public GLES uniform blocks and product timing remain pending.
+Product timing remains pending.
 
 Use the [public GL producer build and GSS4 setup](#public-gles-vertex-attributes).
 
@@ -1902,23 +1923,24 @@ python3 -B scripts/native_sample_owner_controller.py --public-gl-mixed-framebuff
 ### Maximum sampled texture extents
 
 Four original Mesa 22.3.6 Gallium `PATCHES` draws passed on the
-assertion-enabled dual-CU GJP5 Verilator executor at `aada615ea`.
+assertion-enabled dual-CU GJP5 Verilator executor at `aada615ea`
+and on the shared dual-CU GJP6 executor.
 The 4×4 draws used four 4× MSAA color attachments. The five linked
 graphics stages read through checked sampler views, and the geometry
 shader checked the maximum dimension or layer count with `textureSize`.
 
-| Texture | Device boundary | Service cycles to retirement |
-| --- | --- | ---: |
-| 2048×2048 ASTC 2D | Last base-level block and 1×1 mip 11 | 79,574 |
-| 256-layer stencil array | Last texel of layer 255 | 83,280 |
-| 2048×2048 ASTC cube | Last block and 1×1 mip 11 on the −Z face | 125,610 |
-| 256×256×256 RGBA8 volume | Texel (255, 255, 255) and 1×1×1 mip 8 | 86,340 |
+| Texture | Device boundary | GJP5 cycles | GJP6 cycles |
+| --- | --- | ---: | ---: |
+| 2048×2048 ASTC 2D | Last base-level block and 1×1 mip 11 | 79,574 | 96,532 |
+| 256-layer stencil array | Last texel of layer 255 | 83,280 | 100,204 |
+| 2048×2048 ASTC cube | Last block and 1×1 mip 11 on the −Z face | 125,610 | 142,500 |
+| 256×256×256 RGBA8 volume | Texel (255, 255, 255) and 1×1×1 mip 8 | 86,340 | 103,298 |
 
 The producer and independent oracle checked one-past-limit rejections,
 mip ranges, original texel guards and Sv32 read-only permissions. The
 ASTC and volume stages shared their original backing. Attachment images,
 allocation guards, GNY2 retirement and context cleanup passed in all four
-draws. The first three replays used source `0d24e17e6` and the volume
+draws. The first three GJP5 replays used source `0d24e17e6` and the volume
 replay used `bc21dac50`. The final source also passed the ASan/UBSan DRM
 and Sv32 preflight for the first three draws.
 
@@ -1927,16 +1949,17 @@ GLES 3.1 resource-limit and linked stage-interface preflight results are
 recorded in [Public GLES 3.1 resource limits and stage interfaces](#public-gles-31-resource-limits-and-stage-interfaces);
 native draw/product qualification of those interfaces remains pending.
 
-Reuse the prepared `GJP5` executor.
+Reuse the prepared GJP6 executor. The cycle counts measure service
+through retirement with the original formats and mip layouts.
 
 ```sh
 for domain in isoline triangle quad; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-    --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
     --ordinary-texture-extents "$domain"
 done
 python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
-  --executor-build "$GJP5/verilator" --dut-dir "$GJP5/rtl" --timeout 10800 \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 \
   --ordinary-volume-extent
 ```
 
