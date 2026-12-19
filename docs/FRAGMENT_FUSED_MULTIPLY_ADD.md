@@ -107,3 +107,42 @@ and completion. [Results and reproduction](SAMPLE_RATE_SHADING.md#protected-frag
 python3 -B scripts/test_native_sample_essl.py --sanitize \
   --build "$OUT/build" --artifacts "$OUT/programs"
 ```
+
+## Public GLES 3.2 signed cancellation
+
+Mesa 22.3.6 compiled and linked an ESSL 3.20 vertex/fragment pair using
+the OpenGPU ES 3.2 opt-in context. The `Operands` interface block carries
+a smooth `vec2` and a flat scalar. The last vertex supplies the only nonzero
+scalar before clipping. Mesa rejected four links with a changed member
+type, interpolation qualifier, member name or member count before submission.
+
+In the 4×4 draw, each axis supplies `d = (2i+1)/65536` at pixel index
+`i = 0..3`. The shader computes opposite-signed products of magnitude
+`1-d²` and then cancels the unit term. In FP32, `d² < 2^-25` in every
+case. Each separately rounded product reaches unit magnitude and the
+subsequent addition gives zero. Explicit `fma` retains the residuals
+`-dx²` and `+dy²`. After signed scaling by 2^26 the RGBA8 red and green
+bytes follow 4, 36, 100 and 195 along their respective axes. The two
+separate results map to blue and alpha bytes of 128.
+
+The assertion-enabled dual-CU GSS6 replay passed all 16 pixels, API
+readback, original allocation guards, retirement and context cleanup.
+The checker matches both operand triples across `vfmacc.vv` and the
+`vfmul.vv` → `vfadd.vv` chains in the original 107-word fragment shader.
+It checks the interpolation masks and derives the image with rational
+arithmetic. Operand substitutions and consuming a product before it
+is defined fail the CPU checks. No ISA change was needed.
+
+This result covers the specified finite inputs and the VS-to-FS block.
+Other stage combinations, general precise-consumer invariance and default
+GLES 3.2 capability reporting remain separate. Use the
+[shared dual-CU model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+for the public draws.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-fused-rounding-draw-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-fused-rounding-draw
+python3 -B scripts/test_native_sample_owner.py -k public_fragment
+```

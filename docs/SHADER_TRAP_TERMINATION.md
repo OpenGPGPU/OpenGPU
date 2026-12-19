@@ -53,6 +53,22 @@ sbt 'runMain opengpu.elaboration.EmitShaderTrapRetirement generated/shader-trap-
 sbt 'runMain opengpu.elaboration.EmitShaderTrapRetirement generated/shader-trap-scalar scalar-backend'
 ```
 
+## P26 fault and retirement checks
+
+The focused guard and trap suites passed 27 cases. The instruction guard
+preserved owned fetch responses across interruption, quota limits and
+backpressure. Retirement serialized trap and normal finishes for up to
+eight owners. On four-lane, two-warp CUs with the scalar FPU enabled and
+disabled, the tests checked one failed completion per faulting kernel,
+stable trap attribution, concurrent CSR and load faults, and healthy
+destination reuse. These cases exercise the CU and its control units.
+The native AXI results below have their own scope.
+
+```sh
+sbt -batch -Dopengpu.simJobs=2 'set Test / parallelExecution := false' \
+  'testOnly opengpu.core.frontend.WarpInstructionGuardSpec opengpu.core.ShaderTrapRetirementSpec opengpu.core.GpuComputeUnitTrapTerminationSpec opengpu.core.GpuComputeUnitConcurrentTrapSpec'
+```
+
 ## Native AXI integration
 
 Two fresh native checks
