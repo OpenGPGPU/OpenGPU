@@ -415,7 +415,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
-def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases):
+def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases, *, preflight=False):
     """Run protected clipped resolves with the existing shared sample owner."""
     from native_sample_owner_controller import main as sample_replay
 
@@ -442,6 +442,14 @@ def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases):
             check_inputs(identities)
             subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-resolve-preflight',
                                         '/replay/sample-profile.bin', case], check=True, timeout=timeout)
+        if preflight:
+            check_inputs(identities)
+            subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-draw-preflight',
+                                        '/source/userspace/tests/native_sample_essl', '/replay/sample-profile.bin'],
+                           check=True, timeout=timeout)
+            check_inputs(identities)
+            print(f'Gallium draw and {len(cases)} resolve cases passed protected admission (CPU only)')
+            return
         container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
         for case in cases:
             check_inputs(identities)
@@ -1129,6 +1137,8 @@ def main():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--gallium-resolve', choices=GALLIUM_RESOLVE_CASES, action='append',
                        help='replay a same-format Gallium resolve, repeat to share the Mesa build')
+    cases.add_argument('--gallium-resolve-preflight', action='store_true',
+                       help='check all Gallium resolve cases separately and after draws without device execution')
     cases.add_argument('--case', choices=CHECKED_GATHER_CASES, action='append',
                        help='repeat to replay multiple cases with the same compiled executor and Mesa frontend')
     cases.add_argument('--rendered-attachment', type=int, choices=(2, 4), action='append',
@@ -2197,7 +2207,8 @@ def main():
              [CARRY_BORROW_CASE] if args.carry_borrow else
              [INTEGER_MINMAX_CASE] if args.integer_minmax else
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
-             args.case or ([] if (args.gallium_resolve or args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
+             args.case or ([] if (args.gallium_resolve or args.gallium_resolve_preflight or
+                                  args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
                                   args.public_gles31_textures or args.public_gles31_compute or
                                   args.public_gles31_multisample_texture_fetch or
                                   args.public_gles31_cube_texture_fetch or
@@ -2366,7 +2377,7 @@ def main():
                                   args.public_gles31_full_resource_combo_draw)
                            else [CHECKED_GATHER_CASE]))
     rendered = args.rendered_attachment or []
-    resolves = args.gallium_resolve or []
+    resolves = list(GALLIUM_RESOLVE_CASES) if args.gallium_resolve_preflight else args.gallium_resolve or []
     require(len(resolves) == len(set(resolves)), 'a resolve batch cannot repeat a case')
     indirect = args.gpu_indirect_draw or []
     if args.public_gl_indirect and not indirect:
@@ -2396,7 +2407,8 @@ def main():
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             if resolves:
-                return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves)
+                return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves,
+                                               preflight=args.gallium_resolve_preflight)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
                    gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
