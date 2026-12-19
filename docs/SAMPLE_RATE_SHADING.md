@@ -794,6 +794,40 @@ cleanup. In the four pixels on the clipped triangle's internal fan
 diagonal, sample 1 stored the original primitive's incoming coverage
 of 11.
 
+## Public fragment helpers and derivatives
+
+A 4×4, single-sample draw used the pinned Mesa ES 3.2 opt-in context on
+the assertion-enabled dual-CU GSS6 model. The ESSL 3.20 shader evaluated
+`dFdx(x*x)`, `dFdy(y*y)`, both derivatives of `float(gl_HelperInvocation)`,
+`fwidth` and a white texture lookup before a conditional discard.
+The four pixels on the diagonal alternated between horizontal and vertical
+uncovered neighbors. Their blue bytes were 64 and 191, respectively.
+The remaining five shaded pixels had zero blue. The discarded covered
+pixel and six uncovered pixels retained the clear color.
+
+The original protected shader contained four pairs of quad gathers followed
+by FP32 subtraction. The independent checker validates both gather indices,
+operand order, program and texture bytes, all output rows, guards, GNY2
+completion and cleanup. API readback agreed. This checks derivatives in
+uniform control flow before discard. It makes no claim about derivatives
+inside nonuniform control flow.
+
+The four focused Scala suites passed 27 cases. They include mixed and
+helper-only masks, local and external payloads, suppression of external
+stores and atomics, SIMT stack fault isolation, and FMA stalls and flushes.
+The CU harness uses four lanes and two warps. The public draw uses the
+[shared dual-CU model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-helper-derivatives-draw-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-helper-derivatives-draw
+python3 -B -m unittest discover -s scripts -p 'test_native_sample_owner*.py'
+sbt -batch -Dopengpu.simJobs=2 'set Test / parallelExecution := false' \
+  'testOnly opengpu.core.execute.fpu.Fp32FmaLaneSpec opengpu.core.memory.HelperInvocationPolicySpec opengpu.core.frontend.simt.SimtControlFlowFaultSpec opengpu.core.HelperInvocationCuSpec'
+```
+
 ## Per-sample fragment discard
 
 The ordinary Gallium fragment compiler lowers Mesa's discard predicates to
