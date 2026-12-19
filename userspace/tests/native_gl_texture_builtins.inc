@@ -2583,12 +2583,93 @@ static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test)
     return compile_gl_shader(capacity_stages[stage].type, source);
 }
 
-static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interface,
+static void check_linked_capacity(GLuint program, bool shared, PFNGLGETPROGRAMINTERFACEIVPROC get_interface,
     PFNGLGETPROGRAMRESOURCEINDEXPROC get_index, PFNGLGETPROGRAMRESOURCEIVPROC get_properties)
 {
     const GLenum refs[] = {GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_TESS_CONTROL_SHADER_OES,
                            GL_REFERENCED_BY_TESS_EVALUATION_SHADER_OES, GL_REFERENCED_BY_GEOMETRY_SHADER_OES,
                            GL_REFERENCED_BY_FRAGMENT_SHADER};
+    GLint blocks, uniforms;
+    get_interface(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &blocks);
+    get_interface(program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &uniforms);
+    assert(glGetError() == GL_NO_ERROR && blocks == (shared ? 56 : 60) && uniforms == blocks + 10);
+    GLint last_default[ARRAY_SIZE(capacity_stages)];
+    glUseProgram(program);
+    for (unsigned stage = 0; stage < ARRAY_SIZE(capacity_stages); ++stage) {
+        GLint expected_refs[5] = {0};
+        expected_refs[stage] = 1;
+        for (unsigned slot = 0; slot < GL_BLOCKS_PER_STAGE; ++slot) {
+            const unsigned id = stage * GL_BLOCKS_PER_STAGE + slot;
+            if (shared && stage && !slot)
+                continue;
+            char name[48];
+            snprintf(name, sizeof(name), "Block%u", id);
+            const GLuint block = public_es31_find_program_resource(
+                get_index, program, GL_UNIFORM_BLOCK, name, blocks);
+            snprintf(name, sizeof(name), "Block%u.words[0]", id);
+            const GLuint member = public_es31_find_program_resource(
+                get_index, program, GL_UNIFORM, name, uniforms);
+            const GLenum props[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NUM_ACTIVE_VARIABLES,
+                                    GL_ACTIVE_VARIABLES};
+            const GLint values[] = {(GLint)(12 + id), UBO_BYTES, 1, (GLint)member};
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
+                                                  block, props, values, ARRAY_SIZE(props));
+            const GLenum fields[] = {GL_TYPE, GL_ARRAY_SIZE, GL_ARRAY_STRIDE, GL_OFFSET, GL_BLOCK_INDEX};
+            const GLint layout[] = {GL_FLOAT_VEC4, GL_BLOCK_VECTORS, 16, 0, (GLint)block};
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                  member, fields, layout, ARRAY_SIZE(fields));
+            const GLint all[] = {1, 1, 1, 1, 1};
+            const GLint *users = shared && !id ? all : expected_refs;
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
+                                                  block, refs, users, ARRAY_SIZE(refs));
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                  member, refs, users, ARRAY_SIZE(refs));
+        }
+        const GLenum props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX};
+        for (unsigned sampler = 0; sampler < 2; ++sampler) {
+            char name[32];
+            snprintf(name, sizeof(name), "%s%u[0]", sampler ? "images" : "defaults", stage);
+            const GLuint index = public_es31_find_program_resource(get_index, program, GL_UNIFORM, name, uniforms);
+            const GLint expected[] = {sampler ? GL_SAMPLER_2D : GL_FLOAT_VEC4,
+                                      sampler ? 16 : GL_DEFAULT_VECTORS, -1};
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                  index, props, expected, ARRAY_SIZE(props));
+            public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                  index, refs, expected_refs, ARRAY_SIZE(refs));
+            if (sampler) {
+                GLint units[16];
+                for (unsigned i = 0; i < ARRAY_SIZE(units); ++i)
+                    units[i] = 32 + stage * 16 + i;
+                const GLint first = glGetUniformLocation(program, name);
+                assert(first >= 0);
+                glUniform1iv(first, ARRAY_SIZE(units), units);
+            } else {
+                snprintf(name, sizeof(name), "defaults%u[255]", stage);
+                last_default[stage] = glGetUniformLocation(program, name);
+                assert(last_default[stage] >= 0);
+                glUniform4f(last_default[stage], 1, 2, 3, 4 + stage);
+            }
+        }
+    }
+    // Read after every upload to catch aliases between stages as well as within an array.
+    for (unsigned stage = 0; stage < ARRAY_SIZE(capacity_stages); ++stage) {
+        GLfloat value[4];
+        glGetUniformfv(program, last_default[stage], value);
+        assert(value[0] == 1 && value[1] == 2 && value[2] == 3 && value[3] == 4 + stage);
+        for (unsigned slot = 0; slot < 16; ++slot) {
+            char name[32];
+            snprintf(name, sizeof(name), "images%u[%u]", stage, slot);
+            GLint unit = -1;
+            glGetUniformiv(program, glGetUniformLocation(program, name), &unit);
+            assert(glGetError() == GL_NO_ERROR && unit == (GLint)(32 + stage * 16 + slot));
+        }
+    }
+    glUseProgram(0);
+}
+
+static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interface,
+    PFNGLGETPROGRAMRESOURCEINDEXPROC get_index, PFNGLGETPROGRAMRESOURCEIVPROC get_properties)
+{
     const char *errors[] = {"uniform blocks", "shader default uniform", "shader texture samplers"};
     GLuint shaders[ARRAY_SIZE(capacity_stages)];
     for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i)
@@ -2624,63 +2705,7 @@ static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interfa
                 continue;
             }
             assert(!overflow);
-            GLint blocks, uniforms;
-            get_interface(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &blocks);
-            get_interface(program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &uniforms);
-            assert(glGetError() == GL_NO_ERROR && blocks == (shared ? 56 : 60) && uniforms == blocks + 10);
-            glUseProgram(program);
-            for (unsigned stage = 0; stage < ARRAY_SIZE(shaders); ++stage) {
-                GLint expected_refs[5] = {0};
-                expected_refs[stage] = 1;
-                for (unsigned slot = 0; slot < GL_BLOCKS_PER_STAGE; ++slot) {
-                    const unsigned id = stage * GL_BLOCKS_PER_STAGE + slot;
-                    if (shared && stage && !slot)
-                        continue;
-                    char name[48];
-                    snprintf(name, sizeof(name), "Block%u", id);
-                    const GLuint block = public_es31_find_program_resource(
-                        get_index, program, GL_UNIFORM_BLOCK, name, blocks);
-                    snprintf(name, sizeof(name), "Block%u.words[0]", id);
-                    const GLuint member = public_es31_find_program_resource(
-                        get_index, program, GL_UNIFORM, name, uniforms);
-                    const GLenum props[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NUM_ACTIVE_VARIABLES,
-                                            GL_ACTIVE_VARIABLES};
-                    const GLint values[] = {(GLint)(12 + id), UBO_BYTES, 1, (GLint)member};
-                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
-                                                          block, props, values, ARRAY_SIZE(props));
-                    const GLenum fields[] = {GL_TYPE, GL_ARRAY_SIZE, GL_ARRAY_STRIDE, GL_OFFSET, GL_BLOCK_INDEX};
-                    const GLint layout[] = {GL_FLOAT_VEC4, GL_BLOCK_VECTORS, 16, 0, (GLint)block};
-                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
-                                                          member, fields, layout, ARRAY_SIZE(fields));
-                    const GLint all[] = {1, 1, 1, 1, 1};
-                    const GLint *users = shared && !id ? all : expected_refs;
-                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
-                                                          block, refs, users, ARRAY_SIZE(refs));
-                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
-                                                          member, refs, users, ARRAY_SIZE(refs));
-                }
-                const GLenum props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX};
-                for (unsigned sampler = 0; sampler < 2; ++sampler) {
-                    char name[32];
-                    snprintf(name, sizeof(name), "%s%u[0]", sampler ? "images" : "defaults", stage);
-                    const GLuint index = public_es31_find_program_resource(get_index, program, GL_UNIFORM, name, uniforms);
-                    const GLint expected[] = {sampler ? GL_SAMPLER_2D : GL_FLOAT_VEC4,
-                                              sampler ? 16 : GL_DEFAULT_VECTORS, -1};
-                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
-                                                          index, props, expected, ARRAY_SIZE(props));
-                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
-                                                          index, refs, expected_refs, ARRAY_SIZE(refs));
-                    if (sampler) {
-                        GLint units[16];
-                        for (unsigned i = 0; i < ARRAY_SIZE(units); ++i)
-                            units[i] = 32 + stage * 16 + i;
-                        const GLint first = glGetUniformLocation(program, name);
-                        assert(first >= 0);
-                        glUniform1iv(first, ARRAY_SIZE(units), units);
-                    }
-                }
-            }
-            glUseProgram(0);
+            check_linked_capacity(program, shared, get_interface, get_index, get_properties);
             glDeleteProgram(program);
             assert(glGetError() == GL_NO_ERROR);
         }
