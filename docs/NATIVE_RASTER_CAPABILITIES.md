@@ -222,10 +222,35 @@ match. The protected two-CU GJP5 Verilator host returned the GRI1 word
 tests cover the 1–64 range and granularity 1, a distinct advertised range,
 malformed records and a missing native query.
 
-The default GLES 3.1 context also reports the bounds through the public
-API: `GL_ALIASED_LINE_WIDTH_RANGE` and `GL_ALIASED_POINT_SIZE_RANGE` both
-return `[1, 64]` on the combined profile
-(`--public-gles31-raster-query-preflight`).
+The default GLES 3.1 context returns `[1, 64]` for both
+`GL_ALIASED_LINE_WIDTH_RANGE` and `GL_ALIASED_POINT_SIZE_RANGE`. It
+rejects both GLES 3.2 multisample queries with `GL_INVALID_ENUM` and
+leaves the destination untouched. The opt-in GLES 3.2 geometry draw
+checks `GL_MULTISAMPLE_LINE_WIDTH_RANGE` and
+`GL_MULTISAMPLE_LINE_WIDTH_GRANULARITY` as integers and floats before
+drawing. Both paths check the observed GRI1 word. The qualification probe
+reads all eight words after validating descriptor preflight. The kernel
+fixture decodes word 7 with the driver helper and the ioctl callback
+forwards it to Gallium. The previous fallback also gave 1–64 but reported
+zero granularity. The observed profile must report a step of one.
+
+```sh
+set -e
+for check in gles31-raster-query-preflight gles32-geometry-draw-preflight gles32-geometry-draw
+do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" "--public-$check" --timeout 10800
+done
+```
+
+Run the two callback checks in a Linux Git checkout with the
+[pinned Mesa tree and DRM headers](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+Use the default temporary build directory under the GPU repository's
+`.artifacts` or set `OPENGPU_COMPUTE_TEST_BUILD` to a directory there.
+
+```sh
+python3 -B scripts/test_gallium_compute.py
+python3 -B scripts/test_gallium_compute.py --fixture framebuffer-blit
+```
 
 The public GLES 3.1 near/far plane clipping draw
 (`--public-gles31-clip-draw`) submits a full rectangle whose clip-space z
@@ -1545,6 +1570,84 @@ passed on the integrated branch at `88103a567`, including raster discovery,
 the compute texture ioctl and the 28 ASTC sampler formats. With the pinned Mesa headers,
 run `python3 scripts/test_gallium_compute.py` on Linux to check the actual Gallium
 screen callbacks through the ioctl fixture.
+
+## Point and line guard bands
+
+[GLES 3.2 §12.5](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf#page=364)
+clips lines and points against the near and far planes. Cutting their XY
+at the viewport edge would lose wide footprints. The raster paths instead
+use [conservative bounds](../src/main/scala/opengpu/graphics/raster/RasterGuardBand.scala)
+well outside every possible sample. The standalone clipper keeps its
+unbounded XY contract. Transform feedback still sees the input vertices.
+
+For each nonempty viewport axis of clamped size `d`, use `G = 2^(3 + clz16(d))`
+and bound projected coordinates to ±G. The distance from the viewport
+center to each plane is at least 131,072 and less than 262,144 pixels.
+The center is between −32,768 and 65,535 for the signed 16-bit origins
+and unsigned 16-bit extents in the Gallium path. Even at width 64 no
+discarded point or line can cover a 16-bit framebuffer. At up to ten
+subpixel bits the endpoints fit in signed 32 bits and the sum of squared
+axis differences fits in signed 64 bits. Empty views, wider origins and
+higher subpixel precisions keep the prior behavior. The viewport retains
+the zero-W diagnostic for surviving inputs with Z = W = 0.
+
+For a long line intersecting `X = s G W`, let `i` denote the inside endpoint,
+`o` the outside one, and `s` the sign of the plane. The numerator for a
+second component Y is
+
+```text
+s (Xo Yi − Xi Yo) + G (Wi Yo − Wo Yi)
+```
+
+The same equation applies to near/far clipping with Z replacing X and
+G = 1. A shared multiplier forms four exact products. The clipper sums
+signed 16-bit digits from low to high and rounds the numerator once before
+division. Rounding the weights first can turn an intersection at projected
+X close to −2 into X = 0 and drop a visible column. Smooth and screen-linear
+inputs of opposite sign use the same calculation, with the latter kept as
+value times W until export. Flat values bypass it. Products and sums in
+this unit are exact. Division, storage of the clipped endpoints and fragment
+interpolation still have finite precision.
+
+Two 4×4 GLES 3.1 draws check the original submission, device pixels and API
+readback. The six lines include two crossings with a depth difference of
+`2^-98` from the symmetric case, a diagonal at ±`2^100`, a reversed row, an
+unequal-W column and an offscreen segment. Red checks the normalized X
+gradient recovered from smooth clip X and reciprocal W. Blue distinguishes
+near, far and middle depth where segments overlap. Thirteen pixels are
+covered. A second draw checks eleven pixels from two size-three points,
+including two from the point centered at (−0.5, 3.5). A distant third point
+must produce no fragments.
+
+```sh
+set -e
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.RasterGuardBandSpec opengpu.graphics.PrimitiveClipStageSpec' \
+  'testOnly opengpu.graphics.VertexRasterPipelineSpec -- -z "rasterize real shared-CU points" -z "upstream viewport fault"' \
+  'testOnly opengpu.graphics.VertexBinPipelineSpec -- -z "shade indexed instanced geometry"' \
+  'testOnly opengpu.graphics.VertexViewportPipelineSpec -- -z "propagate guard-band"' \
+  'testOnly opengpu.system.TessellationSystemTriangleViewportSpec opengpu.system.TessellationSystemQuadViewportSpec opengpu.system.TessellationSystemIsolineViewportSpec' \
+  'testOnly opengpu.system.TessellationGeometryViewportFeedbackSpec opengpu.system.NativeGeometryVertexViewportPipelineSpec opengpu.system.GeometryPrimitiveViewportClientSpec opengpu.system.ControlledIsolineSharedCuViewportQualificationSpec'
+for draw in line-guard-band-draw point-guard-band-draw line-clip-draw point-clip-draw
+do
+  for suffix in -preflight ""
+  do
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+      "--public-gles31-$draw$suffix" --timeout 10800
+  done
+done
+for name in wide-line-max point-max line-endpoint-precision point-subpixel-boundary \
+            viewport-min-origin viewport-boundary shared-edge-clip-cw \
+            d24-translated-planes full-input-uint
+do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    "--public-gles31-$name-draw" --timeout 10800
+done
+```
+
+To repeat the three original Gallium replays below with the same dual-CU
+GSS6/GJP6 model, set `prepared="$DUT"` and run both Verilator commands.
 
 ## Original Gallium raster-state snapshot
 
