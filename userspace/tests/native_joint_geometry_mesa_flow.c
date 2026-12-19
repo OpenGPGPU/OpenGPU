@@ -60,7 +60,7 @@ static unsigned ordinary_syncobj, ordinary_waits;
 static int attachmentless_patch_sample_mode = -1;
 static struct opengpu_native_sample_runtime sample_profile;
 static struct {
-    unsigned sample_mode, fragment_version, interpolation_version, raster_mask, color[2], depth, vertex, indices;
+    unsigned sample_mode, fragment_version, interpolation_version, raster_mask, color[4], depth, vertex, indices;
     unsigned submits, waits, syncobj;
     uint64_t linear_mask;
     unsigned arrays[2], array_slots[2];
@@ -2776,7 +2776,16 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         }
         found++;
     }
-    assert(found == 1u + !!sample_expected.color[1] + !!sample_expected.depth);
+    if (sample_expected.color[3]) {
+        const unsigned storage[] = {2, 32, 33, 35};
+        const unsigned first = OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS0_FORMAT_WORD;
+        const unsigned stride = OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_COLORS1_FORMAT_WORD - first;
+        for (unsigned i = 0; i < ARRAY_SIZE(storage); ++i)
+            assert(frame->words[first + stride * i] == storage[i]);
+        assert(found == 4 && !sample_expected.depth);
+    } else {
+        assert(found == 1u + !!sample_expected.color[1] + !!sample_expected.depth);
+    }
 }
 
 static int sample_preflight_submit(unsigned long ioctl, void *arg)
@@ -2827,6 +2836,9 @@ static int sample_fixture_wait(unsigned handle, int *status)
         else
             native_sample_resolve_live(session, sample_live_directory, resolve_expected.source,
                                        resolve_expected.destination, columns);
+    } else if (sample_expected.color[3]) {
+        native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
+            sample_expected.color, ARRAY_SIZE(sample_expected.color), false);
     } else if (sample_msaa_attachment.texture || sample_cube_attachment.texture) {
         if (sample_msaa_attachment.rendering || sample_cube_attachment.rendering) {
             native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, 1,
@@ -3045,6 +3057,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING,
     SAMPLE_DRAW_VERTEX_BITFIELDS,
     SAMPLE_DRAW_FRAGMENT_BITFIELDS,
+    SAMPLE_DRAW_TYPED_RGB,
     SAMPLE_COLOR_RESOLVES,
 };
 
@@ -3418,13 +3431,14 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool sample_msaa = variant == SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT;
     const bool render_cube = variant == SAMPLE_DRAW_CUBE_ATTACHMENT;
     const bool sample_cube = variant == SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT;
+    const bool typed_rgb = variant == SAMPLE_DRAW_TYPED_RGB;
     const bool extended_multiply = variant == SAMPLE_DRAW_EXTENDED_MULTIPLY;
     const bool vertex_bitfields = variant == SAMPLE_DRAW_VERTEX_BITFIELDS;
     const bool vertex_normalized_packing = variant == SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING;
     const bool normalized_packing = vertex_normalized_packing || variant == SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING;
     const bool bitfields = vertex_bitfields || variant == SAMPLE_DRAW_FRAGMENT_BITFIELDS;
     const bool integer_output = extended_multiply || bitfields || normalized_packing || variant == SAMPLE_DRAW_HALF_PACKING;
-    const bool coverage = variant != SAMPLE_DRAW_RATE && !texture_arrays && !texture_formats && !sampler_array &&
+    const bool coverage = variant != SAMPLE_DRAW_RATE && !typed_rgb && !texture_arrays && !texture_formats && !sampler_array &&
         !special_textures && !packed_stencil && !render_msaa && !sample_msaa && !render_cube && !sample_cube &&
         !integer_output;
     const bool array_attachments = texture_arrays && samples == 1;
@@ -3449,10 +3463,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     char vertex[4096], fragment[4096];
     const bool linked_nir = sampler_array || special_textures || packed_stencil || render_msaa || sample_msaa ||
-        render_cube || sample_cube || integer_output;
+        render_cube || sample_cube || integer_output || typed_rgb;
     path(vertex, directory, bitfields ? "integer-bitfields.vert" :
         normalized_packing ? "normalized-packing.vert" :
-        integer_output ? "extended-multiply.vert" : special_textures ? "special-textures.vert" :
+        integer_output || typed_rgb ? "extended-multiply.vert" : special_textures ? "special-textures.vert" :
         linked_nir ? "sampler-array.vert" :
         screen_linear ? "screen-linear-locations.vert" : qualifiers ? "sample-qualifier-locations.vert" :
         "sample-qualifier.vert");
@@ -3472,6 +3486,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_SAMPLE_MSAA_ATTACHMENT] = "msaa-attachment-fetch.frag",
         [SAMPLE_DRAW_CUBE_ATTACHMENT] = "cube-array-attachment.frag",
         [SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT] = "cube-array-attachment-fetch.frag",
+        [SAMPLE_DRAW_TYPED_RGB] = "typed-rgb.frag",
         [SAMPLE_DRAW_EXTENDED_MULTIPLY] = "extended-multiply.frag",
         [SAMPLE_DRAW_HALF_PACKING] = "half-packing.frag",
         [SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING] = "normalized-packing.frag",
@@ -3552,8 +3567,12 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         graphics_uniform_defaults(linked, pipe, 1, values, components);
     }
 
+    /* Mesa stores GLES RGB8 as RGBX8. Ask Gallium directly for three-channel
+     * storage at all three widths and keep the adjacent bytes guarded. */
+    const enum pipe_format rgb_formats[] = {PIPE_FORMAT_R8G8B8_UNORM, PIPE_FORMAT_R16G16B16_FLOAT,
+        PIPE_FORMAT_R32G32B32_FLOAT, PIPE_FORMAT_R32G32B32A32_FLOAT};
     struct pipe_framebuffer_state fb = {.width = WIDTH, .height = HEIGHT, .samples = samples,
-        .nr_cbufs = coverage ? 2 : 1};
+        .nr_cbufs = typed_rgb ? ARRAY_SIZE(rgb_formats) : coverage ? 2 : 1};
     struct pipe_resource templ = {.target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
         .width0 = WIDTH, .height0 = HEIGHT, .depth0 = 1, .array_size = 1,
         .nr_samples = samples, .nr_storage_samples = samples, .bind = PIPE_BIND_RENDER_TARGET};
@@ -3585,7 +3604,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         surface.u.tex.first_layer = surface.u.tex.last_layer = CUBE_ARRAY_RENDER_FACE;
     }
     for (unsigned i = 0; i < fb.nr_cbufs; ++i) {
-        templ.format = integer_output ? PIPE_FORMAT_R32G32B32A32_UINT :
+        templ.format = typed_rgb ? rgb_formats[i] : integer_output ? PIPE_FORMAT_R32G32B32A32_UINT :
             (coverage && i == 0) || render_msaa || render_cube ?
             PIPE_FORMAT_R8G8B8A8_UNORM : PIPE_FORMAT_R32G32B32A32_FLOAT;
         struct pipe_resource *image = screen->resource_create(screen, &templ);
@@ -3624,7 +3643,9 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     pipe->set_framebuffer_state(pipe, &fb);
     union pipe_color_union color = integer_output ? (union pipe_color_union){.ui = {7, 11, 13, 17}} :
         (union pipe_color_union){.f = {0.25f, 0.5f, 0.75f, 1}};
-    const unsigned clear_flags = PIPE_CLEAR_COLOR0 | (coverage ? PIPE_CLEAR_COLOR1 : 0) |
+    if (typed_rgb)
+        color = (union pipe_color_union){0};
+    const unsigned clear_flags = (PIPE_CLEAR_COLOR0 * ((1u << fb.nr_cbufs) - 1)) |
         (has_depth ? PIPE_CLEAR_DEPTHSTENCIL : 0);
     pipe->clear(pipe, clear_flags, NULL, &color, 0.75, 0x5a);
     if (coverage) {
@@ -3642,7 +3663,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     const struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}, .alpha_to_coverage = coverage};
     const struct pipe_rasterizer_state rast = {.front_ccw = 1, .half_pixel_center = 1, .multisample = 1,
-        .force_persample_interp = forced_interpolation,
+        .scissor = typed_rgb, .force_persample_interp = forced_interpolation,
         .depth_clip_near = 1, .depth_clip_far = 1};
     const struct pipe_depth_stencil_alpha_state dsa = {.depth_enabled = has_depth, .depth_func = PIPE_FUNC_LESS,
         .depth_writemask = has_depth};
@@ -3653,6 +3674,10 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     pipe->bind_rasterizer_state(pipe, rs);
     pipe->bind_depth_stencil_alpha_state(pipe, ds);
 
+    if (typed_rgb) {
+        const struct pipe_scissor_state rect = {.minx = 1, .miny = 1, .maxx = 4, .maxy = 3};
+        pipe->set_scissor_states(pipe, 0, 1, &rect);
+    }
     struct opengpu_native_joint_view vertices = view(screen, 48, 64), indices = view(screen, 8, 0);
     const float triangle[] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
     const float qualifier_triangle[] = {-1, -1, 0, 1, 1, -1, 0, 1, -1, 0, 0, 1};
@@ -3682,7 +3707,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
     const unsigned last_minimum = special_textures || packed_stencil || render_msaa || sample_msaa || render_cube || sample_cube ||
-        integer_output ||
+        integer_output || typed_rgb ||
         (sampler_array && sample_live_directory) ? 1u :
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
@@ -3828,6 +3853,9 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         sample_draw_case(pipe, sources, 1, SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT, ~0u);
         assert(sample_expected.submits == 2 && sample_expected.waits == 2);
+    } else if (variant == SAMPLE_DRAW_TYPED_RGB) {
+        sample_draw_case(pipe, sources, 1, variant, ~0u);
+        assert(sample_expected.submits == 1 && sample_expected.waits == 1);
     } else if (live_directory && sources) {
         const unsigned raster_mask = variant == SAMPLE_DRAW_PIXEL_MASK ? 11u :
             variant == SAMPLE_DRAW_RASTER_MASK ? 5u : ~0u;
@@ -3908,6 +3936,11 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     assert(!native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
     no_leaks();
+    if (variant == SAMPLE_DRAW_TYPED_RGB) {
+        puts(live_directory ? "Gallium typed RGB passed device readback." :
+                              "Gallium typed RGB passed modeled retirement.");
+        return 0;
+    }
     if (variant == SAMPLE_DRAW_CUBE_ATTACHMENT) {
         puts(live_directory ? "Gallium cube-array face draw and sampling retired with observed GPU mapping cleanup." :
                               "Gallium cube-array face draw and sampling passed protected admission.");
@@ -4182,6 +4215,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "unknown Gallium resolve case %s\n", name);
         return 2;
     }
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gallium-typed-rgb"))
+        return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_TYPED_RGB, NULL, 1);
     if (argc == 5 && !strcmp(argv[1], "--sample-draw-live"))
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_COVERAGE, NULL, 4);
     if (argc == 5 && !strcmp(argv[1], "--sample-draw-mask-live"))

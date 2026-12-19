@@ -822,8 +822,6 @@ int main(int argc, char **argv)
 {
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles-typed-mrt"))
         return public_typed_mrt(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gallium-typed-rgb"))
-        return gallium_typed_rgb(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
     if (argc == 4 && !strcmp(argv[1], "--compute-uniform-preflight"))
         return public_compute_uniform_preflight(argv[2], argv[3]);
