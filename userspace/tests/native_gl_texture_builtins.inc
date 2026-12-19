@@ -4716,7 +4716,8 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
 
 enum public_fragment_case {
     FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_PROJECTIVE_OFFSET, FRAGMENT_MIP_SAMPLER,
-    FRAGMENT_GENERATED_MIPS, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION
+    FRAGMENT_GENERATED_MIPS, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION,
+    FRAGMENT_REGION_COPY
 };
 
 /* The offset draw samples all three levels. Keep the client-memory draw as
@@ -4845,6 +4846,71 @@ static void upload_fragment_mips(bool filtered, bool generate, bool pbo)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
+static void copy_fragment_mips(GLuint texture, GLuint draw_framebuffer)
+{
+    const PFNGLCOPYIMAGESUBDATAOESPROC copy =
+        (PFNGLCOPYIMAGESUBDATAOESPROC)_glapi_get_proc_address("glCopyImageSubData");
+    const PFNGLTEXSTORAGE2DPROC storage =
+        (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
+    assert(copy && storage);
+    storage(GL_TEXTURE_2D, 3, GL_RGBA8, 4, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    GLubyte pixels[4][6][6][4];
+    memset(pixels, 0xec, sizeof(pixels));
+    for (unsigned level = 0; level < 3; level++)
+        for (unsigned y = 0; y < (4u >> level); y++)
+            for (unsigned x = 0; x < (4u >> level); x++)
+                for (unsigned c = 0; c < 4; c++)
+                    pixels[level][y + 1][x + 1][c] = 12 + 64 * level + 4 * y + x + 32 * c;
+    const GLenum target = GL_TEXTURE_2D_ARRAY;
+    GLuint source;
+    glGenTextures(1, &source);
+    glBindTexture(target, source);
+    glTexImage3D(target, 0, GL_RGBA8, 6, 6, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    assert(glGetError() == GL_NO_ERROR);
+
+    /* A disjoint same-image copy ends at the last byte of the last layer.
+     * Use both halves of that layer to populate the first destination mip. */
+    copy(source, target, 0, 1, 1, 0, source, target, 0, 2, 2, 3, 4, 4, 1);
+    for (unsigned y = 0; y < 4; y++)
+        memcpy(pixels[3][y + 2][2], pixels[0][y + 1][1], 16);
+    for (unsigned x = 0; x < 4; x += 2)
+        copy(source, target, 0, 2 + x, 2, 3, texture, GL_TEXTURE_2D, 0, x, 0, 0, 2, 4, 1);
+    for (unsigned level = 1; level < 3; level++)
+        copy(source, target, 0, 1, 1, level, texture, GL_TEXTURE_2D, level, 0, 0, 0,
+             4 >> level, 4 >> level, 1);
+    assert(glGetError() == GL_NO_ERROR);
+    copy(source, target, 0, 1, 1, 4, texture, GL_TEXTURE_2D, 0, 0, 0, 0, 1, 1, 1);
+    assert(glGetError() == GL_INVALID_VALUE);
+    copy(source, target, 0, 1, 1, 0, texture, GL_TEXTURE_2D, 1, 1, 0, 0, 2, 2, 1);
+    assert(glGetError() == GL_INVALID_VALUE);
+
+    GLuint read;
+    glGenFramebuffers(1, &read);
+    glBindFramebuffer(GL_FRAMEBUFFER, read);
+    GLubyte result[6 * 6 * 4];
+    for (unsigned layer = 0; layer < 4; layer++) {
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, source, 0, layer);
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        glReadPixels(0, 0, 6, 6, GL_RGBA, GL_UNSIGNED_BYTE, result);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(result, pixels[layer], sizeof(result)));
+    }
+    for (unsigned level = 0; level < 3; level++) {
+        const unsigned width = 4 >> level;
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, level);
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        glReadPixels(0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE, result);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned y = 0; y < width; y++)
+            assert(!memcmp(result + y * width * 4, pixels[level][y + 1][1], width * 4));
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
+    glDeleteFramebuffers(1, &read);
+    glDeleteTextures(1, &source);
+    assert(glGetError() == GL_NO_ERROR && !sample_expected.submits);
+}
+
 static GLuint bind_mip_sampler(void)
 {
     const GLenum channels[] = {GL_BLUE, GL_RED, GL_ALPHA, GL_GREEN};
@@ -4901,10 +4967,11 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET;
+    const bool copy = test == FRAGMENT_REGION_COPY;
+    const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET || copy;
     const bool generate = test == FRAGMENT_GENERATED_MIPS;
     const bool filtered = test == FRAGMENT_MIP_SAMPLER || generate;
-    const bool es32 = test != FRAGMENT_DISCARD && !projective && !filtered;
+    const bool es32 = copy || (test != FRAGMENT_DISCARD && !projective && !filtered);
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
@@ -4928,7 +4995,9 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    if (projective || filtered) {
+    if (copy) {
+        copy_fragment_mips(texture, framebuffer);
+    } else if (projective || filtered) {
         upload_fragment_mips(filtered, generate, test == FRAGMENT_PROJECTIVE_OFFSET);
     } else {
         const GLubyte white[4] = {255, 255, 255, 255};
@@ -4952,7 +5021,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
              "vec2 uv=0.5*gl_FragCoord.xy-vec2(0.5);"
              "color=vec4(textureLod(tex,uv,-1.0).rg,textureLod(tex,uv+vec2(0.25),4.0).ba);}";
     } else if (projective) {
-        label = "3.1 projective";
+        label = copy ? "3.2 region-copy" : "3.1 projective";
         vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
         /* The divisor is uniform within a quad. Only the implicit samples
          * derive their gradients from the divided coordinates. */
@@ -5069,7 +5138,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
                     assert(pixel[0] == 12 + 4 * ((v + 3) % 4) + u &&
                            pixel[1] == 108 + 4 * (1 - v / 2) + (1 - u / 2) &&
                            pixel[2] == 140 + 4 * (v / 2) + (1 - u / 2) && pixel[3] == 121);
-                } else if (test == FRAGMENT_PROJECTIVE) {
+                } else if (test == FRAGMENT_PROJECTIVE || copy) {
                     const unsigned shift = x >= 2, u = x >> shift, v = y >> shift;
                     assert(pixel[0] == 12 + 4 * v + u && pixel[1] == 172 &&
                            pixel[2] == 140 + 4 * (v / 2) + u / 2 && pixel[3] == 108 + 4 * v + 3 - u);
