@@ -1837,6 +1837,26 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     verify_advanced_blend_image(image, 'multiply', srgb)
                 image[offset] ^= 1
 
+    def test_linear_joint_dither_checks_each_sample_and_guard(self):
+        from native_joint_geometry_mesa_oracle import verify_advanced_blend_image
+
+        # Multiply over (27, 59, 95, 159) at ranks 4, 14 and 11.
+        for dither, pixels in (
+            (False, '25453ecf 254a74cf 255b4acf 256080cf 25453ecf 254a74cf'),
+            (True,  '24453ecf 244a74cf 255c4bcf 256180cf 25463fcf 254b74cf'),
+        ):
+            image = bytearray((bytes((27, 59, 95, 159)) * 64).ljust(4096, b'\xa5'))
+            for index, word in zip((20, 22, 24, 26, 36, 38), pixels.split(), strict=True):
+                image[4 * index:4 * index + 4] = bytes.fromhex(word)
+            verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True, dither=dither)
+            with self.assertRaises(ValueError):
+                verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True, dither=not dither)
+            for offset in (0, 80, 84, 88, 96, 104, 144, 152, 255, 4095):
+                image[offset] ^= 1
+                with self.assertRaises(ValueError):
+                    verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True, dither=dither)
+                image[offset] ^= 1
+
     def test_advanced_blend_checks_distinct_joint_samples(self):
         from native_joint_geometry_mesa_oracle import (
             advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image,

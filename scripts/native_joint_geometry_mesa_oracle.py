@@ -174,7 +174,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  volume_recovery=False,
                  indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
-                 attachmentless_sample_mode=None):
+                 attachmentless_sample_mode=None, joint_dither=None):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
     read_recovery = compressed_recovery or precision_recovery or volume_recovery
@@ -189,7 +189,9 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
             'invalid advanced blend draw')
     require(not joint_sample_inputs or (advanced_blend and not (advanced_srgb or advanced_barrier)),
-            'joint sample inputs require one floating-point advanced blend draw')
+            'joint sample inputs require one linear advanced blend draw')
+    require(joint_dither is None or (joint_dither in ('off', 'on') and joint_sample_inputs == 'qualifiers'
+                                     and advanced_blend == 'multiply'), 'invalid joint dither recipe')
     if polygon_offset:
         require(ordinary_domain == 1 and tessellation_mode is None, 'polygon offset requires the ordinary triangle')
     if tessellation_mode is not None:
@@ -284,7 +286,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[attachment] if indexed_blend else pitch
             if attachment == 4:
                 image_pitch = ORDINARY_DEPTH_PITCH
-            elif advanced_blend and advanced_srgb:
+            elif advanced_blend and (advanced_srgb or joint_dither is not None):
                 image_pitch = IMAGE_WIDTH * 4 * 4
             required_flags(image, dict(imageOffset=offset, imageBytes=image_pitch * IMAGE_HEIGHT))
             require(start and not start & 4095 and size == 4096 and start + size <= 1 << 32 and
@@ -296,7 +298,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
             elif indexed_blend:
                 expected = indexed_blend_image(attachment, rendered=False)
             elif advanced_blend:
-                expected = (advanced_blend_clear(advanced_srgb) * 64).ljust(size, b'\xa5')
+                expected = (advanced_blend_clear(advanced_srgb, rgba8=joint_dither is not None) * 64).ljust(size, b'\xa5')
             else:
                 expected = (expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False)
                             if ordinary else b'\xa5' * size)
@@ -313,6 +315,8 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         if advanced_blend:
             rows[-1].update(advancedBlend=advanced_blend, advancedSrgb=advanced_srgb,
                             jointSampleInputs=joint_sample_inputs)
+            if joint_dither is not None:
+                rows[-1]['jointDither'] = joint_dither == 'on'
         if advanced_barrier:
             rows[-1]['framebufferBarrier'] = True
         if value.get('galliumInputs'):
@@ -1315,7 +1319,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     if indexed_blend:
         verify_indexed_blend_state(frame, state)
     if advanced_blend:
-        format_id = 8 if row['advancedSrgb'] else 35
+        format_id = 3 if 'jointDither' in row else 8 if row['advancedSrgb'] else 35
+        require(state[93] == (3 if row.get('jointDither') else 1), 'wrong protected joint dither state')
         control = 1 | 15 << 23 | 1 << 27 | ADVANCED_BLEND_EQUATIONS.index(advanced_blend) << 28
         require((state[94], state[27], state[30], state[32]) == (3, 3, 1, 0) and
                 state[8:12] == (control, 0, 0, 0), 'protected GFS lost the original advanced blend equation')
@@ -1344,7 +1349,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         offset = 210 + 12 * i
         address = frame[offset]
         image_pitch = IMAGE_WIDTH * 4 * INDEXED_BLEND_SAMPLE_BYTES[i] if indexed_blend else pitch
-        if advanced_blend and row['advancedSrgb']:
+        if advanced_blend and (row['advancedSrgb'] or 'jointDither' in row):
             image_pitch = IMAGE_WIDTH * 4 * 4
         require(frame[offset + 1:offset + 3] == (4, 4) and
                 frame[offset + 6:offset + 9] == (image_pitch, 1, 1) and
@@ -2032,8 +2037,10 @@ def linear_to_srgb(value):
     return round(255 * encoded)
 
 
-def advanced_blend_clear(srgb):
+def advanced_blend_clear(srgb, *, rgba8=False):
     rgb = (0.125, 0.25, 0.375)
+    if rgba8:
+        return bytes((27, 59, 95, 159))
     return (bytes((*map(linear_to_srgb, rgb), round(0.625 * 255))) if srgb else
             struct.pack('<4f', *rgb, 0.5))
 
@@ -2101,7 +2108,7 @@ def advanced_hsl(mode, source, destination):
     return adjusted
 
 
-def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None, minimum_samples=False):
+def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None, minimum_samples=False, dither=None):
     signature = functools.reduce(operator.xor, STAGE_SUMS)
     red, = struct.unpack('<f', struct.pack('<I', 0x3e400000 | (signature & 7)))
     green, blue = 0.375, 0.0625
@@ -2120,9 +2127,13 @@ def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None,
             blue = (center + (position_y - 0.5) * 0.125) * 0.5 + sample * 0.125
     source = (red, green, blue, 0.5)
     if destination is None:
-        destination = advanced_blend_clear(srgb)
-    destination = ((*map(srgb_to_linear, destination[:3]), destination[3] / 255)
-                   if srgb else struct.unpack('<4f', destination))
+        destination = advanced_blend_clear(srgb, rgba8=dither is not None)
+    if dither is not None:
+        require(type(dither) is bool and not srgb and sample_location is not None, 'invalid linear sample')
+        destination = tuple(channel / 255 for channel in destination)
+    else:
+        destination = ((*map(srgb_to_linear, destination[:3]), destination[3] / 255)
+                       if srgb else struct.unpack('<4f', destination))
     src_alpha, dst_alpha = source[3], destination[3]
     src_rgb = tuple(value / src_alpha for value in source[:3])
     dst_rgb = tuple(value / dst_alpha for value in destination[:3])
@@ -2131,11 +2142,16 @@ def advanced_blend_sample(mode, srgb, destination=None, *, sample_location=None,
     mixed = tuple(value * src_alpha * dst_alpha + x * (1 - dst_alpha) + y * (1 - src_alpha)
                   for value, x, y in zip(rgb, source, destination))
     alpha = src_alpha + dst_alpha - src_alpha * dst_alpha
+    if dither is not None:
+        # The four stored samples share the rank at the window coordinate.
+        rank = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))[pixel_y % 4][pixel_x % 4]
+        levels = (max(0, min(1, c)) * 255 for c in (*mixed, alpha))
+        return bytes(math.floor(c + (rank + 0.5) / 16) if dither else round(c) for c in levels)
     return bytes((*map(linear_to_srgb, mixed), round(alpha * 255))) if srgb else struct.pack('<4f', *mixed, alpha)
 
 
-def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_sample_inputs=False):
-    clear = advanced_blend_clear(srgb)
+def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_sample_inputs=False, dither=None):
+    clear = advanced_blend_clear(srgb, rgba8=dither is not None)
     size = len(clear)
     samples = 4
     pixels = ((1, 1), (2, 1), (1, 2)) if joint_sample_inputs else ((POINT_X, POINT_Y),)
@@ -2145,11 +2161,11 @@ def verify_advanced_blend_image(actual, mode, srgb, previous=None, *, joint_samp
         destination = previous[offset:offset + size] if previous is not None else clear
         shaded = advanced_blend_sample(mode, srgb, destination,
                                        sample_location=(x, y, sample) if joint_sample_inputs else None,
-                                       minimum_samples=joint_sample_inputs == 'minimum')
+                                       minimum_samples=joint_sample_inputs == 'minimum', dither=dither)
         observed = actual[offset:offset + size]
         location = (x, y, sample) if joint_sample_inputs else sample
-        if srgb:
-            require(observed == shaded, f'advanced {mode} sRGB sample {sample} differs: {observed.hex()} != {shaded.hex()}')
+        if srgb or dither is not None:
+            require(observed == shaded, f'advanced {mode} sample {location} differs: {observed.hex()} != {shaded.hex()}')
         else:
             actual_words = struct.unpack('<4I', observed)
             expected_words = struct.unpack('<4I', shaded)
@@ -2241,7 +2257,8 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                 elif (advanced_blend := row.get('advancedBlend')):
                     previous = before.read(start, end - start) if barrier and row['record'] else None
                     verify_advanced_blend_image(after.read(start, end - start), advanced_blend, row['advancedSrgb'],
-                                                previous, joint_sample_inputs=row.get('jointSampleInputs', False))
+                                                previous, joint_sample_inputs=row.get('jointSampleInputs', False),
+                                                dither=row.get('jointDither'))
                     continue
                 else:
                     expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),
