@@ -1578,6 +1578,13 @@ screen callbacks through the ioctl fixture.
 
 ## Point and line guard bands
 
+The shared dual-CU GSS6/GJP6 Verilator model passed seven distinct public
+preflights, fifteen GLES draws and three original Gallium draws. These
+include the [line-width queries](#host-line-width-query-helper), both
+geometry contexts, the point and line cases below, and the Gallium wide
+point, wide line and polygon offset submissions. All live draws passed
+the independent output, retirement and cleanup checks.
+
 [GLES 3.2 §12.5](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf#page=364)
 clips lines and points against the near and far planes. Cutting their XY
 at the viewport edge would lose wide footprints. The raster paths instead
