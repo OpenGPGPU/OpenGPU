@@ -2244,10 +2244,50 @@ static int public_es31_raster_query(const char *graphics_profile, const char *co
     return 0;
 }
 
-/* Public resource-limit queries on the combined ES 3.1 profile: the
- * advertised limits must match the joint/sample discovery bounds. */
 static void check_dual_stage_sampler_limits(void);
 
+/* Storage and completeness only. Exercise each axis with a narrow allocation. */
+static void check_renderbuffer_limits(void)
+{
+    const GLenum targets[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+                              GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3};
+    GLuint framebuffer, images[5];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glGenRenderbuffers(ARRAY_SIZE(images), images);
+    glDrawBuffers(ARRAY_SIZE(targets), targets);
+    assert(glGetError() == GL_NO_ERROR);
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        const GLsizei width = axis ? 1 : 2048, height = axis ? 2048 : 1;
+        for (unsigned i = 0; i < ARRAY_SIZE(images); ++i) {
+            const GLenum format = i < ARRAY_SIZE(targets) ? GL_RGBA8 : GL_DEPTH24_STENCIL8;
+            const GLenum attachment = i < ARRAY_SIZE(targets) ? targets[i] : GL_DEPTH_STENCIL_ATTACHMENT;
+            glBindRenderbuffer(GL_RENDERBUFFER, images[i]);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, format, width, height);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER, images[i]);
+            assert(glGetError() == GL_NO_ERROR);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, format, width + !axis, height + axis);
+            assert(glGetError() == GL_INVALID_VALUE);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, 5, format, 1, 1);
+            assert(glGetError() == GL_INVALID_OPERATION);
+            GLint w, h, samples, stored_format;
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &samples);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, &stored_format);
+            assert(glGetError() == GL_NO_ERROR && w == width && h == height &&
+                   samples == 4 && stored_format == (GLint)format);
+        }
+        assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        gl_require_integer(GL_SAMPLES, 4);
+        gl_require_integer(GL_SAMPLE_BUFFERS, 1);
+    }
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(ARRAY_SIZE(images), images);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+/* Public resource-limit queries on the combined ES 3.1 profile. */
 static int public_es31_resource_limits(const char *graphics_profile, const char *compute_profile)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
@@ -2355,6 +2395,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         printf("%s %d\n", limits[i].label, value);
     }
     check_dual_stage_sampler_limits();
+    check_renderbuffer_limits();
     GLint viewport[2] = {0, 0};
     glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
     assert(glGetError() == GL_NO_ERROR && viewport[0] == 2048 && viewport[1] == 2048);
