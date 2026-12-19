@@ -39,6 +39,13 @@ static void discovery(void)
     observed[104].value=0x47535306;observed[106].value=6;observed[107].value=1023;observed[108].value=448;
     assert(!opengpu_native_sample_runtime_read(0x540,NULL,read_word,&out));
     assert(opengpu_native_sample_center_coverage(&out.limits) && !opengpu_native_sample_runtime_validate(&out));
+    assert(!opengpu_native_sample_ordered_dither(&out.limits));
+    observed[104].value=0x47535307;observed[106].value=7;observed[107].value=2047;
+    assert(!opengpu_native_sample_runtime_read(0x540,NULL,read_word,&out));
+    assert(opengpu_native_sample_center_coverage(&out.limits) &&
+           opengpu_native_sample_ordered_dither(&out.limits) && !opengpu_native_sample_runtime_validate(&out));
+    out.limits.sample_words[3]^=1u<<10;
+    assert(opengpu_native_sample_runtime_validate(&out)==-EPROTO);
     observed[104].value=0x47535305;observed[106].value=5;observed[107].value=511;
     assert(opengpu_native_sample_runtime_decode(observed,117,&out)==-EPROTO);
     for(unsigned i=0;i<112;i++)for(unsigned bit=0;bit<32;bit++){

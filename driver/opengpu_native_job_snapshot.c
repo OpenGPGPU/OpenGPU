@@ -126,6 +126,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
        (s->raster_sample_mask && !s->fragment_interpolation) ||
        (s->fragment_pixel_mask && !s->raster_sample_mask) ||
        (s->raster_center_coverage && !s->fragment_pixel_mask) ||
+       (s->ordered_dither && !s->raster_center_coverage) ||
        (s->direct_textures && (!s->layered || !s->sample_inputs || !s->plan_count)) ||
        (s->feedback && (!s->layered || !s->plan_count || !s->feedback->program || !s->feedback->cookie)) ||
        (s->layered && (s->plans || !s->completion.handle)) ||
@@ -174,7 +175,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             get(f,F(FRAGMENT_RESOURCES_VERSION)) || get(f,F(FRAGMENT_RESOURCES_ADDRESS)) ||
             get(f,F(IMAGE_VERSION)) || get(f,F(IMAGE_ADDRESS)) ||
             (pixel_mask && !s->fragment_pixel_mask) ||
-            tests_version>OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE ||
+            tests_version>OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE ||
+            (tests_version>=OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER && !s->ordered_dither) ||
             (tests_version==OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE && !s->alpha_to_coverage) ||
             !opengpu_native_raster_mask_legal(get(f,F(RASTERMASK)), get(f,F(FRAGMENT_SAMPLEMODE)),
                 s->raster_sample_mask, s->raster_center_coverage) ||

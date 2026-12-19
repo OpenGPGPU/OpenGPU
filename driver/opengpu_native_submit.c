@@ -570,7 +570,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .fragment_pixel_mask=gpu->hw.native_sample_transport &&
             opengpu_native_sample_pixel_mask(&gpu->hw.native_sources),
         .raster_center_coverage=gpu->hw.native_sample_transport &&
-            opengpu_native_sample_center_coverage(&gpu->hw.native_sources)};
+            opengpu_native_sample_center_coverage(&gpu->hw.native_sources),
+        .ordered_dither=gpu->hw.native_sample_transport &&
+            opengpu_native_sample_ordered_dither(&gpu->hw.native_sources)};
     if(layered)source.completion=((const struct drm_opengpu_native_completion_view *)records[6])->view;
     if(texture_pointer){
         if(!gpu->hw.native_sample_transport){ret=-EOPNOTSUPP;goto out;}

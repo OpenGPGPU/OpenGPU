@@ -111,6 +111,21 @@ object TypedLateTestState {
   val baseVersion = 1
   // Sample-enabled draw admission consumes this version before the pixel backend.
   val alphaToCoverageVersion = 2
+  // GSS7 transports dither independently of alpha-to-coverage. The
+  // existing typed draw and late-test versions stay unchanged.
+  val orderedDitherVersion = 3
+  val orderedDitherCoverageVersion = 4
+
+  def orderedDither(version: UInt): Bool =
+    version === orderedDitherVersion.U || version === orderedDitherCoverageVersion.U
+  def drawVersion(version: UInt): UInt =
+    Mux(
+      orderedDither(version),
+      Mux(version === orderedDitherCoverageVersion.U, alphaToCoverageVersion.U, baseVersion.U),
+      version
+    )
+  def legalPayloadVersion(version: UInt, sampleShading: Boolean, dither: Boolean): Bool =
+    legalDrawVersion(version, sampleShading) || ((sampleShading && dither).B && orderedDither(version))
 
   def legalDrawVersion(version: UInt, sampleShading: Boolean): Bool =
     version === baseVersion.U || (sampleShading.B && version === alphaToCoverageVersion.U)

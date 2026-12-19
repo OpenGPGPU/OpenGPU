@@ -13,7 +13,8 @@ import scala.collection.mutable
 private class TypedReplayImageHarness(
     local: Boolean = true,
     oneSlot: Boolean = false,
-    val fragmentInterpolation: Boolean = false
+    val fragmentInterpolation: Boolean = false,
+    orderedDither: Boolean = false
 ) extends Module {
   val cfg = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
   val p = VertexShaderStageConfig(VertexInputFetchConfig(2, 2), 2); val f = FragmentShaderConfig(2, 4)
@@ -50,6 +51,8 @@ private class TypedReplayImageHarness(
         f,
         SharedCuShaderConfig(2),
         g = g,
+        storage = TypedTileColorConfig(orderedDither = orderedDither),
+        sampleShading = orderedDither,
         engine = e,
         payload = if (local) Some(payload) else None,
         payloadOwner = e,
@@ -230,6 +233,9 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     program.zipWithIndex.foreach { case (w, i) => memory.putWord(0x1000 + i * 4, w) }
     val fields = TypedFragmentStateLayout.fields(new TypedFragmentState(FragmentShaderConfig(2, 4)))
     var centroid = false; var fragmentVersion = 3; var polygonOffset = false
+    var testVersions = Vector(1, 1)
+    var changedByDither = 0
+    var rejectedByAlpha = 0
     def privatePrefix: Int = if (centroid && fragmentVersion == 4) 960 else 896
     def shaderPc: Int = if (centroid) 0x6000 + fragmentVersion * 0x1000 else 0x1000
     def stateShaderPc(state: Int): Int = shaderPc + (if (d.fragmentInterpolation) state * 1024 else 0)
@@ -311,7 +317,7 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
         "scratch[0].limit" -> (view1 + privatePrefix + 72),
         "scratch[0].allocationBase" -> view1,
         "scratch[0].allocationLimit" -> (view1 + ((privatePrefix + 72 + 63) & ~63)),
-        "tests.version" -> 1,
+        "tests.version" -> testVersions(handle),
         "tests.depthEnable" -> 1,
         "tests.depthWrite" -> 1,
         "tests.depthFunction" -> 1,
@@ -482,7 +488,11 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
         val q = CentroidRasterReference(t, kind, raw, mode, qualifier(state), g)
         for ((p, lane) <- q.samples.zipWithIndex; sample <- 0 until (1 << mode) if (p.mask & (1 << sample)) != 0) {
           val z = if (state == 0) FloatingDepthReference.sample(t, kind, p, sample, mode, g, bias) else fp(0.125)
-          if (TypedColorReference.value(z) <= TypedColorReference.value(depth((p.x, p.y, sample)))) {
+          val tests = testVersions(state)
+          val alphaCoverage = tests == 2 || tests == 4
+          // The blended draw writes alpha 0.5, the unblended draw writes 1.0.
+          if (alphaCoverage && state == 1 && sample >= ((1 << mode) + 1) / 2) rejectedByAlpha += 1
+          else if (TypedColorReference.value(z) <= TypedColorReference.value(depth((p.x, p.y, sample)))) {
             depth((p.x, p.y, sample)) = z
             for (i <- 0 until 4) {
               val old = model((i, p.x, p.y, sample))
@@ -492,7 +502,10 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
                 else rawColor
               val rgbaOut =
                 TypedBlendReference.blend(names(i), color, old, TypedBlendReference.State(enable = state != 0))
-              model((i, p.x, p.y, sample)) = encode(names(i), rgbaOut)._1
+              val rank = if (tests >= 3) TypedColorReference.ditherRank(p.x, p.y) else -1
+              val packed = encode(names(i), rgbaOut, rank = rank)._1
+              if (rank >= 0 && packed != encode(names(i), rgbaOut)._1) changedByDither += 1
+              model((i, p.x, p.y, sample)) = packed
             }
           }
         }
@@ -624,6 +637,19 @@ class TypedReplayTileImagePipelineSpec extends AnyFlatSpec {
     }
   }
   behavior of "TypedReplayTileImagePipeline"
+  it should "replay ordered dither and alpha coverage independently through cached state and guarded images" in {
+    simulate(new TypedReplayImageHarness(orderedDither = true)) { d =>
+      val t = new Driver(d)
+      for (versions <- Seq(Vector(3, 4), Vector(1, 3), Vector(3, 2))) {
+        t.testVersions = versions
+        t.changedByDither = 0; t.rejectedByAlpha = 0
+        t.prepare(sampleMode = 2); t.start(); t.work(); t.end(); t.finish()
+        assert(t.changedByDither > 0)
+        assert((t.rejectedByAlpha > 0) == (versions(1) != 3))
+      }
+      assert(t.ownedMask == 3 && t.launches.forall(_ > 0))
+    }
+  }
   it should "bind explicit interpolation from typed state and publish exact 4x images on both CUs" in {
     simulate(new TypedReplayImageHarness(local = false, fragmentInterpolation = true)) { d =>
       val t = new Driver(d)

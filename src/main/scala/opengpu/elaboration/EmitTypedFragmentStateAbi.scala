@@ -37,6 +37,8 @@ object EmitTypedFragmentStateAbi {
         "BYTES" -> "512u",
         "ENGINE_CAPACITY" -> "4u",
         "TESTS_VERSION_ALPHA_TO_COVERAGE" -> s"${TypedLateTestState.alphaToCoverageVersion}u",
+        "TESTS_VERSION_ORDERED_DITHER" -> s"${TypedLateTestState.orderedDitherVersion}u",
+        "TESTS_VERSION_ORDERED_DITHER_COVERAGE" -> s"${TypedLateTestState.orderedDitherCoverageVersion}u",
         "HEADER_MAGIC_WORD" -> "0u",
         "HEADER_BYTES_WORD" -> "1u",
         "HEADER_VERSION_WORD" -> "2u",
