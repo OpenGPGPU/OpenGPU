@@ -24,6 +24,7 @@ from native_vertex_fetch_oracle import INDEX_WIDTHS
 from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
 from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SAMPLE_IDENTITY, PUBLIC_SAMPLE_TESTS,
+                                        RGB_COLUMN_RESOLVES,
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
                                         verify_gallium_bitfields, verify_gallium_extended_multiply,
@@ -372,6 +373,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     rendered_msaa = gallium_textures == 'rendered-msaa'
     rendered_cube = gallium_textures == 'rendered-cube-array'
     rendered_texture = rendered_msaa or rendered_cube
+    rgb_columns = args.gallium_resolve in RGB_COLUMN_RESOLVES
     two_draws = depth_texture or blend_draws or rendered_texture
     require((joint_rtl is not None) == (owner_profile == SAMPLE_JOINT_GEOMETRY_PROFILE),
             'joint sample replays require the matching shared Verilator RTL and profile')
@@ -526,12 +528,12 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             qualified(output)
             results = directory / 'results'
             mode = '--active-owner'
-            continued = public_multisample is not None or two_draws
+            continued = public_multisample is not None or two_draws or rgb_columns
             if attachmentless:
                 mode = '--active-gl-visibility'
             elif geometry_feedback:
                 mode = '--active-geometry-feedback'
-            elif public_multisample or blend_draws or rendered_texture:
+            elif public_multisample or blend_draws or rendered_texture or rgb_columns:
                 mode = '--active-gl-multisample'
             elif depth_texture:
                 mode = '--active-gl-depth-texture'
@@ -578,7 +580,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                         'Mesa attachmentless device count or query identity changed')
             if continued:
                 _, registers, _ = capture(capture_data, observed, owner_profile=owner_profile)
-                if depth_texture:
+                if rgb_columns:
+                    verify_second = partial(verify_gallium_resolve, programs=(), case=args.gallium_resolve,
+                                            previous=description)
+                elif depth_texture:
                     verify_second = partial(verify_gl_depth_texture_draw, original_depth=description['colors'][1],
                         depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
                         legacy_clamp=legacy_clamp, gles=args.gles_depth_texture)
@@ -2481,7 +2486,8 @@ def main(argv=None):
             require(profile in (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_RASTER_MASK_PROFILE, SAMPLE_PIXEL_MASK_PROFILE,
                                 SAMPLE_JOINT_GEOMETRY_PROFILE),
                     'resolve requires a guarded ordinary Gallium sample owner')
-            run(args, owner_profile=profile, input_name='resolve-inputs.json', source_paths=(),
+            layout = 'first-resolve-inputs.json' if args.gallium_resolve in RGB_COLUMN_RESOLVES else 'resolve-inputs.json'
+            run(args, owner_profile=profile, input_name=layout, source_paths=(),
                 verify_case=partial(verify_gallium_resolve, case=args.gallium_resolve, owner_profile=profile),
                 context=GALLIUM_SAMPLE_IDENTITY)
             print(f'Gallium {args.gallium_resolve} resolve matched all tiles, GNY2 and observed context cleanup: PASS')

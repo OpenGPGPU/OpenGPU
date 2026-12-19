@@ -338,12 +338,17 @@ def resolve_load_bytes(case):
 
 
 def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile, *,
-                           case='rgba8', owner_profile=SAMPLE_INTERPOLATION_PROFILE):
+                           case='rgba8', owner_profile=SAMPLE_INTERPOLATION_PROFILE, previous=None):
     """Check a clipped 17x17 resolve or one raw RGB column of an interleaved image."""
     require(not programs and all(not s['executable'] for s in description['privateSegments']),
             'resolve submitted executable code')
     slot, fmt, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
     column = case in RGB_COLUMN_RESOLVES
+    index = int(previous is not None)
+    if previous is not None:
+        require(column and all(description[key] == previous[key] for key in ('source', 'destination')),
+                'adjacent resolve must use the same original allocations')
+    identity = (1, 2, 2) if index else GALLIUM_SAMPLE_IDENTITY
     width, tiles, mode = (1, 2, 0) if column else (17, 4, {2: 1, 4: 2}[samples])
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'resolve changed its address space')
@@ -351,7 +356,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     job = space.read(registers[0xf4], 512)
     require(struct.unpack_from('<3I', job) == (0x474e4a02, 512, 2) and
             struct.unpack_from('<2I', job, 16 * 4) == (0, 0) and
-            struct.unpack_from('<3I', job, 24 * 4) == GALLIUM_SAMPLE_IDENTITY,
+            struct.unpack_from('<3I', job, 24 * 4) == identity,
             'resolve did not enqueue its own zero-draw layered job')
     frame = space.read(struct.unpack_from('<I', job, 21 * 4)[0], 2048)
     fc = fields(ROOT / 'driver/opengpu_native_layered_abi.h', 'OPENGPU_NATIVE_LAYERED_FRAME_')
@@ -384,10 +389,11 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     destination_pitch = 22 * sample_bytes
     if slot != 4:
         destination_pitch = (destination_pitch + 63) & ~63
-    destination_offset = 3 * destination_pitch + 3 * sample_bytes
+    destination_offset = 3 * destination_pitch + (3 + index) * sample_bytes
     destination_row = width * sample_bytes
     source, source_size = view('source', f'FRAME_IMAGE_VIEWS{slot}_',
-                               source_pitch, 2 * source_pitch + source_pixel, sample_bytes if column else 17 * source_pixel, False)
+                               source_pitch, 2 * source_pitch + (1 + index) * source_pixel,
+                               sample_bytes if column else 17 * source_pixel, False)
     destination, destination_size = view('destination', f'FRAME_IMAGE_RESOLVES{slot}_DESTINATION_',
                                          destination_pitch, destination_offset, destination_row, True)
     require(all(b <= source or a >= source + source_size for a, b in writable),
@@ -398,8 +404,13 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
             start = y * source_pitch + x * source_pixel
             expected_source[start:start + source_pixel] = b''.join(
                 resolve_source_sample(case, x, y, sample) for sample in range(samples))
+    expected_destination = bytearray(b'\x5a' * destination_size)
+    if previous is not None:
+        for y in range(17):
+            start = (y + 3) * destination_pitch + 3 * sample_bytes
+            expected_destination[start:start + sample_bytes] = resolved_pixel(case, 1, y + 2)
     require(initial.read(source, source_size) == expected_source and
-            initial.read(destination, destination_size) == b'\x5a' * destination_size,
+            initial.read(destination, destination_size) == expected_destination,
             'original source samples or destination canary differs')
     directory = space.physical(get('FRAME_BINS_BINS_DIRECTORYBASE'), tiles * 64, writable=True)
     completion = space.physical(struct.unpack_from('<I', job, 48 * 4)[0], 16384, writable=True)
@@ -410,7 +421,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
             'resolve writes exceed the captured owner ranges')
     if returned is not None:
         for y, (start, end) in enumerate(pixels):
-            expected = b''.join(resolved_pixel(case, x + 1, y + 2) for x in range(width))
+            expected = b''.join(resolved_pixel(case, x + 1 + index, y + 2) for x in range(width))
             require(returned.read(start, end - start) == expected, f'resolved {case} row {y} differs')
         result = returned.read(completion, 16384)
         expected = {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
