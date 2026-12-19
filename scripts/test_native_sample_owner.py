@@ -308,8 +308,9 @@ class SampleProtocolTests(unittest.TestCase):
                                 ranges=[(base, base + 4096, 0)])
         view = dict(allocation=dict(physical=base, bytes=4096), offset=0, bytes=388)
 
-        def check(writable=(), *, filtered=False):
-            verify_rgba8_mips(space, dict(textures=[view]), space, writable, root, fields, filtered=filtered)
+        def check(writable=(), *, filtered=False, generated=False):
+            verify_rgba8_mips(space, dict(textures=[view]), space, writable, root, fields,
+                              filtered=filtered, generated=generated)
 
         check()
         with self.assertRaisesRegex(ValueError, 'read-only'):
@@ -339,6 +340,26 @@ class SampleProtocolTests(unittest.TestCase):
             with self.subTest(address=address), self.assertRaises(ValueError):
                 check(filtered=True)
             data[address] ^= 1
+
+        # The update adds eight to one texel in each 2x2 footprint.
+        # Both lower levels must therefore change by exactly two.
+        lower = ((256, 20), (260, 28), (320, 52), (324, 60), (384, 40))
+        for offset, value in lower:
+            struct.pack_into('4B', data, base + offset, value, value + 32, value + 64, value + 96)
+        check(filtered=True, generated=True)
+        for offset, value in lower:
+            data[base + offset] = value - 2
+            with self.subTest(stale=offset), self.assertRaisesRegex(ValueError, 'mip .* row'):
+                check(filtered=True, generated=True)
+            data[base + offset] = value
+
+    def test_regenerated_mips_use_patch_at_both_lod_clamps(self):
+        from native_sample_owner_oracle import sampler_pixel
+
+        self.assertEqual(sampler_pixel(0, 0, generated=True), bytes((79, 15, 126, 62)))
+        self.assertEqual(sampler_pixel(1, 1, generated=True), bytes((84, 20, 136, 72)))
+        self.assertEqual(sampler_pixel(2, 2, generated=True), bytes((124, 60, 146, 82)))
+        self.assertEqual(sampler_pixel(3, 3, generated=True), bytes((127, 63, 144, 80)))
 
     def test_public_sampler_trilinear_mirror_clamp_and_swizzle(self):
         from native_sample_owner_oracle import sampler_pixel
