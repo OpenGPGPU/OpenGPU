@@ -783,6 +783,8 @@ static void test_joint_geometry_context_switch(const char *directory)
     assert(native_kernel_session_add_context(s,s->context.id)==-EINVAL);
     assert(!native_kernel_session_add_context(s,s->context.id+1));
     assert(contexts[0]->vm.asid!=contexts[1]->vm.asid && contexts[0]->vm.root.dma!=contexts[1]->vm.root.dma);
+    assert(contexts[0]->vm.owner_cookie && contexts[1]->vm.owner_cookie &&
+        contexts[0]->vm.owner_cookie!=contexts[1]->vm.owner_cookie);
     assert(contexts[0]->vm.reserve_joint_lds && contexts[1]->vm.reserve_joint_lds);
 
     const unsigned records=4;
@@ -815,7 +817,15 @@ static void test_joint_geometry_context_switch(const char *directory)
         struct native_kernel_held_receipt held=test_joint_geometry_held(s,index,mode),wrong=held;
         wrong.gnz3[3]=contexts[1-index%2]->id;
         assert(held.gnz3[3]==context->id && native_kernel_drain_held(s,index,&wrong,retire)==-EINVAL);
+        assert(s->gpu.hw.unified_owner_cookie==context->vm.owner_cookie);
+        s->gpu.hw.unified_owner_cookie=contexts[1-index%2]->vm.owner_cookie;
+        assert(native_kernel_drain_held(s,index,&held,retire)==-EINVAL);
+        assert(!dma_fence_is_signaled(native_session_record(s,index)->hardware));
+        s->gpu.hw.unified_owner_cookie=context->vm.owner_cookie;
         assert(!native_kernel_drain_held(s,index,&held,retire));
+        if(index>=1)assert(s->gpu.hw.last_fault.owner_cookie==contexts[1]->vm.owner_cookie);
+        struct drm_opengpu_context_reset query={.context_id=context->id};
+        assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file) && !query.status);
         if(index+1<records)assert(native_kernel_capture(s,index+1,capture,1000000,16)==-EBUSY);
         struct native_kernel_observed_receipt observed=test_observed(held);
         assert(!native_kernel_observe_retired(s,index,&observed));
@@ -835,6 +845,7 @@ static void test_joint_geometry_cancel(const char *directory)
 {
     struct native_kernel_session *s=test_joint_geometry_session();
     assert(s->gpu.hw.capabilities&GPU_CAP_UNIFIED_RESET);
+    assert(!native_kernel_session_add_context(s,s->context.id+1));
     struct joint_geometry_drm_inputs inputs;
     struct native_kernel_record *record=test_joint_geometry_submit_record(s,0,0,&inputs);
     char memory[4096],capture[4096],request[4096],retire[4096],cleanup[4096];
@@ -854,9 +865,25 @@ static void test_joint_geometry_cancel(const char *directory)
     struct native_kernel_reset_receipt wrong=held;
     wrong.external_drained=1;
     assert(native_kernel_cancel_joint(s,&wrong,request)==-EINVAL);
+    s->gpu.hw.unified_owner_cookie=s->alternate_context.vm.owner_cookie;
+    assert(native_kernel_cancel_joint(s,&held,request)==-EINVAL);
+    assert(!record->hardware->signaled && !s->gpu.hw.reset_pending);
+    s->gpu.hw.unified_owner_cookie=s->context.vm.owner_cookie;
     assert(!native_kernel_cancel_joint(s,&held,request));
     assert(s->gpu.hw.reset_pending && dma_fence_is_signaled(record->hardware) &&
         record->hardware->error==-ECANCELED && !s->gpu.hw.joint_geometry_pending_completion);
+    /* Cancellation records the command owner, but administrative abort
+     * cannot assign guilt. Each context consumes its own notification. */
+    assert(s->gpu.hw.last_fault.owner_cookie==s->context.vm.owner_cookie);
+    struct drm_opengpu_context_reset query={.context_id=s->alternate_context.id+1};
+    assert(native_mmio_context_reset_ioctl(&s->drm,&query,&s->file)==-ENOENT);
+    query.context_id=s->context.id;
+    assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file));
+    assert(query.status==OPENGPU_CONTEXT_RESET_UNKNOWN && s->gpu.hw.reset_pending);
+    assert(native_mmio_context_reset_ioctl(&s->drm,&query,&s->file)==-EINVAL);
+    query.status=0;
+    assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file) && !query.status);
+    assert(s->context.vm.reset_lost && s->alternate_context.vm.reset_status==OPENGPU_CONTEXT_RESET_UNKNOWN);
     struct native_kernel_reset_receipt ack=held;
     ack.status=GPU_UCMD_STATUS_READY;
     ack.irq=GPU_IRQ_ENABLE|GPU_IRQ_PENDING;ack.irq_asserted=1;ack.external_drained=1;
@@ -865,9 +892,15 @@ static void test_joint_geometry_cancel(const char *directory)
     retired.irq=GPU_IRQ_ENABLE;retired.irq_asserted=0;
     assert(!native_kernel_observe_joint_reset_retired(s,&retired));
     assert(record->job->base.s_fence->finished.signaled && record->job->base.s_fence->finished.error==-ECANCELED);
+    query.context_id=s->alternate_context.id;
+    assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file));
+    assert(query.status==OPENGPU_CONTEXT_RESET_UNKNOWN && !s->gpu.hw.reset_pending);
+    query.status=0;
+    assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file) && !query.status);
     assert(!native_kernel_begin_cleanup(s,cleanup));
     assert(!native_kernel_finish_observed(s,0));
     assert(!native_kernel_end_cleanup(s));
+    assert(!s->gpu.hw.reset_contexts);
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
 #define opengpu_hw_feedback_submit_locked test_feedback_submit_locked
