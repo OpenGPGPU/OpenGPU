@@ -33,6 +33,8 @@ struct opengpu_protected_tessellation_joint_geometry_source {
     const struct opengpu_six_stage_texture_source *textures;
     u32 geometry_plan_count;
     struct opengpu_protected_tessellation_joint_geometry_profile profile;
+    /* Kernel discovery only. GJP6 alone does not imply GSS7. */
+    bool ordered_dither;
 };
 bool opengpu_protected_tessellation_joint_geometry_profile_valid(
     const struct opengpu_protected_tessellation_joint_geometry_profile *profile);
