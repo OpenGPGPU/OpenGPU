@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay original Mesa compute gather on a built shared GSS6/GJP6 DUT."""
+"""Replay Mesa compute and graphics on a qualified shared sample and geometry DUT."""
 import argparse
 import fcntl
 import json
@@ -491,6 +491,20 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
 
             container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
+            if mode == '--multisample-dither-gles':
+                build = dut / 'verilator'
+                for case, option in (('dither-off', '--multisample-dither-off-gles'), ('dither-on', mode)):
+                    check_inputs(identities)
+                    bridge = directory / f'{case}-bridge.json'
+                    argv = container + [executable[0], option, '4', '{ipc}/profile.bin', '{ipc}']
+                    atomic(bridge, json.dumps(argv).encode() + b'\n')
+                    sample_replay(['--public-gles-multisample-dither', case,
+                                   '--executor', str(build / 'model/native_product_driver'),
+                                   '--executor-qualification', str(build / 'executor.json'),
+                                   '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
+                                   '--bridge-container-name', name, '--timeout', str(timeout)])
+                check_inputs(identities)
+                return
             bridge = directory / 'gles-texture-bridge.json'
             session = '{ipc}/joint/session' if mode in ('--gles31-geometry-draw', '--gles32-geometry-draw') else '{ipc}'
             bridge_args = ['{ipc}/profile.bin', *profiles[1:], session]
@@ -1136,7 +1150,7 @@ def main():
     from native_sample_owner_oracle import GALLIUM_RESOLVE_CASES
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dut', type=Path, required=True, help='existing shared GSS6/GJP6 build with rtl and verilator')
+    parser.add_argument('--dut', type=Path, required=True, help='shared GSS6/GJP6 build, or GSS7/GJP6 for ordered dither')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--gallium-resolve', choices=GALLIUM_RESOLVE_CASES, action='append',
@@ -1147,6 +1161,8 @@ def main():
                        help='repeat to replay multiple cases with the same compiled executor and Mesa frontend')
     cases.add_argument('--rendered-attachment', type=int, choices=(2, 4), action='append',
                        help='render and compute-sample the original attachment on one DUT')
+    cases.add_argument('--public-gles-ordered-dither', action='store_true',
+                       help='check a 4x GLES draw and resolve with GL_DITHER off and on using GSS7/GJP6')
     cases.add_argument('--indirect-draw-args', action='store_true',
                        help='verify the compute producer of both original indirect draw command layouts')
     cases.add_argument('--fp32', action='store_true', help='replay arithmetic from the original ESSL compute shader')
@@ -2202,7 +2218,8 @@ def main():
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
-    cases = (['indirect-draw-args'] if args.indirect_draw_args else
+    cases = ([] if args.public_gles_ordered_dither else
+             ['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
              [FP32_EDGES_CASE] if args.fp32_edges else
              [HALF_PACKING_CASE] if args.half_packing else
@@ -2413,6 +2430,11 @@ def main():
             if resolves:
                 return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves,
                                                preflight=args.gallium_resolve_preflight)
+            if args.public_gles_ordered_dither:
+                require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
+                _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl', ordered_dither=True)
+                return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
+                                          '--multisample-dither-gles', dut, None)
             replay(gpu, source, directory, dut, image, args.timeout, cases,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
                    gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
