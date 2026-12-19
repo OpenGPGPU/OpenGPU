@@ -290,6 +290,33 @@ python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
   --ordinary-varying-capacity
 ```
 
+### Focused RTL resource boundaries
+
+All 21 focused tests passed. Both shader stages exercised 32 resident
+texture bindings and rejected overflow before dependent reads. Uniform
+loads covered complete TCS, TES and GS tables, malformed roots, read-only
+views, full-width selectors and the exclusive 4 GiB end. Image tests
+covered 2,886 address cases including 450 exact 4 GiB ends, invalid
+descriptor ranges and healthy reuse. Those large extents are address
+calculations. The original device draws use 4×4 targets.
+
+The patch store accepted 32 × 61 + 96 = 2048 components. A write past
+either region failed without changing the first or last word of either
+region. Both 32 × 64 + 1 and 32 × 61 + 97 failed admission. The geometry
+assembler accepted 256 × 4 and 16 × 64. It rejected 41 × 25, including
+the case with 24 ordinary components and one built-in.
+
+Use the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md#host-toolchain-macos-arm64).
+
+```sh
+sbt -batch -Dopengpu.simJobs=2 'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.NativeShaderTextureUnitSpec opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "32 resident" -z "ordinary sampler arrays"' \
+  'testOnly opengpu.graphics.ShaderUniformLoadUnitSpec -- -z "exclusive 4 GiB" -z "full-width selection" -z "malformed roots" -z "full TCS/TES roots" -z "full geometry uniform capacity"' \
+  'testOnly opengpu.graphics.TextureImageAddressUnitSpec opengpu.graphics.TextureImageBindingUnitSpec -- -z "address pitched image" -z "enforce configured dimensions" -z "own exact 4 GiB"' \
+  'testOnly opengpu.graphics.GeometryOutputAssemblerSpec opengpu.graphics.tessellation.TessellationPatchStoreSpec'
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
+
 ### Public GLES vertex attributes
 
 Mesa 22.3.6 returns 16 from `glGetIntegerv(GL_MAX_VERTEX_ATTRIBS)` on the
