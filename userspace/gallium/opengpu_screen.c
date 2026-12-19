@@ -283,6 +283,9 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         return param == PIPE_CAP_MIN_TEXTURE_GATHER_OFFSET ? -8 : 7;
     case PIPE_CAP_FRAMEBUFFER_NO_ATTACHMENT:
         return screen_attachmentless_samples(screen, 1);
+    case PIPE_CAP_COPY_BETWEEN_COMPRESSED_AND_PLAIN_FORMATS:
+        return opengpu_screen_sample_runtime(screen) &&
+            pipe_opengpu_screen_native_compressed_textures(oscreen(screen)->gpu);
     case PIPE_CAP_TEXTURE_BUFFER_OBJECTS:
         return screen_has_public_buffer_textures(screen);
     case PIPE_CAP_MAX_TEXEL_BUFFER_ELEMENTS_UINT:

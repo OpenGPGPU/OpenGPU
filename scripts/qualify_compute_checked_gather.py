@@ -174,6 +174,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', *GLES32_FRAGMENT_DRAWS,
                          '--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
+    if gles_preflight == '--gles32-region-copy-draw':
+        extra += observe_graphics_capabilities(build, directory, identities, kind='texture-formats')
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
     combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or
