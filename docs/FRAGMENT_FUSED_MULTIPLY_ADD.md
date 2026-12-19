@@ -146,3 +146,32 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --public-gles32-fused-rounding-draw
 python3 -B scripts/test_native_sample_owner.py -k public_fragment
 ```
+
+## Linked vertex and fragment precision
+
+The opt-in ES 3.2 draw passes a smooth four-component result and a flat
+unit multiplier from VS to FS. Both stages feed an unqualified product
+into a precise addition and use the same operands in an explicit FMA.
+For each axis the vertex shader uses `d = (position + 1) / 32768`. The
+signed fused residuals scale to 0 or 1 at the three original vertices.
+The separate results are zero. Clipping preserves the plane, so sample
+centers receive the odd sixteenths from 1/16 through 7/16. The FS swaps
+the axes and divides by 4096 for its own cancellation test. The red
+bytes are 4, 36, 100 and 195 down the rows. Green follows the same
+sequence across columns. Blue and alpha each include one separate
+result from each stage and both remain 128.
+
+The dual-CU GSS6 run passed on all 16 pixels and the public API readback.
+The checker follows both matched operand triples in the original 156-word
+VS and 115-word FS, verifies the smooth and flat masks, and checks allocation
+guards, retirement and cleanup. The [compute edge cases](GALLIUM_COMPUTE.md#fp32-boundary-operands)
+check the raw results of exceptional operands separately. These draws use
+finite inputs and the existing vector ISA.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-stage-precision-draw-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-stage-precision-draw
+python3 -B scripts/test_native_sample_owner.py -k public_fragment
+```
