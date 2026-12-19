@@ -34,6 +34,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 GLES_BLEND_DRAWS = {
+    '--gles31-dual-stage-msaa-draw': '32 textures and 24 full blocks with 4x masked indexed blending and resolve',
     '--gles31-dual-stage-indexed-draw': 'both stages with indexed blending, depth, stencil and scissor',
     '--gles31-shared-edge-clip-draw': 'two clipped triangles sharing an edge at large W',
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',

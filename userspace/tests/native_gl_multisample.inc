@@ -12,7 +12,7 @@ enum public_multisample_case {
     GL_SAMPLE_COVERAGE_DRAW, GL_SAMPLE_STENCIL_DRAW, GL_SAMPLE_CENTER_DRAW, GL_SAMPLE_TEXTURE_DRAW,
     GL_SAMPLE_RATE_DRAW, GLES_SAMPLE_RATE_DRAW, GLES_SAMPLE_INTERPOLATION_DRAW,
     GLES_SAMPLE_MINIMUM_ZERO_DRAW, GLES_SAMPLE_MINIMUM_HALF_DRAW,
-    GLES_SAMPLE_POLYGON_OFFSET_DRAW,
+    GLES_SAMPLE_POLYGON_OFFSET_DRAW, GLES_SAMPLE_DUAL_STAGE_DRAW,
 };
 
 static bool public_sample_minimum_case(enum public_multisample_case test)
@@ -28,7 +28,8 @@ static bool public_gles_sample_case(enum public_multisample_case test)
 
 static bool public_gles_context_case(enum public_multisample_case test)
 {
-    return public_gles_sample_case(test) || test == GLES_SAMPLE_POLYGON_OFFSET_DRAW;
+    return public_gles_sample_case(test) || test == GLES_SAMPLE_POLYGON_OFFSET_DRAW ||
+           test == GLES_SAMPLE_DUAL_STAGE_DRAW;
 }
 
 static bool public_sample_rate_case(enum public_multisample_case test)
@@ -135,7 +136,8 @@ static int submit_public_multisample(unsigned long ioctl, void *argument)
                 public_resolve_destination = images[i].gem_handle;
             }
         }
-        assert(public_resolve_source == public_sample_images[0] && public_resolve_destination);
+        const unsigned slot = public_sample_case == GLES_SAMPLE_DUAL_STAGE_DRAW ? 1 : 0;
+        assert(public_resolve_source == public_sample_images[slot] && public_resolve_destination);
     } else {
         const bool center = public_sample_case == GL_SAMPLE_CENTER_DRAW;
         const bool rate = public_sample_rate_case(public_sample_case);
@@ -543,7 +545,12 @@ static void resolve_public_samples(GLuint framebuffer, bool gles)
                         expected = (x == 2 || x == 3) && y > 1 ? center_colors[x - 2] : dark;
                     else if (public_sample_case == GL_SAMPLE_TEXTURE_DRAW)
                         expected = public_color_texels[((y - 1) / 2) * 2 + (x - 1) / 2];
-                    else if (public_sample_case == GLES_SAMPLE_INTERPOLATION_DRAW) {
+                    else if (public_sample_case == GLES_SAMPLE_DUAL_STAGE_DRAW) {
+                        /* Color 1 subtracts the destination and preserves green and alpha.
+                         * Two covered samples (186,64,85,9) and two clear samples. */
+                        static const GLubyte clear[] = {32, 64, 72, 9}, mixed[] = {109, 64, 79, 9};
+                        expected = x == 0 && (y == 1 || y == 2) ? mixed : clear;
+                    } else if (public_sample_case == GLES_SAMPLE_INTERPOLATION_DRAW) {
                         public_interpolation_readback(x - origin, y - origin, computed);
                         expected = computed;
                     } else if (public_sample_minimum_case(public_sample_case)) {
