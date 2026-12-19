@@ -1611,6 +1611,23 @@ def verify_projective_programs(code, *, volume=False, shadow=False):
         if volume and stage == 3:
             require((6, 2) in texture_program_outputs(program, stage, (6,)),
                     'original geometry shader lost its 3D mip depth query')
+        if volume == 'offset':
+            # Projection precedes the signed texel displacement. Validate
+            # the scalar GS and four vector programs independently of the
+            # final texel, which can alias under repeat or mirrored repeat.
+            captures = texture_program_outputs(program, stage, (3, 4))
+            require(captures == [(3, i) for i in range(8)] + expected,
+                    f'original stage {stage} did not capture a complete 3D sample')
+            words = [word for word, in struct.iter_unpack('<I', program)]
+            opcode, shift = (0x0b, 25) if stage == 3 else (0x2b, 26)
+            pair = next(i for i, w in enumerate(words) if w & 127 == opcode and
+                        w >> shift == 3 and w >> 12 & 7 == 6)
+            # x=-1, y=+1, z=+2 in word 13. GS loads x26 directly,
+            # the other stages first broadcast x10 to v26.
+            setup = [0x21f00d13] if stage == 3 else [0x21f00513, 0x5e054d57]
+            require(words[pair - 2 - len(setup):pair - 2] == setup and
+                    words[pair] >> 20 & 31 == 26, f'original stage {stage} lost the signed 3D offsets')
+            verify_texture_control(program, stage, 4, 1)
         if shadow:
             verify_texture_control(program, stage, 4, 4)
         divider = 0x18000053 if stage == 3 else 0x82001057
@@ -1895,7 +1912,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                                   bits(srgb_linear((0x20, 0x80)[mip])))
                 fragment_gather = bits(srgb_linear(68 * mip + 2))
         elif volume_textures:
-            # 3.5 / 2 mirrors to 0.25, the center of slice 0 of mip 1.
+            # Both projected fixtures sample (1,1,3) before mirroring
+            # slice 3 to 0 at mip 1. The offset case starts at (2,0,1).
             texture_values = (bits(87 / 255), bits(115 / 255), 2, bits(53 / 255))
             fragment_gather = bits(83 / 255)
         elif projective_shadow_textures:
