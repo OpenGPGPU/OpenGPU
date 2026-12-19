@@ -137,7 +137,8 @@ static const struct opengpu_native_frame_limits *native_attachment_limits(struct
 {
     const struct opengpu_screen *gpu = oscreen(screen);
     if (format == PIPE_FORMAT_Z16_UNORM)
-        return NULL;
+        return (bindings & PIPE_BIND_DEPTH_STENCIL) && samples > 1 && gpu->sample_frame.width &&
+            opengpu_screen_fragment_textures(screen) ? &gpu->sample_frame : NULL;
     if ((bindings & PIPE_BIND_DEPTH_STENCIL) && samples > 1) {
         if (gpu->sample_frame.width && opengpu_native_depth_format(format) >= 0)
             return &gpu->sample_frame;
