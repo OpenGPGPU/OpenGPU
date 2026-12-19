@@ -892,11 +892,12 @@ def main():
             src = overlay / relative
             private[str(src)] = sha256(src)
         for relative in OVERLAY_SOURCES:
-            if relative.suffix != '.c':
+            if relative.suffix not in ('.c', '.cpp'):
                 continue
             src = overlay / relative
             obj = out / (relative.stem + '.o')
-            run(cc + flags(relative.relative_to('src')) + ['-I' + str(mesa / relative.parent), '-UNDEBUG',
+            compiler = cxx if relative.suffix == '.cpp' else cc
+            run(compiler + flags(relative.relative_to('src')) + ['-I' + str(mesa / relative.parent), '-UNDEBUG',
                 '-ffunction-sections', '-fdata-sections'] + san +
                 ['-MMD', '-MF', obj.with_suffix('.d'), '-c', src, '-o', obj], obj.stem)
             objects.append(obj)

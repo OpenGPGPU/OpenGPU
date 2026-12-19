@@ -1963,6 +1963,120 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     return 0;
 }
 
+/* The shader compiler and public context must advertise the same patch
+ * storage. A mismatched built-in makes the array extent invalid at compile time. */
+#define CHECK_TESS_OUTPUT_CONSTANTS \
+    "float capacityCheck[(gl_MaxPatchVertices==32 && gl_MaxTessControlOutputComponents==64 &&" \
+    "gl_MaxTessPatchComponents==120 && gl_MaxTessControlTotalOutputComponents==2048) ? 1 : -1];"
+
+static void check_tess_output_queries(void)
+{
+    gl_require_integer(GL_MAX_PATCH_VERTICES_OES, 32);
+    gl_require_integer(GL_MAX_TESS_CONTROL_OUTPUT_COMPONENTS_OES, 64);
+    gl_require_integer(GL_MAX_TESS_PATCH_COMPONENTS_OES, 120);
+    gl_require_integer(GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_OES, 2048);
+}
+
+/* Exercise scalar limits with all outputs consumed by TES. The per-vertex
+ * component count includes gl_Position. The implicit outer array counts
+ * once per invocation. Tessellation levels do not consume patch storage. */
+static void check_tess_output_link(bool es32, unsigned vertices, unsigned vertex_components,
+                                   unsigned patch_components, bool bounding_box, const char *failure)
+{
+    assert(vertex_components >= 4 && vertex_components <= 65 && patch_components <= 121);
+    const char *version = es32 ? "#version 320 es\n" :
+        "#version 310 es\n#extension GL_OES_tessellation_shader : require\n";
+    char tcs[GL_BLOCK_SHADER_BYTES], tes[GL_BLOCK_SHADER_BYTES];
+    const unsigned varying = vertex_components - 4;
+    const unsigned vectors = varying / 4, patches = patch_components / 4;
+    const unsigned vr = varying % 4, pr = patch_components % 4;
+    assert(vr <= 1 && pr <= 1);
+    size_t a = append_block_source(tcs, 0, "%slayout(vertices=%u) out;", version, vertices);
+    size_t b = append_block_source(tes, 0, "%slayout(triangles) in;", version);
+    for (unsigned i = 0; i < vectors; ++i) {
+        a = append_block_source(tcs, a, "out vec4 v%u[];", i);
+        b = append_block_source(tes, b, "in vec4 v%u[];", i);
+    }
+    if (vr) {
+        a = append_block_source(tcs, a, "out float tail[];");
+        b = append_block_source(tes, b, "in float tail[];");
+    }
+    if (patches) {
+        a = append_block_source(tcs, a, "patch out vec4 p[%u];", patches);
+        b = append_block_source(tes, b, "patch in vec4 p[%u];", patches);
+    }
+    if (pr) {
+        a = append_block_source(tcs, a, "patch out float extra;");
+        b = append_block_source(tes, b, "patch in float extra;");
+    }
+    a = append_block_source(tcs, a, "void main(){vec4 x=gl_in[0].gl_Position;"
+                "gl_out[gl_InvocationID].gl_Position=x;");
+    b = append_block_source(tes, b, "void main(){vec4 y=gl_in[%u].gl_Position;", vertices - 1);
+    for (unsigned i = 0; i < vectors; ++i) {
+        a = append_block_source(tcs, a, "v%u[gl_InvocationID]=x+%u.0;", i, i);
+        b = append_block_source(tes, b, "y+=v%u[%u];", i, vertices - 1);
+    }
+    if (vr) {
+        a = append_block_source(tcs, a, "tail[gl_InvocationID]=x.x;");
+        b = append_block_source(tes, b, "y+=tail[%u];", vertices - 1);
+    }
+    a = append_block_source(tcs, a, "if(gl_InvocationID==0){gl_TessLevelOuter[0]=1.0;gl_TessLevelInner[0]=1.0;");
+    if (bounding_box)
+        a = append_block_source(tcs, a, "gl_BoundingBox[0]=x;gl_BoundingBox[1]=-x;");
+    if (patches) {
+        a = append_block_source(tcs, a, "for(int j=0;j<%u;j++)p[j]=x+float(j);", patches);
+        b = append_block_source(tes, b, "for(int j=0;j<%u;j++)y+=p[j];", patches);
+    }
+    if (pr) {
+        a = append_block_source(tcs, a, "extra=x.x;");
+        b = append_block_source(tes, b, "y+=extra;");
+    }
+    append_block_source(tcs, a, "}}");
+    append_block_source(tes, b, "gl_Position=y;}");
+    const GLuint shaders[] = {
+        compile_gl_shader(GL_VERTEX_SHADER, es32 ?
+            "#version 320 es\nin vec4 pos;void main(){gl_Position=pos;}" :
+            "#version 310 es\nin vec4 pos;void main(){gl_Position=pos;}"),
+        compile_gl_shader(GL_TESS_CONTROL_SHADER, tcs),
+        compile_gl_shader(GL_TESS_EVALUATION_SHADER, tes),
+        compile_gl_shader(GL_FRAGMENT_SHADER, es32 ?
+            "#version 320 es\nout highp vec4 c;void main(){c=vec4(1.0);}" :
+            "#version 310 es\nout highp vec4 c;void main(){c=vec4(1.0);}")
+    };
+    const GLuint program = glCreateProgram();
+    for (unsigned i = 0; i < 4; ++i) {
+        glAttachShader(program, shaders[i]);
+        glDeleteShader(shaders[i]);
+    }
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    char message[2048];
+    glGetProgramInfoLog(program, sizeof(message), NULL, message);
+    if (!!linked != !failure || (failure && !strstr(message, failure)))
+        fprintf(stderr, "TCS %u x %u + %u box %d linked %d, expected %s, log %s\n",
+                vertices, vertex_components, patch_components, bounding_box, linked,
+                failure ? failure : "success", message);
+    assert(!!linked == !failure && (!failure || strstr(message, failure)));
+    glDeleteProgram(program);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+static void check_tess_output_links(bool es32)
+{
+    check_tess_output_link(es32, 32, 64, 0, false, NULL);
+    check_tess_output_link(es32, 32, 64, 1, false, "total output components (2049/2048)");
+    check_tess_output_link(es32, 3, 65, 0, false, "per-vertex output components (65/64)");
+    check_tess_output_link(es32, 32, 60, 120, false, NULL);
+    check_tess_output_link(es32, 32, 60, 121, false, "per-patch output components (121/120)");
+    check_tess_output_link(es32, 32, 61, 96, false, NULL);
+    check_tess_output_link(es32, 32, 61, 97, false, "total output components (2049/2048)");
+    if (es32) {
+        check_tess_output_link(true, 3, 4, 112, true, NULL);
+        check_tess_output_link(true, 3, 4, 113, true, "per-patch output components (121/120)");
+    }
+}
+
 /* Public-entrypoint GS draw: a five-stage program linked and drawn
  * through the default ES 3.1 context takes the joint submission route
  * in the Gallium driver. Preflight validates the joint submission in
@@ -1982,6 +2096,7 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
         native_sync_wait = wait_public_geometry;
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
+    check_tess_output_queries();
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_OES_geometry_shader ") &&
            strstr(extensions, "GL_OES_tessellation_shader "));
@@ -2019,6 +2134,7 @@ static int public_es31_geometry_draw(const char *graphics_profile, const char *c
         "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}");
     const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
         "#version 310 es\n #extension GL_OES_tessellation_shader : require\n"
+        CHECK_TESS_OUTPUT_CONSTANTS
         "layout(vertices=3) out;"
         "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;"
         "gl_TessLevelOuter[gl_InvocationID]=1.0;"
@@ -2124,8 +2240,11 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         native_sync_wait = wait_public_geometry;
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 2);
+    check_tess_output_queries();
     assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES 3.2", 13));
     check_multisample_line_queries(true);
+    if (!directory)
+        check_tess_output_links(true);
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
@@ -2160,6 +2279,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "#version 320 es\n in vec4 a0; void main(){gl_Position=a0;}");
     const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
         "#version 320 es\n"
+        CHECK_TESS_OUTPUT_CONSTANTS
         "layout(vertices=3) out;"
         "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;"
         "gl_TessLevelOuter[gl_InvocationID]=1.0;"
@@ -2397,6 +2517,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
     }
+    check_tess_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();
     GLint viewport[2] = {0, 0};
@@ -2547,10 +2668,7 @@ static const struct {
 } capacity_stages[] = {
     {GL_VERTEX_SHADER, "vertex", "in vec4 a0;", "gl_Position=a0+v;"},
     {GL_TESS_CONTROL_SHADER, "tessellation control",
-     "#extension GL_OES_tessellation_shader : require\nlayout(vertices=3) out;"
-     "const int validLimits = gl_MaxPatchVertices == 32 && gl_MaxTessPatchComponents == 120 && "
-     "gl_MaxTessControlTotalOutputComponents == 2048 ? 1 : -1;"
-     "int checkLimits[validLimits];",
+     "#extension GL_OES_tessellation_shader : require\n" CHECK_TESS_OUTPUT_CONSTANTS "layout(vertices=3) out;",
      "gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position+v;"},
     {GL_TESS_EVALUATION_SHADER, "tessellation evaluation",
      "#extension GL_OES_tessellation_shader : require\nlayout(triangles) in;",
@@ -2560,6 +2678,8 @@ static const struct {
      "gl_Position=gl_in[0].gl_Position+v; EmitVertex(); EndPrimitive();"},
     {GL_FRAGMENT_SHADER, "fragment", "precision highp float; layout(location=0) out vec4 color;", "color=v;"},
 };
+
+#undef CHECK_TESS_OUTPUT_CONSTANTS
 
 enum capacity_case { CAPACITY_DISTINCT, CAPACITY_SHARED, EXTRA_BLOCK, EXTRA_DEFAULT, EXTRA_SAMPLER };
 
