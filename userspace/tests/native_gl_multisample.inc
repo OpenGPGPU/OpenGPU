@@ -347,7 +347,7 @@ static void public_coverage_draw(void)
         "layout(location=2) out vec4 c2;layout(location=3) out vec4 c3;"
         "void main(){if(gl_FragCoord.x<1.0) discard;"
         "vec4 v=vec4(0.24609375,0.5,0.75,0.75);"
-        "c0=v;c1=v.gbra;c2=v.brga;c3=v.argb;}" :
+        "c0=v;c1=v.gbra;c2=v.brga;c3=v.abrg;}" :
         gles ?
         "#version 300 es\n#extension GL_OES_sample_variables : require\nprecision highp float;\n"
         "layout(location=0) out vec4 c0;layout(location=1) out vec4 c1;"
@@ -740,6 +740,7 @@ static int public_gl_multisample(int argc, char **argv, enum public_multisample_
     assert(glsl && sscanf(glsl, version_format, &glsl_major, &glsl_minor) == 2);
     const bool sample_glsl = gles ? glsl_major >= 3 :
         glsl_major > 1 || (glsl_major == 1 && glsl_minor >= 30);
+    assert(!public_gles_dither_case(test) || sample_glsl);
     const bool native_sample_shading = argc >= 3 && opengpu_native_sample_center_coverage(&sample_profile.limits);
     assert(screen->get_param(screen, PIPE_CAP_FORCE_PERSAMPLE_INTERP) == native_sample_shading);
     const bool sample_shading = sample_glsl && native_sample_shading;
