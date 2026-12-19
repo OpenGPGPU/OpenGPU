@@ -157,6 +157,18 @@ static inline void opengpu_shader_simt_swap(struct opengpu_shader_state *a,
     }
 }
 
+/* Only the full-warp prefix can set up a checked texture operand or read
+ * a result. The normal scalar and vector validators still check all operands,
+ * pairs and descriptor access. No texture state survives a SIMT boundary. */
+static inline bool opengpu_shader_simt_texture_prefix(opengpu_shader_u32 w)
+{
+    opengpu_shader_u32 fn = w >> 26;
+    if (w == (6u << 25 | 10u << 15 | 10u << 7 | 0x0bu))
+        return true; /* scalar buffer size, x10 input and result */
+    return (w & 0x0200007fu) == 0x0200002bu &&
+        (fn == 3u || fn == 5u || fn == 28u); /* param, fetch, gather */
+}
+
 static inline bool opengpu_shader_simt_arm_instruction(opengpu_shader_u32 w)
 {
     opengpu_shader_u32 op = w & 127u, rd = (w >> 7) & 31u;
@@ -1525,7 +1537,11 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 bool shared_prefix = shared_simt && !simt_depth &&
                     opengpu_shader_shared_simt_prefix_instruction(&state, insn, shared_lanes);
                 bool vector_write = opengpu_shader_writes_vector(insn);
-                if (!shared_prefix || (vector_write && state.vector_length != shared_lanes))
+                bool texture_prefix = !simt_program && !shared_simt && checked_texture &&
+                    storage_enabled && !fragment_ops_enabled && state.vector_length == batch_capacity &&
+                    opengpu_shader_simt_texture_prefix(insn);
+                if (!texture_prefix &&
+                    (!shared_prefix || (vector_write && state.vector_length != shared_lanes)))
                     simt_compatible = false;
             }
             if (simt_program && !simt_compatible) return false;
@@ -1541,6 +1557,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (!all_kernarg_writable || fragment_ops_enabled ||
                 (!storage_enabled && !(shared_atomics_enabled && shared_bytes)) ||
                 scalar_branch_seen || !simt_compatible ||
+                (state.texture_parameter_pairs && state.texture_parameter_pairs != 0xffu) ||
                 state.vector_length != (shared_atomics_enabled && shared_bytes ? shared_lanes : batch_capacity))
                 return false;
             simt_program = true;

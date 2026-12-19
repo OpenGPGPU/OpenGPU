@@ -304,7 +304,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, sizeof(words), GL_MAP_READ_BIT);
         assert(mapped && glGetError() == GL_NO_ERROR);
         memcpy(words, mapped, sizeof(words));
-        assert(unmap_buffer(GL_SHADER_STORAGE_BUFFER));
+        const GLboolean unmapped = unmap_buffer(GL_SHADER_STORAGE_BUFFER);
+        assert(unmapped);
         const GLuint gathered_first = public_compute.border ? 77 : 27;
         const GLuint gathered_second = public_compute.border ? 77 : 43;
         /* Seeded msaa reds by (layer=lane&1, sample=lane>>1): 21,34,32,45,
