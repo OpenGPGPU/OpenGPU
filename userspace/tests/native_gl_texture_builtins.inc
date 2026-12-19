@@ -4716,16 +4716,27 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
 
 enum public_fragment_case {
     FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_PROJECTIVE_OFFSET, FRAGMENT_MIP_SAMPLER,
-    FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION
+    FRAGMENT_GENERATED_MIPS, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION
 };
 
-static void upload_fragment_mips(bool filtered)
+static void upload_fragment_mips(bool filtered, bool generate)
 {
+    if (generate) {
+        const PFNGLTEXSTORAGE2DPROC storage = (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
+        assert(storage);
+        storage(GL_TEXTURE_2D, 3, GL_RGBA8, 4, 4);
+        GLint immutable = 0, levels = 0;
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_IMMUTABLE_FORMAT, &immutable);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_IMMUTABLE_LEVELS, &levels);
+        assert(immutable == GL_TRUE && levels == 3 && glGetError() == GL_NO_ERROR);
+        glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        assert(glGetError() == GL_INVALID_OPERATION);
+    }
     /* Keep a border of unused data around every source rectangle. */
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 6);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
-    for (unsigned level = 0; level < 3; ++level) {
+    for (unsigned level = 0; level < (generate ? 1 : 3); ++level) {
         const unsigned width = 4 >> level;
         GLubyte data[6][6][4];
         memset(data, 0xee, sizeof(data));
@@ -4734,7 +4745,13 @@ static void upload_fragment_mips(bool filtered)
                 for (unsigned c = 0; c < 4; ++c)
                     data[y + 1][x + 1][c] = (filtered ? 8 + 16 * y + 4 * x : 12 + 4 * y + x) +
                         level * 64 + 32 * c;
-        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, width, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        if (generate) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE, data);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            assert(glGetError() == GL_NO_ERROR);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, width, width, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        }
     }
     if (filtered) {
         GLubyte update[4][6][4];
@@ -4744,6 +4761,8 @@ static void upload_fragment_mips(bool filtered)
                 for (unsigned c = 0; c < 4; ++c)
                     update[y][x][c] = 16 + 16 * y + 4 * x + 32 * c;
         glTexSubImage2D(GL_TEXTURE_2D, 0, 1, 1, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, update);
+        if (generate)
+            glGenerateMipmap(GL_TEXTURE_2D);
     }
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
@@ -4810,7 +4829,8 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET;
-    const bool filtered = test == FRAGMENT_MIP_SAMPLER;
+    const bool generate = test == FRAGMENT_GENERATED_MIPS;
+    const bool filtered = test == FRAGMENT_MIP_SAMPLER || generate;
     const bool es32 = test != FRAGMENT_DISCARD && !projective && !filtered;
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
@@ -4836,7 +4856,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
     if (projective || filtered) {
-        upload_fragment_mips(filtered);
+        upload_fragment_mips(filtered, generate);
     } else {
         const GLubyte white[4] = {255, 255, 255, 255};
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
@@ -4852,7 +4872,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
         "layout(location=0) out vec4 color;"
         "void main(){if(gl_FragCoord.x>2.5)discard; color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}";
     if (filtered) {
-        label = "3.1 mip-sampler";
+        label = generate ? "3.1 generated-mips" : "3.1 mip-sampler";
         vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
         fs = "#version 300 es\n precision highp float; uniform highp sampler2D tex;"
              "layout(location=0) out vec4 color; void main(){"
@@ -4963,8 +4983,10 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
                 if (filtered) {
                     /* Half-level blends at LOD 0.5 and 1.5, respectively. */
                     static const GLubyte low_rows[] = {41, 46, 70, 73}, high_columns[] = {0, 1, 2, 1};
-                    unsigned low = low_rows[y] + (x >= 2 ? 6 : 0);
-                    unsigned high = 104 + high_columns[x] + 4 * (y > 2 ? 2 : y);
+                    static const GLubyte generated_rows[] = {15, 20, 52, 55};
+                    unsigned low = generate ? generated_rows[y] + (x >= 2 ? 8 : 0) : low_rows[y] + (x >= 2 ? 6 : 0);
+                    unsigned delta = high_columns[x] + 4 * (y > 2 ? 2 : y);
+                    unsigned high = generate ? 30 + 2 * delta : 104 + delta;
                     assert(pixel[0] == low + 64 && pixel[1] == low &&
                            pixel[2] == high + 96 && pixel[3] == high + 32);
                 } else if (test == FRAGMENT_PROJECTIVE_OFFSET) {

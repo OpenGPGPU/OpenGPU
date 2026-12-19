@@ -1255,6 +1255,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-mip-sampler-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 mip-sampler draw',
                       help='check trilinear filtering with a bound sampler, LOD limits and a swizzled mip update')
+    mode.add_argument('--public-gles31-generated-mips-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 generated-mips draw',
+                      help='check generated mip texels after updating the immutable base image')
     for group in GLES_UPLOAD_FORMATS:
         mode.add_argument(f'--public-gles31-uploads-{group}', dest='public_gles_textures',
                           action='store_const', const=f'3.1 {group} uploads',
@@ -1971,6 +1974,8 @@ def main(argv=None):
                                            'projected offsets, mip size and offset integer fetch'),
             '3.1 mip-sampler draw': (verify_public_gles31_mip_sampler_draw,
                                      'subimage updates, sampler overrides and trilinear LOD limits'),
+            '3.1 generated-mips draw': (partial(verify_public_gles31_mip_sampler_draw, generated=True),
+                                        'regenerated immutable mips and trilinear LOD limits'),
             **{f'3.1 {group} uploads': (partial(verify_public_gles31_uploads, group=group),
                                         f'all {group} texture uploads and nearest samples')
                for group in GLES_UPLOAD_FORMATS},

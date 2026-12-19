@@ -68,6 +68,7 @@ GLES_RESOURCE_DRAWS = {
     '--gles31-projective-draw': 'projected coordinates, implicit and explicit LOD and gradients on three mips',
     '--gles31-projective-offset-draw': 'signed projected offsets and a mip-size-dependent integer fetch',
     '--gles31-mip-sampler-draw': 'a bound sampler object, trilinear LOD clamps, subimage updates and swizzle',
+    '--gles31-generated-mips-draw': 'regenerate immutable RGBA8 mips after a partial update and sample both LOD boundaries',
     **{f'--gles31-uploads-{group}': f'{group} uncompressed texture uploads and sampling'
        for group in UPLOAD_GROUPS},
     '--gles31-point-guard-band-draw': 'point footprints at extreme and partly visible coordinates',
