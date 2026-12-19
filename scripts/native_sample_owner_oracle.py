@@ -12571,7 +12571,7 @@ def verify_public_multisample_draw(initial, returned, description, programs, cap
 TYPED_MRT_GROUPS = (
     (0, 1, 2, 3), (4, 5, 6, 7), (8, 9, 10, 27),
     (11, 12, 13, 14), (15, 16, 17, 18), (19, 20, 21, 22), (23, 24, 25, 26),
-    (28, 29, 30, 31), (34, 35, 22, 3),
+    (28, 29, 30, 31), (34, 35, 22, 3), (2, 3, 21, 34),
 )
 GALLIUM_RGB_TARGETS = (2, 32, 33, 35)
 
@@ -12634,8 +12634,23 @@ def verify_typed_mrt(initial, returned, description, programs, capture_data, obs
                 'Gallium RGB draw lost the original read-only indices')
     allowed, images = [], []
     formats = GALLIUM_RGB_TARGETS if group == 'rgb' else TYPED_MRT_GROUPS[group]
+    if group == 9:
+        require(field(state, sc, 'blend.version') == 2, 'missing typed MRT indexed blend controls')
     for slot, (allocation, fmt) in enumerate(zip(description['colors'], formats, strict=True)):
         kind, texel = typed_mrt_texel(fmt)
+        clear = bytes(len(texel))
+        if group == 9:
+            # The same DST_ALPHA blend must see one on RGBX, zero on
+            # transparent RGBA8, bypass RGBA8I, and mix in FP16 on RGBA16F.
+            controls = field(state, sc, f'blend.buffers[{slot}]')
+            factors = (1, 0) if fmt == 2 else (8, 9)
+            expected = 0 if kind else 1 | factors[0] << 1 | factors[1] << 5
+            require(controls & 0x1ff == expected, f'wrong typed MRT blend enable or RGB factors at slot {slot}')
+            if fmt == 3:
+                texel = clear
+            elif fmt == 34:
+                clear = struct.pack('<4e', 0, 0, 0, 0.5)
+                texel = struct.pack('<4e', -0.25, 0.125, 0.75, 0.75)
         # GL_RGB8 is a Mesa RGBX8 renderbuffer. Preserve the fourth byte
         # independently of its initial contents and suppress alpha stores.
         storage, mask = (3, 7) if fmt == 2 and group != 'rgb' else (fmt, 15)
@@ -12660,7 +12675,7 @@ def verify_typed_mrt(initial, returned, description, programs, capture_data, obs
             start = physical + y * pitch
             for x in range(4):
                 address = start + x * size_bytes
-                require(initial.read(address, len(texel)) == bytes(len(texel)),
+                require(initial.read(address, len(texel)) == clear,
                         f'wrong clear at slot {slot}, pixel {x},{y}')
                 if not x or y not in (1, 2):
                     continue
