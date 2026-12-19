@@ -989,6 +989,8 @@ int main(int argc, char **argv)
         return public_es31_vertex_uniform_block(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-full-resource-combo-draw"))
         return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_FRAGMENT);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-split-draw"))
+        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_SPLIT);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-resources-draw"))
         return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_DUAL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-indexed-draw"))

@@ -1212,6 +1212,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-dual-stage-indexed-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 dual-stage-indexed draw',
                       help='replay both stages with independent MRT blending and scissored depth and stencil tests')
+    mode.add_argument('--public-gles31-dual-stage-split-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 dual-stage-split draw',
+                      help='replay a public GLES 3.1 draw using 32 distinct textures across both stages')
     mode.add_argument('--public-gles31-dual-stage-resources-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 dual-stage-resources draw',
                       help='replay a public GLES 3.1 draw using both stages at their resource limits')
@@ -1903,6 +1906,8 @@ def main(argv=None):
             '3.1 dual-stage-indexed draw': (partial(verify_public_gles31_full_resource_combo_draw,
                                                       dual_stage=True, indexed=True),
                                               'both stages, indexed blending and D24S8 writeback'),
+            '3.1 dual-stage-split draw': (partial(verify_public_gles31_full_resource_combo_draw, dual_stage=True, split=True),
+                                               '32 distinct textures and 24 uniform blocks'),
             '3.1 dual-stage-resources draw': (partial(verify_public_gles31_full_resource_combo_draw, dual_stage=True),
                                                'both stages, all 32 samples and 24 uniform blocks'),
             '3.1 full-resource-combo draw': (verify_public_gles31_full_resource_combo_draw,
