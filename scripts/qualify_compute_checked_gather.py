@@ -42,6 +42,7 @@ PUBLIC_COMPUTE_MODES = {
     '-border': 'integer border-color gather',
     '-msaa': 'multisample array lookup',
     '-flow': 'divergent loop, conditional SSBO stores and buffer fence',
+    '-offset': 'two signed textureLodOffset reads with repeated coordinates',
 }
 GLES_BLEND_DRAWS = {
     '--gles31-dual-stage-msaa-draw': '32 textures and 24 full blocks with 4x masked indexed blending and resolve',
@@ -988,7 +989,8 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 suffix = mode.removeprefix('--gles31-compute-textures')
                 require(suffix in PUBLIC_COMPUTE_MODES and all(
                     description['gather'].get(key) == int(suffix == option)
-                    for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'), ('msaa', '-msaa'))),
+                    for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'),
+                                        ('msaa', '-msaa'), ('offset', '-offset'))),
                     'compute inputs disagree with the requested GLES case')
                 flow = suffix == '-flow'
                 with SparseMemory(session / 'union.memory') as initial:

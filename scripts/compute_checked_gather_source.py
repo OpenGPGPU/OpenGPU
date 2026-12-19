@@ -384,6 +384,19 @@ def verify_flow_program(program):
             marker + 1 < stores[2] < stores[3] < len(program) - 2, 'wrong conditional or publication order')
 
 
+def verify_offset_program(program):
+    """Require two independent signed offset captures before the filtered reads."""
+    # ADDI x10,x0,packed, VMV.V.X v22,x10 and three zero pairs precede
+    # capture pair 6 (v25,v22). No coordinate may reuse an earlier offset.
+    packed = []
+    for i, word in enumerate(program):
+        if word == 0x0f6ce02b:
+            require(i >= 5 and program[i - 4] == 0x5e054b57 and program[i - 5] & 0xfffff == 0x513,
+                    'missing immediate offset in the compute sampler')
+            packed.append(program[i - 5] >> 20)
+    require(packed == [0x1f, 0xe1], f'wrong signed compute offsets {packed}')
+
+
 def public_gles31_ready(memory, description, data, profile, *, flow=False):
     command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
     context = description['context']
@@ -401,9 +414,13 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
-    require({5, 29 if description['gather'].get('msaa') else 28} <= vector_texture_ops and
+    offset = description['gather'].get('offset')
+    operation = 4 if offset else 29 if description['gather'].get('msaa') else 28
+    require({5, operation} <= vector_texture_ops and
             (6 in vector_texture_ops or any(word & 0xfe00707f == 0x0c00000b for word in program)),
-            'default GLES compute lost a fetch, buffer size query or gather')
+            'default GLES compute lost a fetch, buffer size query or texture operation')
+    if offset:
+        verify_offset_program(program)
     if flow:
         verify_flow_program(program)
 
@@ -511,6 +528,10 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
                             for value, bits in zip(values, (struct.unpack('<I', struct.pack('<f', red / 255))[0]
                                                              for red in (21, 34, 32, 45)), strict=True))
     else:
-        gathered = (77, 77) if description['gather'].get('border') else (27, 43)
+        if description['gather'].get('offset'):
+            red = ((13, 19), (27, 43))
+            gathered = tuple(red[y % 2][x % 2] for x, y in ((-1, 1), (1, -2)))
+        else:
+            gathered = (77, 77) if description['gather'].get('border') else (27, 43)
         expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, *gathered) for value in values)
     verify_byte_changes(initial, returned, [(description['outputPhysical'], expected)])
