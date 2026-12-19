@@ -987,7 +987,7 @@ static void check_public_depth_pixels(const struct public_depth_layout *format, 
 }
 
 static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum comparison, enum public_depth_case type,
-    bool legacy_clamp, bool filter_depth)
+    bool legacy_clamp, bool filter_depth, bool gles)
 {
     const bool fp32 = type == GL_SAMPLE_D32F || type == GL_SAMPLE_D32FS8;
     assert((argc == 2 || (argc == 3 && !fp32)) && !getenv("MESA_GL_VERSION_OVERRIDE") &&
@@ -1016,6 +1016,8 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     const bool single_row = target == GL_TEXTURE_1D;
     const bool api_comparison = comparison != GL_NONE;
     const bool fixture_shadow = api_comparison && !fp32 && !fixed_depth;
+    if (gles)
+        assert(!single_row && !fp32 && !legacy_clamp && api_comparison && fixed_depth);
     const struct public_depth_layout *format = &public_depth_formats[type];
     const GLenum attachment = format->stencil_mask ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
     depth_texture_height = single_row ? 1 : HEIGHT;
@@ -1028,11 +1030,17 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
         screen->get_param = shadow_capable_fixture;
     }
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
-    struct st_context_attribs attribs = {.profile = ST_PROFILE_DEFAULT, .major = 1};
+    struct st_context_attribs attribs = {
+        .profile = gles ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT, .major = gles ? 2 : 1,
+    };
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(&manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
-    if (api_comparison)
+    if (gles) {
+        assert(!strncmp((const char *)glGetString(GL_VERSION), "OpenGL ES ", 10));
+        gl_require_integer(GL_MAJOR_VERSION, 3);
+        gl_require_integer(GL_MINOR_VERSION, 1);
+    } else if (api_comparison)
         assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_shadow "));
     if (fp32)
         assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_depth_buffer_float "));
@@ -1094,7 +1102,10 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     assert(blit);
     blit(0, 0, 8, single_row ? 1 : 8, 0, 0, WIDTH, depth_texture_height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, frames[0]);
-    check_public_depth_pixels(format, (format->base & format->depth_mask) | (format->mip & format->stencil_mask));
+    /* GLES reads the depth mip through the shadow sampler below. */
+    if (!gles)
+        check_public_depth_pixels(format, (format->base & format->depth_mask) | (format->mip & format->stencil_mask));
+    assert(glGetError() == GL_NO_ERROR);
     if (format->stencil_mask) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
         blit(0, 0, 8, single_row ? 1 : 8, 0, 0, WIDTH, depth_texture_height, GL_STENCIL_BUFFER_BIT, GL_NEAREST);
@@ -1103,12 +1114,21 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     }
     glDeleteFramebuffers(1, &source);
 
-    const char *vertex = "attribute vec4 a0; void main(){gl_Position=a0;}";
-    GLuint producer = link_gl_program(vertex, "void main(){gl_FragColor=vec4(1.0);gl_FragDepth=0.0;}", 1, NULL);
+    const char *vertex = gles ? "#version 300 es\nin vec4 a0;void main(){gl_Position=a0;}" :
+                                "attribute vec4 a0; void main(){gl_Position=a0;}";
+    const char *writer = gles ? "#version 300 es\nprecision highp float;out vec4 color;"
+                                "void main(){color=vec4(1.0);gl_FragDepth=0.0;}" :
+                                "void main(){gl_FragColor=vec4(1.0);gl_FragDepth=0.0;}";
+    GLuint producer = link_gl_program(vertex, writer, 1, NULL);
     const char *dim = single_row ? "1D" : "2D";
     char fragment[256];
     int fragment_length;
-    if (filter_depth) {
+    if (gles) {
+        fragment_length = snprintf(fragment, sizeof(fragment),
+            "#version 300 es\nprecision highp float;uniform highp sampler2DShadow depthImage;out vec4 color;"
+            "void main(){float s=texture(depthImage,vec3(gl_FragCoord.x*0.25+0.125,0.5,0.5));"
+            "color=vec4(s,s,s,1.0);}");
+    } else if (filter_depth) {
         fragment_length = snprintf(fragment, sizeof(fragment), "uniform sampler%s depthImage;"
             "void main(){float s=texture%s(depthImage,%s).r;gl_FragColor=vec4(s,s,s,1.0);}", dim, dim,
             single_row ? "gl_FragCoord.x*0.25+0.125" : "vec2(gl_FragCoord.x*0.25+0.125,0.5)");
@@ -1131,8 +1151,6 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     glDisable(GL_DITHER);
     glViewport(0, 0, WIDTH, depth_texture_height);
     glClearColor(0, 0, 0, 0);
-    gl_clear_depth_fn clear_depth = (gl_clear_depth_fn)_glapi_get_proc_address("glClearDepth");
-    assert(clear_depth);
     if (format->stencil_mask) {
         glClearStencil(0x6c);
         glClear(GL_STENCIL_BUFFER_BIT);
@@ -1141,7 +1159,13 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
         glStencilFunc(GL_ALWAYS, 0x4b, 0xff);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     }
-    clear_depth(1.0);
+    if (gles) {
+        glClearDepthf(1.0f);
+    } else {
+        gl_clear_depth_fn clear_depth = (gl_clear_depth_fn)_glapi_get_proc_address("glClearDepth");
+        assert(clear_depth);
+        clear_depth(1.0);
+    }
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (format->stencil_mask)
         check_public_depth_pixels(format, UINT64_C(0x6c3f800000));
@@ -1241,7 +1265,7 @@ static int public_gl_depth_texture(int argc, char **argv, GLenum target, GLenum 
     if (filter_depth)
         printf("OpenGL %s %s draw and linear filtering %s.\n", dim, format->name, result);
     else if (api_comparison)
-        printf("OpenGL %s %s draw and API %s comparison%s%s %s.\n", dim,
+        printf("%s %s %s draw and API %s comparison%s%s %s.\n", gles ? "OpenGL ES 3.1" : "OpenGL", dim,
                format->name, comparison == GL_GEQUAL ? "GEQUAL" : "LEQUAL",
                legacy_clamp ? " with GL_CLAMP" : "", fixture_shadow ? "" : " through default Mesa", result);
     else

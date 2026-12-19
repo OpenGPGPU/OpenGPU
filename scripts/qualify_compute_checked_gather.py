@@ -56,9 +56,15 @@ GLES32_FRAGMENT_DRAWS = {
     '--gles32-stage-precision-draw': 'vertex and fragment fused arithmetic with precise consumers',
 }
 UPLOAD_GROUPS = ('normalized', 'float', 'signed', 'unsigned', 'depth')
+GLES_RENDERED_DEPTH = {
+    f'--gles31-rendered-d{bits}-{comparison}': (bits, comparison)
+    for bits in (16, 24) for comparison in ('lequal', 'gequal')
+}
 GLES_RESOURCE_DRAWS = {
     **GLES_BLEND_DRAWS,
     **GLES32_FRAGMENT_DRAWS,
+    **{mode: f'D{bits} mip rendering followed by a linear {comparison.upper()} comparison'
+       for mode, (bits, comparison) in GLES_RENDERED_DEPTH.items()},
     '--gles31-projective-draw': 'projected coordinates, implicit and explicit LOD and gradients on three mips',
     '--gles31-projective-offset-draw': 'signed projected offsets and a mip-size-dependent integer fetch',
     '--gles31-mip-sampler-draw': 'a bound sampler object, trilinear LOD clamps, subimage updates and swizzle',
@@ -421,15 +427,21 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
         check_inputs(identities)
         executable = ['/replay/build/native-gl-vertex', mode]
         profiles = ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin']
+        if mode in GLES_RENDERED_DEPTH:
+            bits, comparison = GLES_RENDERED_DEPTH[mode]
+            executable = [executable[0], '--gles31-depth-texture', comparison]
+            if bits == 24:
+                executable.append('d24')
+            profiles = profiles[:1]
         if dut:
             from native_sample_owner_controller import main as sample_replay
 
             container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
             bridge = directory / 'gles-texture-bridge.json'
-            atomic(bridge, json.dumps(container + executable + [
-                '{ipc}/profile.bin', '/replay/attachment-profile.bin',
-                '{ipc}/joint/session' if mode in ('--gles31-geometry-draw', '--gles32-geometry-draw') else '{ipc}']).encode() + b'\n')
+            session = '{ipc}/joint/session' if mode in ('--gles31-geometry-draw', '--gles32-geometry-draw') else '{ipc}'
+            bridge_args = ['{ipc}/profile.bin', *profiles[1:], session]
+            atomic(bridge, json.dumps(container + executable + bridge_args).encode() + b'\n')
             build = dut / 'verilator'
             controller_mode = ('--public-gles31-sampler-array' if mode == '--gles31-sampler-array' else
                                '--public-gles31-runtime-gather' if mode == '--gles31-runtime-gather' else
@@ -829,7 +841,12 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                '--public-gles31-scissor-negative-origin-draw'
                                if mode == '--gles31-scissor-negative-origin-draw' else
                                '--public-gles31-combined-textures')
-            sample_replay([controller_mode, '--executor',
+            controller = [controller_mode]
+            if mode in GLES_RENDERED_DEPTH:
+                controller = ['--public-gl-depth-texture', '--gles-depth-texture', '--default-shadow-capability',
+                              '--depth-texture-target', '2d', '--depth-texture-bits', str(bits),
+                              '--shadow-compare', comparison]
+            sample_replay([*controller, '--executor',
                            str(build / 'model/native_product_driver'), '--executor-qualification',
                            str(build / 'executor.json'), '--joint-verilator-rtl', str(dut / 'rtl'),
                            '--bridge-command', str(bridge), '--bridge-container-name', name, '--timeout', str(timeout)])

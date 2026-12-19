@@ -632,7 +632,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     elif args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or legacy_clamp:
                         wrap = ' with GL_CLAMP' if legacy_clamp else ''
                         origin = ' through default Mesa' if default_shadow else ''
-                        depth_case = (f'OpenGL {target} D{depth_bits} draw and API {shadow_compare.upper()} '
+                        api = 'OpenGL ES 3.1' if args.gles_depth_texture else 'OpenGL'
+                        depth_case = (f'{api} {target} D{depth_bits} draw and API {shadow_compare.upper()} '
                                       f'comparison{wrap}{origin}')
                     else:
                         depth_case = 'OpenGL D16 draw and Gallium comparison'
@@ -1677,6 +1678,8 @@ def main(argv=None):
                         help='check GL_CLAMP and original-coordinate mip selection')
     parser.add_argument('--default-shadow-capability', action='store_true',
                         help='require shadow comparison through default Mesa capability negotiation')
+    parser.add_argument('--gles-depth-texture', action='store_true',
+                        help='require a 2D shadow comparison through default GLES 3.1')
     parser.add_argument('--shadow-compare', choices=('lequal', 'gequal', 'none'),
                         help='use an OpenGL comparison function or sample linearly with comparison disabled')
     parser.add_argument('--samples', type=int, choices=(1,2,4))
@@ -1696,6 +1699,9 @@ def main(argv=None):
         parser.error('ordinary depth filtering requires shared Verilator discovery and edge clamping')
     if args.default_shadow_capability and (not shared_profile or args.shadow_compare not in ('lequal', 'gequal')):
         parser.error('default shadow capability requires shared Verilator discovery and an OpenGL comparison function')
+    if args.gles_depth_texture and (not args.default_shadow_capability or args.depth_texture_target != '2d'
+                                    or args.depth_texture_clamp):
+        parser.error('GLES requires default shadow capability, a 2D target and edge clamping')
     minimum = args.public_gles_sample_minimum
     gles_sample_rate = minimum is not None or args.public_gl_sample_rate in ('gles', 'gles-interpolation')
     if gles_sample_rate and not shared_profile:
@@ -2281,7 +2287,8 @@ def main(argv=None):
             context=GALLIUM_SAMPLE_IDENTITY, depth_texture=True, depth_rows=depth_rows, depth_bits=depth_bits,
             shadow_compare=shadow_compare, legacy_clamp=args.depth_texture_clamp)
         sampling = 'linear filtering' if shadow_compare == 'none' else f'{shadow_compare.upper()} comparison'
-        print(f'OpenGL D{depth_bits} rendering and {sampling} matched the original mip, pixels, '
+        api = 'OpenGL ES 3.1' if args.gles_depth_texture else 'OpenGL'
+        print(f'{api} D{depth_bits} rendering and {sampling} matched the original mip, pixels, '
               'both GNY2 completions and observed context cleanup on one DUT: PASS')
         return
 
