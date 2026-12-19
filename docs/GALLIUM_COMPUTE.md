@@ -392,6 +392,28 @@ python3 -B scripts/qualify_compute_checked_gather.py \
 python3 -B scripts/test_gallium_compute_uniforms.py --sanitize --build "$OUT/compute-uniforms"
 ```
 
+## FP32 boundary operands
+
+The linked ESSL 3.20 `fp32-edges` dispatch reads 16 operand triples from
+the original input SSBO. Each lane stores its rounded product, the sum
+of that product and its bias under a precise consumer, and an explicit
+FMA. The dual-CU GSS6/GJP6 run took 6,275 service cycles. All 48 words
+matched, including both signs of cancellation, overflow before cancellation,
+subnormal ties, the smallest normal, signed zeros, infinity, invalid
+operations and signaling and quiet NaN inputs. The NaN result checked here
+is the hardware's canonical 0x7fc00000. This is a device-specific bit check.
+
+The independent oracle accumulates finite operands in integer units of
+2^-298 and rounds to nearest, ties to even. It checks both original
+allocations and all bytes outside the result window. Retirement and
+acknowledged context cleanup passed. The test uses the existing linked
+compute frontend and the [shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --fp32-edges --timeout 1800
+python3 -B scripts/test_compute_owner_oracle.py
+```
+
 ## Protected half packing
 
 The shared Gallium NIR conversion lowers `packHalf2x16` and `unpackHalf2x16`

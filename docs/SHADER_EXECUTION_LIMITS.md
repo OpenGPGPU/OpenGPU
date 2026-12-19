@@ -76,6 +76,29 @@ I/O +626.374 ps, 2,753 mapped cells, library area 333.517500, sequential area
 114.307200, 392 flops, zero SRAM macros and zero skipped instances. This is a
 component result; it does not qualify the CU, native host or renderer timing.
 
+## Outstanding memory replies at the quota
+
+With the scalar FPU enabled and disabled, the focused CU run passed
+20 kernels per configuration. Each configuration covers loads and stores
+with successful and faulting replies delayed by 180 cycles under interruption,
+exhausted quota and both together. No trap or completion may precede the
+owned reply. A fault identifies the original instruction and data address.
+After a successful access the next fetch stops, with interruption taking
+priority over quota exhaustion. The tests check register writes, exact
+trap counts, held completions and subsequent reuse of both warp slots.
+
+All ten focused tests passed including storage and ordinary memory fences,
+delayed atomic acknowledgements, and scalar and vector texture translation
+and data faults. These cases assume eventual service by the memory owner.
+
+```sh
+sbt -batch -J-Xmx10G -J-XX:ActiveProcessorCount=4 -Dopengpu.simJobs=3 \
+  -Dopengpu.simHierarchy=GpuComputeUnit -Dopengpu.simLowMem=1 \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.core.GpuComputeUnitExecutionLimitSpec opengpu.core.GpuComputeUnitFenceOrderingSpec opengpu.core.GpuComputeUnitStorageFenceSpec opengpu.graphics.ComputeTextureDataFaultCuSpec'
+```
+
 ## Native controls and reset ownership
 
 The native checkpoint
