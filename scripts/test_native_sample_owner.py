@@ -165,6 +165,8 @@ class SampleProtocolTests(unittest.TestCase):
 
         self.assertEqual([tuple(dual_stage_pixel(i)) for i in range(4)],
                          [(210, 8, 45, 238), (218, 24, 125, 190), (39, 40, 41, 42), (40, 41, 42, 42)])
+        self.assertEqual([tuple(dual_stage_pixel(i, split=True)) for i in range(4)],
+                         [(210, 8, 45, 238), (218, 24, 157, 222), (39, 40, 41, 42), (40, 41, 42, 42)])
         self.assertEqual([tuple(dual_stage_indexed_pixel(i)) for i in range(4)],
                          [(242, 72, 117, 238), (186, 64, 53, 9), (0, 24, 31, 51), (40, 41, 42, 9)])
 
