@@ -4719,7 +4719,76 @@ enum public_fragment_case {
     FRAGMENT_GENERATED_MIPS, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION
 };
 
-static void upload_fragment_mips(bool filtered, bool generate)
+/* The offset draw samples all three levels. Keep the client-memory draw as
+ * an independent path with the same texels but different row strides. */
+static void unpack_fragment_level(unsigned level, const GLubyte data[6][6][4])
+{
+    enum { OFFSET = 13, STRIDE = 32, FIRST = OFFSET + STRIDE + 8 };
+    const unsigned side = 4 >> level, end = FIRST + (side - 1) * STRIDE + side * 4;
+    GLubyte bytes[FIRST + 3 * STRIDE + 16];
+    memset(bytes, 0xab, sizeof(bytes));
+    for (unsigned y = 0; y < side; ++y)
+        memcpy(bytes + FIRST + y * STRIDE, data[y + 1][1], 4 * side);
+    GLuint pbo;
+    glGenBuffers(1, &pbo);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, end, bytes, GL_STATIC_DRAW);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 7);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 2);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 1);
+    const void *start = (const void *)(uintptr_t)OFFSET;
+    glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, start);
+    assert(glGetError() == GL_NO_ERROR);
+    /* Moving the offset by a byte runs past the last used texel. */
+    glTexSubImage2D(GL_TEXTURE_2D, level, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE,
+                    (const void *)(uintptr_t)(OFFSET + 1));
+    assert(glGetError() == GL_INVALID_OPERATION);
+    const void *mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, end, GL_MAP_READ_BIT);
+    assert(mapped && glGetError() == GL_NO_ERROR && !memcmp(mapped, bytes, end));
+    glTexSubImage2D(GL_TEXTURE_2D, level, 0, 0, side, side, GL_RGBA, GL_UNSIGNED_BYTE, start);
+    assert(glGetError() == GL_INVALID_OPERATION && glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER));
+    glDeleteBuffers(1, &pbo);
+    gl_require_integer(GL_PIXEL_UNPACK_BUFFER_BINDING, 0);
+}
+
+static void pack_fragment_region(const GLubyte pixels[4][WIDTH][4])
+{
+    enum { OFFSET = 17, STRIDE = 24, FIRST = OFFSET + 2 * STRIDE + 4,
+           SIDE = 3, END = FIRST + (SIDE - 1) * STRIDE + SIDE * 4, TAIL = 11 };
+    GLubyte expected[END + TAIL];
+    memset(expected, 0x5a, sizeof(expected));
+    GLuint pbo;
+    glGenBuffers(1, &pbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+    glBufferData(GL_PIXEL_PACK_BUFFER, sizeof(expected), expected, GL_STREAM_READ);
+    glPixelStorei(GL_PACK_ALIGNMENT, 8);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 5);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 2);
+    assert(glGetError() == GL_NO_ERROR);
+    glReadPixels(1, 1, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, (void *)(uintptr_t)(OFFSET + TAIL + 1));
+    assert(glGetError() == GL_INVALID_OPERATION);
+    const void *mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, sizeof(expected), GL_MAP_READ_BIT);
+    assert(mapped && !memcmp(mapped, expected, sizeof(expected)));
+    glReadPixels(1, 1, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, (void *)(uintptr_t)OFFSET);
+    assert(glGetError() == GL_INVALID_OPERATION && glUnmapBuffer(GL_PIXEL_PACK_BUFFER));
+    glReadPixels(1, 1, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, (void *)(uintptr_t)OFFSET);
+    assert(glGetError() == GL_NO_ERROR);
+    for (unsigned y = 0; y < SIDE; ++y)
+        memcpy(expected + FIRST + y * STRIDE, pixels[y + 1][1], SIDE * 4);
+    mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, sizeof(expected), GL_MAP_READ_BIT);
+    assert(mapped && !memcmp(mapped, expected, sizeof(expected)) && glUnmapBuffer(GL_PIXEL_PACK_BUFFER));
+    glDeleteBuffers(1, &pbo);
+    gl_require_integer(GL_PIXEL_PACK_BUFFER_BINDING, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+static void upload_fragment_mips(bool filtered, bool generate, bool pbo)
 {
     if (generate) {
         const PFNGLTEXSTORAGE2DPROC storage = (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
@@ -4745,7 +4814,9 @@ static void upload_fragment_mips(bool filtered, bool generate)
                 for (unsigned c = 0; c < 4; ++c)
                     data[y + 1][x + 1][c] = (filtered ? 8 + 16 * y + 4 * x : 12 + 4 * y + x) +
                         level * 64 + 32 * c;
-        if (generate) {
+        if (pbo) {
+            unpack_fragment_level(level, data);
+        } else if (generate) {
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, width, GL_RGBA, GL_UNSIGNED_BYTE, data);
             glGenerateMipmap(GL_TEXTURE_2D);
             assert(glGetError() == GL_NO_ERROR);
@@ -4767,6 +4838,7 @@ static void upload_fragment_mips(bool filtered, bool generate)
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -4856,7 +4928,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
     if (projective || filtered) {
-        upload_fragment_mips(filtered, generate);
+        upload_fragment_mips(filtered, generate, test == FRAGMENT_PROJECTIVE_OFFSET);
     } else {
         const GLubyte white[4] = {255, 255, 255, 255};
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
@@ -4973,11 +5045,13 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
-    if (directory) {
+    if (directory || test == FRAGMENT_PROJECTIVE_OFFSET) {
         GLubyte pixels[4][WIDTH][4];
         glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        for (unsigned y = 0; y < 4; ++y)
+        if (test == FRAGMENT_PROJECTIVE_OFFSET)
+            pack_fragment_region(pixels);
+        for (unsigned y = 0; directory && y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
                 const GLubyte *pixel = pixels[y][x];
                 if (filtered) {
