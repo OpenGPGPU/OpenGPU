@@ -5148,12 +5148,17 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         struct opengpu_resource *resource = surface->texture ? opengpu_resource(surface->texture) : NULL;
         const struct pipe_rt_blend_state *blend = &ctx->blend.rt[ctx->blend.independent_blend_enable ? i : 0];
         unsigned samples = resource && resource->base.nr_samples ? resource->base.nr_samples : 1;
-        bool integer = util_format_is_pure_uint(surface->format);
+        const int format = opengpu_native_color_format(surface->format);
+        if (format < 0) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        const unsigned kind = opengpu_compute_texture_formats[format].kind;
         if (!resource || !resource->joint_color || resource->base.screen != ctx->base.screen ||
             ctx->width > surface->width || ctx->height > surface->height ||
             (request.samples && request.samples != samples) ||
-            (advanced && (i != 0 || integer)) ||
-            ((fragment->output_color_mask & (1u << i)) && fragment->color_types[i] != integer)) {
+            (advanced && (i != 0 || kind != 0)) ||
+            ((fragment->output_color_mask & (1u << i)) && fragment->color_types[i] != kind)) {
             errno = ENOTSUP;
             return -1;
         }
@@ -5163,7 +5168,6 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
             blend_state->mode = OPENGPU_NATIVE_JOINT_BLEND_INDEXED;
         const struct opengpu_image_level *level = &resource->image.level[surface->u.tex.level];
         const uint64_t offset = opengpu_gallium_image_plane_offset(level, surface->u.tex.first_layer);
-        const unsigned format = opengpu_buffer_sampler_format(surface->format);
         request.samples = samples;
         request.color_mask |= 1u << i;
         request.color_format[i] = format;
