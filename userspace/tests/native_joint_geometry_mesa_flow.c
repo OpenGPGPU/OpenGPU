@@ -51,7 +51,8 @@ static bool ordinary_blend_barrier;
 static bool ordinary_followup_sample;
 static unsigned ordinary_draw_index;
 static bool ordinary_compressed_fault;
-static bool ordinary_compressed_recovery;
+static bool ordinary_read_recovery;
+static bool ordinary_precision_recovery;
 static int compressed_format_set = -1;
 static struct joint_compressed_view_expectation compressed_views[ARRAY_SIZE(stages)];
 static unsigned ordinary_syncobj, ordinary_waits;
@@ -280,10 +281,10 @@ static int ordinary_wait(unsigned handle, int *status)
     ++ordinary_waits;
     if (ordinary_preflight || (ordinary_blend_barrier && ordinary_waits == 1))
         return -ETIME;
-    const bool fault = ordinary_compressed_fault || (ordinary_compressed_recovery && ordinary_waits == 1);
+    const bool fault = ordinary_compressed_fault || (ordinary_read_recovery && ordinary_waits == 1);
     if (ordinary_followup_sample || ordinary_blend_barrier) {
         joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_draw_index, false);
-    } else if (ordinary_compressed_recovery) {
+    } else if (ordinary_read_recovery) {
         joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_waits - 1, fault);
     } else {
         joint_geometry_live_export(session, ordinary_session);
@@ -1679,7 +1680,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         PIPE_FORMAT_R32G32B32A32_UINT, PIPE_FORMAT_R32G32B32A32_UINT};
     const bool attachmentless = attachmentless_patch_sample_mode >= 0;
     struct pipe_framebuffer_state framebuffers[2];
-    const unsigned framebuffer_count = ordinary_compressed_recovery ? 2 : 1;
+    const unsigned framebuffer_count = ordinary_read_recovery ? 2 : 1;
     char filename[4096];
     path(filename, directory, "original-inputs.json");
     FILE *layout = fopen(filename, "wx");
@@ -1689,7 +1690,8 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
         "%s\"records\":[", context, cpu_preflight ? "true" : "false",
         blend_barrier ? "\"framebufferBarrier\":true," :
-        ordinary_compressed_recovery ? "\"compressedReadFaultRecovery\":true," : "");
+        ordinary_precision_recovery ? "\"precisionReadFaultRecovery\":true," :
+        ordinary_read_recovery ? "\"compressedReadFaultRecovery\":true," : "");
     for (unsigned record = 0; record < framebuffer_count; ++record) {
         struct pipe_framebuffer_state *framebuffer = &framebuffers[record];
         *framebuffer = (struct pipe_framebuffer_state){.width = WIDTH, .height = HEIGHT,
@@ -1971,14 +1973,14 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
                 ? JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT : JOINT_GEOMETRY_LIVE_NORMAL, false);
         }
         assert(screen->fence_finish(screen, pipe, fence, 0));
-        if (ordinary_compressed_fault || ordinary_compressed_recovery) {
+        if (ordinary_compressed_fault || ordinary_read_recovery) {
             const int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(screen));
             assert(opengpu_sync_wait_success(fd, ordinary_syncobj, 0) == -1 && errno == EIO);
         }
         screen->fence_reference(screen, &fence, NULL);
         if (blend_barrier)
             joint_geometry_live_finish(session, 2);
-        else if (ordinary_compressed_recovery) {
+        else if (ordinary_read_recovery) {
             const unsigned failed_syncobj = ordinary_syncobj;
             ordinary_syncobj = 0;
             /* The DRM reservation retains the failed writer on the first set of attachments. */
@@ -2033,7 +2035,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     pipe_resource_reference(&extra.resource, NULL);
     if (!feedback && !ordinary_followup_sample)
         printf("ORDINARY_GALLIUM_JOINT_DRAW_DUT_CLEANUP records=%u\n",
-            blend_barrier || ordinary_compressed_recovery ? 2u : 1u);
+            blend_barrier || ordinary_read_recovery ? 2u : 1u);
 }
 
 static struct opengpu_native_joint_catalog_draw capture_draw(struct pipe_context *pipe,
@@ -4206,18 +4208,21 @@ int main(int argc, char **argv)
         getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER") || getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB")))
         return 2;
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
-    ordinary_compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;
+    const bool compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;
+    ordinary_precision_recovery = getenv("OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY") != NULL;
+    ordinary_read_recovery = compressed_recovery || ordinary_precision_recovery;
     const char *format_set = getenv("OPENGPU_TEST_COMPRESSED_FORMAT_SET");
     if (format_set) {
         char *end;
         const long value = strtol(format_set, &end, 10);
         if (end == format_set || *end || value < 0 || value >= (long)((ARRAY_SIZE(compressed_catalog) + 3) / 4) ||
-            ordinary_compressed < 0 || ordinary_compressed_fault || ordinary_compressed_recovery)
+            ordinary_compressed < 0 || ordinary_compressed_fault || ordinary_read_recovery)
             return 2;
         compressed_format_set = value;
     }
-    if (((ordinary_compressed_fault || ordinary_compressed_recovery) && ordinary_compressed < 0) ||
-        (ordinary_compressed_recovery && (cpu_preflight || ordinary_compressed_fault)))
+    if (((ordinary_compressed_fault || compressed_recovery) && ordinary_compressed < 0) ||
+        (ordinary_precision_recovery && (ordinary_buffer < 0 || compressed_recovery)) ||
+        (ordinary_read_recovery && (cpu_preflight || ordinary_compressed_fault)))
         return 2;
     const bool feedback = feedback_draw || feedback_live >= 0;
     if ((feedback_draw && !cpu_preflight) || (feedback_live >= 0 && cpu_preflight) || (feedback && gjp3_profile))

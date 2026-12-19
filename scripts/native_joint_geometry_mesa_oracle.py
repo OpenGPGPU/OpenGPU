@@ -170,18 +170,19 @@ def amplified_primitives(domain, level):
 def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vertex_mutation=False,
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
-                 tessellation_mode=None, paired_recovery=False, compressed_recovery=False,
+                 tessellation_mode=None, paired_recovery=False, compressed_recovery=False, precision_recovery=False,
                  indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
                  attachmentless_sample_mode=None):
     required_flags(value, dict(cpuPreflight=preflight))
     ordinary = ordinary_domain is not None
+    read_recovery = compressed_recovery or precision_recovery
     if ordinary:
         require(ordinary_domain in range(RECORDS) and pixel_mask, 'invalid ordinary Gallium draw domain')
     attachmentless = attachmentless_sample_mode is not None
     if attachmentless:
         require(attachmentless_sample_mode in (0, 1, 2) and ordinary_domain == 1 and
-                not (indexed_blend or advanced_blend or polygon_offset or compressed_recovery),
+                not (indexed_blend or advanced_blend or polygon_offset or read_recovery),
                 'attachmentless replay requires an unblended triangular patch')
     require(not indexed_blend or ordinary, 'indexed blend requires an ordinary Gallium draw')
     require(not advanced_blend or (ordinary and not indexed_blend and advanced_blend in ADVANCED_BLEND_EQUATIONS),
@@ -215,10 +216,12 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         require(advanced_blend, 'framebuffer barrier requires advanced blend')
         required_flags(value, dict(framebufferBarrier=True))
         fields.add('framebufferBarrier')
-    if compressed_recovery:
-        require(ordinary and not preflight, 'compressed recovery requires a live ordinary draw')
-        required_flags(value, dict(compressedReadFaultRecovery=True))
-        fields.add('compressedReadFaultRecovery')
+    if read_recovery:
+        require(ordinary and not preflight and not (precision_recovery and compressed_recovery),
+                'read recovery requires one live ordinary draw recipe')
+        field = 'precisionReadFaultRecovery' if precision_recovery else 'compressedReadFaultRecovery'
+        required_flags(value, {field: True})
+        fields.add(field)
     if cross_context:
         require(patch_recipe in PATCH_LAYOUTS and patch_endpoints and not (ordinary or uniform_recovery),
                 'context switching requires original patch endpoints')
@@ -247,7 +250,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
         per_domain = len(PATCH_ENDPOINT_VARIANTS)
     else:
         per_domain = len(UNIFORM_RECOVERY_CASES) if uniform_recovery else 2 if vertex_mutation or uniform_rebind else 1
-    count = (2 if advanced_barrier or compressed_recovery else 1) if ordinary else RECORDS * per_domain
+    count = (2 if advanced_barrier or read_recovery else 1) if ordinary else RECORDS * per_domain
     require(context and type(records) is list and len(records) == count, 'invalid Mesa geometry record set')
     pitch = ORDINARY_MASK_PITCH if ordinary else PIXEL_MASK_PITCH if pixel_mask else FRAME_PITCH
     offset = 0 if ordinary else IMAGE_OFFSET
@@ -1314,6 +1317,11 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     physical_lines = {name: {kind: physical(memory, satp, address, 64, 3)
                              for kind, address in uniform_lines[stage].items()}
                       for name, (stage, _) in UNIFORM_TARGETS.items()}
+    if row.get('stagePrecision'):
+        # The precision operand comes from defaults[0].x. Translate the
+        # first line of the validated 4096-byte view independently.
+        last = uniform_lines[UNIFORM_TARGETS['fs'][0]]['default']
+        physical_lines['fs']['precision'] = physical(memory, satp, last + 64 - 4096, 64, 3)
     if compressed_fragment_line is not None:
         physical_lines['fs']['compressed'] = compressed_fragment_line
     if row.get('pairedRecovery'):
