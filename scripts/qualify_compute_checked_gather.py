@@ -52,6 +52,7 @@ GLES_BLEND_DRAWS = {
 }
 GLES32_FRAGMENT_DRAWS = {
     '--gles32-region-copy-draw': 'a layered image copy, three destination mips and projected lookups',
+    '--gles32-multisample-copy-draw': 'a cropped image copy followed by four multisample texture fetches',
     '--gles32-helper-derivatives-draw': 'quad derivatives at a primitive edge and conditional discard',
     '--gles32-fused-rounding-draw': 'fused and separate precise arithmetic on interpolated inputs',
     '--gles32-stage-precision-draw': 'vertex and fragment fused arithmetic with precise consumers',
@@ -174,7 +175,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', *GLES32_FRAGMENT_DRAWS,
                          '--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
-    if gles_preflight == '--gles32-region-copy-draw':
+    if gles_preflight in ('--gles32-region-copy-draw', '--gles32-multisample-copy-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='texture-formats')
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}

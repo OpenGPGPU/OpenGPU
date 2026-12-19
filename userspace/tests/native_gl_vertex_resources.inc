@@ -1277,7 +1277,9 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cube-array-texture-fetch"))
         return public_es31_cube_array_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-multisample-texture-fetch"))
-        return public_es31_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+        return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-multisample-copy-draw"))
+        return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures"))

@@ -1765,6 +1765,8 @@ static int public_es31_sampler_array(const char *graphics_profile, const char *c
     return 0;
 }
 
+static bool public_ms_copy;
+
 static int submit_public_es31_multisample_texture(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
@@ -1779,22 +1781,61 @@ static int submit_public_es31_multisample_texture(unsigned long ioctl, void *arg
            binding->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 && binding->view.width == 4 &&
            binding->view.height == 2 && binding->view.layers == 1 && binding->view.level_count == 1 &&
            binding->texels.handle && binding->texels.bytes == 128);
-    seed_public_multisample_texture(binding, 4, 1, 21);
+    if (!public_ms_copy)
+        seed_public_multisample_texture(binding, 4, 1, 21);
     public_texture_views[0] = binding->texels;
     public_texture_count = 1;
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_multisample_texture(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+static void copy_multisample_texture(GLuint texture, GLuint draw_framebuffer,
+    PFNGLTEXSTORAGE2DMULTISAMPLEPROC storage)
+{
+    const PFNGLCOPYIMAGESUBDATAOESPROC copy =
+        (PFNGLCOPYIMAGESUBDATAOESPROC)_glapi_get_proc_address("glCopyImageSubData");
+    assert(copy);
+    const GLenum target = GL_TEXTURE_2D_MULTISAMPLE;
+    GLuint framebuffer, source;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, texture, 0);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glGenTextures(1, &source);
+    glBindTexture(target, source);
+    storage(target, 4, GL_RGBA8, 5, 3, GL_TRUE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, source, 0);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(3, 2, 1, 1);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, draw_framebuffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    assert(glGetError() == GL_NO_ERROR);
+    copy(source, target, 0, 2, 2, 0, texture, target, 0, 1, 0, 0, 3, 1, 1);
+    glBindTexture(target, texture);
+    glDeleteTextures(1, &source);
+    assert(glGetError() == GL_NO_ERROR && !sample_expected.submits);
+}
+
+static int public_multisample_texture(const char *graphics_profile, const char *compute_profile,
+    const char *directory, bool copy)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_multisample_texture, false);
+    public_ms_copy = copy;
+    if (copy)
+        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+                                                                submit_public_es31_multisample_texture, false, copy);
     gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MINOR_VERSION, copy ? 2 : 1);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_OES_texture_storage_multisample_2d_array "));
     const PFNGLTEXSTORAGE2DMULTISAMPLEPROC storage_msaa =
@@ -1816,8 +1857,14 @@ static int public_es31_multisample_texture(const char *graphics_profile, const c
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, texture);
     storage_msaa(GL_TEXTURE_2D_MULTISAMPLE, 4, GL_RGBA8, 4, 2, GL_TRUE);
     assert(glGetError() == GL_NO_ERROR);
+    if (copy)
+        copy_multisample_texture(texture, framebuffer, storage_msaa);
     const GLuint program = link_gl_program(
         "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        copy ?
+        "#version 310 es\n precision highp float; uniform highp sampler2DMS samples;"
+        "layout(location=0) out vec4 color; void main(){int x=int(gl_FragCoord.x);"
+        "color=texelFetch(samples,ivec2(x,0),x);}" :
         "#version 310 es\n #extension GL_OES_texture_storage_multisample_2d_array : require\n"
         "precision highp float; uniform highp sampler2DMS samples; layout(location=0) out vec4 color;"
         "void main(){float r=texelFetch(samples,ivec2(0),int(gl_FragCoord.x)).r; color=vec4(r,0.0,0.0,1.0);}",
@@ -1832,8 +1879,13 @@ static int public_es31_multisample_texture(const char *graphics_profile, const c
         GLubyte pixels[WIDTH][4];
         glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        for (unsigned x = 0; x < WIDTH; ++x)
-            assert(pixels[x][0] == 21 + 11 * x && !pixels[x][1] && !pixels[x][2] && pixels[x][3] == 255);
+        if (copy) {
+            const GLubyte expected[][4] = {{0,255,0,255}, {255,0,0,255}, {0,0,255,255}, {255,0,0,255}};
+            assert(!memcmp(pixels, expected, sizeof(expected)));
+        } else {
+            for (unsigned x = 0; x < WIDTH; ++x)
+                assert(pixels[x][0] == 21 + 11 * x && !pixels[x][1] && !pixels[x][2] && pixels[x][3] == 255);
+        }
     }
     glUseProgram(0);
     glDeleteProgram(program);
@@ -1843,8 +1895,8 @@ static int public_es31_multisample_texture(const char *graphics_profile, const c
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 multisample texture fetch completed with device readback." :
-                     "Default OpenGL ES 3.1 multisample texture fetch passed protected submission.");
+    printf("Default OpenGL ES %s %s.\n", copy ? "3.2 multisample-copy draw" : "3.1 multisample texture fetch",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 
