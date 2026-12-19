@@ -216,6 +216,29 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual([tuple(dual_stage_indexed_pixel(i)) for i in range(4)],
                          [(242, 72, 117, 238), (186, 64, 53, 9), (0, 24, 31, 51), (40, 41, 42, 9)])
 
+    def test_dual_stage_masked_samples_and_attachment_one_resolve(self):
+        from native_sample_owner_oracle import dual_stage_sample_row, resolve_rgba8_pixel
+
+        clear = bytes((32, 64, 72, 9))
+        for slot, color in enumerate(((242, 72, 117, 238), (186, 64, 85, 9),
+                                      (0, 24, 31, 51), (40, 41, 42, 9))):
+            with self.subTest(slot=slot):
+                for row in (0, 3):
+                    self.assertEqual(dual_stage_sample_row(slot, row, 4), clear * 16)
+                for row in (1, 2):
+                    self.assertEqual(dual_stage_sample_row(slot, row, 4),
+                                     clear * 2 + bytes(color) * 2 + clear * 12)
+        pixel = dual_stage_sample_row(1, 2, 4)[:16]
+        self.assertEqual(resolve_rgba8_pixel(pixel, 4), bytes((109, 64, 79, 9)))
+        clear_depth = (0x01ffffff, 0x01400000, 0x02ffffff, 0x02400000)
+        tested_depth = (0xfe800000, 0x00400000, 0x03ffffff, 0x03400000)
+        self.assertEqual(dual_stage_sample_row(4, 1, 1), struct.pack('<4I', *tested_depth))
+        for x, (old, new) in enumerate(zip(clear_depth, tested_depth, strict=True)):
+            self.assertEqual(struct.unpack_from('<4I', dual_stage_sample_row(4, 0, 4), x * 16),
+                             (old, old, old, old))
+            self.assertEqual(struct.unpack_from('<4I', dual_stage_sample_row(4, 2, 4), x * 16),
+                             (old, old, new, new))
+
     def test_dual_stage_program_rejects_wrong_offsets_units_and_parameter_pairs(self):
         from native_sample_owner_oracle import verify_dual_stage_program
 

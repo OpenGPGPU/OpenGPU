@@ -1638,9 +1638,9 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
                              binding_offset=0, pad_position=None, first_vertex=0,
                              positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
                              instance_offset=None, attribute2_data=None, attribute2_stride=16,
-                             attribute2_format=0, full_attributes=False):
+                             attribute2_format=0, full_attributes=False, samples=1):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
-        owner_profile=owner_profile, samples=1, draw_height=height, draw_width=width)
+        owner_profile=owner_profile, samples=samples, draw_height=height, draw_width=width)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -1650,7 +1650,8 @@ def public_gles_textured_job(initial, description, programs, capture_data, obser
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
     require(tuple(field(state, sc, name) for name in ('fragment.version', 'fragment.sampleMode',
-        'fragment.colorMask', 'fragment.resources.version')) == (4, 0, color_mask, 1), 'wrong textured fragment state')
+        'fragment.colorMask', 'fragment.resources.version')) == (4, samples.bit_length() - 1, color_mask, 1),
+        'wrong textured fragment state')
     if isinstance(positions[0], (bytes, bytearray)):
         sep = b'\xa5' * (vertex_stride - len(positions[0]))
         vertices = sep.join(bytes(position) for position in positions)
@@ -9358,8 +9359,8 @@ def dual_stage_pixel(slot, *, split=False):
 DUAL_STAGE_CLEAR = bytes((32, 64, 72, 9))
 
 
-def dual_stage_indexed_pixel(slot):
-    r, g, b, a = dual_stage_pixel(slot)
+def dual_stage_indexed_pixel(slot, *, split=False):
+    r, g, b, a = dual_stage_pixel(slot, split=split)
     dr, dg, db, da = DUAL_STAGE_CLEAR
     if slot == 0:
         value = (r + dr, g + dg, b + db, a)
@@ -9372,7 +9373,24 @@ def dual_stage_indexed_pixel(slot):
     return bytes(max(0, min(255, channel)) for channel in value)
 
 
-def verify_dual_stage_tests(initial, returned, space, writable, get, state, sc, draw, dc):
+def dual_stage_sample_row(slot, row, samples):
+    # Scissor keeps rows 1 and 2. Inverted half coverage at 4x keeps samples
+    # 2 and 3. Depth and stencil then admit only column zero for color.
+    if slot == 4:
+        clear = (0x01ffffff, 0x01400000, 0x02ffffff, 0x02400000)
+        # Pass inverts stencil and writes depth. Depth failure zeros stencil.
+        # Stencil failure increments it before the depth comparison.
+        tested = (0xfe800000, 0x00400000, 0x03ffffff, 0x03400000)
+        before = [struct.pack('<I', word) for word in clear]
+        after = [struct.pack('<I', word) for word in tested]
+    else:
+        before = [DUAL_STAGE_CLEAR] * 4
+        after = [dual_stage_indexed_pixel(slot, split=samples == 4), *before[1:]]
+    return b''.join(after[x] if row in (1, 2) and (samples == 1 or sample >= 2) else before[x]
+                    for x in range(4) for sample in range(samples))
+
+
+def verify_dual_stage_tests(initial, returned, space, writable, get, state, sc, draw, dc, samples):
     require(tuple(field(state, sc, name) for name in
                   ('version', 'blend.version', 'blend.enable', 'tests.depthEnable', 'tests.depthFunction',
                    'tests.depthWrite', 'tests.stencilEnable')) == (2, 2, 0, 1, 0, 1, 1) and
@@ -9387,19 +9405,20 @@ def verify_dual_stage_tests(initial, returned, space, writable, get, state, sc, 
         require(tuple(field(state, sc, f'tests.{face}.{name}') for name in
                       ('function', 'reference', 'readMask', 'writeMask', 'fail', 'depthFail', 'depthPass')) ==
                 (4, 1, 0xff, 0xff, 3, 1, 5), f'wrong dual-stage {face} stencil state')
+    require(field(state, sc, 'rasterMask') == (0x1c if samples == 4 else 0) and
+            get('FRAME_IMAGE_PIXELS_DEPTH_LOADOP') == 0, 'wrong dual-stage coverage or depth load')
+    pitch = 16 * samples
     require(tuple(get('FRAME_IMAGE_VIEWS4_' + name) for name in
                   ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
-            (4, 4, 16, 1, 1, 1), 'wrong dual-stage D24S8 view')
+            (4, 4, pitch, 1, 1, 1), 'wrong dual-stage D24S8 view')
     start, end = public_multisample_writable(space, writable, get('FRAME_IMAGE_VIEWS4_BASE'),
                                              get('FRAME_IMAGE_VIEWS4_LIMIT'))
-    clear = struct.pack('<4I', 0x01ffffff, 0x01400000, 0x02ffffff, 0x02400000)
-    require(end - start == 64 and initial.read(start, 64) == clear * 4, 'wrong dual-stage D24S8 clears')
+    clear = dual_stage_sample_row(4, 0, samples)
+    require(end - start == 4 * pitch and initial.read(start, 4 * pitch) == clear * 4, 'wrong dual-stage D24S8 clears')
     if returned is not None:
-        # Passing fragments invert stencil and replace depth. Depth failure
-        # zeros stencil. Stencil failure increments it before the depth test.
-        tested = struct.pack('<4I', 0xfe800000, 0x00400000, 0x03ffffff, 0x03400000)
-        require(returned.read(start, 64) == clear + tested * 2 + clear,
-                f'wrong dual-stage D24S8 writeback: {returned.read(start, 64).hex()}')
+        for row in range(4):
+            require(returned.read(start + row * pitch, pitch) == dual_stage_sample_row(4, row, samples),
+                    f'wrong dual-stage D24S8 writeback in row {row}')
     return start, end
 
 
@@ -9577,12 +9596,14 @@ def verify_fragment_combo_uniforms(initial, space, writable, description, vertex
 
 def verify_public_gles31_full_resource_combo_draw(initial, returned, description, programs, capture_data,
                                                    observed_profile, *, owner_profile, dual_stage=False, indexed=False,
-                                                   split=False):
+                                                   split=False, samples=1):
+    require(samples == 1 or (samples == 4 and dual_stage and indexed and split),
+            'unexpected multisample resource combination')
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
         color_mask=15,
         positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)),
-        full_attributes=True)
+        full_attributes=True, samples=samples)
     state = space.read(get('FRAME_STATES_BASE'), 512)
     sc = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
     dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
@@ -9651,20 +9672,20 @@ def verify_public_gles31_full_resource_combo_draw(initial, returned, description
                                                          state, sc, source_gems, texture_sources, programs)
 
     colors = description['colors']
-    require(len(colors) == 4, 'missing original GLES full-resource-combo color attachments')
-    def expected_pixel(slot):
-        if indexed:
-            return dual_stage_indexed_pixel(slot)
-        return dual_stage_pixel(slot, split=split) if dual_stage else full_combo_expected_pixel(slot)
-
+    require(len(colors) == (5 if samples == 4 else 4), 'missing original GLES full-resource-combo attachments')
     clear = DUAL_STAGE_CLEAR if indexed else bytes(4)
     masks = (15, 13, 15, 7) if indexed else (15,) * 4
-    expected = [expected_pixel(slot) for slot in range(4)]
-    extent = 3 * 64 + 4 * 4
+    row_bytes = 16 * samples
+    extent = 3 * 64 + row_bytes
     allowed = []
-    if indexed:
-        allowed.append(verify_dual_stage_tests(initial, returned, space, writable, get, state, sc, draw, dc))
     color_sources = set()
+    if indexed:
+        depth = verify_dual_stage_tests(initial, returned, space, writable, get, state, sc, draw, dc, samples)
+        if samples == 4:
+            start, size = original_gem(initial, colors[4])
+            require(depth[0] == start and depth[1] <= start + size, 'wrong original multisample D24S8 GEM')
+        allowed.append(depth)
+        color_sources.add(depth[0])
     for slot in range(4):
         color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
         target = f'FRAME_IMAGE_VIEWS{slot}_'
@@ -9681,16 +9702,17 @@ def verify_public_gles31_full_resource_combo_draw(initial, returned, description
         color_sources.add(physical)
         for row in range(4):
             start = physical + row * 64
-            allowed.append((start, start + 16))
-            require(initial.read(start, 16) == clear * 4,
+            allowed.append((start, start + row_bytes))
+            require(initial.read(start, row_bytes) == clear * (4 * samples),
                     f'wrong initial GLES full-resource-combo slot {slot} row {row}')
             if returned is not None:
-                pixels = expected[slot] * 4
                 if indexed:
-                    pixels = expected[slot] + clear * 3 if row in (1, 2) else clear * 4
-                require(returned.read(start, 16) == pixels,
+                    pixels = dual_stage_sample_row(slot, row, samples)
+                else:
+                    pixels = (dual_stage_pixel(slot, split=split) if dual_stage else full_combo_expected_pixel(slot)) * 4
+                require(returned.read(start, row_bytes) == pixels,
                         f'wrong GLES full-resource-combo slot {slot} row {row}: '
-                        f'{returned.read(start, 16).hex()} expected {pixels.hex()}')
+                        f'{returned.read(start, row_bytes).hex()} expected {pixels.hex()}')
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command
 
@@ -12316,7 +12338,7 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
 
 def verify_public_multisample_resolve(initial, returned, description, capture_data, observed_profile, source_allocation,
                                       *, stencil=False, center=False, textured=False, polygon_offset=False,
-                                      sample_test=None, samples=4,
+                                      sample_test=None, samples=4, dual_stage=False,
                                       owner_profile=SAMPLE_RASTER_MASK_PROFILE, same_rect=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 0,
                                                              owner_profile=owner_profile, samples=samples, epoch=2)
@@ -12339,7 +12361,8 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
                 space.physical(base, length, writable=write) == offset, 'wrong clipped GL resolve image view')
         if write:
             public_multisample_writable(space, writable, base, limit)
-    expected_source = ((bytes((255, 0, 0, 255)) * (16 * samples)) if polygon_offset else
+    expected_source = (b''.join(dual_stage_sample_row(1, y, samples) for y in range(4)) if dual_stage else
+                       (bytes((255, 0, 0, 255)) * (16 * samples)) if polygon_offset else
                        public_gl_sample_test_image(0, samples, sample_test) if sample_test else
                        b''.join(public_gl_textured_pixel(0, x, y) * samples for y in range(4) for x in range(4))
                        if textured else
@@ -12361,7 +12384,7 @@ def verify_public_multisample_resolve(initial, returned, description, capture_da
         for y, (start, end) in enumerate(pixels):
             if polygon_offset:
                 expected = bytes((255, 0, 0, 255)) * 4
-            elif sample_test:
+            elif sample_test or dual_stage:
                 row = expected_source[y * row_bytes:(y + 1) * row_bytes]
                 expected = b''.join(resolve_rgba8_pixel(row[x:x + 4 * samples], samples)
                                     for x in range(0, row_bytes, 4 * samples))
