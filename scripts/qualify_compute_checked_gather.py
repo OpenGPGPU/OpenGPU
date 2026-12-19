@@ -493,7 +493,10 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
             if mrt_groups or mode == '--multisample-dither-gles':
                 build = dut / 'verilator'
-                if mrt_groups:
+                if mrt_groups == ['rgb']:
+                    cases = [('mrt-rgb', executable + ['/source/userspace/tests/native_sample_essl'],
+                              '--gallium-typed-rgb', None)]
+                elif mrt_groups:
                     cases = [(f'mrt-{group}', executable + [str(group)], '--public-gles-typed-mrt', str(group))
                              for group in mrt_groups]
                 else:
@@ -504,7 +507,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                     bridge = directory / f'{name_suffix}-bridge.json'
                     argv = container + command + ['{ipc}/profile.bin', '{ipc}']
                     atomic(bridge, json.dumps(argv).encode() + b'\n')
-                    sample_replay([selector, value,
+                    selection = [selector, value] if value is not None else [selector]
+                    sample_replay([*selection,
                                    '--executor', str(build / 'model/native_product_driver'),
                                    '--executor-qualification', str(build / 'executor.json'),
                                    '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
@@ -1161,6 +1165,8 @@ def main():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)), action='append',
                        help='replay a typed four-target framebuffer group, repeat to share the Mesa build')
+    cases.add_argument('--gallium-typed-rgb', action='store_true',
+                       help='replay a draw to three packed RGB attachments and a four-channel float target')
     cases.add_argument('--gallium-resolve', choices=GALLIUM_RESOLVE_CASES, action='append',
                        help='replay a same-format Gallium resolve, repeat to share the Mesa build')
     cases.add_argument('--gallium-resolve-preflight', action='store_true',
@@ -2226,7 +2232,7 @@ def main():
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
-    cases = ([] if args.public_gles_ordered_dither or args.public_gles_typed_mrt else
+    cases = ([] if args.public_gles_ordered_dither or args.public_gles_typed_mrt or args.gallium_typed_rgb else
              ['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
              [FP32_EDGES_CASE] if args.fp32_edges else
@@ -2435,13 +2441,14 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            if args.public_gles_typed_mrt:
-                groups = args.public_gles_typed_mrt
+            if args.public_gles_typed_mrt or args.gallium_typed_rgb:
+                groups = ['rgb'] if args.gallium_typed_rgb else args.public_gles_typed_mrt
+                option = '--gallium-typed-rgb' if args.gallium_typed_rgb else '--gles-typed-mrt'
                 require(len(groups) == len(set(groups)), 'a typed MRT batch cannot repeat a group')
                 require(args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl')
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
-                                          '--gles-typed-mrt', dut, None, mrt_groups=groups)
+                                          option, dut, None, mrt_groups=groups)
             if resolves:
                 return replay_gallium_resolves(gpu, source, directory, dut, image, args.timeout, resolves,
                                                preflight=args.gallium_resolve_preflight)
