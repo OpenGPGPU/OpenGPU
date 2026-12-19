@@ -2246,6 +2246,8 @@ static int public_es31_raster_query(const char *graphics_profile, const char *co
 
 /* Public resource-limit queries on the combined ES 3.1 profile: the
  * advertised limits must match the joint/sample discovery bounds. */
+static void check_dual_stage_sampler_limits(void);
+
 static int public_es31_resource_limits(const char *graphics_profile, const char *compute_profile)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
@@ -2352,6 +2354,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
     }
+    check_dual_stage_sampler_limits();
     GLint viewport[2] = {0, 0};
     glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
     assert(glGetError() == GL_NO_ERROR && viewport[0] == 2048 && viewport[1] == 2048);
@@ -5073,6 +5076,57 @@ static void dual_stage_shader(char source[GL_BLOCK_SHADER_BYTES], unsigned stage
             "v[0].x+=u; v[0].z+=samples0; v[0].w+=samples1;\n"
             "v[15]=a0.yzwx; gl_Position=a15;\n}\n");
     }
+}
+
+static void check_dual_stage_sampler_limits(void)
+{
+    GLuint textures[2];
+    glGenTextures(2, textures);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, textures[0]);
+    glActiveTexture(GL_TEXTURE0 + 111);
+    glBindTexture(GL_TEXTURE_2D, textures[1]);
+    assert(glGetError() == GL_NO_ERROR);
+    glActiveTexture(GL_TEXTURE0 + 112);
+    assert(glGetError() == GL_INVALID_ENUM);
+    gl_require_integer(GL_ACTIVE_TEXTURE, GL_TEXTURE0 + 111);
+    gl_require_integer(GL_TEXTURE_BINDING_2D, textures[1]);
+    glActiveTexture(GL_TEXTURE0);
+    gl_require_integer(GL_TEXTURE_BINDING_2D, textures[0]);
+
+    char vertex[GL_BLOCK_SHADER_BYTES], fragment[GL_BLOCK_SHADER_BYTES];
+    dual_stage_shader(vertex, 0);
+    dual_stage_shader(fragment, 1);
+    const GLuint program = link_gl_program(vertex, fragment, PUBLIC_FULL_COMBO_ATTRIBUTES, NULL);
+    glUseProgram(program);
+    const char *names[] = {"vertexImages", "fragmentImages"};
+    for (unsigned stage = 0; stage < ARRAY_SIZE(names); ++stage) {
+        GLint locations[PUBLIC_FULL_COMBO_TEXTURES], units[PUBLIC_FULL_COMBO_TEXTURES];
+        for (unsigned i = 0; i < ARRAY_SIZE(units); ++i) {
+            char name[32];
+            snprintf(name, sizeof(name), "%s[%u]", names[stage], i);
+            locations[i] = glGetUniformLocation(program, name);
+            assert(locations[i] >= 0);
+            units[i] = stage ? 111 - (GLint)i : (GLint)i;
+        }
+        glUniform1iv(locations[0], ARRAY_SIZE(units), units);
+        assert(glGetError() == GL_NO_ERROR);
+        // A bad last element must not partially update the preceding slots.
+        const GLint invalid[][2] = {{42, -1}, {42, 112}};
+        for (unsigned bad = 0; bad < ARRAY_SIZE(invalid); ++bad) {
+            glUniform1iv(locations[14], 2, invalid[bad]);
+            assert(glGetError() == GL_INVALID_VALUE);
+            for (unsigned i = 0; i < ARRAY_SIZE(units); ++i) {
+                GLint value = -1;
+                glGetUniformiv(program, locations[i], &value);
+                assert(glGetError() == GL_NO_ERROR && value == units[i]);
+            }
+        }
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(2, textures);
+    assert(glGetError() == GL_NO_ERROR);
 }
 
 static GLuint bind_dual_stage_resources(GLuint *ubo, bool split)
