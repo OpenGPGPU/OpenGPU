@@ -30,12 +30,16 @@ GALLIUM_RESOLVE_CASES = {
     'rgba8-srgb': (0, 8, 4, 4),
     'r8-sample0': (0, 10, 4, 1),
     'rg8-sample0': (0, 12, 4, 2),
+    'rgb8-sample0': (0, 2, 4, 3),
+    'rgb16f-sample0': (0, 32, 4, 6),
+    'rgb32f-sample0': (0, 33, 4, 12),
     'rgba8-srgb-sample0': (0, 22, 4, 4),
     'rgba16f-sample0': (0, 24, 2, 8),
     'rgba32f': (0, 35, 2, 16),
     'rgba32f-sample0': (0, 26, 2, 16),
     'd24s8': (4, 4, 4, 4),
 }
+RGB_COLUMN_RESOLVES = ('rgb8-sample0', 'rgb16f-sample0', 'rgb32f-sample0')
 SHADER_CASES = {
     'sample': (7, 1, 0, 0), 'mask-depth': (7, 1, 1, 1),
     'mask-depth-keep': (7, 1, 1, 1), 'mrt': (3, 15, 0, 0),
@@ -283,19 +287,20 @@ def verify_sample_completion(result, expected):
 
 
 def resolve_source_sample(case, x, y, sample):
-    if case in ('rgba8', 'r8-sample0', 'rg8-sample0'):
+    if case in ('rgba8', 'r8-sample0', 'rg8-sample0', 'rgb8-sample0'):
         return bytes(x + 3 * y + 11 * component + 4 * sample for component in range(GALLIUM_RESOLVE_CASES[case][3]))
     if case in ('rgba8-srgb', 'rgba8-srgb-sample0'):
         phase = ((x ^ y) + sample) % 4
         return bytes((255 * (phase in (1, 3)), 255 * (phase == 0), 255 * (phase < 3), x + 3 * y + 4 * sample))
     if case == 'rgba32f':
         return struct.pack('<4f', *((x + 3 * y + 11 * c + sample * (3 + 2 * c) - 57) / 4 for c in range(4)))
-    if case == 'rgba16f-sample0':
-        index = 40 * y + 2 * x + sample
-        return struct.pack('<4H', (1 - sample) << 15, 0x7e00 + index % 512, index + 1, 0xbc00 + index)
-    if case == 'rgba32f-sample0':
-        index = 2 * (20 * y + x) + sample
-        return struct.pack('<4I', (index & 1) << 31, 0x7fc00000 | index, 1 + 31 * index, 0xbf800000 + index)
+    if case in ('rgba16f-sample0', 'rgb16f-sample0', 'rgba32f-sample0', 'rgb32f-sample0'):
+        _, _, samples, size = GALLIUM_RESOLVE_CASES[case]
+        index = samples * (20 * y + x) + sample
+        if size in (6, 8):
+            return struct.pack('<4H', 0 if sample else 0x8000, 0x7e00 + index % 512,
+                               index + 1, 0xbc00 + index)[:size]
+        return struct.pack('<4I', (index & 1) << 31, 0x7fc00000 | index, 1 + 31 * index, 0xbf800000 + index)[:size]
     require(case == 'd24s8', 'unknown Gallium resolve fixture')
     depth = 0x290000 + 257 * x + 65537 * y + 7 * sample
     stencil = (0x53 + 5 * x + 7 * y + 11 * sample) & 255
@@ -320,15 +325,17 @@ def resolve_load_bytes(case):
     # Each selected span fits one aligned 64-bit word or a whole number
     # of words. R8 sample zero can start at byte 0 or 4 of such a word.
     bytes_per_pixel = (selected_samples * sample_bytes + 7) & ~7
-    return 17 * 17 * bytes_per_pixel
+    return (1 if case in RGB_COLUMN_RESOLVES else 17) * 17 * bytes_per_pixel
 
 
 def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile, *,
                            case='rgba8', owner_profile=SAMPLE_INTERPOLATION_PROFILE):
-    """Check the original same-format blit with a clipped 17x17 destination."""
+    """Check a clipped 17x17 resolve or one raw RGB column of an interleaved image."""
     require(not programs and all(not s['executable'] for s in description['privateSegments']),
             'resolve submitted executable code')
     slot, fmt, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
+    column = case in RGB_COLUMN_RESOLVES
+    width, tiles, mode = (1, 2, 0) if column else (17, 4, {2: 1, 4: 2}[samples])
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
     require(registers[0x14c] == registers[0x150], 'resolve changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
@@ -345,10 +352,10 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
 
     attachment = 'FRAME_IMAGE_PIXELS_DEPTH_' if slot == 4 else 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
     require(struct.unpack_from('<3I', frame) == (0x474e4603, 2048, 3) and get('LAYERED_LAYERS') == 1 and
-            get('FRAME_BINS_BINS_TILECOUNT') == 4 and get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == {2: 1, 4: 2}[samples] and
+            get('FRAME_BINS_BINS_TILECOUNT') == tiles and get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == mode and
             get(attachment + 'FORMAT') == fmt and get(attachment + 'LOADOP') == 0 and
             all(get(f'FRAME_IMAGE_RESOLVES{i}_ENABLE') == (i == slot) for i in range(6)),
-            f'wrong four-tile {case} resolve frame')
+            f'wrong {case} resolve frame')
 
     def view(name, prefix, pitch, offset, row, write):
         base = get(prefix + 'BASE')
@@ -356,7 +363,7 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
         actual = (get(prefix + 'IMAGEWIDTH'), get(prefix + 'IMAGEHEIGHT'), get(prefix + 'ROWPITCH'),
                   get(prefix + 'LIMIT') - base, get(prefix + 'READABLE'), get(prefix + 'WRITABLE'),
                   get(prefix + 'STORE'))
-        expected = (17, 17, pitch, extent, int(not write), int(write), int(write))
+        expected = (width, 17, pitch, extent, int(not write), int(write), int(write))
         require(actual == expected, f'wrong original clipped resolve view: {name} (expected {expected}, got {actual})')
         physical, size = original_gem(initial, description[name])
         require(offset + extent <= size and space.physical(base, extent, writable=write) == physical + offset,
@@ -369,9 +376,9 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     if slot != 4:
         destination_pitch = (destination_pitch + 63) & ~63
     destination_offset = 3 * destination_pitch + 3 * sample_bytes
-    destination_row = 17 * sample_bytes
+    destination_row = width * sample_bytes
     source, source_size = view('source', f'FRAME_IMAGE_VIEWS{slot}_',
-                               source_pitch, 2 * source_pitch + source_pixel, 17 * source_pixel, False)
+                               source_pitch, 2 * source_pitch + source_pixel, sample_bytes if column else 17 * source_pixel, False)
     destination, destination_size = view('destination', f'FRAME_IMAGE_RESOLVES{slot}_DESTINATION_',
                                          destination_pitch, destination_offset, destination_row, True)
     require(all(b <= source or a >= source + source_size for a, b in writable),
@@ -385,23 +392,23 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
     require(initial.read(source, source_size) == expected_source and
             initial.read(destination, destination_size) == b'\x5a' * destination_size,
             'original source samples or destination canary differs')
-    directory = space.physical(get('FRAME_BINS_BINS_DIRECTORYBASE'), 4 * 64, writable=True)
+    directory = space.physical(get('FRAME_BINS_BINS_DIRECTORYBASE'), tiles * 64, writable=True)
     completion = space.physical(struct.unpack_from('<I', job, 48 * 4)[0], 16384, writable=True)
     row_starts = [destination + destination_offset + y * destination_pitch for y in range(17)]
     pixels = [(start, start + destination_row) for start in row_starts]
-    allowed = [*pixels, (directory, directory + 4 * 64), (completion, completion + 16384)]
+    allowed = [*pixels, (directory, directory + tiles * 64), (completion, completion + 16384)]
     require(all(any(a <= start and end <= b for a, b in writable) for start, end in allowed),
             'resolve writes exceed the captured owner ranges')
     if returned is not None:
         for y, (start, end) in enumerate(pixels):
-            expected = b''.join(resolved_pixel(case, x + 1, y + 2) for x in range(17))
+            expected = b''.join(resolved_pixel(case, x + 1, y + 2) for x in range(width))
             require(returned.read(start, end - start) == expected, f'resolved {case} row {y} differs')
         result = returned.read(completion, 16384)
         expected = {'commandId': command, 'status': 0, 'issuedDraws': 0, 'completedDraws': 0,
-                    'frame.images.images.tiles': 4, 'frame.images.images.status': 0,
+                    'frame.images.images.tiles': tiles, 'frame.images.images.status': 0,
                     'frame.images.images.faultValid': 0, 'frame.images.images.storedBytes': 0,
                     'frame.images.images.loadBytes': resolve_load_bytes(case),
-                    'frame.images.images.resolvedBytes': 17 * 17 * sample_bytes}
+                    'frame.images.images.resolvedBytes': width * 17 * sample_bytes}
         verify_sample_completion(result, expected)
         verify_guards(initial, returned, allowed)
     return command

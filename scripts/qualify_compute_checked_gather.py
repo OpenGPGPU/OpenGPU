@@ -416,7 +416,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
 
 
 def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases):
-    """Run protected four-tile resolves with the existing shared sample owner."""
+    """Run protected clipped resolves with the existing shared sample owner."""
     from native_sample_owner_controller import main as sample_replay
 
     build = dut / 'verilator'
@@ -431,7 +431,17 @@ def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases):
                        check=True, timeout=timeout)
         producer_binary = regular(directory / 'build/native-five-geometry')
         identities[producer_binary] = digest(producer_binary)
+        probe = directory / 'sample-profile.json'
+        subprocess.run([executor, '--probe-sample-profile', probe], check=True, timeout=timeout)
+        profile = directory / 'sample-profile.bin'
+        atomic(profile, bridge_profile_bytes(strict_json(probe), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE,
+                                            joint_profile=strict_json(regular(build / 'profile.json'))))
+        identities[profile] = digest(profile)
         container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
+        for case in cases:
+            check_inputs(identities)
+            subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-resolve-preflight',
+                                        '/replay/sample-profile.bin', case], check=True, timeout=timeout)
         container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
         for case in cases:
             check_inputs(identities)

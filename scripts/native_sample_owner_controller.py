@@ -2484,7 +2484,7 @@ def main(argv=None):
             run(args, owner_profile=profile, input_name='resolve-inputs.json', source_paths=(),
                 verify_case=partial(verify_gallium_resolve, case=args.gallium_resolve, owner_profile=profile),
                 context=GALLIUM_SAMPLE_IDENTITY)
-            print(f'Gallium {args.gallium_resolve} resolve matched all four tiles, GNY2 and observed context cleanup: PASS')
+            print(f'Gallium {args.gallium_resolve} resolve matched all tiles, GNY2 and observed context cleanup: PASS')
         return
     if not args.program:
         parser.error('--program is required for sample shader replay')

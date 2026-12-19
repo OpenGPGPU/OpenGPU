@@ -6694,7 +6694,12 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
     int format = depth ? opengpu_native_depth_format(src->format) : opengpu_native_color_format(src->format);
     if (format < 0 || info->mask != mask || (depth && info->filter != PIPE_TEX_FILTER_NEAREST))
         goto unsupported;
-    if (info->sample0_only && !depth) {
+    /* No 3-, 6- or 12-byte integer color attachment exists. A single
+     * column at 1x preserves the native RGB bits, including float NaNs,
+     * and uses the original row pitch to step between sample-zero texels. */
+    const bool columns = info->sample0_only && !depth && (format == OPENGPU_TEXTURE_FORMAT_RGB8 ||
+        format == OPENGPU_TEXTURE_FORMAT_RGB16F || format == OPENGPU_TEXTURE_FORMAT_RGB32F);
+    if (info->sample0_only && !depth && !columns) {
         format = opengpu_gallium_sample_zero_format(format);
         if (format < 0)
             goto unsupported;
@@ -6729,15 +6734,33 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
         return -1;
     view->image.store = 0;
 
+    /* Check both full rectangles before submitting any column. Every
+     * subsequent view is a subset of the corresponding checked span. */
+    const uint64_t source_start = view->image.gem.offset;
+    const uint64_t destination_start = view->resolve.gem.offset;
+    if (columns) {
+        if (view->image.gem.handle == view->resolve.gem.handle)
+            goto unsupported;
+        request.frame.width = 1;
+        request.frame.samples = 1;
+        view->image.gem.bytes = (uint64_t)(height - 1) * view->image.row_pitch + pixel_bytes;
+        view->resolve.gem.bytes = (uint64_t)(height - 1) * view->resolve.row_pitch + pixel_bytes;
+    }
     struct opengpu_native_tile_layout tile;
     if (plan_sample_frame(&request.frame, &tile))
         return -1;
     struct opengpu_context *ctx = octx(pipe);
-    identify_sample_frame(ctx, &request.frame);
-    struct opengpu_typed_fragment_state state;
-    opengpu_native_fragment_state_init(&state, request.frame.context, request.frame.pass,
-        request.frame.generation, 0, runtime->limits.engines, tile.sample_mode);
-    return submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state, NULL, 0, false);
+    for (unsigned x = 0; x < (columns ? width : 1); ++x) {
+        view->image.gem.offset = source_start + (uint64_t)x * samples * pixel_bytes;
+        view->resolve.gem.offset = destination_start + (uint64_t)x * pixel_bytes;
+        identify_sample_frame(ctx, &request.frame);
+        struct opengpu_typed_fragment_state state;
+        opengpu_native_fragment_state_init(&state, request.frame.context, request.frame.pass,
+            request.frame.generation, 0, runtime->limits.engines, tile.sample_mode);
+        if (submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state, NULL, 0, false))
+            return -1;
+    }
+    return 0;
 
 unsupported:
     errno = EOPNOTSUPP;
