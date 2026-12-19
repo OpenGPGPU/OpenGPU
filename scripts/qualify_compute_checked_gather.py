@@ -439,8 +439,11 @@ def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, case
         probe = directory / 'sample-profile.json'
         subprocess.run([executor, '--probe-sample-profile', probe], check=True, timeout=timeout)
         profile = directory / 'sample-profile.bin'
-        atomic(profile, bridge_profile_bytes(strict_json(probe), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE,
-                                            joint_profile=strict_json(regular(build / 'profile.json'))))
+        packet = bridge_profile_bytes(strict_json(probe), owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE,
+                                      joint_profile=strict_json(regular(build / 'profile.json')))
+        if any(case in ('d32f', 'd32fs8') for case in cases):
+            packet += observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering')
+        atomic(profile, packet)
         identities[profile] = digest(profile)
         container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
         if rgb:

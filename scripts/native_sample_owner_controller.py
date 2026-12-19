@@ -465,7 +465,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                                                     kind='fragment-input')
         if (attachmentless or shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
                 typed_mrt is not None or public_multisample == 'polygon-offset' or dither_test or
-                gallium_textures or (indexed_blend and depth_bits == 32)):
+                gallium_textures or (indexed_blend and depth_bits == 32) or
+                args.gallium_resolve in ('d32f', 'd32fs8')):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                                  kind='fixed-depth-filtering')
             if gallium_textures in ('sampler-array', 'special-textures') or rendered_msaa:

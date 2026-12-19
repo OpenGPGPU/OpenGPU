@@ -2894,6 +2894,15 @@ static const struct sample_resolve_fixture sample_resolves[] = {
     {"d24s8", PIPE_FORMAT_Z24_UNORM_S8_UINT, 4, false, 4, 0},
 };
 
+/* These cases require the combined sample and texture profile. Keep the
+ * ordinary, sample-only preflight independent of texture discovery. */
+static const struct sample_resolve_fixture texture_depth_resolves[] = {
+    {"d16", PIPE_FORMAT_Z16_UNORM, 4, false, 1, 0},
+    {"d24", PIPE_FORMAT_Z24X8_UNORM, 2, false, 2, 0},
+    {"d32f", PIPE_FORMAT_Z32_FLOAT, 2, false, 3, 0},
+    {"d32fs8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, 4, false, 5, 0},
+};
+
 static bool typed_color_resolve(const struct sample_resolve_fixture *fixture)
 {
     return fixture->name && !strncmp(fixture->name, "color-", 6);
@@ -2927,7 +2936,16 @@ static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixtur
         dst[1] = phase == 0 ? 255 : 0;
         dst[2] = phase != 3 ? 255 : 0;
         dst[3] = x + 3 * y + 4 * sample;
-    } else if (fixture->format == PIPE_FORMAT_Z24_UNORM_S8_UINT) {
+    } else if (fixture->format == PIPE_FORMAT_Z16_UNORM) {
+        const uint16_t depth = 0x2900u + 257 * x + 109 * y + 7 * sample;
+        memcpy(dst, &depth, sizeof(depth));
+    } else if (opengpu_fp32_depth_format(fixture->format)) {
+        const float depth = (1 + x + 32 * y + 3 * sample) / 1024.f;
+        const uint32_t stencil = 0xbaddad00u | ((0x53u + 5 * x + 7 * y + 11 * sample) & 255u);
+        memcpy(dst, &depth, sizeof(depth));
+        if (fixture->format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT)
+            memcpy(dst + sizeof(depth), &stencil, sizeof(stencil));
+    } else if (fixture->format == PIPE_FORMAT_Z24_UNORM_S8_UINT || fixture->format == PIPE_FORMAT_Z24X8_UNORM) {
         const uint32_t depth = 0x290000u + 257 * x + 65537 * y + 7 * sample;
         const uint32_t stencil = (0x53u + 5 * x + 7 * y + 11 * sample) & 255u;
         const uint32_t packed = depth | (stencil << 24);
@@ -2965,12 +2983,13 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     struct pipe_resource *destination = pipe->screen->resource_create(pipe->screen, &image);
     assert(source && destination);
     const unsigned source_pitch = (20 * samples * bytes_per_sample + 63u) & ~63u;
-    const unsigned destination_pitch = (!depth && format != PIPE_FORMAT_R8G8B8A8_UNORM) || opengpu_fp32_depth_format(format) ?
+    const unsigned destination_pitch = (!depth && format != PIPE_FORMAT_R8G8B8A8_UNORM) ||
+        format == PIPE_FORMAT_Z16_UNORM || opengpu_fp32_depth_format(format) ?
         (22 * bytes_per_sample + 63u) & ~63u : pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
     assert(destination_pitch >= 22 * bytes_per_sample);
     const bool columns = fixture->sample_zero &&
         (bytes_per_sample == 3 || bytes_per_sample == 6 || bytes_per_sample == 12);
-    const bool typed = typed_color_resolve(fixture);
+    const bool typed = typed_color_resolve(fixture) || (depth && fixture->depth_format != 4);
     const unsigned width = typed ? 3 : columns ? 1 : 17, height = typed ? 2 : 17;
     /* Reuse the two-record live bridge to observe adjacent columns on
      * one device. CPU preflight also checks a third column. */
@@ -4212,6 +4231,10 @@ int main(int argc, char **argv)
         for (unsigned i = 0; i < sizeof(sample_resolves) / sizeof(sample_resolves[0]); ++i)
             if (!strcmp(name, sample_resolves[i].name))
                 return sample_fixture(NULL, argv[2], live ? argv[3] : NULL, SAMPLE_DRAW_COVERAGE, &sample_resolves[i], 0);
+        for (unsigned i = 0; i < ARRAY_SIZE(texture_depth_resolves); ++i)
+            if (!strcmp(name, texture_depth_resolves[i].name))
+                return sample_fixture(NULL, argv[2], live ? argv[3] : NULL, SAMPLE_DRAW_COVERAGE,
+                                      &texture_depth_resolves[i], 0);
         fprintf(stderr, "unknown Gallium resolve case %s\n", name);
         return 2;
     }
