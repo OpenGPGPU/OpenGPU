@@ -629,7 +629,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if public_gles_textures in ('native ASTC block modes', 'native ASTC sRGB block modes'):
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
-            if continued and not dual_stage_msaa:
+            if args.gallium_resolve:
+                confirmation = f'Gallium {args.gallium_resolve} resolve retired with observed GPU mapping cleanup.'
+                require(confirmation in (directory / 'bridge.log').read_text().splitlines(),
+                        'Gallium producer did not confirm resolve retirement')
+            elif continued and not dual_stage_msaa:
                 if depth_texture:
                     target = '1D' if depth_rows == 1 else '2D'
                     if shadow_compare == 'none':
