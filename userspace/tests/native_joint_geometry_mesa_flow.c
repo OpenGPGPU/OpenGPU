@@ -122,7 +122,7 @@ static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
     uint64_t source_offset, destination_offset, source_bytes, destination_bytes;
     unsigned source_step, destination_step;
-    bool recycle;
+    struct pipe_resource *release_source;
 } resolve_expected;
 static const char *sample_live_directory;
 static struct drm_opengpu_native_draw_plan sample_live_plan;
@@ -2832,11 +2832,15 @@ static int submit_joint_or_sample(unsigned long ioctl, void *arg)
 static int sample_fixture_wait(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    if (resolve_expected.source && resolve_expected.recycle) {
-        struct bo *source = &bos[resolve_expected.source];
-        assert(source->native_owned && source->handle && !source->maps && !resolve_expected.source_step);
-        source->data = native_sample_recycle_resolve(session, sample_live_directory,
-            resolve_expected.source, resolve_expected.destination);
+    if (resolve_expected.release_source) {
+        const unsigned h = resolve_expected.source;
+        assert(bos[h].native_owned && bos[h].handle && bos[h].maps && !resolve_expected.source_step);
+        assert(native_kernel_original_refcount(session, h) == 2);
+        pipe_resource_reference(&resolve_expected.release_source, NULL);
+        assert(!bos[h].handle && !bos[h].maps && native_kernel_original_refcount(session, h) == 1);
+        native_sample_recycle_resolve(session, sample_live_directory, h, resolve_expected.destination);
+        maybe_free(h);
+        assert(!bos[h].data);
     } else if (!sample_live_directory)
         assert(!native_kernel_retire(session, 0, 0));
     else if (resolve_expected.source) {
@@ -3034,7 +3038,6 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const unsigned passes = columns ? (sample_live_directory ? 2 : 3) : 1;
     resolve_expected.source = handle_of(source);
     resolve_expected.destination = handle_of(destination);
-    resolve_expected.recycle = fixture->name && !strcmp(fixture->name, "color-3-reuse");
     resolve_expected.width = width;
     resolve_expected.height = height;
     resolve_expected.sample_mode = columns ? 0 : samples == 4 ? 2 : 1;
@@ -3086,7 +3089,18 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     if (packed)
         check_packed_resolve_masks(pipe, &blit, width, height, source_pitch, destination_pitch);
     const unsigned before = resolve_expected.submits;
+    struct pipe_blit_info empty = blit;
+    empty.scissor.maxx = empty.scissor.minx;
+    pipe->blit(pipe, &empty);
+    assert(resolve_expected.submits == before);
+    if (fixture->name && !strcmp(fixture->name, "color-3-reuse")) {
+        /* Transfer the sole Gallium reference to the wait callback. It
+         * drops the mapping and closes the handle after the real ioctl. */
+        resolve_expected.release_source = source;
+        source = NULL;
+    }
     pipe->blit(pipe, &blit);
+    assert(!resolve_expected.release_source);
     assert(resolve_expected.submits == before + passes && sample_expected.waits == sample_expected.submits);
     if (columns && sample_live_directory) {
         const uint8_t *pixels = (const uint8_t *)bos[resolve_expected.destination].data;
@@ -3098,10 +3112,6 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
                 assert(!memcmp(pixel, expected, bytes_per_sample));
             }
     }
-    struct pipe_blit_info empty = blit;
-    empty.scissor.maxx = empty.scissor.minx;
-    pipe->blit(pipe, &empty);
-    assert(resolve_expected.submits == before + passes);
     struct pipe_fence_handle *fence = NULL;
     pipe->flush(pipe, &fence, 0);
     assert(fence && pipe->screen->fence_finish(pipe->screen, pipe, fence, 0));

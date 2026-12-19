@@ -183,18 +183,17 @@ void native_sample_resolve_live(struct native_kernel_session *session, const cha
 
 /* Recycle the public handle after the ioctl, before run_job. The submitted
  * read fence and PTEs must still name the previous GEM until cleanup. */
-void *native_sample_recycle_resolve(struct native_kernel_session *s, const char *directory,
+void native_sample_recycle_resolve(struct native_kernel_session *s, const char *directory,
     unsigned source, unsigned destination)
 {
     struct native_original *old = original_handle(s, source);
     struct native_kernel_record *record = native_session_record(s, 0);
     live_require(record && record->job && s->count == 1 && !record->captured &&
-        old && old->visible && old->refs == 2 && old->resv.read && !old->resv.write &&
+        old && !old->visible && old->refs == 1 && old->resv.read && !old->resv.write &&
         !dma_fence_is_signaled(old->resv.read), "missing pending read of original resolve source");
     const size_t size = old->gem.base.size;
     const u64 physical = old->gem.dma_addr;
-    live_require(!native_kernel_original_close(s, source) && old->refs == 1 && !old->visible &&
-        native_kernel_original_close(s, source) == -ENOENT, "resolve source close");
+    live_require(native_kernel_original_close(s, source) == -ENOENT, "duplicate resolve source close");
     u8 *data = native_kernel_original_allocate(s, source, size);
     struct native_original *fresh = original_handle(s, source);
     live_require(data && fresh != old && fresh->visible && fresh->refs == 1 &&
@@ -231,7 +230,7 @@ void *native_sample_recycle_resolve(struct native_kernel_session *s, const char 
         !fresh->resv.read && !fresh->resv.write, "wrong resolve source released");
     for (size_t i = 0; i < size; ++i)
         live_require(data[i] == 0x3c, "replacement GEM changed");
-    return data;
+    live_require(!native_kernel_original_close(s, source) && !fresh->refs, "replacement close");
 }
 
 static void sample_live_program(FILE *layout, struct native_kernel_session *session,
