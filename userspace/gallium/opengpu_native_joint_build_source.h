@@ -88,7 +88,7 @@ struct opengpu_native_joint_build_request {
     bool feedback_discard;
     const struct opengpu_native_joint_texture_binding *textures;
     unsigned texture_count;
-    bool ordered_dither;
+    bool ordered_dither, alpha_to_coverage;
 };
 struct opengpu_native_joint_build_plan {
     unsigned sequence_index,state_handle;

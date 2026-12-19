@@ -5124,7 +5124,7 @@ static int capture_joint_frame(const struct opengpu_context *ctx,
         (!attachmentless_samples && ((ctx->dsa.depth_enabled && !ctx->zsbuf) ||
             ctx->dsa.stencil[0].enabled || ctx->dsa.stencil[1].enabled)) ||
         ctx->dsa.alpha_enabled || ctx->dsa.depth_bounds_test || ctx->blend.logicop_enable ||
-        ctx->blend.alpha_to_coverage || ctx->blend.alpha_to_one) {
+        ctx->blend.alpha_to_one) {
         errno = ENOTSUP;
         return -1;
     }
@@ -6337,6 +6337,13 @@ static int submit_joint_draw(struct opengpu_context *ctx, const struct pipe_draw
     struct opengpu_native_tile_layout tile;
     if (capture_joint_frame(ctx, shader, limits, frame, &request.blend, &tile))
         return -1;
+    if (ctx->blend.alpha_to_coverage && ctx->rast.multisample && frame->samples > 1) {
+        if (!sample || !opengpu_native_sample_alpha_to_coverage(&sample->limits)) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        request.alpha_to_coverage = true;
+    }
 
     const uint64_t vertex_bytes = (7 + 4 * shader->vertex_layout.attributes +
         4 * shader->vertex_layout.varyings) * 512u;
