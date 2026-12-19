@@ -45,7 +45,7 @@ def joint_sample_profiles(*, joint_sample_inputs=False):
 
 class SampleProtocolTests(unittest.TestCase):
     def test_public_fragment_edge_helpers_and_fused_residuals(self):
-        from native_sample_owner_oracle import gles32_fragment_pixel
+        from native_sample_owner_oracle import gles32_fragment_pixel, gles32_stage_precision_pixel
 
         rows = [[tuple(gles32_fragment_pixel(x, y, helpers=True)) for x in range(4)] for y in range(4)]
         clear = (0, 0, 0, 0)
@@ -59,6 +59,7 @@ class SampleProtocolTests(unittest.TestCase):
         for y, green in enumerate((4, 36, 100, 195)):
             for x, red in enumerate((4, 36, 100, 195)):
                 self.assertEqual(gles32_fragment_pixel(x, y, helpers=False), bytes((red, green, 128, 128)))
+                self.assertEqual(gles32_stage_precision_pixel(x, y), bytes((green, red, 128, 128)))
 
     def test_public_fragment_quad_direction_and_arithmetic_opcodes(self):
         from native_sample_owner_oracle import verify_gles32_fragment_program

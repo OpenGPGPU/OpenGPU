@@ -7,7 +7,7 @@ import unittest
 from compute_checked_gather_source import verify_flow_program, verify_public_gles31
 from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, LOOP_BARRIER_CASE, SHARED_BARRIER_MASK_CASE,
                                  STORAGE_LOOP_CASE, STORAGE_LOOP_SCHEMA, WORKGROUP_BARRIER_CASES)
-from compute_owner_oracle import SparseMemory, expected_shared, verify, union_original_memory
+from compute_owner_oracle import SparseMemory, expected_shared, fp32_fma_bits, verify, union_original_memory
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,6 +30,31 @@ def memory(path, output=None, corrupt=()):
 
 
 class OracleTests(unittest.TestCase):
+    def test_fp32_exact_fused_rounding(self):
+        # Fixed bit patterns include ties on both sides of the normal
+        # threshold, exact cancellation and a product that overflows alone.
+        cases = (
+            (0x3f800001, 0x3f7ffffe, 0xbf800000, 0xa8800000),
+            (0xbf800001, 0x3f7ffffe, 0x3f800000, 0x28800000),
+            (0x7f7fffff, 0x40000000, 0xff7fffff, 0x7f7fffff),
+            (0xff7fffff, 0x40000000, 0, 0xff800000),
+            (1, 0x3f000000, 0, 0), (1, 0x3f000000, 1, 2),
+            (0x80000001, 0x3f000000, 0, 0x80000000),
+            (1, 0x3f000000, 0x007fffff, 0x00800000),
+            (1, 0x3f000000, 0x00800001, 0x00800002),
+            (0x3f800000, 0x3f800000, 0xbf800000, 0),
+            (0x80000000, 0x40000000, 0x80000000, 0x80000000),
+            (0, 0xc0000000, 0, 0),
+            (0x7f800000, 0, 1, 0x7fc00000),
+            (0xff800000, 0x3f800000, 0x7f800000, 0x7fc00000),
+            (0xbf800000, 0x7f800000, 1, 0xff800000),
+            (0x7f800001, 0x40000000, 0, 0x7fc00000),
+            (0x3f800000, 0x3f800000, 0xffc12345, 0x7fc00000),
+        )
+        for a, b, c, expected in cases:
+            with self.subTest(a=a, b=b, c=c):
+                self.assertEqual(fp32_fma_bits(a, b, c), expected)
+
     def test_compute_flow_order_and_termination(self):
         fence, join = 0x0330000f, 0x205b
         write = [0x3a0b002b, 0x437c002b, fence]
