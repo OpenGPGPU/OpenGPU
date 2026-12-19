@@ -111,7 +111,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
                    producer_memory_mib=None, projective_textures=False, volume_textures=False,
                    projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
-                   varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
+                   varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False, joint_dither=None,
                    attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
                    volume_recovery=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
@@ -160,6 +160,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_JOINT_THEN_SAMPLE'] = '1'
     if joint_sample_inputs:
         environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS'] = 'minimum' if joint_sample_inputs == 'minimum' else 'qualifiers'
+    if joint_dither is not None:
+        environment['OPENGPU_TEST_JOINT_DITHER'] = joint_dither
     if mesa_root is not None:
         dependencies = mesa_root / 'depends'
         mesa, build, sdk = (dependencies / path for path in ('mesa', 'mesa-build', 'aarch64-root'))
@@ -543,7 +545,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
              projective_textures=False, volume_textures=False,
              projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
-             sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None,
+             sample_followup_profile=None, joint_sample_inputs=False, joint_dither=None, attachmentless_sample_mode=None,
              ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
              volume_recovery=False):
     session, results = directory / 'session', directory / 'results'
@@ -569,7 +571,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
-                                         joint_sample_inputs=joint_sample_inputs,
+                                         joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
                                          attachmentless_sample_mode=attachmentless_sample_mode)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
@@ -945,7 +947,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         indexed_blend=False, advanced_blend=None, advanced_srgb=False, advanced_barrier=False,
         verilator=False, producer_memory_mib=None, projective_textures=False, volume_textures=False,
         projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False,
-        texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
+        texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False, joint_dither=None,
         attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
         volume_recovery=False):
     sampler_arrays = sampler_arrays or varying_capacity
@@ -1131,7 +1133,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             model_sample_transport = False
             if verilator:
                 executable, identities, model_advanced_blend, model_sample_transport = verilator_qualification(
-                    build, dut, require_advanced_blend=model_advanced_blend)
+                    build, dut, require_advanced_blend=model_advanced_blend, ordered_dither=joint_dither is not None)
             else:
                 executable, identities = driver_qualification(build, dut)
             require(not joint_then_sample or model_sample_transport,
@@ -1154,7 +1156,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                       feedback=gjp4_profile, full_capacity=full_capacity,
                                       checked_textures=gjp5 or ordinary_gs_draw,
                                       advanced_blend=model_advanced_blend, sample_transport=model_sample_transport,
-                                      joint_sample_inputs=True if joint_sample_inputs else None)
+                                      joint_sample_inputs=True if joint_sample_inputs else None,
+                                      ordered_dither=joint_dither is not None)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
             formats = observe_graphics_capabilities(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)
@@ -1185,7 +1188,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     volume_textures=volume_textures, projective_shadow_textures=projective_shadow_textures,
                     wide_raster_shape=wide_raster_shape,
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
-                    joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs,
+                    joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
                     attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw,
                     stage_precision=stage_precision, precision_recovery=precision_recovery,
                     volume_recovery=volume_recovery)
@@ -1241,7 +1244,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        sample_followup_profile=sample_followup_profile,
                                        ordinary_gs_draw=ordinary_gs_draw, stage_precision=stage_precision,
                                        precision_recovery=precision_recovery, volume_recovery=volume_recovery,
-                                       joint_sample_inputs=joint_sample_inputs,
+                                       joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
@@ -1364,6 +1367,8 @@ def main():
                         help='follow one original advanced draw with a 4x sample-qualified Gallium draw in the same context')
     parser.add_argument('--joint-sample-inputs', nargs='?', const='qualifiers', choices=('qualifiers', 'minimum'),
                         help='qualify GJP6 shader qualifiers or Gallium minimum sample shading during advanced blend')
+    parser.add_argument('--joint-dither', choices=('off', 'on'),
+                        help='use a linear RGBA8 target on GSS7 with joint sample qualifiers and multiply blending')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
@@ -1504,7 +1509,10 @@ def main():
     if args.joint_sample_inputs and (not (args.verilator and advanced_blend) or
                                      args.advanced_blend_srgb or args.advanced_blend_barrier or
                                      args.build_only):
-        parser.error('--joint-sample-inputs requires --verilator and one floating-point --ordinary-advanced-blend draw')
+        parser.error('--joint-sample-inputs requires --verilator and one linear --ordinary-advanced-blend draw')
+    if args.joint_dither is not None and (args.joint_sample_inputs != 'qualifiers' or
+                                          advanced_blend != 'multiply' or args.joint_then_sample):
+        parser.error('--joint-dither requires --joint-sample-inputs and one multiply draw')
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -1637,7 +1645,8 @@ def main():
         wide_raster_shape=args.wide_raster_shape,
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
-        joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode,
+        joint_sample_inputs=args.joint_sample_inputs, joint_dither=args.joint_dither,
+        attachmentless_sample_mode=attachmentless_sample_mode,
         ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision, precision_recovery=precision_recovery,
         volume_recovery=volume_recovery)
     if attachmentless_sample_mode is not None:
@@ -1647,6 +1656,9 @@ def main():
         patches = 'sample-shaded PATCHES' if args.joint_sample_inputs else 'PATCHES'
         print(f'Original Gallium {patches} and sample-qualified draws verified pixels, retained memory, '
               'and acknowledged retirement and cleanup in one protected context.')
+    elif args.joint_dither is not None:
+        print(f'Original Gallium {ordinary_draw} PATCHES matched RGBA8 multiply blending with dither '
+              f'{args.joint_dither}, allocation guards and cleanup on GSS7/GJP6.')
     elif args.joint_sample_inputs == 'minimum':
         print(f'Original Gallium {ordinary_draw} PATCHES matched per-sample interpolation during {advanced_blend} '
               'blending and verified allocation guards, retirement and cleanup on GJP6.')
