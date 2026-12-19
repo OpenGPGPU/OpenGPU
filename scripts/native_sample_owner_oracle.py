@@ -12619,8 +12619,19 @@ def verify_typed_mrt(initial, returned, description, programs, capture_data, obs
                    'tests.stencilEnable')) == (0, 15, 0, 0, 0) and get('FRAME_IMAGE_PIXELS_DEPTH_FORMAT') == 0,
             'unexpected sample, color, blend or depth/stencil state for typed MRT')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    indexed = group == 'rgb'
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
-                          field(state, sc, 'fragment.shaderPc'), vertices)
+                          field(state, sc, 'fragment.shaderPc'), vertices,
+                          index_format=2 if indexed else 0, base_vertex=0xffffffff if indexed else 0)
+    if indexed:
+        view = description['indexView']
+        indices, length = original_gem(initial, view['allocation'])
+        base = vertex('INPUT_INDICES_BASE')
+        require((uint(view['offset']), uint(view['bytes'])) == (2, 6) and length >= 8 and
+                vertex('INPUT_INDICES_LIMIT') == base + 6 and space.physical(base, 6) == indices + 2 and
+                initial.read(indices, 8) == struct.pack('<4H', 0xbeef, 1, 2, 3) and
+                all(b <= indices or a >= indices + length for a, b in writable),
+                'Gallium RGB draw lost the original read-only indices')
     allowed, images = [], []
     formats = GALLIUM_RGB_TARGETS if group == 'rgb' else TYPED_MRT_GROUPS[group]
     for slot, (allocation, fmt) in enumerate(zip(description['colors'], formats, strict=True)):
