@@ -1401,6 +1401,105 @@ static void migrate_rgba8_mips(struct pipe_context *p)
     advertise_blit = false;
 }
 
+static void copy_multisample_regions(struct pipe_context *pipe)
+{
+    uint8_t a[3136], b[3136], expected[3136], original[3136];
+    struct pipe_opengpu_resource ga = {a, sizeof(a), 0}, gb = {b, sizeof(b), 0};
+    for (unsigned samples = 2; samples <= 4; samples *= 2)
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            struct opengpu_resource src = resource(&ga, PIPE_TEXTURE_2D_ARRAY, 4, 4, PIPE_FORMAT_R8G8B8A8_UNORM);
+            struct opengpu_resource dst = resource(&gb, PIPE_TEXTURE_2D_ARRAY, 4, 4, PIPE_FORMAT_R8G8B8A8_UNORM);
+            for (unsigned i = 0; i < 2; ++i) {
+                struct opengpu_resource *r = i ? &dst : &src;
+                r->base.array_size = 3;
+                r->base.nr_samples = r->base.nr_storage_samples = samples;
+                r->joint_color = !!(mode & (1u << i));
+                r->image = (struct opengpu_image_layout){.bytes = sizeof(a), .levels = 1,
+                    .block_bytes = r->joint_color ? 4 * samples : 4,
+                    .level = {{.offset = 64, .width = 4, .height = 4, .planes = 3,
+                               .row_pitch = 64, .plane_pitch = 256 * (r->joint_color ? 1 : samples)}}};
+            }
+            for (unsigned i = 0; i < sizeof(a); ++i)
+                a[i] = (uint8_t)(i * 37 + i / 19);
+            memcpy(original, a, sizeof(a));
+            memset(b, 0xa5, sizeof(b));
+            memcpy(expected, b, sizeof(b));
+            const struct pipe_box box = {.x = 1, .y = 0, .z = 1, .width = 3, .height = 2, .depth = 2};
+            for (unsigned layer = 0; layer < 2; ++layer)
+                for (unsigned y = 0; y < 2; ++y)
+                    for (unsigned x = 0; x < 3; ++x)
+                        for (unsigned s = 0; s < samples; ++s) {
+                            unsigned from = src.joint_color ?
+                                ((layer + 1) * 4 + y) * 64 + ((x + 1) * samples + s) * 4 :
+                                (((layer + 1) * samples + s) * 4 + y) * 64 + (x + 1) * 4;
+                            unsigned to = dst.joint_color ?
+                                (layer * 4 + y + 2) * 64 + (x * samples + s) * 4 :
+                                ((layer * samples + s) * 4 + y + 2) * 64 + x * 4;
+                            memcpy(expected + 64 + to, a + 64 + from, 4);
+                        }
+            unsigned before = invalidations;
+            resource_copy_region(pipe, &dst.base, 0, 0, 2, 0, &src.base, 0, &box);
+            assert(!memcmp(a, original, sizeof(a)) && !memcmp(b, expected, sizeof(b)));
+            assert(invalidations == before + 1 && last_offset == 0 && last_bytes == sizeof(b));
+            dst.base.nr_samples = dst.base.nr_storage_samples = 1;
+            assert(copy_image_region(octx(pipe), &dst, 0, 0, 2, 0, &src, 0, &box) == -1);
+            assert(!memcmp(b, expected, sizeof(b)) && invalidations == before + 1);
+        }
+}
+
+static void copy_compressed_regions(struct pipe_context *pipe)
+{
+    uint8_t memory[832], original[832], expected[832], plain[832];
+    struct pipe_opengpu_resource gpu = {memory, sizeof(memory), 0}, other = {plain, sizeof(plain), 0};
+    struct opengpu_resource blocks = resource(&gpu, PIPE_TEXTURE_2D_ARRAY, 13, 11, PIPE_FORMAT_ASTC_5x4);
+    blocks.base.array_size = 3;
+    blocks.image = (struct opengpu_image_layout){.bytes = sizeof(memory), .levels = 1, .block_bytes = 16,
+        .block_width = 5, .block_height = 4,
+        .level = {{.offset = 64, .width = 13, .height = 11, .planes = 3, .row_pitch = 64, .plane_pitch = 256}}};
+    for (unsigned i = 0; i < sizeof(memory); ++i)
+        memory[i] = (uint8_t)(i * 13 + i / 5);
+    memcpy(original, memory, sizeof(memory));
+    memcpy(expected, memory, sizeof(memory));
+    /* Include the right and bottom partial blocks. Layer one is both a
+     * source and a destination and must retain its original source data. */
+    struct pipe_box box = {.x = 5, .y = 4, .z = 0, .width = 8, .height = 7, .depth = 2};
+    for (unsigned layer = 0; layer < 2; ++layer)
+        for (unsigned row = 0; row < 2; ++row) {
+            size_t offset = 144 + 256 * layer + 64 * row;
+            memcpy(expected + offset + 256, original + offset, 32);
+        }
+    unsigned before = invalidations;
+    resource_copy_region(pipe, &blocks.base, 0, 5, 4, 1, &blocks.base, 0, &box);
+    assert(!memcmp(memory, expected, sizeof(memory)) && invalidations == before + 1);
+    assert(copy_image_region(octx(pipe), &blocks, 0, 0, 4, 1, &blocks, 0, &box) == -1);
+    assert(copy_image_region(octx(pipe), &blocks, 0, 5, 4, 2, &blocks, 0, &box) == -1);
+    assert(copy_image_region(octx(pipe), &blocks, 0, UINT_MAX, 4, 1, &blocks, 0, &box) == -1);
+    box.x = 4;
+    assert(copy_image_region(octx(pipe), &blocks, 0, 5, 4, 1, &blocks, 0, &box) == -1);
+    box.x = 5;
+    gpu.bytes--;
+    assert(copy_image_region(octx(pipe), &blocks, 0, 5, 4, 1, &blocks, 0, &box) == -1);
+    gpu.bytes++;
+    assert(!memcmp(memory, expected, sizeof(memory)) && invalidations == before + 1);
+
+    struct opengpu_resource dst = resource(&other, PIPE_TEXTURE_2D_ARRAY, 4, 3, PIPE_FORMAT_R32G32B32A32_UINT);
+    dst.base.array_size = 3;
+    dst.image = (struct opengpu_image_layout){.bytes = sizeof(plain), .levels = 1, .block_bytes = 16,
+        .level = {{.offset = 64, .width = 4, .height = 3, .planes = 3, .row_pitch = 64, .plane_pitch = 192}}};
+    memset(plain, 0x6b, sizeof(plain));
+    memset(expected, 0x6b, sizeof(expected));
+    for (unsigned layer = 0; layer < 2; ++layer)
+        for (unsigned row = 0; row < 2; ++row)
+            memcpy(expected + 96 + layer * 192 + row * 64, memory + 144 + layer * 256 + row * 64, 32);
+    resource_copy_region(pipe, &dst.base, 0, 2, 0, 0, &blocks.base, 0, &box);
+    assert(!memcmp(plain, expected, sizeof(plain)) && invalidations == before + 2);
+    fail_invalidation_at = invalidations + 1;
+    assert(copy_image_region(octx(pipe), &dst, 0, 2, 0, 0, &blocks, 0, &box) == -1 && errno == EIO);
+    assert(invalidations == before + 3);
+    fail_invalidation_at = 0;
+    assert(!copy_image_region(octx(pipe), &dst, 0, 2, 0, 0, &blocks, 0, &box));
+}
+
 int main(void)
 {
     struct opengpu_context c={0}; struct pipe_context *p=&c.base;
@@ -1478,6 +1577,8 @@ int main(void)
     linear_color_blits(p);
     depth_stencil_blits(p);
     migrate_rgba8_mips(p);
+    copy_multisample_regions(p);
+    copy_compressed_regions(p);
     puts("Gallium transfers, image blits and unsupported queries: PASS");
     return 0;
 }
