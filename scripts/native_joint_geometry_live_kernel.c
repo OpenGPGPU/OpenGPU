@@ -1519,14 +1519,37 @@ static void live_prepare_continuation(struct native_kernel_session *session, con
 }
 
 void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
-    unsigned index, bool fragment_read_fault)
+    unsigned index, enum joint_continuation_mode mode)
 {
-    live_require(!fragment_read_fault || index == 0, "geometry continuation permits only an initial read fault");
+    live_require(mode == JOINT_CONTINUE_NORMAL || (!index &&
+        (mode == JOINT_CONTINUE_READ_FAULT || mode == JOINT_CONTINUE_CANCEL)),
+        "only the first draw can fault or be cancelled");
     live_prepare_continuation(session, directory, index);
     char name[96], path[4096];
     snprintf(name, sizeof(name), "record-%u.capture", index);
     live_path(path, name);
-    int error = fragment_read_fault
+    if (mode == JOINT_CONTINUE_CANCEL) {
+        struct drm_opengpu_context_reset query = {.context_id = session->context.id};
+        live_require(!native_mmio_context_reset_ioctl(&session->drm, &query, &session->file) &&
+            query.status == OPENGPU_CONTEXT_RESET_NONE && !session->context.vm.reset_lost,
+            "context was already lost before cancellation");
+        live_require(!native_kernel_capture_joint_cancel(session, index, path,
+            OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32), "continued joint cancellation capture");
+        joint_geometry_live_cancel(session, index);
+        const struct native_kernel_record *record = native_session_record(session, index);
+        live_require(record && record->verified && !record->freed && record->job->native_owner &&
+            !session->gpu.hw.reset_pending && session->context.vm.reset_lost &&
+            session->gpu.hw.last_fault.owner_cookie == session->context.vm.owner_cookie &&
+            native_kernel_finish_observed(session, index) == -EBUSY,
+            "cancelled draw released before cleanup authorization");
+        live_require(!native_mmio_context_reset_ioctl(&session->drm, &query, &session->file) &&
+            query.status == OPENGPU_CONTEXT_RESET_UNKNOWN, "missing administrative reset notification");
+        query.status = 0;
+        live_require(!native_mmio_context_reset_ioctl(&session->drm, &query, &session->file) &&
+            query.status == OPENGPU_CONTEXT_RESET_NONE, "reset notification delivered twice");
+        return;
+    }
+    int error = mode == JOINT_CONTINUE_READ_FAULT
         ? native_kernel_capture_joint_fragment_uniform_read_fault(session, index, path,
             OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32)
         : native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32);

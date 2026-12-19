@@ -52,6 +52,7 @@ static bool ordinary_followup_sample;
 static unsigned ordinary_draw_index;
 static bool ordinary_compressed_fault;
 static bool ordinary_read_recovery;
+static bool ordinary_cancel_read;
 static bool ordinary_precision_recovery;
 static bool ordinary_volume_recovery;
 static int compressed_format_set = -1;
@@ -292,16 +293,18 @@ static int ordinary_wait(unsigned handle, int *status)
         return -ETIME;
     const bool fault = ordinary_compressed_fault || (ordinary_read_recovery && ordinary_waits == 1);
     if (ordinary_followup_sample || ordinary_blend_barrier) {
-        joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_draw_index, false);
+        joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_draw_index, JOINT_CONTINUE_NORMAL);
     } else if (ordinary_read_recovery) {
-        joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_waits - 1, fault);
+        const enum joint_continuation_mode mode = !fault ? JOINT_CONTINUE_NORMAL :
+            ordinary_cancel_read ? JOINT_CONTINUE_CANCEL : JOINT_CONTINUE_READ_FAULT;
+        joint_geometry_live_continuation_draw(session, ordinary_session, ordinary_waits - 1, mode);
     } else {
         joint_geometry_live_export(session, ordinary_session);
         joint_geometry_live_run(session, 1, false, fault
             ? JOINT_GEOMETRY_LIVE_MESA_COMPRESSED_READ_FAULT : JOINT_GEOMETRY_LIVE_NORMAL, false);
     }
     *status = native_kernel_syncobj_status(session, handle);
-    assert(*status == (fault ? -EIO : 1));
+    assert(*status == (!fault ? 1 : ordinary_cancel_read ? -ECANCELED : -EIO));
     return 0;
 }
 
@@ -1733,12 +1736,15 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
     assert(layout);
     /* The advanced blend probe rejects a mismatched first draw generation. */
     const unsigned pass = advanced_blend ? 2 : 1;
-    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,"
-        "%s\"records\":[", context, cpu_preflight ? "true" : "false",
-        blend_barrier ? "\"framebufferBarrier\":true," :
-        ordinary_precision_recovery ? "\"precisionReadFaultRecovery\":true," :
-        ordinary_volume_recovery ? "\"volumeReadFaultRecovery\":true," :
-        ordinary_read_recovery ? "\"compressedReadFaultRecovery\":true," : "");
+    fprintf(layout, "{\"context\":%u,\"cpuPreflight\":%s,\"galliumInputs\":true,\"ordinaryDraw\":true,",
+        context, cpu_preflight ? "true" : "false");
+    if (blend_barrier)
+        fputs("\"framebufferBarrier\":true,", layout);
+    if (ordinary_read_recovery)
+        fprintf(layout, "\"%sRead%sRecovery\":true,",
+            ordinary_precision_recovery ? "precision" : ordinary_volume_recovery ? "volume" : "compressed",
+            ordinary_cancel_read ? "Cancel" : "Fault");
+    fputs("\"records\":[", layout);
     for (unsigned record = 0; record < framebuffer_count; ++record) {
         struct pipe_framebuffer_state *framebuffer = &framebuffers[record];
         *framebuffer = (struct pipe_framebuffer_state){.width = WIDTH, .height = HEIGHT,
@@ -4547,6 +4553,9 @@ int main(int argc, char **argv)
     ordinary_precision_recovery = getenv("OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY") != NULL;
     ordinary_volume_recovery = getenv("OPENGPU_TEST_VOLUME_READ_FAULT_RECOVERY") != NULL;
     ordinary_read_recovery = compressed_recovery || ordinary_precision_recovery || ordinary_volume_recovery;
+    ordinary_cancel_read = getenv("OPENGPU_TEST_CANCEL_HELD_READ") != NULL;
+    if (ordinary_cancel_read && !ordinary_read_recovery)
+        return 2;
     const char *format_set = getenv("OPENGPU_TEST_COMPRESSED_FORMAT_SET");
     if (format_set) {
         char *end;
