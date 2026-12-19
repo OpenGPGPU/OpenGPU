@@ -30,6 +30,23 @@ def originals(command=17, opcode=14, epoch=1, objects=((1, 0x1000, bytes(8192)),
 
 
 class TransportTests(unittest.TestCase):
+    def test_publication_requires_exact_returned_objects_and_data(self):
+        initial = Originals(originals(opcode=0, epoch=0, objects=((1, 0x1000, bytes(4096)),)))
+        updated = b'\x37' + bytes(4095)
+        memory = Memory({0x1000: updated, 0x3000: updated})
+        expected = ((1, 0x1000, updated),)
+        initial.verify_returned(originals(opcode=0, epoch=0, objects=expected), memory)
+        for name, wire in (
+                ('handle', originals(opcode=0, epoch=0, objects=((2, 0x1000, updated),))),
+                ('address', originals(opcode=0, epoch=0, objects=((1, 0x3000, updated),))),
+                ('bytes', originals(opcode=0, epoch=0, objects=((1, 0x1000, bytes(4096)),))),
+                ('extra', originals(opcode=0, epoch=0, objects=expected + ((2, 0x3000, updated),))),
+                ('command', originals(command=18, opcode=0, epoch=0, objects=expected)),
+                ('opcode', originals(opcode=14, epoch=0, objects=expected)),
+                ('epoch', originals(opcode=0, epoch=1, objects=expected))):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                initial.verify_returned(wire, memory)
+
     def test_caller_gems_survive_while_completed_context_gems_may_close(self):
         before = Originals(originals(objects=((1, 0x1000, bytes(8192)), (2, 0x5000, bytes(4096)))))
         caller = {1: before.objects[1].extent}
