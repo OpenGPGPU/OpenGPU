@@ -308,7 +308,7 @@ static void check_tes_temporary_reuse(void){
     rejected(&b,words,layout);
     puts("TES temporary reuse and overlapping pressure PASS (literal tokens, CPU only)");
 }
-static void tes_word_pressure(struct builder *b,bool immediate){
+static void tes_word_pressure(struct builder *b,bool immediate,unsigned fused,unsigned sources){
     tes_program_start(b);
     tes_move(b,TGSI_FILE_TEMPORARY,0,1,TGSI_FILE_IMMEDIATE,0,0);
     tes_move(b,TGSI_FILE_TEMPORARY,1,1,TGSI_FILE_IMMEDIATE,0,1);
@@ -323,6 +323,15 @@ static void tes_word_pressure(struct builder *b,bool immediate){
     add.Src[1].Register.Index=immediate?0:1;
     const unsigned repetitions=immediate?180:130;
     for(unsigned i=0;i<repetitions;i++)APPEND(b,tgsi_build_full_instruction,add);
+    if(fused){
+        /* Force compact mode with the result aliasing the first multiplier.
+         * The second multiplier also supplies the bias. */
+        add.Instruction.Opcode=fused;
+        add.Instruction.NumSrcRegs=sources;
+        add.Instruction.Precise=1;
+        add.Src[2]=add.Src[1];
+        APPEND(b,tgsi_build_full_instruction,add);
+    }
     tes_move(b,TGSI_FILE_OUTPUT,0,1,TGSI_FILE_TEMPORARY,0,0);
     tes_move(b,TGSI_FILE_OUTPUT,0,14,TGSI_FILE_IMMEDIATE,0,0);
     tes_program_end(b);
@@ -331,7 +340,7 @@ static void check_tes_compact_operands(void){
     struct builder b;
     struct opengpu_native_tess_layout layout;
     struct opengpu_native_tess_program p;
-    tes_word_pressure(&b,false);
+    tes_word_pressure(&b,false,0,0);
     unsigned words=b.h->HeaderSize+b.h->BodySize;
     assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
     assert(!opengpu_native_tess_uniform_emit(b.t,words,&layout,&p));
@@ -339,7 +348,24 @@ static void check_tes_compact_operands(void){
     unsigned count=0;
     for(unsigned i=0;i<p.words;i++)if(p.code[i]==add_from_temporaries)count++;
     assert(count==130);
-    tes_word_pressure(&b,true);
+    const unsigned fused[]={TGSI_OPCODE_MAD,TGSI_OPCODE_FMA};
+    for(unsigned k=0;k<2;k++){
+        tes_word_pressure(&b,false,fused[k],3);
+        words=b.h->HeaderSize+b.h->BodySize;
+        assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
+        assert(!opengpu_native_tess_uniform_emit(b.t,words,&layout,&p));
+        const uint32_t mac=0xb2001057u|(2u<<20)|(3u<<15)|(22u<<7);
+        unsigned matched=0;
+        for(unsigned i=1;i+1<p.words;i++)if(p.code[i]==mac){
+            assert(p.code[i-1]==(0x02004057u|(3u<<20)|(22u<<7)));
+            assert(p.code[i+1]==(0x02004057u|(22u<<20)|(2u<<7)));
+            matched++;
+        }
+        assert(matched==1);
+        tes_word_pressure(&b,false,fused[k],2);
+        rejected(&b,b.h->HeaderSize+b.h->BodySize,layout);
+    }
+    tes_word_pressure(&b,true,0,0);
     words=b.h->HeaderSize+b.h->BodySize;
     assert(!opengpu_native_tess_uniform_reflect(b.t,words,5,128,2,&layout));
     rejected(&b,words,layout);
@@ -403,6 +429,44 @@ static uint32_t face_component(const struct opengpu_native_fragment_program_v2 *
     }
     assert(loaded);
     return x;
+}
+
+static void check_precise_integer_sources(void)
+{
+    const unsigned ops[] = {TGSI_OPCODE_UADD, TGSI_OPCODE_UMUL, TGSI_OPCODE_AND, TGSI_OPCODE_OR,
+                            TGSI_OPCODE_XOR, TGSI_OPCODE_SHL, TGSI_OPCODE_USHR, TGSI_OPCODE_ISHR};
+    for (unsigned op = 0; op < sizeof(ops) / sizeof(ops[0]); ++op) {
+        for (unsigned modifier = 0; modifier < 4; ++modifier) {
+            struct builder b = {0};
+            b.h = (void *)b.t;
+            *b.h = tgsi_build_header();
+            struct tgsi_processor p = tgsi_build_processor(PIPE_SHADER_FRAGMENT, b.h);
+            memcpy(b.t + 1, &p, sizeof(p));
+            declaration(&b, TGSI_FILE_OUTPUT, 0, TGSI_SEMANTIC_COLOR, 0);
+            struct tgsi_full_immediate v = tgsi_default_full_immediate();
+            v.Immediate.DataType = TGSI_IMM_UINT32;
+            v.Immediate.NrTokens = 5;
+            v.u[0].Uint = 7;
+            APPEND(&b, tgsi_build_full_immediate, v);
+            struct tgsi_full_instruction i = tgsi_default_full_instruction();
+            i.Instruction.Opcode = ops[op];
+            i.Instruction.Precise = 1;
+            i.Instruction.NumDstRegs = 1;
+            i.Instruction.NumSrcRegs = 2;
+            i.Instruction.Saturate = modifier == 1;
+            i.Dst[0].Register.File = TGSI_FILE_OUTPUT;
+            i.Dst[0].Register.WriteMask = 15;
+            i.Src[0].Register.File = i.Src[1].Register.File = TGSI_FILE_IMMEDIATE;
+            i.Src[1].Register.Negate = modifier == 2;
+            i.Src[1].Register.Absolute = modifier == 3;
+            APPEND(&b, tgsi_build_full_instruction, i);
+            tes_program_end(&b);
+            struct opengpu_native_ordinary_fragment fs;
+            const int status = opengpu_native_fragment_uniform_compile_direct_textures(
+                b.t, b.h->HeaderSize + b.h->BodySize, 4, false, 0, NULL, &fs);
+            assert((status == 0) == (modifier == 0));
+        }
+    }
 }
 
 static void check_fragment_face(void)
@@ -574,6 +638,7 @@ static void check_ordinary_texture_parameters(void)
 
 int main(void)
 {
+    check_precise_integer_sources();
     check_fragment_face();
     check_ordinary_repeated_literals();
     check_ordinary_texture_parameters();
