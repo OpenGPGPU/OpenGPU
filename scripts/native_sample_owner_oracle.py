@@ -2626,13 +2626,37 @@ def verify_projective_mips(initial, description, space, writable, root_va, root)
         start += 64 * width
 
 
+def verify_projective_program(program):
+    words = [word for word, in struct.iter_unpack('<I', program)]
+    reciprocal = [i for i, word in enumerate(words) if word & 0xfe00707f == 0x82001057]
+    require(len(reciprocal) == 1, 'lost shared projective reciprocal')
+    samples, pairs, mode = [], [], None
+    for i, word in enumerate(words):
+        # The emitter fills the eight captured pairs, sets the mode in v27
+        # and uses v26 to select texture unit zero at each scalar channel.
+        if word & 0xfff07fff == 0x5e003dd7:
+            mode = (word >> 15) & 31
+        if word & 127 != 0x2b:
+            continue
+        function = word >> 26
+        if function == 3:
+            pairs.append((word >> 12) & 7)
+        elif function in (4, 5, 6, 28, 29):
+            require(i > reciprocal[0] and pairs == list(range(8)) and
+                    word >> 15 & 31 == 26 and word >> 20 & 31 == 27 and words[i - 1] == 0x5e003d57,
+                    'invalid projected coordinate capture or sampler unit')
+            samples.append((function, word >> 12 & 7, mode))
+            pairs, mode = [], None
+    require(samples == [(4, 0, 0), (4, 1, 1), (4, 2, 2), (4, 3, 0)],
+            'wrong projected component or LOD mode')
+
+
 def verify_public_gles31_projective_draw(initial, returned, description, programs, capture_data,
                                          observed_profile, *, owner_profile):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile)
     verify_projective_mips(initial, description, space, writable, root_va, root)
-    words = [word for word, in struct.iter_unpack('<I', programs[1])]
-    require(any(word & 0xfe00707f == 0x82001057 for word in words), 'lost projective reciprocal')
+    verify_projective_program(programs[1])
     pixels = b''.join(projective_pixel(x, y) for y in range(4) for x in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        pixels)

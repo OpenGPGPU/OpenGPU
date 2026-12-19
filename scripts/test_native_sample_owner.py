@@ -223,6 +223,24 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overlap'):
             check([], desktop=True, translate=lambda a, n: padding if a == 0x303000 else a)
 
+    def test_public_projective_rejects_missing_pairs_and_substituted_lod(self):
+        from native_sample_owner_oracle import verify_projective_program
+
+        words = [0x83bd1d57]
+        for channel, mode in enumerate((0, 1, 2, 0)):
+            words.extend(0x0fbd002b | pair << 12 for pair in range(8))
+            words.extend((0x5e003dd7 | mode << 15, 0x5e003d57, 0x13bd0b2b | channel << 12))
+
+        def check(code):
+            verify_projective_program(struct.pack(f'<{len(code)}I', *code))
+
+        check(words)
+        for index, bit in ((0, 26), (5, 12), (11, 15), (20, 15), (31, 16), (44, 12)):
+            changed = words.copy()
+            changed[index] ^= 1 << bit
+            with self.subTest(word=index), self.assertRaises(ValueError):
+                check(changed)
+
     def test_public_projective_coordinates_lod_and_original_mip_views(self):
         from types import SimpleNamespace
         from native_sample_owner_oracle import projective_pixel, verify_projective_mips
