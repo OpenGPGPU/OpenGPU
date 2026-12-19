@@ -293,42 +293,62 @@ static void geometry_enqueue_oracle(struct opengpu_private_snapshot *o,
     assert(!completion.valid && !completion.status && !gpu->hw.submit_lock.held);
 }
 
-static void geometry_dither_owner(struct opengpu_device *gpu, struct opengpu_render_context *ctx,
+static void geometry_sample_tests_owner(struct opengpu_device *gpu, struct opengpu_render_context *ctx,
     struct opengpu_protected_tessellation_joint_geometry_source source)
 {
     const unsigned word = OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_WORD;
     const u32 dither = OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER;
+    const u32 coverage = OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE;
+    const u32 both = OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE;
     u32 *state = (u32 *)source.states;
     assert(state[word] == 1);
     state[word] = dither;
     source.ordered_dither = true;
     geometry_case = "dither-without-joint-sample-inputs";
     geometry_reject(gpu, ctx, &source, -EINVAL, true);
+    source.alpha_to_coverage = true;
+    state[word] = coverage;
+    geometry_case = "coverage-without-joint-sample-inputs";
+    geometry_reject(gpu, ctx, &source, -EINVAL, true);
     source.profile.version = OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION;
     source.profile.geometry_pixel_mask = source.profile.transform_feedback = true;
     source.profile.checked_textures = source.profile.advanced_blend = source.profile.sample_inputs = true;
     source.ordered_dither = false;
     geometry_case = "dither-without-GSS7";
+    state[word] = dither;
+    geometry_reject(gpu, ctx, &source, -EINVAL, true);
+    state[word] = both;
     geometry_reject(gpu, ctx, &source, -EINVAL, true);
     source.ordered_dither = true;
-    geometry_case = "unknown-or-coverage-version";
-    const u32 unsupported[] = {0, 2, 4, 5, 255};
+    source.alpha_to_coverage = false;
+    geometry_case = "coverage-without-permission";
+    geometry_reject(gpu, ctx, &source, -EINVAL, true);
+    state[word] = coverage;
+    geometry_reject(gpu, ctx, &source, -EINVAL, true);
+    source.alpha_to_coverage = true;
+    geometry_case = "unknown-late-test-version";
+    const u32 unsupported[] = {0, 5, 255};
     for (unsigned i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
         state[word] = unsupported[i];
         geometry_reject(gpu, ctx, &source, -EINVAL, true);
     }
-    state[word] = dither;
-    struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(gpu, ctx);
-    u32 id, root, frame, states;
-    assert(!IS_ERR(owner));
-    assert(!opengpu_protected_tessellation_joint_geometry_build(owner, &source, &joint_callbacks, &id));
-    state[word] = 1;
-    assert(!opengpu_protected_tessellation_joint_geometry_prepare(owner, id));
-    assert(!opengpu_private_snapshot_address(owner, id, &root));
-    frame = graph_read(&ctx->vm, root + 21 * 4, 3);
-    states = graph_read(&ctx->vm, frame + OPENGPU_NATIVE_BINNED_FRAME_FRAME_STATES_BASE_WORD * 4, 3);
-    assert(graph_read(&ctx->vm, states + word * 4, 3) == dither);
-    assert(!opengpu_private_snapshot_retire(owner));
+    const u32 versions[] = {coverage, dither, both};
+    for (unsigned i = 0; i < sizeof(versions) / sizeof(*versions); ++i) {
+        state[word] = versions[i];
+        source.alpha_to_coverage = versions[i] != dither;
+        source.ordered_dither = versions[i] != coverage;
+        struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(gpu, ctx);
+        u32 id, root, frame, states;
+        assert(!IS_ERR(owner));
+        assert(!opengpu_protected_tessellation_joint_geometry_build(owner, &source, &joint_callbacks, &id));
+        state[word] = 1;
+        assert(!opengpu_protected_tessellation_joint_geometry_prepare(owner, id));
+        assert(!opengpu_private_snapshot_address(owner, id, &root));
+        frame = graph_read(&ctx->vm, root + 21 * 4, 3);
+        states = graph_read(&ctx->vm, frame + OPENGPU_NATIVE_BINNED_FRAME_FRAME_STATES_BASE_WORD * 4, 3);
+        assert(graph_read(&ctx->vm, states + word * 4, 3) == versions[i]);
+        assert(!opengpu_private_snapshot_retire(owner));
+    }
     geometry_case = "default";
 }
 
@@ -520,7 +540,7 @@ int main(void)
         struct opengpu_protected_tessellation_joint_geometry_profile profile=s.profile;
         geometry_negative_cases(&gpu,&ctx,&s,gs);
         geometry_advanced_blend_owner(&gpu,&ctx,s,domain);
-        geometry_dither_owner(&gpu,&ctx,s);
+        geometry_sample_tests_owner(&gpu,&ctx,s);
         if(!domain)geometry_prepared_negatives(&gpu,&ctx,&s);
         geometry_texture_owner(&gpu,&ctx,s);
         struct opengpu_native_job_copy callbacks=joint_callbacks;
