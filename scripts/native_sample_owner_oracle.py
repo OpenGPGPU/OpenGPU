@@ -11963,6 +11963,9 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
                if word & 127 == 0x2b and word >> 26 in (4, 5, 6, 28, 29)]
     require(outputs == [(4, 0)] * count, f'wrong {group} checked sample instructions {outputs}')
     kind = {'signed': 2, 'unsigned': 1}.get(group, 0)
+    # Mesa's st_convert_sampler forces integer textures to nearest mip
+    # selection even on this single-level view.
+    minimum = 2 if kind else 0
     sources = set()
     pixels = bytearray(16)
     for slot, ((fmt, size, red), view) in enumerate(zip(formats, views, strict=True)):
@@ -11971,8 +11974,8 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
         image = struct.unpack('<32I', space.read(root[11] + 128 * slot, 128))
         require(binding[:11] == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, kind) and not any(binding[11:]),
                 f'wrong original texture slot or numeric class for format {fmt}')
-        require(sampler[:12] == (0x47585301, 64, 1, *ident, slot, 0, 0, 1, 1, 0) and not any(sampler[14:]),
-                f'wrong nearest sampler for format {fmt}')
+        require(sampler[:12] == (0x47585301, 64, 1, *ident, slot, minimum, 0, 1, 1, 0) and not any(sampler[14:]),
+                f'wrong nearest sampler for format {fmt}, got {sampler[6:12]}')
         require(image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, 4, 1, 1, 1),
                 f'wrong storage for format {fmt}')
         base, extent = image[15], 4 * size
