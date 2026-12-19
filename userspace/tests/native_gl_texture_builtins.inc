@@ -4512,6 +4512,27 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
 
 enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_HELPER, FRAGMENT_ROUNDING };
 
+static void check_fragment_operand_links(const char *vs)
+{
+    /* Vary one property of a consumed block member per link. */
+    static const char *const members[] = {
+        "smooth highp vec3 v; flat highp float unit;",
+        "flat highp vec2 v; flat highp float unit;",
+        "smooth highp vec2 v; flat highp float renamed;",
+        "smooth highp vec2 v;"
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(members); ++i) {
+        char fs[384];
+        const int length = snprintf(fs, sizeof(fs),
+            "#version 320 es\n precision highp float; in Operands { %s } inputs;"
+            "layout(location=0) out vec4 color; void main(){color=vec4(inputs.v.xy,0.0,1.0);}",
+            members[i]);
+        assert(length > 0 && (size_t)length < sizeof(fs));
+        glDeleteProgram(link_gl_program(vs, fs, 1, "definitions of interface block `Operands' do not match"));
+    }
+    assert(!sample_expected.submits && glGetError() == GL_NO_ERROR);
+}
+
 static int public_fragment_draw(const char *graphics_profile, const char *compute_profile,
                                 const char *directory, enum public_fragment_case test)
 {
@@ -4567,16 +4588,20 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
              "color=c*texture(tex,vec2(0.5));"
              "if(p.x+p.y<1.5)discard;}";
     } else if (test == FRAGMENT_ROUNDING) {
-        /* A smooth varying supplies the odd numerators 1, 3, 5 and 7. The
-         * texture supplies a runtime 1.0 to both sides of the cancellation. */
+        /* Smooth numerators are 1, 3, 5 and 7. Only the provoking vertex
+         * supplies a nonzero flat multiplier, including after clipping. */
         label = "3.2 fused-rounding";
-        vs = "#version 320 es\n in vec4 a0; out highp vec2 v;"
-             "void main(){gl_Position=a0;v=a0.xy*4.0+4.0;}";
+        vs = "#version 320 es\n in vec4 a0;"
+             "out Operands {smooth highp vec2 v; flat highp float unit;} outputs;"
+             "void main(){gl_Position=a0;outputs.v=a0.xy*4.0+4.0;outputs.unit=(a0.y+1.0)*0.25;}";
+        if (!directory)
+            check_fragment_operand_links(vs);
         fs = "#version 320 es\n precision highp float; uniform highp sampler2D tex;"
-             "in highp vec2 v; layout(location=0) out vec4 color;"
+             "in Operands {smooth highp vec2 v; flat highp float unit;} inputs;"
+             "layout(location=0) out vec4 color;"
              "void main(){"
-             "precise float one=texture(tex,vec2(0.5)).r;"
-             "precise vec2 d=v*(1.0/65536.0);"
+             "precise float one=texture(tex,vec2(0.5)).r*inputs.unit;"
+             "precise vec2 d=inputs.v*(1.0/65536.0);"
              "precise vec2 a=one+d; precise vec2 b=(one-d)*vec2(1.0,-1.0);"
              "precise vec2 bias=vec2(-one,one);"
              "precise vec2 fused=fma(a,b,bias);"
