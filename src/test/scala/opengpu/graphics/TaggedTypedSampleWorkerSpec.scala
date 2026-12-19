@@ -391,6 +391,7 @@ class TaggedTypedSampleWorkerSpec extends AnyFlatSpec {
           while (!dut.io.bind.ready.peek().litToBoolean && wait < 30) { d.tick(); wait += 1 }
           assert(wait < 30); d.tick(); dut.io.bind.valid.poke(false.B); dut.io.supported.expect(true.B)
           def coordinates(i: Int, l: Int): (Int, Int) = (((i % 8) * 2 + l % 2), (((i / 8) % 8) * 2 + l / 2))
+          def dither(i: Int): Boolean = i % 3 != 0
           def z(l: Int, sample: Int): BigInt = fp(0.25 + l * 0.03125 + sample * 0.125)
           def applyQuad(i: Int): Unit = {
             val tag = baseTag + i
@@ -398,7 +399,8 @@ class TaggedTypedSampleWorkerSpec extends AnyFlatSpec {
               val (x, y) = coordinates(i, l); val index = ((y * 16 + x) << mode) + sample; val shift = (index & 1) * 32
               val a = colorBase + (index >> 1); val ds = index >> 1; val old = (d.expected(a) >> shift) & word32
               val src = d.source(Packet(tag, 0), l)
-              val packed = encode("RGBA8", TypedBlendReference.blend("RGBA8", src, old, blend))._1
+              val rank = if (dither(i)) TypedColorReference.ditherRank(x, y) else -1
+              val packed = encode("RGBA8", TypedBlendReference.blend("RGBA8", src, old, blend), rank = rank)._1
               d.expected(a) = (d.expected(a) & (full ^ (word32 << shift))) | (packed << shift)
               val oldDS = (d.expected(ds) >> shift) & word32
               val updated = TypedDepthReference.encode(z(l, sample), 4) | (((oldDS >> 24) ^ 255) << 24)
@@ -407,6 +409,7 @@ class TaggedTypedSampleWorkerSpec extends AnyFlatSpec {
           }
           def offerQuad(i: Int): Unit = {
             val b = dut.io.nativeIn.bits; b.poke(0.U.asTypeOf(b)); val tag = baseTag + i; b.tag.poke(tag.U)
+            b.quad.color.dither.poke(dither(i).B)
             val q = b.quad.color.quad; q.sampleMode.poke(mode.U); q.colorSlots.poke(1.U);
             q.frontFacing.poke((i % 2 == 0).B)
             TypedBlendReference.poke(b.quad.color.blend, blend); val tests = b.quad.state

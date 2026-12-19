@@ -13,6 +13,7 @@ class TypedSamplePacket extends Bundle {
   // Color pair0/1, then depth/stencil pair0/1; addresses are64-bit words.
   val words = Vec(4, UInt(32.W))
   val colors = Vec(4, Vec(4, UInt(32.W))); val depths = Vec(4, UInt(32.W))
+  val dither = Vec(4, UInt(5.W))
   val frontFacing = Bool(); val tests = new TypedLateTestState; val blend = new TypedBlendState
 }
 object TypedSamplePacketLayout {
@@ -113,6 +114,7 @@ class TypedSamplePacketExpander extends Module {
     active(s) := input.quad.color.samples(lane)(sample)
     colorActive(s) := active(s) && pixel.colorMask(0) && output.channelMask.orR
     output.colors(s) := pixel.colors(0)
+    output.dither(s) := Cat(input.quad.color.dither, OrderedColorDither.rank(pixel.x.asUInt, pixel.y.asUInt))
     output.depths(s) := Mux(pixel.sampleDepthValid && !pixel.depthOverride, pixel.sampleDepth(sample), pixel.depth)
   }
   output.active := active.asUInt; output.colorActive := colorActive.asUInt

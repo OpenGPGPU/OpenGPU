@@ -17,6 +17,7 @@ class PreparedTypedColorEncoderSpec extends AnyFlatSpec {
         val f = format(name); d.io.in.bits.format.poke(TypedColorFormat.id(name).U);
         d.io.in.bits.colorType.poke(f.kind.U)
         d.io.in.bits.mask.poke(mask.U); d.io.in.bits.tag.poke((cases & 255).U);
+        d.io.in.bits.dither.poke(0.U)
         d.io.in.bits.rgba.zip(v).foreach { case (a, b) => a.poke(b.U) }
         d.io.in.valid.poke(true.B); d.io.in.ready.expect(true.B); d.clock.step(); d.io.in.valid.poke(false.B)
         var n = 0; while (!d.io.out.valid.peek().litToBoolean && n < 40) { d.clock.step(); n += 1 };

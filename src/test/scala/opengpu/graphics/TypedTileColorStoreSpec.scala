@@ -168,15 +168,18 @@ class TypedTileColorStoreSpec extends AnyFlatSpec {
         x0: Option[Int] = None,
         y0: Int = 0,
         allVisible: Boolean = false,
-        blend: Option[TypedBlendReference.State] = None
+        blend: Option[TypedBlendReference.State] = None,
+        dither: Boolean = false
     ): (Int, Int, Int, Int) = {
       val b = d.io.in.bits; zero(b); blend.foreach(s => TypedBlendReference.poke(b.blend, s)); val q = b.quad;
+      b.dither.poke(dither.B)
       identity(q.identity); q.sequence.poke((seed + 100).U); q.primitiveId.poke((seed + 20).U)
       q.instanceId.poke(2.U); q.partIndex.poke((seed % 7).U); q.colorSlots.poke(views.size.U); q.sampleMode.poke(mode.U)
       for ((v, i) <- views.zipWithIndex) q.colorTypes(i).poke(format(v.name).kind.U)
       val max = (1 << (1 << mode)) - 1; var wordWrites = 0; var writtenBits = 0; var locationWrites = 0; var samples = 0
       for (l <- 0 until 4) {
         val r = q.lanes(l); val x = x0.getOrElse((seed % 3) * 2) + l % 2; val y = y0 + l / 2
+        val rank = if (dither) ditherRank(x, y) else -1
         val coverage = if (allHelpers || (l == 3 && !allVisible)) 0 else max
         val selected = if (allVisible) coverage else if (l == 0) coverage else if (l == 1) 1 & coverage else 0
         val locations =
@@ -185,13 +188,13 @@ class TypedTileColorStoreSpec extends AnyFlatSpec {
         r.colorMask.poke(locations.U); b.samples(l).poke(selected.U)
         for ((v, c) <- views.zipWithIndex) {
           val values = rgba(v, seed, l); r.colors(c).zip(values).foreach { case (a, z) => a.poke(z.U) }
-          val (data, mask) = encode(v.name, values, v.mask); val f = format(v.name)
+          val (data, mask) = encode(v.name, values, v.mask, rank); val f = format(v.name)
           if ((locations & (1 << c)) != 0 && mask != 0) for (s <- 0 until (1 << mode) if (selected & (1 << s)) != 0) {
             val byteAddress = v.offset + (((y << tileLog) + x) * (1 << mode) + s) * f.bytes
             val packed =
               (0 until f.bytes).foldLeft(BigInt(0))((z, n) => z | (BigInt(model(byteAddress + n)) << (8 * n)))
             val blendedData = blend
-              .map(s => encode(v.name, TypedBlendReference.blend(v.name, values, packed, s), v.mask)._1)
+              .map(s => encode(v.name, TypedBlendReference.blend(v.name, values, packed, s), v.mask, rank)._1)
               .getOrElse(data)
             val shift = 8 * (byteAddress % 8); val base = byteAddress / 8
             for (w <- 0 until ((byteAddress % 8 + f.bytes + 7) / 8)) {
@@ -259,6 +262,38 @@ class TypedTileColorStoreSpec extends AnyFlatSpec {
   }
 
   if (!advancedBlend) {
+    it should "apply ordered dither after blending at the window position of each visible sample" in {
+      simulate(model()) { d =>
+        val t = new Driver(d)
+        // The serial owner can blend 4 lanes x 4 samples x 4 targets per quad.
+        if (!parallelLanes) t.timeout = 4 * 4 * 4 * 256
+        var maxCycles = 0
+        val views =
+          Vector(View("RGB565", 64), View("RGBA8", 576, 11), View("RGB5_A1", 1600, 13), View("RGB10_A2", 2112))
+        val blend = TypedBlendReference.State(11, 12, 4, 5, 0, 0, Vector(0.2, 0.4, 0.6, 0.8).map(fp))
+        for (mode <- 0 to 2) {
+          t.prepare(views, m = mode)
+          t.begin()
+          for (state <- Seq(None, Some(blend)); y <- Seq(0, 2); x <- Seq(0, 2)) {
+            val expected = t.packet(0, x0 = Some(x), y0 = y, allVisible = true, blend = state, dither = true)
+            val start = t.cycle
+            t.submit()
+            d.io.in.bits.dither.poke(false.B)
+            t.output(expected = Some(expected))
+            maxCycles = math.max(maxCycles, t.cycle - start)
+            t.verify()
+          }
+          val masked = t.packet(2, x0 = Some(4), y0 = 4, dither = true)
+          t.submit(); t.output(expected = Some(masked))
+          val plain = t.packet(2, x0 = Some(6), y0 = 4)
+          t.submit(); t.output(expected = Some(plain))
+          t.verify(); t.finish()
+        }
+        info(
+          s"TYPED_ORDERED_DITHER parallel=$parallelLanes positions=16 modes=1,2,4 targets=4 maxQuadCycles=$maxCycles"
+        )
+      }
+    }
     if (parallelLanes)
       it should "cancel every clear preparation offset and reuse all cached word phases across aligned origins" in {
         simulate(model()) { d =>

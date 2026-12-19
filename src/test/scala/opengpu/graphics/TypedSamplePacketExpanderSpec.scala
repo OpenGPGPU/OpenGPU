@@ -12,6 +12,7 @@ class TypedSamplePacketExpanderSpec extends AnyFlatSpec {
   }
   private case class Work(seed: Int, dense: Boolean = false) {
     val tag = (seed * 239) & 65535
+    val dither = seed % 3 != 1
     def mask(l: Int, t: Tile): Int = if (dense) (1 << t.count) - 1 else (seed * 7 + l * 3) & ((1 << t.count) - 1)
     def color(l: Int): Boolean = dense || (seed + l) % 3 != 0
     def raw(l: Int, c: Int): BigInt = (BigInt("7f012345", 16) + seed * 1009 + l * 271 + c * 37) & BigInt("ffffffff", 16)
@@ -42,6 +43,7 @@ class TypedSamplePacketExpanderSpec extends AnyFlatSpec {
     }
     def offer(w: Work): Unit = {
       val in = d.io.in.bits; in.poke(0.U.asTypeOf(in)); in.tag.poke(w.tag.U)
+      in.quad.color.dither.poke(w.dither.B)
       val q = in.quad.color.quad; q.sampleMode.poke(tile.mode.U); q.colorSlots.poke(1.U);
       q.frontFacing.poke((w.seed % 2 == 0).B)
       for (l <- 0 until 4) {
@@ -91,6 +93,8 @@ class TypedSamplePacketExpanderSpec extends AnyFlatSpec {
         val lane = if (tile.mode == 0) i else if (tile.mode == 1) e.packet * 2 + i / 2 else e.packet
         val sample = if (tile.mode == 0) 0 else if (tile.mode == 1) i % 2 else i
         val (x, y) = w.local(lane, tile); val index = (y * tile.side + x) * tile.count + sample
+        val rank = TypedColorReference.ditherRank(tile.x + x, tile.y + y)
+        out.dither(i).expect(((if (w.dither) 16 else 0) + rank).U)
         out.lanes(i).expect(lane.U); out.samples(i).expect(sample.U); out.indices(i).expect(index.U)
         out.colors(i).zipWithIndex.foreach { case (v, c) => v.expect(w.raw(lane, c).U) }
         out.depths(i).expect((if (w.sampled && !w.overrideDepth) w.sampleZ(lane, sample) else w.z(lane)).U)
@@ -147,6 +151,8 @@ class TypedSamplePacketExpanderSpec extends AnyFlatSpec {
       for (mode <- 0 to 2; log <- Seq(3, 4); channels <- Seq(0, 5, 15)) {
         d.bind(Tile(mode, log, Int.MinValue, Int.MaxValue - 15, channels))
         d.run(Vector.tabulate(17)(i => Work(i + 100)), c => c % 7 >= 3)
+        d.bind(Tile(mode, log, -6, 10, channels))
+        d.run(Vector.tabulate(17)(i => Work(i + 200)), c => c % 7 >= 3)
       }
     }
   }

@@ -133,7 +133,7 @@ class TypedTileImagePipeline(
         Some(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, if (preparedGeometry) 1 else 2))
       else None
     val begin = Flipped(Decoupled(new TypedTileImageDescriptor)); val end = Flipped(Decoupled(Bool()))
-    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, rasterSampleMask)));
+    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, rasterSampleMask, storage.orderedDither)));
     val drawCompletion = Decoupled(new TypedTileRenderDrawCompletion)
     val primitive = if (preparedGeometry) Some(Input(new WindowPrimitive(p))) else None
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None

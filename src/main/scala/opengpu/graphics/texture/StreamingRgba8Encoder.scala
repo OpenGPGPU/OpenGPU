@@ -5,6 +5,7 @@ import chisel3.util._
 
 private class Rgba8EncodeOwner extends Bundle {
   val mask = UInt(4.W); val tag = UInt(8.W); val invalid = Bool()
+  val dither = UInt(5.W)
 }
 private class Rgba8EncodePrepared extends Bundle {
   val owner = new Rgba8EncodeOwner
@@ -20,8 +21,8 @@ private class Rgba8EncodeRounded extends Bundle {
   val owner = new Rgba8EncodeOwner; val values = Vec(4, UInt(8.W))
 }
 
-/** Four spatial UNORM8 converters, with exact integer product and RNE. Each elastic stage owns its metadata; a held
-  * output never changes.
+/** Four spatial UNORM8 converters, with exact product and RNE or ordered dither. Each elastic stage owns its metadata;
+  * a held output never changes.
   */
 class StreamingRgba8Encoder extends Module {
   val io = IO(new TypedColorEncoderIO)
@@ -32,13 +33,14 @@ class StreamingRgba8Encoder extends Module {
   prepared.io.enq.valid := io.in.valid; io.in.ready := prepared.io.enq.ready
   prepared.io.enq.bits.owner.mask := io.in.bits.mask
   prepared.io.enq.bits.owner.tag := io.in.bits.tag
+  prepared.io.enq.bits.owner.dither := io.in.bits.dither
   prepared.io.enq.bits.owner.invalid := io.in.bits.format =/= TypedColorFormat
     .id("RGBA8")
     .U || io.in.bits.colorType =/= 0.U
   for (c <- 0 until 4) {
-    val raw = io.in.bits.rgba(c); val distance = 150.U(9.W) - raw(30, 23)
+    val raw = io.in.bits.rgba(c)
     prepared.io.enq.bits.significands(c) := Cat(raw(30, 23).orR, raw(22, 0))
-    prepared.io.enq.bits.shifts(c) := Mux(raw(30, 23) === 0.U || distance > 35.U, 35.U, distance)
+    prepared.io.enq.bits.shifts(c) := TypedColorFormat.unormShift(raw)
     prepared.io.enq.bits.zero(c) := raw(31) || Fp32ViewportState.nan(raw)
     prepared.io.enq.bits.saturate(c) := raw >= "h3f800000".U
   }
@@ -55,10 +57,12 @@ class StreamingRgba8Encoder extends Module {
   rounded.io.enq.bits.owner := products.io.deq.bits.owner
   for (c <- 0 until 4) {
     val p = products.io.deq.bits; val product = p.products(c); val shift = p.shifts(c)
-    val truncated = product >> shift
+    val scaled = (product << 5) >> shift
+    val truncated = scaled >> 5
     val remainder = product & ((1.U(36.W) << shift) - 1.U)(31, 0)
     val half = 1.U(36.W) << (shift - 1.U)
-    val value = truncated +& ((remainder > half) || (remainder === half && truncated(0)))
+    val nearest = (remainder > half) || (remainder === half && truncated(0))
+    val value = truncated +& OrderedColorDither.increment(p.owner.dither, scaled(4, 0), nearest)
     rounded.io.enq.bits.values(c) := Mux(p.zero(c), 0.U, Mux(p.saturate(c), 255.U, value))
   }
   packed.io.enq.valid := rounded.io.deq.valid; rounded.io.deq.ready := packed.io.enq.ready

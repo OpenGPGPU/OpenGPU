@@ -192,6 +192,8 @@ class StreamingTypedTileColorLanes(wordPorts: Int = 8, advancedBlend: Boolean = 
 
   for (lane <- 0 until 4) {
     val codecArbiter = codecArbiters(lane)
+    val pixel = input.quad.lanes(lane)
+    val dither = Cat(input.dither, OrderedColorDither.rank(pixel.x.asUInt, pixel.y.asUInt))
     for (local <- 0 until 16) {
       val id = lane * 16 + local; val color = local / 4; val sample = local % 4
       val encoding = codecArbiter.io.in(local)
@@ -201,6 +203,7 @@ class StreamingTypedTileColorLanes(wordPorts: Int = 8, advancedBlend: Boolean = 
       encoding.bits.format := descriptor.colors(color).format
       encoding.bits.colorType := TypedColorFormat.kind(descriptor.colors(color).format)
       encoding.bits.mask := channelMasks(color); encoding.bits.tag := id.U
+      encoding.bits.dither := dither
 
       when(states(id) === Job.prepare) {
         val view = descriptor.colors(color); val v = input.quad.lanes(lane)

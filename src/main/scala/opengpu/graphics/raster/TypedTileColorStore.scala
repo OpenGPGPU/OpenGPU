@@ -11,7 +11,8 @@ case class TypedTileColorConfig(
     nativeSamples: Boolean = false,
     streamingWordPorts: Int = 4,
     advancedBlend: Boolean = false,
-    nativeAdvancedDraws: Boolean = false
+    nativeAdvancedDraws: Boolean = false,
+    orderedDither: Boolean = false
 ) {
   require(
     !nativeAdvancedDraws || (advancedBlend && nativeSamples && parallelLanes && parallelDepth),
@@ -46,6 +47,7 @@ class TypedTileColorQuad extends Bundle {
 
   /** Visibility already qualified by the late depth/stencil owner. */
   val samples = Vec(4, UInt(4.W)); val blend = new TypedBlendState
+  val dither = Bool()
 }
 class TypedTileColorQuadCompletion extends Bundle {
   val identity = new GraphicsWorkIdentity; val sequence = UInt(64.W); val primitiveId = UInt(32.W);
@@ -315,9 +317,12 @@ private class SerialTypedTileColorStore(p: TypedTileColorConfig, useBlackBoxes: 
   io.reply.valid := phase === State.maintenanceReply; io.reply.bits := maintenanceResult
   io.out.valid := phase === State.emit; io.out.bits := output
   io.completion.valid := phase === State.complete; io.completion.bits := result
-  private def encode(values: Vec[UInt], format: UInt, mask: UInt): Unit = {
+  private def encode(values: Vec[UInt], format: UInt, mask: UInt, clear: Boolean = false): Unit = {
     codecRequest.rgba := values; codecRequest.format := format; codecRequest.colorType := TypedColorFormat.kind(format);
     codecRequest.mask := mask; codecRequest.tag := color
+    val pixel = input.quad.lanes(lane)
+    codecRequest.dither := (if (clear) 0.U
+                            else Cat(input.dither, OrderedColorDither.rank(pixel.x.asUInt, pixel.y.asUInt)))
     codecOffered := true.B
   }
   private def nextLocation(): Unit = {
@@ -363,7 +368,7 @@ private class SerialTypedTileColorStore(p: TypedTileColorConfig, useBlackBoxes: 
       is(State.clearNext) {
         val v = descriptor.colors(color)
         when(v.enabled && v.loadOp === AttachmentLoadOp.clear.U) {
-          encode(v.clear, v.format, 15.U); phase := State.clearEncode
+          encode(v.clear, v.format, 15.U, clear = true); phase := State.clearEncode
         }
           .otherwise {
             clearValues(color) := 0.U; when(color === 3.U) { phase := State.active }.otherwise { color := color + 1.U }

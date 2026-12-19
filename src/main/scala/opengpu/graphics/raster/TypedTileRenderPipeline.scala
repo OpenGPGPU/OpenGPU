@@ -6,11 +6,16 @@ import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse, ShaderPayloadBinding}
 import opengpu.system.{SharedCuGraphicsPort, SharedCuShaderConfig}
 
-class TypedTileRenderDraw(p: VertexShaderStageConfig, f: FragmentShaderConfig, rasterSampleMask: Boolean = false)
-    extends Bundle {
+class TypedTileRenderDraw(
+    p: VertexShaderStageConfig,
+    f: FragmentShaderConfig,
+    rasterSampleMask: Boolean = false,
+    orderedDither: Boolean = false
+) extends Bundle {
   val version = UInt(8.W); val shaders = new VertexFragmentDraw(p, f); val tests = new TypedLateTestState;
   val blend = new TypedBlendState
   val rasterMask = Option.when(rasterSampleMask)(UInt(5.W))
+  val dither = Option.when(orderedDither)(Bool())
 }
 class TypedTileRenderDrawCompletion extends Bundle {
   val identity = new GraphicsWorkIdentity; val ordinal = UInt(64.W); val status = UInt(3.W)
@@ -148,7 +153,7 @@ class TypedTileRenderPipeline(
         Some(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, if (preparedGeometry) 1 else 2))
       else None
     val begin = Flipped(Decoupled(new TypedTilePixelDescriptor)); val end = Flipped(Decoupled(Bool()))
-    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, rasterSampleMask)));
+    val draw = Flipped(Decoupled(new TypedTileRenderDraw(p, f, rasterSampleMask, storage.orderedDither)));
     val drawCompletion = Decoupled(new TypedTileRenderDrawCompletion)
     val primitive = if (preparedGeometry) Some(Input(new WindowPrimitive(p))) else None
     val geometry = if (geometryInput) Some(Input(Valid(UInt(32.W)))) else None
@@ -235,7 +240,7 @@ class TypedTileRenderPipeline(
       Value
   }
   private val phase = RegInit(State.idle); private val descriptor = Reg(new TypedTilePixelDescriptor);
-  private val draw = Reg(new TypedTileRenderDraw(p, f, rasterSampleMask))
+  private val draw = Reg(new TypedTileRenderDraw(p, f, rasterSampleMask, storage.orderedDither))
   private val centerCoverage =
     if (rasterCenterCoverage) draw.rasterMask.get === RasterSampleMask.centerCoverage.U else false.B
   source.io.rasterMask.foreach(_ := Mux(centerCoverage, 0.U, draw.rasterMask.get))
@@ -294,6 +299,7 @@ class TypedTileRenderPipeline(
   when(source.io.out.fire) {
     when(stop) { dropped := dropped + 1.U }.otherwise {
       packet.color.quad := source.io.out.bits; packet.state := draw.tests; packet.color.blend := draw.blend
+      packet.color.dither := draw.dither.getOrElse(false.B)
       packet.state.version := TypedLateTestState.baseVersion.U
       for (i <- 0 until 4) packet.color.samples(i) := source.io.out.bits.lanes(i).coverageMask
       if (sampleShading) {

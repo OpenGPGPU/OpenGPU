@@ -559,6 +559,7 @@ class ParallelTypedTileColorStore(
         when(view.enabled && view.loadOp === AttachmentLoadOp.clear.U) {
           clearRequest.rgba := view.clear; clearRequest.format := view.format;
           clearRequest.colorType := TypedColorFormat.kind(view.format)
+          clearRequest.dither := 0.U
           clearRequest.mask := 15.U; clearRequest.tag := clearColor; clearOffered := true.B; phase := State.clearWait
         }.otherwise {
           clearValues(clearColor) := 0.U; clearWords(clearColor).foreach(_ := 0.U);
