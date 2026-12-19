@@ -8,6 +8,7 @@
 
 struct pipe_opengpu_resource { uint8_t *data; uint64_t bytes; uint32_t pitch; };
 static unsigned invalidations;
+static bool advertise_blit;
 static unsigned fills, color_clears;
 static struct pipe_opengpu_resource *bound_depth;
 static struct pipe_opengpu_resource *bound_color;
@@ -38,7 +39,7 @@ void *pipe_opengpu_resource_map(struct pipe_opengpu_resource *r) { return r->dat
 uint64_t pipe_opengpu_resource_size(const struct pipe_opengpu_resource *r) { return r->bytes; }
 uint32_t pipe_opengpu_resource_pitch(const struct pipe_opengpu_resource *r) { return r->pitch; }
 int pipe_opengpu_screen_framebuffer_blit(const struct pipe_opengpu_screen *s)
-{ (void)s; return 0; }
+{ (void)s; return advertise_blit; }
 int pipe_opengpu_try_framebuffer_blit(struct pipe_opengpu_screen *s,
     struct pipe_opengpu_resource *d,struct pipe_opengpu_resource *r,
     const struct opengpu_framebuffer_blit *b,uint32_t t)
@@ -1339,6 +1340,39 @@ static void depth_stencil_blits(struct pipe_context *pipe)
     assert(!memcmp(dst,expected,sizeof(dst)) && invalidations==before);
 }
 
+static void migrate_rgba8_mips(struct pipe_context *p)
+{
+    uint8_t packed[64], chain[448], expected[448];
+    struct pipe_opengpu_resource flat = {packed, sizeof(packed), 16}, storage = {chain, sizeof(chain), 0};
+    struct opengpu_resource single = resource(&flat, PIPE_TEXTURE_2D, 4, 4, PIPE_FORMAT_R8G8B8A8_UNORM);
+    struct opengpu_resource mips = resource(&storage, PIPE_TEXTURE_2D, 4, 4, PIPE_FORMAT_R8G8B8A8_UNORM);
+    mips.base.last_level = 2;
+    mips.image.levels = 3;
+    mips.image.block_bytes = 4;
+    unsigned offset = 0;
+    for (unsigned mip = 0; mip < 3; ++mip) {
+        const unsigned size = 4 >> mip;
+        mips.image.level[mip] = (struct opengpu_image_level){
+            .offset = offset, .width = size, .height = size, .depth = 1, .layers = 1,
+            .planes = 1, .row_pitch = 64, .plane_pitch = size * 64};
+        offset += size * 64;
+    }
+    memset(chain, 0xa5, sizeof(chain));
+    memset(expected, 0xa5, sizeof(expected));
+    for (unsigned i = 0; i < sizeof(packed); ++i) packed[i] = i;
+    advertise_blit = true;
+    const unsigned before = invalidations;
+    struct pipe_box box = {.width = 4, .height = 4, .depth = 1};
+    resource_copy_region(p, &mips.base, 0, 0, 0, 0, &single.base, 0, &box);
+    for (unsigned y = 0; y < 4; ++y) memcpy(expected + 64 * y, packed + 16 * y, 16);
+    assert(!memcmp(expected, chain, sizeof(chain)) && invalidations == before + 1);
+    memset(packed, 0, sizeof(packed));
+    resource_copy_region(p, &single.base, 0, 0, 0, 0, &mips.base, 0, &box);
+    for (unsigned i = 0; i < sizeof(packed); ++i) assert(packed[i] == i);
+    assert(invalidations == before + 2);
+    advertise_blit = false;
+}
+
 int main(void)
 {
     struct opengpu_context c={0}; struct pipe_context *p=&c.base;
@@ -1415,6 +1449,7 @@ int main(void)
     scaled_color_blits(p);
     linear_color_blits(p);
     depth_stencil_blits(p);
+    migrate_rgba8_mips(p);
     puts("Gallium transfers, image blits and unsupported queries: PASS");
     return 0;
 }

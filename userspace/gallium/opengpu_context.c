@@ -7053,8 +7053,11 @@ static void resource_copy_region(struct pipe_context *pipe,
     /* Copy-region transfers storage bytes without format conversion. In
      * particular RGBX X and D24X8 padding must copy too, unlike a semantic
      * color/depth blit. The existing byte-view shader can copy each raw word
-     * through its RGBA8 interpretation without changing any of those bits. */
+     * through its RGBA8 interpretation without changing any of those bits.
+     * Mip storage is a buffer with per-level pitches, even for level zero.
+     * Use Mesa's mapped region copy below when migrating those uploads. */
     if (src && dst && box && src->screen==pipe->screen && dst->screen==pipe->screen &&
+        !opengpu_resource(src)->image.levels && !opengpu_resource(dst)->image.levels &&
         src->format==dst->format && (opengpu_format(src->format)>=0 || blit_depth_format(src->format)) &&
         (src->target==PIPE_TEXTURE_2D || src->target==PIPE_TEXTURE_RECT) &&
         (dst->target==PIPE_TEXTURE_2D || dst->target==PIPE_TEXTURE_RECT) &&
