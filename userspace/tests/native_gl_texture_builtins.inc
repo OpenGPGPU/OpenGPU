@@ -2538,6 +2538,157 @@ static GLuint public_es31_find_program_resource(PFNGLGETPROGRAMRESOURCEINDEXPROC
     return index;
 }
 
+/* Exercise the same five graphics stages at their simultaneous limits.
+ * With sharing, the first block is one linked resource with five users. */
+static const struct {
+    GLenum type;
+    const char *name, *layout, *write;
+} capacity_stages[] = {
+    {GL_VERTEX_SHADER, "vertex", "in vec4 a0;", "gl_Position=a0+v;"},
+    {GL_TESS_CONTROL_SHADER, "tessellation control",
+     "#extension GL_OES_tessellation_shader : require\nlayout(vertices=3) out;",
+     "gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position+v;"},
+    {GL_TESS_EVALUATION_SHADER, "tessellation evaluation",
+     "#extension GL_OES_tessellation_shader : require\nlayout(triangles) in;",
+     "gl_Position=gl_in[0].gl_Position+v;"},
+    {GL_GEOMETRY_SHADER, "geometry",
+     "#extension GL_OES_geometry_shader : require\nlayout(triangles) in; layout(points,max_vertices=1) out;",
+     "gl_Position=gl_in[0].gl_Position+v; EmitVertex(); EndPrimitive();"},
+    {GL_FRAGMENT_SHADER, "fragment", "precision highp float; layout(location=0) out vec4 color;", "color=v;"},
+};
+
+enum capacity_case { CAPACITY_DISTINCT, CAPACITY_SHARED, EXTRA_BLOCK, EXTRA_DEFAULT, EXTRA_SAMPLER };
+
+static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test)
+{
+    const unsigned blocks = GL_BLOCKS_PER_STAGE + (test == EXTRA_BLOCK);
+    const unsigned vectors = GL_DEFAULT_VECTORS + (test == EXTRA_DEFAULT);
+    const unsigned samplers = OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE + (test == EXTRA_SAMPLER);
+    char source[GL_BLOCK_SHADER_BYTES];
+    size_t at = append_block_source(source, 0,
+        "#version 310 es\n%s\nuniform vec4 defaults%u[%u]; uniform highp sampler2D images%u[%u];\n",
+        capacity_stages[stage].layout, stage, vectors, stage, samplers);
+    for (unsigned slot = 0; slot < blocks; ++slot) {
+        const unsigned id = test == CAPACITY_SHARED && !slot ? 0 : stage * GL_BLOCKS_PER_STAGE + slot;
+        const unsigned binding = slot == GL_BLOCKS_PER_STAGE ? 0 : 12 + id;
+        at = append_block_source(source, at,
+            "layout(std140,binding=%u) uniform Block%u {vec4 words[1024];} b%u;\n", binding, id, slot);
+    }
+    at = append_block_source(source, at, "void main(){vec4 v=defaults%u[%u]", stage, vectors - 1);
+    for (unsigned slot = 0; slot < blocks; ++slot)
+        at = append_block_source(source, at, "+b%u.words[1023]", slot);
+    for (unsigned unit = 0; unit < samplers; ++unit)
+        at = append_block_source(source, at, "+textureLod(images%u[%u],vec2(0.5),0.0)", stage, unit);
+    append_block_source(source, at, ";%s}\n", capacity_stages[stage].write);
+    return compile_gl_shader(capacity_stages[stage].type, source);
+}
+
+static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interface,
+    PFNGLGETPROGRAMRESOURCEINDEXPROC get_index, PFNGLGETPROGRAMRESOURCEIVPROC get_properties)
+{
+    const GLenum refs[] = {GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_TESS_CONTROL_SHADER_OES,
+                           GL_REFERENCED_BY_TESS_EVALUATION_SHADER_OES, GL_REFERENCED_BY_GEOMETRY_SHADER_OES,
+                           GL_REFERENCED_BY_FRAGMENT_SHADER};
+    const char *errors[] = {"uniform blocks", "shader default uniform", "shader texture samplers"};
+    GLuint shaders[ARRAY_SIZE(capacity_stages)];
+    for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i)
+        shaders[i] = compile_capacity_stage(i, CAPACITY_DISTINCT);
+    for (unsigned test = CAPACITY_DISTINCT; test <= EXTRA_SAMPLER; ++test) {
+        const bool shared = test == CAPACITY_SHARED;
+        const bool overflow = test >= EXTRA_BLOCK;
+        for (unsigned changed = 0; changed < (overflow ? ARRAY_SIZE(shaders) : 1); ++changed) {
+            const GLuint program = glCreateProgram();
+            for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i) {
+                if (shared || (overflow && i == changed)) {
+                    const GLuint shader = compile_capacity_stage(i, test);
+                    glAttachShader(program, shader);
+                    glDeleteShader(shader);
+                } else {
+                    glAttachShader(program, shaders[i]);
+                }
+            }
+            glLinkProgram(program);
+            GLint linked;
+            glGetProgramiv(program, GL_LINK_STATUS, &linked);
+            assert(glGetError() == GL_NO_ERROR);
+            if (!linked) {
+                char log[4096], reason[128];
+                glGetProgramInfoLog(program, sizeof(log), NULL, log);
+                if (overflow)
+                    snprintf(reason, sizeof(reason), "Too many %s %s", capacity_stages[changed].name,
+                             errors[test - EXTRA_BLOCK]);
+                if (!overflow || !strstr(log, reason))
+                    fprintf(stderr, "Unexpected five-stage capacity link error: %s\n", log);
+                assert(overflow && strstr(log, reason));
+                glDeleteProgram(program);
+                continue;
+            }
+            assert(!overflow);
+            GLint blocks, uniforms;
+            get_interface(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &blocks);
+            get_interface(program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &uniforms);
+            assert(glGetError() == GL_NO_ERROR && blocks == (shared ? 56 : 60) && uniforms == blocks + 10);
+            glUseProgram(program);
+            for (unsigned stage = 0; stage < ARRAY_SIZE(shaders); ++stage) {
+                GLint expected_refs[5] = {0};
+                expected_refs[stage] = 1;
+                for (unsigned slot = 0; slot < GL_BLOCKS_PER_STAGE; ++slot) {
+                    const unsigned id = stage * GL_BLOCKS_PER_STAGE + slot;
+                    if (shared && stage && !slot)
+                        continue;
+                    char name[48];
+                    snprintf(name, sizeof(name), "Block%u", id);
+                    const GLuint block = public_es31_find_program_resource(
+                        get_index, program, GL_UNIFORM_BLOCK, name, blocks);
+                    snprintf(name, sizeof(name), "Block%u.words[0]", id);
+                    const GLuint member = public_es31_find_program_resource(
+                        get_index, program, GL_UNIFORM, name, uniforms);
+                    const GLenum props[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NUM_ACTIVE_VARIABLES,
+                                            GL_ACTIVE_VARIABLES};
+                    const GLint values[] = {(GLint)(12 + id), UBO_BYTES, 1, (GLint)member};
+                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
+                                                          block, props, values, ARRAY_SIZE(props));
+                    const GLenum fields[] = {GL_TYPE, GL_ARRAY_SIZE, GL_ARRAY_STRIDE, GL_OFFSET, GL_BLOCK_INDEX};
+                    const GLint layout[] = {GL_FLOAT_VEC4, GL_BLOCK_VECTORS, 16, 0, (GLint)block};
+                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                          member, fields, layout, ARRAY_SIZE(fields));
+                    const GLint all[] = {1, 1, 1, 1, 1};
+                    const GLint *users = shared && !id ? all : expected_refs;
+                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK,
+                                                          block, refs, users, ARRAY_SIZE(refs));
+                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                          member, refs, users, ARRAY_SIZE(refs));
+                }
+                const GLenum props[] = {GL_TYPE, GL_ARRAY_SIZE, GL_BLOCK_INDEX};
+                for (unsigned sampler = 0; sampler < 2; ++sampler) {
+                    char name[32];
+                    snprintf(name, sizeof(name), "%s%u[0]", sampler ? "images" : "defaults", stage);
+                    const GLuint index = public_es31_find_program_resource(get_index, program, GL_UNIFORM, name, uniforms);
+                    const GLint expected[] = {sampler ? GL_SAMPLER_2D : GL_FLOAT_VEC4,
+                                              sampler ? 16 : GL_DEFAULT_VECTORS, -1};
+                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                          index, props, expected, ARRAY_SIZE(props));
+                    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM,
+                                                          index, refs, expected_refs, ARRAY_SIZE(refs));
+                    if (sampler) {
+                        GLint units[16];
+                        for (unsigned i = 0; i < ARRAY_SIZE(units); ++i)
+                            units[i] = 32 + stage * 16 + i;
+                        const GLint first = glGetUniformLocation(program, name);
+                        assert(first >= 0);
+                        glUniform1iv(first, ARRAY_SIZE(units), units);
+                    }
+                }
+            }
+            glUseProgram(0);
+            glDeleteProgram(program);
+            assert(glGetError() == GL_NO_ERROR);
+        }
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i)
+        glDeleteShader(shaders[i]);
+}
+
 /* Linked-stage interface queries through the ES 3.1 program interface API:
  * input/output locations, uniform block membership, stage references,
  * transform feedback varyings, compute resource namespaces and a five-stage
@@ -3233,6 +3384,7 @@ static int public_es31_stage_interfaces(const char *graphics_profile, const char
         glDeleteProgram(five_program);
     }
 
+    check_capacity_interfaces(get_interface, get_index, get_properties);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     puts("Default OpenGL ES 3.1 stage interfaces matched linked graphics, compute and five-stage resources.");
