@@ -121,6 +121,7 @@ static unsigned sample_format_case;
 static struct {
     unsigned source, destination, width, height, sample_mode, slot, format, submits;
     uint64_t source_offset, destination_offset, source_bytes, destination_bytes;
+    unsigned source_step, destination_step;
 } resolve_expected;
 static const char *sample_live_directory;
 static struct drm_opengpu_native_draw_plan sample_live_plan;
@@ -2452,6 +2453,8 @@ static void verify_sample_resolve_submit(const struct drm_opengpu_submit_native_
         }
     }
     assert(found == 3);
+    resolve_expected.source_offset += resolve_expected.source_step;
+    resolve_expected.destination_offset += resolve_expected.destination_step;
 }
 
 static const unsigned sample_array_units[] = {2, 9};
@@ -2843,6 +2846,9 @@ static const struct sample_resolve_fixture sample_resolves[] = {
     {"rgba8-srgb", PIPE_FORMAT_R8G8B8A8_SRGB, 4, false, 0, OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8},
     {"r8-sample0", PIPE_FORMAT_R8_UNORM, 4, true, 0, OPENGPU_TEXTURE_FORMAT_R8UI},
     {"rg8-sample0", PIPE_FORMAT_R8G8_UNORM, 4, true, 0, OPENGPU_TEXTURE_FORMAT_R16UI},
+    {"rgb8-sample0", PIPE_FORMAT_R8G8B8_UNORM, 4, true, 0, OPENGPU_TEXTURE_FORMAT_RGB8},
+    {"rgb16f-sample0", PIPE_FORMAT_R16G16B16_FLOAT, 4, true, 0, OPENGPU_TEXTURE_FORMAT_RGB16F},
+    {"rgb32f-sample0", PIPE_FORMAT_R32G32B32_FLOAT, 4, true, 0, OPENGPU_TEXTURE_FORMAT_RGB32F},
     {"rgba8-srgb-sample0", PIPE_FORMAT_R8G8B8A8_SRGB, 4, true, 0, OPENGPU_TEXTURE_FORMAT_RGBA8UI},
     {"rgba16f-sample0", PIPE_FORMAT_R16G16B16A16_FLOAT, 2, true, 0, OPENGPU_TEXTURE_FORMAT_RGBA16UI},
     {"rgba32f", PIPE_FORMAT_R32G32B32A32_FLOAT, 2, false, 0, OPENGPU_TEXTURE_FORMAT_RGBA32F},
@@ -2854,7 +2860,7 @@ static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixtur
     unsigned x, unsigned y, unsigned sample)
 {
     if (fixture->format == PIPE_FORMAT_R8_UNORM || fixture->format == PIPE_FORMAT_R8G8_UNORM ||
-        fixture->format == PIPE_FORMAT_R8G8B8A8_UNORM) {
+        fixture->format == PIPE_FORMAT_R8G8B8_UNORM || fixture->format == PIPE_FORMAT_R8G8B8A8_UNORM) {
         for (unsigned c = 0; c < util_format_get_blocksize(fixture->format); ++c)
             dst[c] = x + 3 * y + 11 * c + 4 * sample;
     } else if (fixture->format == PIPE_FORMAT_R8G8B8A8_SRGB) {
@@ -2868,14 +2874,14 @@ static void seed_resolve_source(uint8_t *dst, const struct sample_resolve_fixtur
         const uint32_t stencil = (0x53u + 5 * x + 7 * y + 11 * sample) & 255u;
         const uint32_t packed = depth | (stencil << 24);
         memcpy(dst, &packed, sizeof(packed));
-    } else if (fixture->format == PIPE_FORMAT_R16G16B16A16_FLOAT) {
-        const unsigned index = (y * 20 + x) * 2 + sample;
+    } else if (fixture->format == PIPE_FORMAT_R16G16B16A16_FLOAT || fixture->format == PIPE_FORMAT_R16G16B16_FLOAT) {
+        const unsigned index = (y * 20 + x) * fixture->samples + sample;
         const uint16_t halves[] = {sample ? 0 : 0x8000, 0x7e00 | (index & 511u), 1 + index, 0xbc00 + index};
-        memcpy(dst, halves, sizeof(halves));
+        memcpy(dst, halves, util_format_get_blocksize(fixture->format));
     } else if (fixture->sample_zero) {
         const uint32_t index = (y * 20 + x) * fixture->samples + sample;
         const uint32_t words[] = { (index & 1) << 31, 0x7fc00000u | index, 1 + 31 * index, 0xbf800000u + index };
-        memcpy(dst, words, sizeof(words));
+        memcpy(dst, words, util_format_get_blocksize(fixture->format));
     } else {
         float components[4];
         for (unsigned c = 0; c < 4; ++c)
@@ -2904,17 +2910,23 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const unsigned destination_pitch = (!depth && format != PIPE_FORMAT_R8G8B8A8_UNORM) || opengpu_fp32_depth_format(format) ?
         (22 * bytes_per_sample + 63u) & ~63u : pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
     assert(destination_pitch >= 22 * bytes_per_sample);
-    const unsigned width = 17, height = 17;
+    const bool columns = fixture->sample_zero && util_format_get_nr_components(format) == 3;
+    const unsigned width = columns ? 1 : 17, height = 17;
+    /* The live bridge handles one submitted pass. Preflight checks all
+     * three columns and both byte strides of the clipped rectangle. */
+    const unsigned passes = columns && !sample_live_directory ? 3 : 1;
     resolve_expected.source = handle_of(source);
     resolve_expected.destination = handle_of(destination);
     resolve_expected.width = width;
     resolve_expected.height = height;
-    resolve_expected.sample_mode = samples == 4 ? 2 : 1;
+    resolve_expected.sample_mode = columns ? 0 : samples == 4 ? 2 : 1;
     resolve_expected.slot = depth ? 4 : 0;
     resolve_expected.format = depth ? fixture->depth_format : fixture->color_format;
     resolve_expected.source_offset = 2 * source_pitch + samples * bytes_per_sample;
     resolve_expected.destination_offset = 3 * destination_pitch + 3 * bytes_per_sample;
-    resolve_expected.source_bytes = (height - 1) * source_pitch + width * samples * bytes_per_sample;
+    resolve_expected.source_step = columns ? samples * bytes_per_sample : 0;
+    resolve_expected.destination_step = columns ? bytes_per_sample : 0;
+    resolve_expected.source_bytes = (height - 1) * source_pitch + width * (columns ? 1 : samples) * bytes_per_sample;
     resolve_expected.destination_bytes = (height - 1) * destination_pitch + width * bytes_per_sample;
     if (sample_live_directory) {
         uint8_t *pixels = (uint8_t *)bos[resolve_expected.source].data;
@@ -2931,15 +2943,15 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
         .dst = {.resource = destination, .format = format, .box = {.x = 1, .y = 2, .width = 19, .height = 18, .depth = 1}},
         .mask = depth ? (util_format_has_stencil(util_format_description(format)) ? PIPE_MASK_ZS : PIPE_MASK_Z) :
             PIPE_MASK_RGBA, .filter = PIPE_TEX_FILTER_NEAREST, .sample0_only = fixture->sample_zero,
-        .scissor_enable = true, .scissor = {.minx = 3, .miny = 3, .maxx = 21, .maxy = 20},
+        .scissor_enable = true, .scissor = {.minx = 3, .miny = 3, .maxx = columns ? 3 + passes : 21, .maxy = 20},
     };
     const unsigned before = resolve_expected.submits;
     pipe->blit(pipe, &blit);
-    assert(resolve_expected.submits == before + 1 && sample_expected.waits == sample_expected.submits);
+    assert(resolve_expected.submits == before + passes && sample_expected.waits == sample_expected.submits);
     struct pipe_blit_info empty = blit;
     empty.scissor.maxx = empty.scissor.minx;
     pipe->blit(pipe, &empty);
-    assert(resolve_expected.submits == before + 1);
+    assert(resolve_expected.submits == before + passes);
     struct pipe_fence_handle *fence = NULL;
     pipe->flush(pipe, &fence, 0);
     assert(fence && pipe->screen->fence_finish(pipe->screen, pipe, fence, 0));
@@ -3760,8 +3772,7 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         const unsigned raster_mask = variant == SAMPLE_DRAW_PIXEL_MASK ? 11u :
             variant == SAMPLE_DRAW_RASTER_MASK ? 5u : ~0u;
         sample_draw_case(pipe, sources, live_samples, variant, raster_mask);
-    } else if (live_directory) {
-        assert(live_resolve);
+    } else if (live_resolve) {
         sample_resolve_case(pipe, live_resolve);
     } else if (sampler_array) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
@@ -3811,7 +3822,8 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         const unsigned resolves = sizeof(sample_resolves) / sizeof(sample_resolves[0]);
         for (unsigned i = 0; i < resolves; ++i)
             sample_resolve_case(pipe, &sample_resolves[i]);
-        assert(resolve_expected.submits == resolves && sample_expected.submits == draws + resolves &&
+        /* The three packed RGB formats each emit two extra columns. */
+        assert(resolve_expected.submits == resolves + 6 && sample_expected.submits == draws + resolve_expected.submits &&
             sample_expected.waits == sample_expected.submits);
     }
     pipe->destroy(pipe);
@@ -3827,13 +3839,16 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
                               "Gallium cube-array face draw and sampling passed protected admission.");
         return 0;
     }
+    if (live_resolve) {
+        printf("Gallium %s resolve %s.\n", live_resolve->name,
+               live_directory ? "retired with observed GPU mapping cleanup" : "passed protected admission");
+        return 0;
+    }
     if (live_directory) {
         if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT)
             printf("Gallium %ux layered draws retired with observed GPU mapping cleanup.\n", live_samples);
-        else if (sources)
-            printf("Gallium %ux sample draw retired with observed GPU mapping cleanup.\n", live_samples);
         else
-            puts("Gallium four-tile sample resolve retired with observed GPU mapping cleanup.");
+            printf("Gallium %ux sample draw retired with observed GPU mapping cleanup.\n", live_samples);
         return 0;
     }
     if (variant == SAMPLE_DRAW_SCREEN_LINEAR) {
@@ -4066,11 +4081,13 @@ int main(int argc, char **argv)
         sample_expected.sampler_index = !strcmp(argv[5], "6") ? 9 : 6;
         return sample_fixture(argv[2], argv[3], argv[4], SAMPLE_DRAW_NESTED_SAMPLER_ARRAY, NULL, 1);
     }
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) {
-        const char *name = argc == 4 ? "rgba8" : argv[4];
+    if (((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-resolve-live")) ||
+        (argc == 4 && !strcmp(argv[1], "--sample-resolve-preflight"))) {
+        const bool live = !strcmp(argv[1], "--sample-resolve-live");
+        const char *name = !live ? argv[3] : argc == 4 ? "rgba8" : argv[4];
         for (unsigned i = 0; i < sizeof(sample_resolves) / sizeof(sample_resolves[0]); ++i)
             if (!strcmp(name, sample_resolves[i].name))
-                return sample_fixture(NULL, argv[2], argv[3], SAMPLE_DRAW_COVERAGE, &sample_resolves[i], 0);
+                return sample_fixture(NULL, argv[2], live ? argv[3] : NULL, SAMPLE_DRAW_COVERAGE, &sample_resolves[i], 0);
         fprintf(stderr, "unknown Gallium resolve case %s\n", name);
         return 2;
     }
