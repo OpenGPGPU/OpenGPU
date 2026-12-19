@@ -183,8 +183,11 @@ static void check_advanced_blend(const struct drm_opengpu_submit_tessellation_jo
     const char *dither = getenv("OPENGPU_TEST_JOINT_DITHER");
 #define GFS(field) OPENGPU_TYPED_FRAGMENT_STATE_##field##_WORD
     assert(draw->state_count == 1 && state[GFS(VERSION)] == 3 && state[GFS(BLEND_VERSION)] == 3);
+    const bool coverage = getenv("OPENGPU_TEST_JOINT_ALPHA_TO_COVERAGE") != NULL;
     assert(state[GFS(TESTS_VERSION)] == (dither && !strcmp(dither, "on") ?
-            OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER : 1));
+        (coverage ? OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER_COVERAGE :
+                    OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ORDERED_DITHER) :
+        (coverage ? OPENGPU_TYPED_FRAGMENT_STATE_TESTS_VERSION_ALPHA_TO_COVERAGE : 1)));
     assert(state[GFS(FRAGMENT_COLORMASK)] == 1 && state[GFS(FRAGMENT_COLORTYPES0)] == 0);
     assert(state[GFS(BLEND_BUFFERS0)] == (1u | (15u << 23) | (1u << 27) | ((mode - BLEND_MULTIPLY) << 28)));
 #undef GFS
@@ -1834,6 +1837,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
 
     struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}};
     blend.dither = dither && !strcmp(dither, "on");
+    blend.alpha_to_coverage = getenv("OPENGPU_TEST_JOINT_ALPHA_TO_COVERAGE") != NULL;
     if (advanced_blend)
         blend.advanced_blend_func = advanced_mode;
     if (indexed_blend) {
@@ -4508,6 +4512,9 @@ int main(int argc, char **argv)
     const char *sample_recipe = getenv("OPENGPU_TEST_JOINT_SAMPLE_INPUTS");
     const bool minimum_samples = sample_recipe && !strcmp(sample_recipe, "minimum");
     const bool sample_inputs = sample_recipe && !minimum_samples;
+    if (getenv("OPENGPU_TEST_JOINT_ALPHA_TO_COVERAGE") &&
+        (!sample_inputs || strcmp(sample_recipe, "qualifiers") || selected_advanced_blend_mode() != BLEND_MULTIPLY))
+        return 2;
     if (sample_recipe && (ordinary_domain < 0 || !advanced_blend || use_fixture_profile ||
         getenv("OPENGPU_TEST_ADVANCED_BLEND_BARRIER") || getenv("OPENGPU_TEST_ADVANCED_BLEND_SRGB")))
         return 2;

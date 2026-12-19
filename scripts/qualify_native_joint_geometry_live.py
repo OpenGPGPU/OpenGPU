@@ -112,6 +112,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    producer_memory_mib=None, projective_textures=False, volume_textures=False,
                    projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
                    varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False, joint_dither=None,
+                   joint_alpha_to_coverage=False,
                    attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
                    volume_recovery=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
@@ -162,6 +163,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_JOINT_SAMPLE_INPUTS'] = 'minimum' if joint_sample_inputs == 'minimum' else 'qualifiers'
     if joint_dither is not None:
         environment['OPENGPU_TEST_JOINT_DITHER'] = joint_dither
+    if joint_alpha_to_coverage:
+        environment['OPENGPU_TEST_JOINT_ALPHA_TO_COVERAGE'] = '1'
     if indexed_blend == 'signed':
         environment['OPENGPU_TEST_JOINT_SIGNED_MRT'] = '1'
     if mesa_root is not None:
@@ -550,6 +553,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              projective_textures=False, volume_textures=False,
              projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
              sample_followup_profile=None, joint_sample_inputs=False, joint_dither=None, attachmentless_sample_mode=None,
+             joint_alpha_to_coverage=False,
              ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
              volume_recovery=False):
     session, results = directory / 'session', directory / 'results'
@@ -576,6 +580,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
                                          joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
+                                         joint_alpha_to_coverage=joint_alpha_to_coverage,
                                          attachmentless_sample_mode=attachmentless_sample_mode)
         else:
             context, rows = original_records(inputs, initial, recovery=recovery)
@@ -952,6 +957,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         verilator=False, producer_memory_mib=None, projective_textures=False, volume_textures=False,
         projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False,
         texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False, joint_dither=None,
+        joint_alpha_to_coverage=False,
         attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
         volume_recovery=False):
     sampler_arrays = sampler_arrays or varying_capacity
@@ -1194,6 +1200,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     wide_raster_shape=wide_raster_shape,
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
                     joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
+                    joint_alpha_to_coverage=joint_alpha_to_coverage,
                     attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw,
                     stage_precision=stage_precision, precision_recovery=precision_recovery,
                     volume_recovery=volume_recovery)
@@ -1250,6 +1257,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        ordinary_gs_draw=ordinary_gs_draw, stage_precision=stage_precision,
                                        precision_recovery=precision_recovery, volume_recovery=volume_recovery,
                                        joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
+                                       joint_alpha_to_coverage=joint_alpha_to_coverage,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
@@ -1376,6 +1384,8 @@ def main():
                         help='qualify GJP6 shader qualifiers or Gallium minimum sample shading during advanced blend')
     parser.add_argument('--joint-dither', choices=('off', 'on'),
                         help='use a linear RGBA8 target on GSS7 with joint sample qualifiers and multiply blending')
+    parser.add_argument('--joint-alpha-to-coverage', action='store_true',
+                        help='intersect fragment alpha coverage with the four-sample shader mask on a GJP6 patch')
     fixture.add_argument('--ordinary-sampler-arrays', choices=MESA_DOMAINS,
                          help='replay Gallium stage sampler arrays on the checked GJP5 draw path')
     fixture.add_argument('--ordinary-sampler-array-attributes', choices=MESA_DOMAINS,
@@ -1519,9 +1529,9 @@ def main():
                                      args.advanced_blend_srgb or args.advanced_blend_barrier or
                                      args.build_only):
         parser.error('--joint-sample-inputs requires --verilator and one linear --ordinary-advanced-blend draw')
-    if args.joint_dither is not None and (args.joint_sample_inputs != 'qualifiers' or
-                                          advanced_blend != 'multiply' or args.joint_then_sample):
-        parser.error('--joint-dither requires --joint-sample-inputs and one multiply draw')
+    if (args.joint_dither is not None or args.joint_alpha_to_coverage) and (
+            args.joint_sample_inputs != 'qualifiers' or advanced_blend != 'multiply' or args.joint_then_sample):
+        parser.error('joint dither and alpha-to-coverage require --joint-sample-inputs and one multiply draw')
     if args.reuse_shared_model and not (args.build_only and args.shared_model):
         parser.error('--reuse-shared-model requires --build-only and --shared-model')
     if args.shard_cache is not None and not args.build_only:
@@ -1655,6 +1665,7 @@ def main():
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
         joint_sample_inputs=args.joint_sample_inputs, joint_dither=args.joint_dither,
+        joint_alpha_to_coverage=args.joint_alpha_to_coverage,
         attachmentless_sample_mode=attachmentless_sample_mode,
         ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision, precision_recovery=precision_recovery,
         volume_recovery=volume_recovery)
@@ -1665,6 +1676,10 @@ def main():
         patches = 'sample-shaded PATCHES' if args.joint_sample_inputs else 'PATCHES'
         print(f'Original Gallium {patches} and sample-qualified draws verified pixels, retained memory, '
               'and acknowledged retirement and cleanup in one protected context.')
+    elif args.joint_alpha_to_coverage:
+        target = 'RGBA32F' if args.joint_dither is None else f'RGBA8 with dither {args.joint_dither}'
+        print(f'Original Gallium {ordinary_draw} PATCHES verified alpha-to-coverage and shader masking on '
+              f'{target}, allocation guards and acknowledged cleanup on GJP6.')
     elif args.joint_dither is not None:
         print(f'Original Gallium {ordinary_draw} PATCHES matched RGBA8 multiply blending with dither '
               f'{args.joint_dither}, allocation guards and cleanup on GSS7/GJP6.')

@@ -1874,6 +1874,36 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     verify_advanced_blend_image(image, 'multiply', False, joint_sample_inputs=True, dither=dither)
                 image[offset] ^= 1
 
+    def test_joint_alpha_masks_out_sample_two_before_dither(self):
+        from native_joint_geometry_mesa_oracle import verify_advanced_blend_image
+        import qualify_native_joint_geometry_live as controller
+
+        command = controller.docker_command(Path('/joint-out'), 'alpha', 30, mesa_root=Path('/gpu'),
+            pixel_mask=True, ordinary_domain=0, advanced_blend='multiply',
+            joint_sample_inputs='qualifiers', joint_alpha_to_coverage=True)
+        self.assertIn('OPENGPU_TEST_JOINT_ALPHA_TO_COVERAGE=1', command)
+        args = ['geometry-live', '--verilator', '--executor-build', str(ROOT), '--dut-dir', str(ROOT),
+                '--ordinary-advanced-blend', 'isoline', '--joint-alpha-to-coverage']
+        with patch.object(sys, 'argv', args), patch('sys.stderr'), self.assertRaises(SystemExit):
+            controller.main()
+        with (patch.object(sys, 'argv', args + ['--joint-sample-inputs', 'qualifiers']),
+              patch('builtins.print'), patch.object(controller, 'run') as run):
+            controller.main()
+            self.assertTrue(run.call_args.kwargs['joint_alpha_to_coverage'])
+        for dither, pixels in ((False, '25453ecf 255b4acf 25453ecf'), (True, '24453ecf 255c4bcf 25463fcf')):
+            image = bytearray((bytes((27, 59, 95, 159)) * 64).ljust(4096, b'\xa5'))
+            for index, word in zip((20, 24, 36), pixels.split(), strict=True):
+                image[4 * index:4 * index + 4] = bytes.fromhex(word)
+            flags = dict(joint_sample_inputs='qualifiers', dither=dither)
+            verify_advanced_blend_image(image, 'multiply', False, alpha_to_coverage=True, **flags)
+            with self.assertRaises(ValueError):
+                verify_advanced_blend_image(image, 'multiply', False, **flags)
+            for index in (20, 21, 22, 23, 24, 26, 36, 38, 63):
+                image[4 * index] ^= 1
+                with self.assertRaises(ValueError):
+                    verify_advanced_blend_image(image, 'multiply', False, alpha_to_coverage=True, **flags)
+                image[4 * index] ^= 1
+
     def test_advanced_blend_checks_distinct_joint_samples(self):
         from native_joint_geometry_mesa_oracle import (
             advanced_blend_clear, advanced_blend_sample, verify_advanced_blend_image,
