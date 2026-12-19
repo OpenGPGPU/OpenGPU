@@ -481,7 +481,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += texture_capabilities
         if public_gles_textures in ('3.1 line-guard-band draw', '3.1 point-guard-band draw',
                                     '3.2 helper-derivatives draw', '3.2 fused-rounding draw',
-                                    '3.2 stage-precision draw', '3.2 region-copy draw', '3.2 multisample-copy draw'):
+                                    '3.2 stage-precision draw', '3.2 region-copy draw', '3.2 multisample-copy draw',
+                                    '3.2 typed-blit draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
         if public_gles_textures in ('3.2 region-copy draw', '3.2 multisample-copy draw') or (
@@ -2017,6 +2018,8 @@ def main(argv=None):
                                     'projected lookups across three original mip levels'),
             '3.2 region-copy draw': (verify_public_gles31_projective_draw,
                                      'projected lookups across three copied original mip levels'),
+            '3.2 typed-blit draw': (verify_public_gles31_projective_draw,
+                                    'projected lookups across three scaled original mip levels'),
             '3.2 multisample-copy draw': (partial(verify_public_gles31_multisample_draw, copied=True),
                                           'the copied sample window and surrounding clear pixels'),
             '3.1 projective-offset draw': (partial(verify_public_gles31_projective_draw, offsets=True),
