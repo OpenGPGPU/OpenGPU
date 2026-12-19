@@ -1182,6 +1182,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
             require(lines.count(success) == 1, 'geometry producer did not confirm acknowledged DUT cleanup')
+            print(f'Verified device profile GJP{discovery.geometry_version} and acknowledged producer cleanup.')
             return records
     except BaseException as error:
         keep = True
@@ -1566,51 +1567,51 @@ def main():
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement.')
     elif args.compressed_read_fault_recovery:
         print(f'Original Gallium {ordinary_draw} PATCHES draws verified fragment compressed read fault retirement '
-              'and healthy reuse of the compressed source on one GJP5 DUT.')
+              'and healthy reuse of the compressed source on one DUT.')
     elif args.compressed_read_fault:
         print(f'Original Gallium {ordinary_draw} PATCHES draw propagated the fragment compressed read fault, '
-              'preserved four multisampled attachments and acknowledged retirement on GJP5.')
+              'preserved four multisampled attachments and acknowledged retirement.')
     elif args.ordinary_gs_draw:
         print(f'Original Gallium {ordinary_draw} ordinary GS draw verified pixels, allocation guards, '
-              'retirement and cleanup through the joint route on GJP3.')
+              'retirement and cleanup through the joint route.')
     elif compressed_textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified five compressed mip views, '
-              'four multisampled color attachments and acknowledged retirement on GJP5.')
+              'four multisampled color attachments and acknowledged retirement.')
     elif args.ordinary_sampler_array_attributes:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked all 16 vertex attributes, 16 sampler bindings '
-              'and 12 uniform blocks per graphics stage, four multisampled attachments and retirement on GJP5.')
+              'and 12 uniform blocks per graphics stage, four multisampled attachments and retirement.')
     elif args.ordinary_varying_capacity:
         print('Original Gallium triangle PATCHES draw checked 60 linked GS/FS components, 16 vertex attributes and bindings, '
               '16 samplers and 12 uniform blocks per stage, four multisampled attachments and '
-              'acknowledged retirement on GJP5.')
+              'acknowledged retirement.')
     elif texture_extents:
         shape = ('256×256×256 RGBA8' if texture_extents == 'volume' else
                  ('2048×2048 ASTC 2D', '256-layer stencil array', '2048×2048 ASTC cube')[ordinary_domain])
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked {shape} last texels, '
-              'four multisampled attachments and acknowledged retirement on GJP5.')
+              'four multisampled attachments and acknowledged retirement.')
     elif ordinary_domain is not None and textures:
         print(f'Original Gallium {ordinary_draw} PATCHES draw checked stage texture bindings, '
               'four multisampled color attachments and acknowledged device retirement.')
     elif args.buffer_textures:
-        print('Original Mesa GJP5 checked five-stage buffer fetch and size, MRT4 samples and '
+        print('Original Mesa checked five-stage buffer fetch and size, MRT4 samples and '
               'acknowledged retirement across all three domains.')
     elif args.gather_textures:
-        print('Original Mesa GJP5 checked five-stage 2D gather and both offset forms, MRT4 samples and '
+        print('Original Mesa checked five-stage 2D gather and both offset forms, MRT4 samples and '
               'acknowledged retirement across all three domains.')
     elif args.layered_textures:
-        print('Original Mesa GJP5 checked cube-array gather and sampling and unsigned stencil array fetch, '
+        print('Original Mesa checked cube-array gather and sampling and unsigned stencil array fetch, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.multisample_textures:
-        print('Original Mesa GJP5 checked 2D multisample and array fetches and size queries, '
+        print('Original Mesa checked 2D multisample and array fetches and size queries, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.border_textures:
-        print('Original Mesa GJP5 checked nearest and linear border samples and unsigned border gathers, '
+        print('Original Mesa checked nearest and linear border samples and unsigned border gathers, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.sampler_arrays:
-        print('Original Mesa GJP5 checked the selected sampler array elements on all five linked graphics stages, '
+        print('Original Mesa checked the selected sampler array elements on all five linked graphics stages, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.checked_textures:
-        print('Original Mesa GJP5 checked 96 stage bindings, VS, TCS, TES, GS and FS texture outputs, '
+        print('Original Mesa checked 96 stage bindings, VS, TCS, TES, GS and FS texture outputs, '
               'MRT4 samples and acknowledged retirement across all three domains.')
     elif args.patch_reply_recovery:
         print(f'Original Mesa geometry DUT exercised {args.patch_reply_recovery} for held {args.hold_patch_reply} '

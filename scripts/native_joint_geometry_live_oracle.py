@@ -102,6 +102,11 @@ class GeometryProfile:
     registers: tuple[tuple[int, int], ...]
 
     @property
+    def geometry_version(self):
+        # The low byte of the validated GJP discovery word is the ABI version.
+        return dict(self.words)[0x600] & 0xff
+
+    @property
     def discovery(self):
         return self.words + self.registers
 
