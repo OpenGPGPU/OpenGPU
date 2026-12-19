@@ -1246,6 +1246,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-projective-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 projective draw',
                       help='check implicit, explicit and gradient LOD after projection')
+    mode.add_argument('--public-gles31-projective-offset-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 projective-offset draw',
+                      help='check signed texel offsets and an integer fetch driven by textureSize')
     mode.add_argument('--public-gles32-helper-derivatives-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 helper-derivatives draw',
                       help='replay a GLES 3.2 draw with helper lanes, quad differences and discard')
@@ -1949,6 +1952,8 @@ def main(argv=None):
                                  'the discard framebuffer output'),
             '3.1 projective draw': (verify_public_gles31_projective_draw,
                                     'projected lookups across three original mip levels'),
+            '3.1 projective-offset draw': (partial(verify_public_gles31_projective_draw, offsets=True),
+                                           'projected offsets, mip size and offset integer fetch'),
             '3.2 helper-derivatives draw': (partial(verify_public_gles32_fragment_draw, case='helpers'),
                                              'quad gathers, helper derivatives and discard'),
             '3.2 fused-rounding draw': (partial(verify_public_gles32_fragment_draw, case='rounding'),
