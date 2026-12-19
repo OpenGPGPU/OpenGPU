@@ -1,0 +1,71 @@
+--- a/src/mesa/state_tracker/st_glsl_to_ir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_ir.cpp
+@@ -27,4 +27,5 @@
+ #include "compiler/glsl/glsl_parser_extras.h"
+ #include "compiler/glsl/ir_optimization.h"
++#include "compiler/glsl/linker_util.h"
+ #include "compiler/glsl/program.h"
+
+@@ -32,4 +33,52 @@
+ #include "st_shader_cache.h"
+ #include "st_program.h"
++
++/* Count linked TCS outputs before varying packing. The invocation
++ * dimension of a per-vertex array is accounted for by vertices_out.
++ * The two level arrays have separate storage. gl_BoundingBox consumes
++ * patch components like any other statically written patch output.
++ */
++static bool
++check_opengpu_tess_outputs(struct gl_context *ctx,
++                           struct gl_shader_program *prog,
++                           struct gl_linked_shader *shader)
++{
++   unsigned long long vertex = 0, patch = 0;
++   foreach_in_list(ir_instruction, node, shader->ir) {
++      const ir_variable *var = node->as_variable();
++      if (!var || var->data.mode != ir_var_shader_out || !var->data.assigned)
++         continue;
++      if (var->data.location == VARYING_SLOT_TESS_LEVEL_INNER ||
++          var->data.location == VARYING_SLOT_TESS_LEVEL_OUTER)
++         continue;
++
++      if (var->data.patch) {
++         patch += var->type->component_slots();
++      } else {
++         if (!var->type->is_array()) {
++            linker_error(prog, "expected an array for TCS per-vertex output %s\n",
++                         var->name);
++            return false;
++         }
++         vertex += var->type->fields.array->component_slots();
++      }
++   }
++
++   const unsigned max_vertex = ctx->Const.Program[MESA_SHADER_TESS_CTRL].MaxOutputComponents;
++   const unsigned long long total =
++      shader->Program->info.tess.tcs_vertices_out * vertex + patch;
++   if (vertex > max_vertex)
++      linker_error(prog, "too many TCS per-vertex output components (%llu/%u)\n",
++                   vertex, max_vertex);
++   else if (patch > ctx->Const.MaxTessPatchComponents)
++      linker_error(prog, "too many TCS per-patch output components (%llu/%u)\n",
++                   patch, ctx->Const.MaxTessPatchComponents);
++   else if (total > ctx->Const.MaxTessControlTotalOutputComponents)
++      linker_error(prog, "too many TCS total output components (%llu/%u)\n",
++                   total, ctx->Const.MaxTessControlTotalOutputComponents);
++   else
++      return true;
++   return false;
++}
+
+ static GLboolean
+@@ -61,4 +110,9 @@
+       const struct gl_shader_compiler_options *options =
+             &ctx->Const.ShaderCompilerOptions[stage];
++
++      if (stage == MESA_SHADER_TESS_CTRL &&
++          !strcmp(pscreen->get_name(pscreen), "opengpu") &&
++          !check_opengpu_tess_outputs(ctx, prog, shader))
++         return GL_FALSE;
+
+       enum pipe_shader_type ptarget = pipe_shader_type_from_mesa(stage);
