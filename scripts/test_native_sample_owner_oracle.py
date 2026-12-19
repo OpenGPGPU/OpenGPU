@@ -74,6 +74,12 @@ class VertexFetchOracleTests(unittest.TestCase):
 
 
 class ScreenLinearOracleTests(unittest.TestCase):
+    def test_d24_plane_translation_straddles_the_half_depth_tie(self):
+        positions = oracle.d24_plane_positions()
+        self.assertEqual(oracle.d24_plane_codes(positions), (0x7fffff, 0x800000))
+        with self.assertRaisesRegex(ValueError, 'common resolution step'):
+            oracle.d24_plane_codes(positions[:3] * 2)
+
     def test_six_plane_clip_preserves_shared_edge_owner_at_both_scales(self):
         for clockwise, alpha in ((False, 64), (True, 32)):
             rows = oracle.shared_edge_clip_rows(clockwise)

@@ -11847,7 +11847,7 @@ static int public_es31_depth_write_mask(const char *graphics_profile, const char
 }
 
 static int public_es31_d24_depth_quantization(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+    const char *directory, bool translated)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -11879,7 +11879,20 @@ static int public_es31_d24_depth_quantization(const char *graphics_profile, cons
         3.0f, -1.0f, -0.25f, 1.0f,
         -1.0f, 3.0f, -0.25f, 1.0f,
     };
-    const GLuint vertex = bind_gl_positions(mask_positions, sizeof(mask_positions), 0, 4);
+    /* Viewport (-128,-128,256,256) maps the common XY coordinates exactly
+     * to 1/256-pixel units. The center of pixel (0,0) is one signed edge
+     * unit inside BC. Projecting the two sets of Z gives an exact D24 step
+     * at all three vertices. Only the blue triangle should pass LESS. */
+    static const float planes[][4] = {
+        {20687 * 21 * 0x1p-19f, -5770 * 21 * 0x1p-19f, -0x1.f7fffcp-1f, 21.0f / 16},
+        {10807 * 0x1p-15f, 23062 * 0x1p-15f, -0x1p-24f, 1},
+        {-6709 * 0x1p-15f, -14555 * 0x1p-15f, -0x1p-24f, 1},
+        {20687 * 21 * 0x1p-19f, -5770 * 21 * 0x1p-19f, -0x1.f7fff4p-1f, 21.0f / 16},
+        {10807 * 0x1p-15f, 23062 * 0x1p-15f, 0x1p-23f, 1},
+        {-6709 * 0x1p-15f, -14555 * 0x1p-15f, 0x1p-23f, 1},
+    };
+    const GLuint vertex = translated ? bind_gl_positions(&planes[0][0], sizeof(planes), 0, 4) :
+                                       bind_gl_positions(mask_positions, sizeof(mask_positions), 0, 4);
     static const float mask_ids[] = {
         0.0f, 0.0f, 1.0f, 1.0f,
         0.0f, 0.0f, 1.0f, 1.0f,
@@ -11895,10 +11908,17 @@ static int public_es31_d24_depth_quantization(const char *graphics_profile, cons
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, NULL);
     glEnableVertexAttribArray(1);
     glVertexAttribDivisor(1, 0);
-    glViewport(0, 0, WIDTH, 4);
+    if (translated)
+        glViewport(-128, -128, 256, 256);
+    else
+        glViewport(0, 0, WIDTH, 4);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClearDepthf(0.3750000298023224f);
+    glClearDepthf(translated ? 0.5f : 0.3750000298023224f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (translated) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, 1, 1);
+    }
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_FALSE);
@@ -11928,9 +11948,11 @@ static int public_es31_d24_depth_quantization(const char *graphics_profile, cons
         glReadPixels(0, 0, WIDTH, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned y = 0; y < 4; ++y)
-            for (unsigned x = 0; x < WIDTH; ++x)
-                assert(!pixels[y][x][0] && !pixels[y][x][1] && pixels[y][x][2] == 255 &&
-                       pixels[y][x][3] == 255);
+            for (unsigned x = 0; x < WIDTH; ++x) {
+                const GLubyte blue = translated && (x || y) ? 0 : 255;
+                assert(!pixels[y][x][0] && !pixels[y][x][1] && pixels[y][x][2] == blue &&
+                       pixels[y][x][3] == blue);
+            }
     }
     glUseProgram(0);
     glDeleteProgram(program);
@@ -11942,8 +11964,8 @@ static int public_es31_d24_depth_quantization(const char *graphics_profile, cons
     glDeleteRenderbuffers(1, &depth);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 d24-depth-quantization draw completed with device readback." :
-                     "Default OpenGL ES 3.1 d24-depth-quantization draw passed protected submission.");
+    printf("Default OpenGL ES 3.1 d24-%s draw %s.\n", translated ? "translated-planes" : "depth-quantization",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 static int submit_public_es31_color_mask(unsigned long ioctl, void *argument)

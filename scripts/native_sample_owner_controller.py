@@ -1281,6 +1281,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-depth-write-mask-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 depth-write-mask draw',
                       help='replay a public GLES 3.1 masked depth-write draw')
+    mode.add_argument('--public-gles31-d24-translated-planes-draw', dest='public_gles_textures',
+                      action='store_const', const='3.1 d24-translated-planes draw',
+                      help='replay a pair of translated D24 triangles straddling the half-depth tie')
     mode.add_argument('--public-gles31-d24-depth-quantization-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 d24-depth-quantization draw',
                       help='replay a public GLES 3.1 D24 depth-quantization draw')
@@ -1936,6 +1939,8 @@ def main(argv=None):
                                      'the depth-equal framebuffer output'),
             '3.1 depth-write-mask draw': (verify_public_gles31_depth_write_mask_draw,
                                           'the depth-write-mask framebuffer output'),
+            '3.1 d24-translated-planes draw': (partial(verify_public_gles31_d24_depth_quantization_draw, translated=True),
+                                                'the translated D24 planes framebuffer output'),
             '3.1 d24-depth-quantization draw': (verify_public_gles31_d24_depth_quantization_draw,
                                                 'the d24-depth-quantization framebuffer output'),
             '3.1 color-mask draw': (verify_public_gles31_color_mask_draw,

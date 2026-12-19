@@ -7187,11 +7187,41 @@ def verify_public_gles31_depth_write_mask_draw(initial, returned, description, p
     return command
 
 
+def d24_plane_positions():
+    # One 1/256-pixel unit is 1/32768 in NDC under the 256-pixel viewport.
+    xy = ((20687, -5770), (10807, 23062), (-6709, -14555))
+    w = (21 / 16, 1, 1)
+    first = (-3 * w[0] / 4 + 2**-23, -2**-24, -2**-24)
+    delta = (2**-22, 3 * 2**-24, 3 * 2**-24)
+    return tuple((x * w[i] / 32768, y * w[i] / 32768, first[i] + plane * delta[i], w[i])
+                 for plane in (0, 1) for i, (x, y) in enumerate(xy))
+
+
+def d24_plane_codes(positions):
+    # Evaluate exact barycentrics at the sole scissored pixel center. Only
+    # per-vertex window depth is rounded to binary32 before interpolation.
+    codes, lower = [], None
+    for start in (0, 3):
+        triangle = [tuple(map(Fraction, p)) for p in positions[start:start + 3]]
+        xy = [(32768*x/w, 32768*y/w) for x, y, z, w in triangle]
+        weights = [fetch.edge(xy[i-2], xy[i-1], (128, 128)) for i in range(3)]
+        require(weights == [1, 342192423, 534484848], 'changed D24 plane edge distances')
+        depths = [Fraction(struct.unpack('<f', struct.pack('<f', (z+w)/(2*w)))[0]) for x, y, z, w in triangle]
+        if lower is None:
+            lower = depths
+        else:
+            require(all(b-a == Fraction(3, 1 << 25) for a, b in zip(lower, depths)),
+                    'D24 planes must be separated by one common resolution step')
+        depth = sum(z*weight for z, weight in zip(depths, weights)) / sum(weights)
+        codes.append(round(depth * 0xffffff))
+    return tuple(codes)
+
+
 def verify_public_gles31_d24_depth_quantization_draw(initial, returned, description, programs, capture_data,
-                                               observed_profile, *, owner_profile):
+                                               observed_profile, *, owner_profile, translated=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=(
+        positions=d24_plane_positions() if translated else (
             (-1, -1, -0.2500000596046448, 1),
             (3, -1, -0.2500000596046448, 1),
             (-1, 3, -0.2500000596046448, 1),
@@ -7237,7 +7267,28 @@ def verify_public_gles31_d24_depth_quantization_draw(initial, returned, descript
     require(tuple(field(state, sc, name) for name in
                   ('tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite')) == (1, 0, 0),
             'GLES d24-depth-quantization did not program LESS with depth writes disabled')
-    rows = tuple(blue * 4 for _ in range(4))
+    if translated:
+        draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
+        dc = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
+        require(tuple(field(draw, dc, 'DRAW_VERTEX_VIEWPORT_' + name) for name in
+                      ('X', 'Y', 'EXTENTX', 'EXTENTY')) == (0xffffff80, 0xffffff80, 256, 256) and
+                tuple(field(draw, dc, 'DRAW_RASTER_SCISSOR' + name) for name in
+                      ('ENABLE', 'MINX', 'MINY', 'MAXX', 'MAXY')) == (1, 0, 0, 1, 1),
+                'wrong D24 translated planes viewport or scissor')
+        codes = d24_plane_codes(d24_plane_positions())
+        require(codes == (0x7fffff, 0x800000), 'D24 reference codes no longer straddle the LESS test')
+        rows = (blue + bytes(12), bytes(16), bytes(16), bytes(16))
+    else:
+        rows = tuple(blue * 4 for _ in range(4))
+    require(tuple(get('FRAME_IMAGE_VIEWS4_' + name) for name in
+                  ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE', 'WRITABLE', 'STORE')) ==
+            (4, 4, 16, 1, 1, 1), 'wrong masked D24 attachment view')
+    first, end = public_multisample_writable(space, writable, get('FRAME_IMAGE_VIEWS4_BASE'),
+                                             get('FRAME_IMAGE_VIEWS4_LIMIT'))
+    clears = struct.pack('<I', 0x800000 if translated else 0x600000) * 16
+    require(end - first == len(clears) and initial.read(first, len(clears)) == clears, 'incorrect D24 clear depth')
+    if returned is not None:
+        require(returned.read(first, len(clears)) == clears, 'masked D24 draw modified a depth code')
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        rows, height=4, width=4, depth_format=2)
     return command

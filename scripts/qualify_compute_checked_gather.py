@@ -40,6 +40,7 @@ GLES_BLEND_DRAWS = {
 }
 GLES_RESOURCE_DRAWS = {
     **GLES_BLEND_DRAWS,
+    '--gles31-d24-translated-planes-draw': 'two translated D24 planes near a half-depth tie',
     '--gles31-dual-stage-resources-draw': 'both stages at their resource limits',
     **{f'--gles31-full-input-{name}-draw': f'16 attributes, {8 * width}-bit restart indices and four instances'
        for name, width in INDEX_WIDTHS.items()},
