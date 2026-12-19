@@ -53,6 +53,7 @@ static unsigned ordinary_draw_index;
 static bool ordinary_compressed_fault;
 static bool ordinary_read_recovery;
 static bool ordinary_precision_recovery;
+static bool ordinary_volume_recovery;
 static int compressed_format_set = -1;
 static struct joint_compressed_view_expectation compressed_views[ARRAY_SIZE(stages)];
 static unsigned ordinary_syncobj, ordinary_waits;
@@ -1722,6 +1723,7 @@ static void submit_ordinary_draw(struct pipe_context *pipe, const char *sources,
         "%s\"records\":[", context, cpu_preflight ? "true" : "false",
         blend_barrier ? "\"framebufferBarrier\":true," :
         ordinary_precision_recovery ? "\"precisionReadFaultRecovery\":true," :
+        ordinary_volume_recovery ? "\"volumeReadFaultRecovery\":true," :
         ordinary_read_recovery ? "\"compressedReadFaultRecovery\":true," : "");
     for (unsigned record = 0; record < framebuffer_count; ++record) {
         struct pipe_framebuffer_state *framebuffer = &framebuffers[record];
@@ -4273,7 +4275,8 @@ int main(int argc, char **argv)
     ordinary_compressed_fault = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT") != NULL;
     const bool compressed_recovery = getenv("OPENGPU_TEST_COMPRESSED_READ_FAULT_RECOVERY") != NULL;
     ordinary_precision_recovery = getenv("OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY") != NULL;
-    ordinary_read_recovery = compressed_recovery || ordinary_precision_recovery;
+    ordinary_volume_recovery = getenv("OPENGPU_TEST_VOLUME_READ_FAULT_RECOVERY") != NULL;
+    ordinary_read_recovery = compressed_recovery || ordinary_precision_recovery || ordinary_volume_recovery;
     const char *format_set = getenv("OPENGPU_TEST_COMPRESSED_FORMAT_SET");
     if (format_set) {
         char *end;
@@ -4284,6 +4287,7 @@ int main(int argc, char **argv)
         compressed_format_set = value;
     }
     if (((ordinary_compressed_fault || compressed_recovery) && ordinary_compressed < 0) ||
+        (ordinary_volume_recovery && (ordinary_volume < 0 || compressed_recovery || ordinary_precision_recovery)) ||
         (ordinary_precision_recovery && (ordinary_buffer < 0 || compressed_recovery)) ||
         (ordinary_read_recovery && (cpu_preflight || ordinary_compressed_fault)))
         return 2;

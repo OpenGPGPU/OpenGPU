@@ -112,7 +112,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    producer_memory_mib=None, projective_textures=False, volume_textures=False,
                    projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False, texture_extents=False,
                    varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-                   attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False):
+                   attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
+                   volume_recovery=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -131,6 +132,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_TESS_LEVEL_INDEX'] = str(DYNAMIC_LEVEL_MODES[tessellation_mode])
     if instanced_patches:
         environment['OPENGPU_TEST_INSTANCED_PATCHES'] = '1'
+    if volume_recovery:
+        environment['OPENGPU_TEST_VOLUME_READ_FAULT_RECOVERY'] = '1'
     if precision_recovery:
         environment['OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY'] = '1'
     if compressed_read_fault:
@@ -536,11 +539,12 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              projective_textures=False, volume_textures=False,
              projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False, texture_extents=False, varying_capacity=False,
              sample_followup_profile=None, joint_sample_inputs=False, attachmentless_sample_mode=None,
-             ordinary_gs_draw=False, stage_precision=False, precision_recovery=False):
+             ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
+             volume_recovery=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
-    read_recovery = compressed_recovery or precision_recovery
+    read_recovery = compressed_recovery or precision_recovery or volume_recovery
     wait_file(directory / 'build/producer-build.json', bridge, None, timeout)
     for path in (layout, memory, first):
         wait_file(path, bridge, None, timeout)
@@ -556,7 +560,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          uniform_rebind=uniform_rebind, patch_endpoints=patch_endpoints,
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
                                          paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
-                                         precision_recovery=precision_recovery,
+                                         precision_recovery=precision_recovery, volume_recovery=volume_recovery,
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
@@ -598,7 +602,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
     base_programs = None
     previous = memory
     original_satp = None
-    original_compressed_line = None
+    original_texture_line = None
     try:
         with ExitStack() as snapshots:
             initial = snapshots.enter_context(SparseMemory(memory))
@@ -628,6 +632,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                 patch_recovery = None
                 if paired_recovery:
                     _, mode, read_stage, uniform = PAIRED_RECOVERY_CASES[index % len(PAIRED_RECOVERY_CASES)]
+                elif volume_recovery and index == 0:
+                    mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'volume'
                 elif precision_recovery and index == 0:
                     mode, read_stage, uniform = FRAGMENT_READ_FAULT, 'fs', 'precision'
                 elif compressed_read_fault or (compressed_recovery and index == 0):
@@ -718,12 +724,12 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                         verify_gather_programs(code)
                     if compressed_textures:
                         verify_compressed_programs(code)
-                    if compressed_recovery:
-                        line = uniform_lines['fs']['compressed']
+                    if compressed_recovery or volume_recovery:
+                        line = uniform_lines['fs']['volume' if volume_recovery else 'compressed']
                         if index:
-                            require(line == original_compressed_line, 'compressed recovery replaced its faulted block')
+                            require(line == original_texture_line, 'texture recovery replaced its faulted line')
                         else:
-                            original_compressed_line = line
+                            original_texture_line = line
                     if shadow_gather_textures:
                         verify_shadow_gather_programs(code, row['domain'])
                     if layered_textures:
@@ -935,7 +941,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         verilator=False, producer_memory_mib=None, projective_textures=False, volume_textures=False,
         projective_shadow_textures=False, wide_raster_shape=None, polygon_offset=False,
         texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False,
-        attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False):
+        attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
+        volume_recovery=False):
     sampler_arrays = sampler_arrays or varying_capacity
     require(not projective_textures or (gather_textures and ordinary_domain is not None and verilator),
             'projective textures require the shared ordinary 4x4 texture fixture and a Verilator executor')
@@ -970,7 +977,10 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
     ordinary_textures = (sampler_arrays or buffer_textures or multisample_textures or
                          layered_textures or gather_textures or border_textures or shadow_gather_textures or
                          compressed_textures or volume_textures or projective_shadow_textures or texture_extents)
-    read_recovery = compressed_recovery or precision_recovery
+    read_recovery = compressed_recovery or precision_recovery or volume_recovery
+    require(not volume_recovery or (volume_textures == 'offset' and
+            not (stage_precision or compressed_textures or compressed_read_fault or compressed_recovery)),
+            'volume read recovery requires the projected 3D offset draw')
     require(not precision_recovery or (stage_precision and not (compressed_recovery or compressed_read_fault)),
             'precision read recovery requires the five-stage precision draw')
     require(not stage_precision or (ordinary_domain is not None and buffer_textures),
@@ -1172,7 +1182,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     polygon_offset=polygon_offset, texture_extents=texture_extents, varying_capacity=varying_capacity,
                     joint_then_sample=joint_then_sample, joint_sample_inputs=joint_sample_inputs,
                     attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw,
-                    stage_precision=stage_precision, precision_recovery=precision_recovery)
+                    stage_precision=stage_precision, precision_recovery=precision_recovery,
+                    volume_recovery=volume_recovery)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1224,7 +1235,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        texture_extents=texture_extents, varying_capacity=varying_capacity,
                                        sample_followup_profile=sample_followup_profile,
                                        ordinary_gs_draw=ordinary_gs_draw, stage_precision=stage_precision,
-                                       precision_recovery=precision_recovery,
+                                       precision_recovery=precision_recovery, volume_recovery=volume_recovery,
                                        joint_sample_inputs=joint_sample_inputs,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
             lines = (directory / 'producer.log').read_text().splitlines()
@@ -1370,6 +1381,8 @@ def main():
                          help='replay original Gallium projected depth comparison on the prepared Verilator model')
     fixture.add_argument('--ordinary-volume-textures', choices=MESA_DOMAINS,
                          help='replay original Gallium projective 3D mip sampling on the prepared Verilator model')
+    fixture.add_argument('--ordinary-volume-offset-recovery', choices=MESA_DOMAINS,
+                         help='fault the projected 3D mip line in FS and repeat the original draw')
     fixture.add_argument('--ordinary-volume-offsets', choices=MESA_DOMAINS,
                          help='replay five linked textureProjLodOffset samples with signed 3D offsets')
     fixture.add_argument('--ordinary-compressed-textures', choices=MESA_DOMAINS,
@@ -1453,7 +1466,7 @@ def main():
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_projective_textures or
                      args.ordinary_projective_shadow_textures or args.ordinary_shadow_gather_textures or
-                     args.ordinary_volume_textures or args.ordinary_volume_offsets or
+                     args.ordinary_volume_textures or args.ordinary_volume_offsets or args.ordinary_volume_offset_recovery or
                      args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents or
                      ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity
                       or attachmentless_sample_mode is not None else None))
@@ -1464,7 +1477,8 @@ def main():
     layered_textures = args.layered_textures or args.ordinary_layered_textures is not None
     projective_textures = args.ordinary_projective_textures is not None
     projective_shadow_textures = args.ordinary_projective_shadow_textures is not None
-    volume_textures = 'offset' if args.ordinary_volume_offsets else args.ordinary_volume_textures is not None
+    volume_recovery = args.ordinary_volume_offset_recovery is not None
+    volume_textures = 'offset' if args.ordinary_volume_offsets or volume_recovery else args.ordinary_volume_textures is not None
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None or projective_textures
     compressed_textures = args.ordinary_compressed_textures is not None
     texture_extents = 'volume' if args.ordinary_volume_extent else args.ordinary_texture_extents is not None
@@ -1614,7 +1628,8 @@ def main():
         polygon_offset=args.polygon_offset, texture_extents=texture_extents,
         varying_capacity=args.ordinary_varying_capacity, joint_then_sample=args.joint_then_sample,
         joint_sample_inputs=args.joint_sample_inputs, attachmentless_sample_mode=attachmentless_sample_mode,
-        ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision, precision_recovery=precision_recovery)
+        ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision, precision_recovery=precision_recovery,
+        volume_recovery=volume_recovery)
     if attachmentless_sample_mode is not None:
         print(f'Attachmentless Gallium PATCHES at {args.attachmentless_patch_samples} samples verified '
               'private frame state, memory guards, retirement and cleanup.')
@@ -1639,6 +1654,9 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement.')
+    elif volume_recovery:
+        print(f'Original Gallium {ordinary_draw} PATCHES preserved attachments on an FS volume read fault '
+              'and reused the original 3D mip on the same device.')
     elif precision_recovery:
         print(f'Ordinary Gallium {ordinary_draw} PATCHES verified the FS precision read fault, preserved '
               'both sets of attachments on failure and repeated all five stages on the same device.')
