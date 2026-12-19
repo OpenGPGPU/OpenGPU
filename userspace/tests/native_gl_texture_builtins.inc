@@ -4510,7 +4510,10 @@ static int submit_public_fragment_draw(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-enum public_fragment_case { FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION };
+enum public_fragment_case {
+    FRAGMENT_DISCARD, FRAGMENT_PROJECTIVE, FRAGMENT_PROJECTIVE_OFFSET,
+    FRAGMENT_HELPER, FRAGMENT_ROUNDING, FRAGMENT_STAGE_PRECISION
+};
 
 static void upload_projective_mips(void)
 {
@@ -4563,7 +4566,8 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    const bool es32 = test != FRAGMENT_DISCARD && test != FRAGMENT_PROJECTIVE;
+    const bool projective = test == FRAGMENT_PROJECTIVE || test == FRAGMENT_PROJECTIVE_OFFSET;
+    const bool es32 = test != FRAGMENT_DISCARD && !projective;
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
@@ -4587,7 +4591,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    if (test == FRAGMENT_PROJECTIVE) {
+    if (projective) {
         upload_projective_mips();
     } else {
         const GLubyte white[4] = {255, 255, 255, 255};
@@ -4602,7 +4606,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
         "#version 310 es\n precision highp float; uniform highp sampler2D tex;"
         "layout(location=0) out vec4 color;"
         "void main(){if(gl_FragCoord.x>2.5)discard; color=texture(tex,vec2(0.5,0.5))*vec4(1.0,0.0,0.0,1.0);}";
-    if (test == FRAGMENT_PROJECTIVE) {
+    if (projective) {
         label = "3.1 projective";
         vs = "#version 300 es\n in vec4 a0; void main(){gl_Position=a0;}";
         /* The divisor is uniform within a quad. Only the implicit samples
@@ -4614,6 +4618,17 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
              "color=vec4(textureProj(tex,p).r,textureProjLod(tex,p,2.0).g,"
              "textureProjGrad(tex,p,vec2(0.5,0.0),vec2(0.0,0.5)).b,"
              "textureProj(tex,vec4(-n.x,n.y,7.0,q)).a);}";
+        if (test == FRAGMENT_PROJECTIVE_OFFSET) {
+            label = "3.1 projective-offset";
+            fs = "#version 300 es\n precision highp float; precision highp int; uniform highp sampler2D tex;"
+                 "layout(location=0) out vec4 color; void main(){"
+                 "vec2 n=0.5*gl_FragCoord.xy; float q=gl_FragCoord.x<2.0?2.0:4.0;"
+                 "vec3 p=vec3(n,q); ivec2 a=textureSize(tex,1)-ivec2(0,1);"
+                 "color=vec4(textureProjOffset(tex,p,ivec2(-8,7)).r,"
+                 "textureProjLodOffset(tex,p,1.0,ivec2(-1,1)).g,"
+                 "textureProjGradOffset(tex,p,vec2(0.5,0.0),vec2(0.0,0.5),ivec2(1,0)).b,"
+                 "texelFetchOffset(tex,a,0,ivec2(-1,2)).a);}";
+        }
     } else if (test == FRAGMENT_HELPER) {
         /* Evaluate derivatives and implicit sampling before any nonuniform discard.
          * On the diagonal the uncovered quad neighbor alternates between X and Y. */
@@ -4693,7 +4708,12 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) {
                 const GLubyte *pixel = pixels[y][x];
-                if (test == FRAGMENT_PROJECTIVE) {
+                if (test == FRAGMENT_PROJECTIVE_OFFSET) {
+                    const unsigned shift = x >= 2, u = x >> shift, v = y >> shift;
+                    assert(pixel[0] == 12 + 4 * ((v + 3) % 4) + u &&
+                           pixel[1] == 108 + 4 * (1 - v / 2) + (1 - u / 2) &&
+                           pixel[2] == 140 + 4 * (v / 2) + (1 - u / 2) && pixel[3] == 121);
+                } else if (test == FRAGMENT_PROJECTIVE) {
                     const unsigned shift = x >= 2, u = x >> shift, v = y >> shift;
                     assert(pixel[0] == 12 + 4 * v + u && pixel[1] == 172 &&
                            pixel[2] == 140 + 4 * (v / 2) + u / 2 && pixel[3] == 108 + 4 * v + 3 - u);
