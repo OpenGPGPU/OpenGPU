@@ -11973,13 +11973,16 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
             'wrong number of original uncompressed texture bindings')
     outputs = [(word >> 26, word >> 12 & 7) for word, in struct.iter_unpack('<I', programs[1])
                if word & 127 == 0x2b and word >> 26 in (4, 5, 6, 28, 29)]
-    require(outputs == [(4, 0)] * count, f'wrong {group} checked sample instructions {outputs}')
+    expected = [(4, channel) for fmt, _, _ in formats
+                for channel in ((0, 3) if fmt in (2, 38, 46) else (0,))]
+    require(outputs == expected, f'wrong {group} checked sample instructions {outputs}')
     kind = {'signed': 2, 'unsigned': 1}.get(group, 0)
     # Mesa's st_convert_sampler forces integer textures to nearest mip
     # selection even on this single-level view.
     minimum = 2 if kind else 0
     sources = set()
     pixels = bytearray(16)
+    mismatches = []
     for slot, ((fmt, size, red), view) in enumerate(zip(formats, views, strict=True)):
         storage, size, data = gles_upload_storage(fmt, size, red, slot)
         binding = struct.unpack('<16I', space.read(root[8] + 64 * slot, 64))
@@ -12006,12 +12009,13 @@ def verify_public_gles31_uploads(initial, returned, description, programs, captu
                 f'format {fmt} lost its read-only input')
         sources.add(source)
         actual = space.read(base, extent)
-        require(actual == data,
-                f'format {fmt} changed the uploaded texels {actual.hex()}')
+        if actual != data:
+            mismatches.append(f'format {fmt}: expected {data.hex()}, got {actual.hex()}')
         channel, bit = divmod(slot, 4)
         for x in range(4):
             if (slot + 1) & (1 << x):
                 pixels[4 * x + channel] |= 17 << bit
+    require(not mismatches, f'changed upload rows {mismatches}')
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        bytes(pixels), height=1)
     return command
