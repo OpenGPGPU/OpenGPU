@@ -4733,6 +4733,7 @@ static void unpack_fragment_level(unsigned level, const GLubyte data[6][6][4])
     glGenBuffers(1, &pbo);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
     glBufferData(GL_PIXEL_UNPACK_BUFFER, end, bytes, GL_STATIC_DRAW);
+    assert(glGetError() == GL_NO_ERROR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 7);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 2);

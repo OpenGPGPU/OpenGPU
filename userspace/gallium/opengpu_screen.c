@@ -817,8 +817,10 @@ static struct pipe_resource *resource_create(struct pipe_screen *screen,
     if (!templ)
         return NULL;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
-    const struct opengpu_native_frame_limits *limits = native_attachment_limits(screen, templ->format,
-        templ->nr_samples, templ->bind);
+    /* Mesa pixel pack/unpack buffers carry both RENDER_TARGET and SAMPLER_VIEW
+     * on an R8_UNORM byte allocation. They have no framebuffer layout. */
+    const struct opengpu_native_frame_limits *limits = templ->target == PIPE_BUFFER ? NULL :
+        native_attachment_limits(screen, templ->format, templ->nr_samples, templ->bind);
     /* Existing single-level 2D RGBA8 views use the packed row pitch. A
      * mip chain needs independent offsets and pitches for every level. */
     const bool packed_rgba8 = templ->target == PIPE_TEXTURE_2D &&
