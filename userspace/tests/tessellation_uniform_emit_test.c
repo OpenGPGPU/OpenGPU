@@ -2,6 +2,7 @@
 /* Supplemental parser/admission tests with actual Mesa builders/parser. These
  * hand-built tokens are NOT original ESSL or GPU execution evidence. */
 #include "opengpu_native_tess_uniform_emit.h"
+#include "opengpu_native_texture_tgsi.h"
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_build.h"
 #include <assert.h>
@@ -554,12 +555,47 @@ static void check_ordinary_repeated_literals(void)
     assert(upper == 4 && lower == 3 && uses == 7);
 }
 
+static void check_texel_offsets(void)
+{
+    struct tgsi_full_instruction in = tgsi_default_full_instruction();
+    in.Texture.NumOffsets = 1;
+    in.Texture.ReturnType = TGSI_RETURN_TYPE_FLOAT;
+    in.TexOffsets[0] = (struct tgsi_texture_offset){
+        .File = TGSI_FILE_IMMEDIATE, .SwizzleX = 1, .SwizzleY = 3, .SwizzleZ = 0};
+    const uint32_t values[][4] = {{-1u, -8u, 8u, 7u}};
+    uint32_t word;
+    const unsigned allowed[] = {TGSI_TEXTURE_1D, TGSI_TEXTURE_SHADOW1D_ARRAY, TGSI_TEXTURE_2D,
+        TGSI_TEXTURE_2D_ARRAY, TGSI_TEXTURE_SHADOW2D, TGSI_TEXTURE_3D};
+    const unsigned expected[] = {8, 8, 0x78, 0x78, 0x78, 0xf78};
+    for (unsigned i = 0; i < sizeof(allowed) / sizeof(*allowed); ++i) {
+        in.Texture.Texture = allowed[i];
+        assert(opengpu_checked_texture_token(TGSI_OPCODE_TEX, &in.Texture));
+        assert(!opengpu_checked_texture_token(TGSI_OPCODE_TXQ, &in.Texture));
+        assert(opengpu_checked_texel_offset(&in, values, 1, &word) && word == expected[i]);
+    }
+    const unsigned denied[] = {TGSI_TEXTURE_CUBE, TGSI_TEXTURE_CUBE_ARRAY, TGSI_TEXTURE_BUFFER,
+        TGSI_TEXTURE_SHADOWCUBE, TGSI_TEXTURE_2D_MSAA, TGSI_TEXTURE_2D_ARRAY_MSAA};
+    for (unsigned i = 0; i < sizeof(denied) / sizeof(*denied); ++i) {
+        in.Texture.Texture = denied[i];
+        assert(!opengpu_checked_texture_token(TGSI_OPCODE_TEX, &in.Texture));
+        assert(!opengpu_checked_texture_token(TGSI_OPCODE_TXF, &in.Texture));
+    }
+    in.Texture.Texture = TGSI_TEXTURE_2D;
+    assert(opengpu_checked_texture_token(TGSI_OPCODE_TXF, &in.Texture));
+    in.Texture.NumOffsets = 2;
+    assert(!opengpu_checked_texture_token(TGSI_OPCODE_TXL, &in.Texture));
+    in.Texture.NumOffsets = 1;
+    assert(!opengpu_checked_texel_offset(&in, values, 0, &word));
+    in.TexOffsets[0].SwizzleY = 2;
+    assert(!opengpu_checked_texel_offset(&in, values, 1, &word));
+}
+
 /* Only identical immediate parameters can survive between ordinary samples.
  * A later valid position write must not hide an invalid sampler or an
  * instruction overflow. */
 static void check_ordinary_texture_parameters(void)
 {
-    enum { VALID, UNDECLARED, TOO_LONG };
+    enum { VALID, OFFSET, BELOW, ABOVE, BAD_INDEX, NON_LITERAL, UNDECLARED, TOO_LONG };
     for (unsigned mode = VALID; mode <= TOO_LONG; ++mode) {
         struct builder b = {0};
         b.h = (void *)b.t;
@@ -580,6 +616,10 @@ static void check_ordinary_texture_parameters(void)
         v.u[0].Float = 0.25f;
         v.u[1].Float = 0.5f;
         v.u[2].Float = 0.75f;
+        APPEND(&b, tgsi_build_full_immediate, v);
+        v.Immediate.DataType = TGSI_IMM_INT32;
+        v.u[0].Int = mode == BELOW ? -9 : -8;
+        v.u[1].Int = mode == ABOVE ? 8 : 7;
         APPEND(&b, tgsi_build_full_immediate, v);
         /* Reuse on the second and eighth samples. In between change S,
          * LOD, opcode, then the coordinate source from a literal to a
@@ -602,6 +642,12 @@ static void check_ordinary_texture_parameters(void)
             coord->SwizzleW = i < 3 ? 3 : 0;
             sample.Src[1].Register.File = TGSI_FILE_SAMPLER;
             sample.Src[1].Register.Index = mode == UNDECLARED && i == 7 ? 16 : (i & 1) * 15;
+            if (mode >= OFFSET && mode <= NON_LITERAL && (i == 1 || i == 6)) {
+                sample.Texture.NumOffsets = 1;
+                sample.TexOffsets[0] = (struct tgsi_texture_offset){
+                    .File = mode == NON_LITERAL ? TGSI_FILE_TEMPORARY : TGSI_FILE_IMMEDIATE,
+                    .Index = mode == BAD_INDEX ? 2 : 1, .SwizzleY = 1};
+            }
             APPEND(&b, tgsi_build_full_instruction, sample);
         }
         tes_move(&b, TGSI_FILE_OUTPUT, 0, 15, TGSI_FILE_IMMEDIATE, 0, 0);
@@ -613,7 +659,7 @@ static void check_ordinary_texture_parameters(void)
         saved = program;
         saved_layout = layout;
         int result = opengpu_native_vertex_uniform_compile_direct_textures(b.t, 128, &layout, &program);
-        if (mode != VALID) {
+        if (mode != VALID && mode != OFFSET) {
             assert(result && !memcmp(&program, &saved, sizeof(program)) &&
                    !memcmp(&layout, &saved_layout, sizeof(layout)));
             continue;
@@ -625,9 +671,13 @@ static void check_ordinary_texture_parameters(void)
             if ((word & 0x0200007f) != 0x0200002b) continue;
             if ((word >> 26) == 3) {
                 assert(((word >> 12) & 7) == pairs);
+                if (pairs == 6) {
+                    const bool shifted = mode == OFFSET && (samples == 1 || samples == 6);
+                    assert(((word >> 20) & 31) == (shifted ? 26 : 27));
+                }
                 ++pairs;
             } else if ((word >> 26) == 4) {
-                assert(pairs == (samples == 1 || samples == 7 ? 0 : 8));
+                assert(pairs == (mode == VALID && (samples == 1 || samples == 7) ? 0 : 8));
                 ++samples;
                 pairs = 0;
             }
@@ -641,6 +691,7 @@ int main(void)
     check_precise_integer_sources();
     check_fragment_face();
     check_ordinary_repeated_literals();
+    check_texel_offsets();
     check_ordinary_texture_parameters();
     check_tes_temporary_reuse();
     check_tes_compact_operands();
