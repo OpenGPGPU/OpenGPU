@@ -990,6 +990,11 @@ class JointGeometryLiveOracle(unittest.TestCase):
         self.assertIn('--geometry-projective-textures', projective[-1])
         self.assertNotIn('--geometry-gather-textures', projective[-1])
         self.assertTrue(projective[-1].endswith('--ordinary-gather-textures-1'))
+        offset = controller.docker_command(Path('/joint-out'), 'geometry-volume-offsets', 30,
+                                          mesa_root=Path('/gpu'), pixel_mask=True, ordinary_domain=0,
+                                          volume_textures='offset')
+        self.assertIn('--geometry-volume-offsets', offset[-1])
+        self.assertTrue(offset[-1].endswith('--ordinary-volume-textures-0'))
         layered = controller.docker_command(Path('/joint-out'), 'geometry-layered-textures', 30,
                                              mesa_root=Path('/gpu'), pixel_mask=True, layered_textures=True)
         self.assertIn('--geometry-layered-textures', layered[-1])
@@ -1538,6 +1543,35 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 struct.pack_into('<4I', expected, offset, *(a ^ b for a, b in zip(original, masks)))
             self.assertEqual(expected, expected_image(3, pixel_mask=True, ordinary=True, tessellation_domain=domain,
                                                       checked_textures=True, volume_textures=True))
+
+    def test_projective_volume_offsets_require_all_five_packed_sources(self):
+        from native_joint_geometry_mesa_oracle import verify_projective_programs
+
+        def stage_code(stage, bad_offset=0, bad_reg=0):
+            scalar = stage == 3
+            opcode, shift = (0x0b, 25) if scalar else (0x0200002b, 26)
+            words = [0x18000053 if scalar else 0x82001057]
+            for pair in range(8):
+                if pair == 4:
+                    words.append((0x21f00d13 if scalar else 0x21f00513) ^ bad_offset)
+                    if not scalar:
+                        words.append(0x5e054d57)
+                source = (26 ^ bad_reg) if pair == 6 else 0
+                words.append(opcode | 3 << shift | source << 20 | pair << 12)
+            words.append(0x00100d93 if scalar else 0x5e00bdd7)
+            words.extend(opcode | 4 << shift | c << 12 for c in range(4))
+            if scalar:
+                words.append(opcode | 6 << shift | 2 << 12)
+            return struct.pack(f'<{len(words)}I', *words)
+
+        programs = [stage_code(i) for i in range(5)]
+        verify_projective_programs(programs, volume='offset')
+        for i in range(5):
+            for bit, register in ((20, 0), (24, 0), (28, 0), (0, 1)):
+                changed = programs.copy()
+                changed[i] = stage_code(i, 1 << bit if bit else 0, register)
+                with self.subTest(stage=i, bit=bit), self.assertRaisesRegex(ValueError, 'signed 3D offsets'):
+                    verify_projective_programs(changed, volume='offset')
 
     def test_projective_shadow_compares_projected_reference_at_distinct_texels(self):
         address = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
