@@ -18,7 +18,8 @@ static void declaration(struct tokens *b,unsigned file,unsigned index,unsigned s
     APPEND(b,tgsi_build_full_declaration,d);
 }
 static void instruction(struct tokens *b,unsigned op){struct tgsi_full_instruction i=tgsi_default_full_instruction();i.Instruction.Opcode=op;i.Instruction.NumDstRegs=i.Instruction.NumSrcRegs=0;APPEND(b,tgsi_build_full_instruction,i);}
-static void build(struct tokens *b,unsigned primitive,unsigned invocations,unsigned max_vertices,uint32_t index,unsigned base){
+static void build_program(struct tokens *b,unsigned primitive,unsigned invocations,unsigned max_vertices,
+                          uint32_t index,unsigned base,unsigned op,unsigned sources){
     memset(b,0,sizeof(*b));b->h=(void *)b->t;*b->h=tgsi_build_header();struct tgsi_processor p=tgsi_build_processor(PIPE_SHADER_GEOMETRY,b->h);memcpy(b->t+1,&p,4);
     property(b,TGSI_PROPERTY_GS_INPUT_PRIM,primitive);property(b,TGSI_PROPERTY_GS_OUTPUT_PRIM,PIPE_PRIM_POINTS);
     property(b,TGSI_PROPERTY_GS_MAX_OUTPUT_VERTICES,max_vertices);property(b,TGSI_PROPERTY_GS_INVOCATIONS,invocations);
@@ -31,6 +32,15 @@ static void build(struct tokens *b,unsigned primitive,unsigned invocations,unsig
     i=tgsi_default_full_instruction();i.Instruction.Opcode=TGSI_OPCODE_MOV;i.Instruction.NumSrcRegs=i.Instruction.NumDstRegs=1;
     i.Dst[0].Register.File=TGSI_FILE_OUTPUT;i.Dst[0].Register.WriteMask=15;
     i.Src[0].Register.File=TGSI_FILE_INPUT;i.Src[0].Register.Dimension=1;i.Src[0].Dimension.Index=base;i.Src[0].Dimension.Indirect=1;i.Src[0].DimIndirect.File=TGSI_FILE_ADDRESS;
+    if(op!=TGSI_OPCODE_MOV){
+        i.Instruction.Opcode=op;
+        i.Instruction.NumSrcRegs=sources;
+        i.Instruction.Precise=1;
+        i.Src[1].Register.File=TGSI_FILE_IMMEDIATE;
+        i.Src[2]=i.Src[0];
+        i.Src[2].Register.SwizzleX=1;
+        i.Src[2].Register.SwizzleY=0;
+    }
     APPEND(b,tgsi_build_full_instruction,i);
     v=tgsi_default_full_immediate(); /* stream comes from original literal index0 */
     for(unsigned op=0;op<2;op++){
@@ -39,6 +49,9 @@ static void build(struct tokens *b,unsigned primitive,unsigned invocations,unsig
         i.Src[0].Register.File=TGSI_FILE_IMMEDIATE;i.Src[0].Register.SwizzleX=1;APPEND(b,tgsi_build_full_instruction,i);
     }
     instruction(b,TGSI_OPCODE_END);
+}
+static void build(struct tokens *b,unsigned primitive,unsigned invocations,unsigned max_vertices,uint32_t index,unsigned base){
+    build_program(b,primitive,invocations,max_vertices,index,base,TGSI_OPCODE_MOV,1);
 }
 /* Runtime branches must not borrow an ADDR definition from their sibling.
  * Conversely both-arm definitions dominate a continuation without any
@@ -145,6 +158,24 @@ static void check_output_limit(unsigned slots, bool layer, unsigned max_vertices
 
 int main(void){
     struct tokens b;struct opengpu_native_tess_input_map in=map(1),out=map(0);struct opengpu_native_geometry_program p;
+    const unsigned fused[]={TGSI_OPCODE_MAD,TGSI_OPCODE_FMA};
+    for(unsigned k=0;k<2;k++){
+        build_program(&b,PIPE_PRIM_LINES,1,2,0,0,fused[k],3);
+        assert(!opengpu_native_geometry_compile(b.t,b.h->HeaderSize+b.h->BodySize,&in,&out,&p));
+        unsigned count=0;
+        for(unsigned i=3;i+1<p.words;i++)if((p.code[i]&127)==0x43){
+            const unsigned r=22+count;
+            assert(p.code[i-3]==(0xf0000053u|26u<<15|26u<<7));
+            assert(p.code[i-2]==(0xf0000053u|27u<<15|27u<<7));
+            assert(p.code[i-1]==(0xf0000053u|r<<15|28u<<7));
+            assert(p.code[i]==(28u<<27|27u<<20|26u<<15|r<<7|0x43u));
+            assert(p.code[i+1]==(0xe0000053u|r<<15|r<<7));
+            count++;
+        }
+        assert(count==4);
+        build_program(&b,PIPE_PRIM_LINES,1,2,0,0,fused[k],2);
+        reject(&b,b.h->HeaderSize+b.h->BodySize,in,out);
+    }
     const unsigned modes[]={PIPE_PRIM_POINTS,PIPE_PRIM_LINES,PIPE_PRIM_TRIANGLES,PIPE_PRIM_LINES_ADJACENCY,PIPE_PRIM_TRIANGLES_ADJACENCY};
     const unsigned counts[]={1,2,3,4,6};
     for(unsigned k=0;k<5;k++)for(unsigned invocation=1;invocation<=32;invocation+=31){
