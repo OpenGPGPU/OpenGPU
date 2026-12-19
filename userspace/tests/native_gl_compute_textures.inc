@@ -8,6 +8,7 @@ static struct {
     bool border;
     bool msaa;
     bool flow;
+    bool offset;
     bool published;
     void *storage[ARRAY_SIZE(bos)];
     bool owned[ARRAY_SIZE(bos)];
@@ -152,10 +153,11 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         const int length = snprintf(path, sizeof(path), "%s/gather-input.json", public_compute.directory);
         assert(length > 0 && (size_t)length < sizeof(path));
         FILE *metadata = fopen(path, "wx");
-        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d,\"border\":%d,\"msaa\":%d}\n",
+        assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d,"
+                                   "\"border\":%d,\"msaa\":%d,\"offset\":%d}\n",
                                    (unsigned long long)physical, (unsigned long long)bytes,
                                    public_compute.buffer_signed, public_compute.buffer_float,
-                                   public_compute.border, public_compute.msaa) > 0 &&
+                                   public_compute.border, public_compute.msaa, public_compute.offset) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1, public_compute.flow);
@@ -209,6 +211,9 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         public_compute.msaa ?
             "{ float sampled = texelFetch(gatherView,ivec3(0,0,int(lane&1u)),int(lane>>1)).r; "
             "uint bits = floatBitsToUint(sampled); gathered = uvec4(bits,bits,0u,0u); }" :
+        public_compute.offset ?
+            "gathered = uvec4(textureLodOffset(gatherView,vec2(0.25),0.0,ivec2(-1,1)).r,"
+            "textureLodOffset(gatherView,vec2(0.25),0.0,ivec2(1,-2)).r,0u,0u);" :
         public_compute.border ? "gathered = textureGatherOffset(gatherView,vec2(0.5),ivec2(2));" :
         "gathered = textureGatherOffset(gatherView,vec2(0.5),ivec2(0));");
     assert(fetch_length > 0 && (size_t)fetch_length < sizeof(gather_fetch));
@@ -333,8 +338,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         memcpy(words, mapped, sizeof(words));
         const GLboolean unmapped = unmap_buffer(GL_SHADER_STORAGE_BUFFER);
         assert(unmapped);
-        const GLuint gathered_first = public_compute.border ? 77 : 27;
-        const GLuint gathered_second = public_compute.border ? 77 : 43;
+        const GLuint gathered_first = public_compute.offset ? 43 : public_compute.border ? 77 : 27;
+        const GLuint gathered_second = public_compute.offset ? 19 : public_compute.border ? 77 : 43;
         /* Seeded msaa reds by (layer=lane&1, sample=lane>>1): 21,34,32,45,
          * stored as floatBitsToUint(red / 255). */
         static const GLuint expected_msaa[16] = {11, 65536, 0x3da8a8a9u, 0x3da8a8a9u,
