@@ -19,11 +19,18 @@ Position-Y MAD uses the same fused path. The former integer Y-transform
 shortcut assumed that any scalar scale was +1 or -1 and that its bias was an
 integer; that pattern can also describe an ordinary shader expression. The
 emitter now respects the actual scale and bias, including the identity and
-flipped window-coordinate transforms. Mesa can translate NIR `ffma` to MAD,
-but this limited lowering does not establish general GLSL `fma` behavior or
-`precise` invariance. Execution through the complete fragment pipeline, other
-shader stages, API exposure, nonfinite values and physical qualification remain
-open.
+flipped window-coordinate transforms. Mesa can translate NIR `ffma` to MAD.
+The protected and public draws below cover specific finite expressions.
+General `precise` invariance, nonfinite arithmetic across stages and physical
+qualification remain open.
+
+The direct emitter and its draw-time patcher use the same unsigned 32-bit
+split for FP32 literals. LUI includes the carry from bit 11 because ADDI
+sign-extends the low twelve bits. The direct path can omit a zero ADDI.
+Patch slots always span three words. The sanitizer run of `fs_alu_lower`
+reconstructed twelve bit patterns including negative zero, subnormals,
+the bit-11 carry boundary, infinities and NaN payloads. These are encoding
+checks. They do not exercise arithmetic on exceptional operands.
 
 The host tests execute 1,024 finite operand/negation/alias combinations and
 exercise actual Mesa TGSI parsing when Mesa and DRM headers are available. A
