@@ -146,6 +146,51 @@ class PolygonDepthUnitRasterSpec extends AnyFlatSpec {
     }
   }
 
+  it should "keep exact depth translations distinct across fixed and floating encoders with offset disabled" in {
+    import Fp32ViewportReference.{fp, number}
+    import TriangleRasterReference.base
+    import TypedDepthFormat._
+    // The highest vertices cross an exponent boundary. Every endpoint of
+    // both planes must still be exactly representable in binary32.
+    val fixed16 = Vector(0, 0x37000000, 0x37ffffff)
+    val fixed24 = Vector(0x3e000005, 0x3e800000, 0x3effffff)
+    val floating = Seq(
+      Vector(0x3e800000, 0x3ec00000, 0x3effffff),
+      Vector(1, 3, 0x007fffff)
+    )
+    val small = GraphicsConfig(screenWidth = 8, screenHeight = 8)
+    simulate(new PolygonDepthUnitRasterHarness(p, small)) { d =>
+      val driver = new Driver(d, small)
+      val cases = Seq(
+        (d16, fixed16, number(BigInt(0x37804001))),
+        (d24, fixed24, number(BigInt(0x33c00000))),
+        (d24s8, fixed24, number(BigInt(0x33c00000)))
+      ) ++ (for (format <- Seq(d32f, d32fs8); words <- floating)
+        yield (format, words, java.lang.Math.ulp(number(BigInt(words.max)).toFloat).toDouble))
+      for ((format, words, step) <- cases) {
+        val lower = words.map(BigInt(_))
+        val upper = lower.map(z => fp(number(z) + step))
+        assert(lower.zip(upper).forall { case (a, b) => number(b) - number(a) == step })
+        for (mode <- 0 to 2; reverse <- Seq(false, true)) {
+          def draw(depths: Vector[BigInt]): Vector[BigInt] = {
+            val t = base.copy(
+              coords = if (reverse) base.coords.reverse else base.coords,
+              values = base.values.copy(depth = if (reverse) depths.reverse else depths)
+            )
+            driver.codes(t, format, mode, sign = 0)
+          }
+          val before = draw(lower)
+          val after = draw(upper)
+          assert(
+            before.zip(after).forall { case (a, b) => b > a },
+            s"translation collapsed format=$format mode=$mode reverse=$reverse words=$words $before $after"
+          )
+        }
+      }
+      assert(driver.draws == 84)
+    }
+  }
+
   it should "change the encoded center and each covered sample by a signed resolution step" in {
     import Fp32ViewportReference.fp
     import TriangleRasterReference.base

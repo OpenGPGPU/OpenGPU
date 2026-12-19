@@ -54,11 +54,28 @@ than `r`, including ties. Thus two bounded sums cannot encode to the same
 fixed code. The proof assumes interior locations, no saturation or shader
 depth replacement, and an exact common shift after viewport conversion.
 
+For floating attachments, let x be the lower bounded sum and h the
+greatest depth on the lower plane. Toward-zero addition and packing
+together select the greatest binary32 value no larger than x. This holds
+for subnormals as well, since the final binary32 grid is a subset of the
+intermediate grid. The gap to the next value is at most one ULP of h,
+including at exponent transitions. A positive translation uses that ULP.
+A negative translation from the upper plane uses an equal or larger step.
+Thus the two encodings differ whenever both translated planes meet the
+same assumptions. This argument requires the interior bound and the
+directed final sum used by D32F and D32FS8.
+
 A one-pixel RTL witness places the center one edge unit inside a triangle
 of signed area 17,793,213,440. Before bounding, both D24 planes encoded to
 `0x800000`. D24 and D24S8 now give `0x7fffff` and `0x800000` for the
-center and the covered sample. A separate 252-draw check compares the exact
-codes at the center and all covered sample positions of dyadic planes with
+center and the covered sample. With polygon offset disabled, all 42
+pairs of translated planes (84 draws) retain distinct codes for every
+covered sample and the pixel center. These cases cover all five formats,
+both windings, 1×/2×/4× sampling and shifts across exponent boundaries,
+including the transition from subnormal to normal depth.
+
+A separate 252-draw check compares the exact codes at the center and all
+covered sample positions of dyadic planes with
 zero or signed unit offsets. It covers five formats, both windings and
 1×/2×/4× sampling. The floating cases include subnormals and the predecessor
 of 0.5. The original 270 signed-offset draws also pass.
