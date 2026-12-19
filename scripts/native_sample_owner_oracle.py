@@ -12665,7 +12665,7 @@ def verify_depth_texture_view(initial, space, writable, view, original_depth, ro
 
 def verify_gl_depth_texture_draw(initial, returned, description, programs, capture_data, observed_profile,
                                  *, owner_profile, original_depth=None, depth_rows=4, depth_bits=16,
-                                 shadow_compare='lequal', legacy_clamp=False):
+                                 shadow_compare='lequal', legacy_clamp=False, gles=False):
     sampling = original_depth is not None
     epoch = 2 if sampling else 1
     height = 4 if sampling else depth_rows
@@ -12679,12 +12679,16 @@ def verify_gl_depth_texture_draw(initial, returned, description, programs, captu
     def vertex(name):
         return field(draw, dc, 'DRAW_VERTEX_GEOMETRY_VERTEX_' + name)
 
-    require(tuple(field(state, sc, name) for name in (
+    # ESSL declares only location zero. Legacy gl_FragColor broadcasts to
+    # all four locations. The enabled attachment still has RGBA mask 15.
+    outputs = 1 if gles else 15
+    state_values = tuple(field(state, sc, name) for name in (
         'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'rasterMask',
         'fragment.allowDepthOverride', 'tests.depthEnable', 'tests.depthFunction', 'tests.depthWrite',
-        'tests.stencilEnable', 'fragment.resources.version')) ==
-        ((4, 0, 15, 0, 0, 0, 0, 0, 0, 1) if sampling else (4, 0, 15, 0, 1, 1, 6, 1, 0, 0)),
-        'wrong fragment state for depth rendering or sampling')
+        'tests.stencilEnable', 'fragment.resources.version'))
+    require(state_values == ((4, 0, outputs, 0, 0, 0, 0, 0, 0, 1) if sampling else
+                             (4, 0, outputs, 0, 1, 1, 6, 1, 0, 0)),
+            f'wrong fragment state for depth rendering or sampling {state_values}')
     require(field(draw, dc, 'DRAW_RASTER_SCISSORENABLE') == int(not sampling),
             'wrong scissor enable for the depth producer or sampling draw')
     if not sampling:

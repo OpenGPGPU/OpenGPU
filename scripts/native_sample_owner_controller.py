@@ -581,7 +581,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if depth_texture:
                     verify_second = partial(verify_gl_depth_texture_draw, original_depth=description['colors'][1],
                         depth_rows=depth_rows, depth_bits=depth_bits, shadow_compare=shadow_compare,
-                        legacy_clamp=legacy_clamp)
+                        legacy_clamp=legacy_clamp, gles=args.gles_depth_texture)
                 elif blend_draws:
                     verify_second = partial(verify_case, original_colors=description['colors'])
                 elif rendered_texture:
@@ -2283,7 +2283,7 @@ def main(argv=None):
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=partial(verify_gl_depth_texture_draw, owner_profile=profile, depth_rows=depth_rows,
                                 depth_bits=depth_bits, shadow_compare=shadow_compare,
-                                legacy_clamp=args.depth_texture_clamp),
+                                legacy_clamp=args.depth_texture_clamp, gles=args.gles_depth_texture),
             context=GALLIUM_SAMPLE_IDENTITY, depth_texture=True, depth_rows=depth_rows, depth_bits=depth_bits,
             shadow_compare=shadow_compare, legacy_clamp=args.depth_texture_clamp)
         sampling = 'linear filtering' if shadow_compare == 'none' else f'{shadow_compare.upper()} comparison'
