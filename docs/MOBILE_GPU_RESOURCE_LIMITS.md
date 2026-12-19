@@ -1954,6 +1954,15 @@ fields and small tile storage do not prove a larger native target. Qualify a sup
 configuration, extreme viewport/scissor coordinates, format/sample-specific
 admission and complete backing/resolve bounds before advertising these limits.
 
+The [GLES 3.1 resource-limit preflight](#public-gles-31-resource-limits-and-stage-interfaces)
+passed with four RGBA8 color renderbuffers and one D24S8 depth/stencil
+renderbuffer, all at four samples. At both 2048×1 and 1×2048, requests
+for 2049 on the long axis returned `GL_INVALID_VALUE` and requests for
+five samples returned `GL_INVALID_OPERATION`. Each attachment retained its
+dimensions, format and sample count. The framebuffer remained complete
+with one sample buffer and four samples. This checks storage and attachment
+state without drawing, resolving or allocating a full 2048×2048 target.
+
 The [independent native maximum](NATIVE_RENDER_TARGET_EXTENT.md) has an
 explicit 2048-axis complete-host emission profile and 975 bounded production-
 capacity image-admission checks. The subsequent
