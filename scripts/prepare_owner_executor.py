@@ -219,6 +219,7 @@ INTERPOLATION_CHECKERS = (
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
     'userspace/tests/native_gl_vertex_fetch.inc', 'userspace/tests/native_gl_texture_builtins.inc',
     'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc',
+    'userspace/tests/native_gl_typed_mrt.inc',
     'userspace/tests/native_gl_visibility.inc')
 BLIT_CHECKERS = (
     'scripts/qualify_framebuffer_blit_sample_host.py', 'scripts/qualify_framebuffer_blit_host.py',

@@ -14,7 +14,7 @@ enum { GL_ATTRIBUTES = 16, GL_ATTRIBUTE_OFFSET = 64, GL_COLOR_TARGETS = 4,
        GL_VARYING_SLOTS = 16, GL_EXTENDED_VIEWPORT = 8, GL_DEFAULT_VECTORS = 256 };
 enum gl_draw_case { GL_VERTEX_CAPACITY, GL_DRAW_BUFFERS, GL_SPARSE_DRAW_BUFFERS, GL_VARYING_CAPACITY,
                     GL_DEFAULT_UNIFORM_CAPACITY, GL_UNIFORM_BLOCK_CAPACITY, GL_INSTANCED_ARRAYS,
-                    GL_INSTANCED_ELEMENTS, GL_INSTANCED_CLIENT_ELEMENTS, GL_MIXED_FRAMEBUFFER };
+                    GL_INSTANCED_ELEMENTS, GL_INSTANCED_CLIENT_ELEMENTS, GL_MIXED_FRAMEBUFFER, GL_TYPED_FRAMEBUFFER };
 
 static const unsigned gl_mixed_widths[GL_COLOR_TARGETS] = {20, 4, 36, 52};
 static const unsigned gl_mixed_heights[GL_COLOR_TARGETS] = {4, 7, 6, 5};
@@ -50,6 +50,7 @@ static unsigned active_gl_colors(void)
     case GL_DEFAULT_UNIFORM_CAPACITY:
     case GL_VARYING_CAPACITY:
     case GL_MIXED_FRAMEBUFFER:
+    case GL_TYPED_FRAMEBUFFER:
     case GL_DRAW_BUFFERS: return 0xf;
     case GL_SPARSE_DRAW_BUFFERS: return 0xa;
     default: return 1;
@@ -140,7 +141,8 @@ static int submit_gl_vertex_draw(unsigned long ioctl, void *argument)
         assert(!draw->words[flat] && !draw->words[flat + 1]);
         assert(state->words[OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VARYINGSLOTS_WORD] == GL_VARYING_SLOTS);
     }
-    const unsigned attributes = instanced ? 0 : gl_case == GL_SPARSE_DRAW_BUFFERS ? 1 : GL_ATTRIBUTES;
+    const unsigned attributes = instanced ? 0 :
+        (gl_case == GL_SPARSE_DRAW_BUFFERS || gl_case == GL_TYPED_FRAMEBUFFER) ? 1 : GL_ATTRIBUTES;
     for (unsigned i = 0; i < attributes; i++) {
         const struct drm_opengpu_compute_uniform_view *binding = &plan->bindings[i];
         float values[12];
@@ -199,7 +201,8 @@ static int wait_gl_vertex_draw(unsigned handle, int *status)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
     native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan,
-        gl_is_instanced_case() ? 1 : GL_ATTRIBUTES, gl_color_handles, gl_color_targets(), false);
+        gl_is_instanced_case() || gl_case == GL_TYPED_FRAMEBUFFER ? 1 : GL_ATTRIBUTES,
+        gl_color_handles, gl_color_targets(), false);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     sample_expected.waits++;
@@ -570,6 +573,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 }
 
 #include "native_gl_multisample.inc"
+#include "native_gl_typed_mrt.inc"
 #include "native_gl_indexed_blend.inc"
 #include "native_gl_advanced_blend.inc"
 #include "native_gl_visibility.inc"
@@ -816,6 +820,8 @@ static int public_compute_uniform_preflight(const char *graphics_profile, const 
 
 int main(int argc, char **argv)
 {
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles-typed-mrt"))
+        return public_typed_mrt(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
     if (argc == 4 && !strcmp(argv[1], "--compute-uniform-preflight"))
         return public_compute_uniform_preflight(argv[2], argv[3]);
