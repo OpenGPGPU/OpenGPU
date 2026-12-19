@@ -104,8 +104,9 @@ class SampleProtocolTests(unittest.TestCase):
         def snapshot(address, selector, stage, private, data):
             memory[private] = data
             limit = private + len(data)
+            allocation_end = (limit + 63) & ~63
             records[address] = struct.pack('<16I', 0x47554201, 64, 1, *ident, selector,
-                                           1 << stage, private, limit, 0, private, limit, 0, 1, 0)
+                                           1 << stage, private, limit, 0, private, allocation_end, 0, 1, 0)
 
         for stage, root in enumerate(roots):
             default = end + stage * 64
@@ -127,12 +128,13 @@ class SampleProtocolTests(unittest.TestCase):
                                                      for i in range(1024)))
             snapshot(default, 31, stage, source + 8192, memory[source])
 
-        def check(writable):
+        def check(writable, *, desktop=False, translate=lambda a, n: a):
+            program = struct.pack('<I', 0x1e00002b) if desktop else b''
             return oracle.verify_gl_uniform_blocks(
                 SimpleNamespace(ranges=ranges, read=lambda a, n: memory[a][:n]),
-                SimpleNamespace(read=lambda a, n: records[a][:n], physical=lambda a, n: a),
-                dict(uniformBlocks=blocks, defaults=defaults), (b'', b''), roots, writable,
-                full_defaults=True)
+                SimpleNamespace(read=lambda a, n: records[a][:n], physical=translate),
+                dict(uniformBlocks=blocks, defaults=defaults), (program, program), roots, writable,
+                full_defaults=not desktop)
 
         limit = base + shared['bytes']
         self.assertEqual(check([(base - 1, base), (limit, limit + 1)]), {base, 0x300000, 0x301000})
@@ -142,6 +144,21 @@ class SampleProtocolTests(unittest.TestCase):
         blocks[1][-1]['offset'] = blocks[1][-2]['offset']
         with self.assertRaisesRegex(ValueError, 'distinct maximal windows'):
             check([])
+
+        # Desktop GL uses a four-byte dynamic index. Even a byte-identical
+        # private copy must not resolve into padding in the shared UBO.
+        blocks[1][-1]['offset'] = 23 * stride
+        index_word = struct.pack('<I', 1023)
+        for stage, view in enumerate(defaults):
+            source = view['allocation']['physical']
+            view['bytes'] = 4
+            memory[source] = index_word
+            snapshot(end + stage * 64, 31, stage, source + 8192, index_word)
+        self.assertEqual(check([], desktop=True), {base, 0x300000, 0x301000})
+        padding = base + 16384
+        memory[padding] = index_word
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            check([], desktop=True, translate=lambda a, n: padding if a == 0x303000 else a)
 
     def test_dual_stage_targets_and_indexed_masks(self):
         from native_sample_owner_oracle import dual_stage_indexed_pixel, dual_stage_pixel
