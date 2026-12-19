@@ -103,6 +103,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles31_edge_tie_draw,
                                         verify_public_gles31_fragcoord_draw,
                                         verify_public_gles31_discard_draw,
+                                        verify_public_gles32_fragment_draw,
                                         verify_public_gles31_pointcoord_draw,
                                         verify_public_gles31_index_offset_draw,
                                         verify_public_gles31_uint_index_offset_draw,
@@ -467,7 +468,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(95 <= count <= 128 and features & (1 << 10),
                         'DUT did not advertise packed stencil texture views')
             packet += texture_capabilities
-        if public_gles_textures in ('3.1 line-guard-band draw', '3.1 point-guard-band draw'):
+        if public_gles_textures in ('3.1 line-guard-band draw', '3.1 point-guard-band draw',
+                                    '3.2 helper-derivatives draw', '3.2 fused-rounding draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
         if public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
@@ -1239,6 +1241,12 @@ def main(argv=None):
     mode.add_argument('--public-gles31-discard-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 discard draw',
                       help='replay a public GLES 3.1 discard draw')
+    mode.add_argument('--public-gles32-helper-derivatives-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 helper-derivatives draw',
+                      help='replay a GLES 3.2 draw with helper lanes, quad differences and discard')
+    mode.add_argument('--public-gles32-fused-rounding-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 fused-rounding draw',
+                      help='replay a GLES 3.2 draw with precise fused and separate operations')
     mode.add_argument('--public-gles31-pointcoord-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 pointcoord draw',
                       help='replay a public GLES 3.1 pointcoord draw')
@@ -1931,6 +1939,10 @@ def main(argv=None):
                                    'the fragcoord framebuffer output'),
             '3.1 discard draw': (verify_public_gles31_discard_draw,
                                  'the discard framebuffer output'),
+            '3.2 helper-derivatives draw': (partial(verify_public_gles32_fragment_draw, helpers=True),
+                                             'quad gathers, helper derivatives and discard'),
+            '3.2 fused-rounding draw': (partial(verify_public_gles32_fragment_draw, helpers=False),
+                                         'signed fused cancellation and precise separate rounding'),
             '3.1 pointcoord draw': (verify_public_gles31_pointcoord_draw,
                                     'the pointcoord framebuffer output'),
             '3.1 index-offset draw': (verify_public_gles31_index_offset_draw,

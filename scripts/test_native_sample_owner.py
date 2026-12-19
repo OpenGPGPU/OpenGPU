@@ -44,6 +44,50 @@ def joint_sample_profiles(*, joint_sample_inputs=False):
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_public_fragment_edge_helpers_and_fused_residuals(self):
+        from native_sample_owner_oracle import gles32_fragment_pixel
+
+        rows = [[tuple(gles32_fragment_pixel(x, y, helpers=True)) for x in range(4)] for y in range(4)]
+        clear = (0, 0, 0, 0)
+        interior = (64, 64, 0, 64)
+        self.assertEqual(rows, [
+            [clear, interior, (191, 64, 0, 64), (191, 64, 191, 191)],
+            [interior, interior, (191, 64, 64, 191), clear],
+            [(64, 191, 0, 64), (64, 191, 191, 191), clear, clear],
+            [(64, 191, 64, 191), clear, clear, clear],
+        ])
+        for y, green in enumerate((4, 36, 100, 195)):
+            for x, red in enumerate((4, 36, 100, 195)):
+                self.assertEqual(gles32_fragment_pixel(x, y, helpers=False), bytes((red, green, 128, 128)))
+
+    def test_public_fragment_quad_direction_and_arithmetic_opcodes(self):
+        from native_sample_owner_oracle import verify_gles32_fragment_program
+
+        def check(words, helpers=True):
+            verify_gles32_fragment_program(struct.pack(f'<{len(words)}I', *words), helpers=helpers)
+
+        # Synthetic instruction fragments for the structural checker only.
+        def quad(axis):
+            return [0x5208add7, 0x27b03e57 | (31 - axis) << 15, 0x2bc03dd7 | axis << 15,
+                    0x33ae0b57, 0x33ad8ed7, 0x0bdb1b57]
+
+        words = (quad(1) + quad(2)) * 2
+        check(words)
+        for index, mask in ((0, 1 << 15), (1, 1 << 15), (2, 1 << 20), (3, 1 << 15),
+                            (4, 1 << 20), (5, 1 << 12), (5, (22 ^ 29) << 15 | (22 ^ 29) << 20)):
+            with self.subTest(index=index, mask=mask), self.assertRaises(ValueError):
+                changed = words.copy()
+                changed[index] ^= mask
+                check(changed)
+        for wrong in (words[:-1], words[:-6], quad(1) * 4):
+            with self.assertRaises(ValueError):
+                check(wrong)
+        arithmetic = [0xb2001057, 0x92001057, 0x02001057] * 2
+        check(arithmetic, False)
+        for i in range(3):
+            with self.assertRaises(ValueError):
+                check(arithmetic[:i] + arithmetic[i + 1:], False)
+
     def test_public_sample_rate_readback_includes_effective_count_and_mask(self):
         from native_sample_owner_oracle import public_gl_sample_rate_pixel, public_gl_sample_rate_resolve_pixel
 

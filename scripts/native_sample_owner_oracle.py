@@ -2532,21 +2532,17 @@ def verify_public_gles31_frontfacing_draw(initial, returned, description, progra
 
 
 
-def verify_public_gles31_discard_draw(initial, returned, description, programs, capture_data, observed_profile,
-                                      *, owner_profile):
-    command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
-        initial, description, programs, capture_data, observed_profile, owner_profile, height=4, width=4,
-        positions=((-1, -1, 0, 1), (3, -1, 0, 1), (-1, 3, 0, 1)))
+def verify_fragment_white_texture(initial, description, space, writable, root):
     ident = GALLIUM_SAMPLE_IDENTITY
     views = description['textures']
     require(root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and len(views) == 1,
-            'wrong GLES discard resource table')
+            'wrong fragment draw resource table')
     binding = struct.unpack('<16I', space.read(root[8], 64))
     require(binding[:12] == (0x47584201, 64, 1, *ident, 1, 0, 0, 0, 0, 0) and not any(binding[12:]),
-            'GLES discard selected a different protected texture')
+            'fragment draw selected a different protected texture')
     image = struct.unpack('<32I', space.read(root[11], 128))
     require(image[:15] == (0x47584901, 128, 1, *ident, 0, 0, 3, 0, 0, 1, 1, 1, 1),
-            'GLES discard upload lost the native format or extent')
+            'fragment draw lost the native format or extent')
     base = image[15]
     view = views[0]
     source, size = original_gem(initial, view['allocation'])
@@ -2559,7 +2555,14 @@ def verify_public_gles31_discard_draw(initial, returned, description, programs, 
             space.physical(base, 4) == source + view['offset'] and
             all(end <= source or start >= source + size for start, end in writable) and
             space.read(base, 4) == bytes((255, 255, 255, 255)),
-            'GLES discard lost its original allocation or texel')
+            'fragment draw lost its original allocation or texel')
+
+
+def verify_public_gles31_discard_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile):
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile)
+    verify_fragment_white_texture(initial, description, space, writable, root)
     red = bytes((255, 0, 0, 255))
     black = bytes(4)
     rows = tuple((red * 3 + black) for _ in range(4))
@@ -2567,6 +2570,70 @@ def verify_public_gles31_discard_draw(initial, returned, description, programs, 
                                        rows, height=4, width=4)
     return command
 
+
+def gles32_fragment_pixel(x, y, *, helpers):
+    if helpers:
+        # Pixel centers on the rising sum x+y=3 belong to this triangle.
+        # The discarded lower-left invocation was initially covered.
+        def helper(i, j):
+            return int(i + j > 3)
+
+        if helper(x, y) or (x, y) == (0, 0):
+            return bytes(4)
+        left, bottom = x & ~1, y & ~1
+        hx = helper(left + 1, y) - helper(left, y)
+        hy = helper(x, bottom + 1) - helper(x, bottom)
+        # (i+3/2)^2 - (i+1/2)^2 = 2i+2 within each quad.
+        values = (Fraction(left + 1, 4), Fraction(bottom + 1, 4),
+                  Fraction(hx + 3 * hy, 4), Fraction(1 + 2 * (abs(hx) + abs(hy)), 4))
+    else:
+        # Products +/- (1-d^2) are less than half an ulp below unit
+        # magnitude. Only the fused operation retains the signed residual.
+        def residual(i, sign):
+            d = Fraction(2 * i + 1, 65536)
+            product = sign * (1 + d) * (1 - d)
+            require(abs(product - sign) < Fraction(1, 1 << 25), 'expected separate product to round to unity')
+            return (product - sign) * -sign * (1 << 26)
+
+        values = residual(x, 1), residual(y, -1), Fraction(1, 2), Fraction(1, 2)
+    return bytes(round(value * 255) for value in values)
+
+
+def verify_gles32_fragment_program(code, *, helpers):
+    # Check the original RX words independently of the expected pixel math.
+    words = [w for w, in struct.iter_unpack('<I', code)]
+    ops = [word & 0xfe00707f for word in words]
+    if not helpers:
+        require(ops.count(0xb2001057) >= 2 and ops.count(0x92001057) >= 2 and ops.count(0x02001057) >= 2,
+                'expected signed vfmacc.vv results and separate vfmul.vv and vfadd.vv')
+        return
+    axes = []
+    for i, op in enumerate(ops):
+        if op != 0x52002057:  # vid.v
+            continue
+        require(ops[i + 1:i + 6] == [0x26003057, 0x2a003057, 0x32000057, 0x32000057, 0x0a001057],
+                'expected quad index mask, pair of gathers and FP32 subtraction')
+        dst, a, b = ([w >> shift & 31 for w in words[i:i + 6]] for shift in (7, 15, 20))
+        axis = a[2]
+        require(a[0] == 17 and b[0] == 0 and axis in (1, 2) and a[1] == 31 - axis and
+                b[1] == dst[0] and b[2] == dst[1] and a[3:5] == dst[1:3] and b[3] == b[4] and
+                dst[3] != dst[4] and (b[5], a[5]) == (dst[4], dst[3]),
+                'wrong quad axis, gathered operands or difference order')
+        axes.append(axis)
+    require(axes.count(1) >= 2 and axes.count(2) >= 2, 'missing position or helper quad differences')
+
+
+def verify_public_gles32_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                      *, owner_profile, helpers):
+    extent = 1 if helpers else 3
+    command, space, job, get, vertex, writable, _, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile,
+        positions=((-1, -1, 0, 1), (extent, -1, 0, 1), (-1, extent, 0, 1)))
+    verify_fragment_white_texture(initial, description, space, writable, root)
+    verify_gles32_fragment_program(programs[1], helpers=helpers)
+    rows = tuple(b''.join(gles32_fragment_pixel(x, y, helpers=helpers) for x in range(4)) for y in range(4))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable, rows)
+    return command
 
 
 
