@@ -149,6 +149,37 @@ x86-64 and ARM64 Linux.
 CC=clang python3 -B scripts/test_native_layered_submit.py
 ```
 
+## Reusing a live resolve source handle
+
+On the two-CU GSS6/GJP6 model, a clipped 4× Gallium RGBA8 resolve
+retained its original source after Gallium dropped its last reference.
+The wait callback unmapped the source and closed its handle after the
+Linux submit ioctl and before hardware dispatch. The job held the only
+remaining reference. A same-size allocation at the same numeric handle
+received a different physical address and no inherited reservation fence.
+
+The checker walked the original Sv32 view and verified the 3×2 result,
+source and destination guards, GNY2 traffic, the replacement's unchanged
+bytes and its absence from all private and resource maps. Early cleanup
+and duplicate retirement failed. Only the acknowledged cleanup released
+the old GEM. The replacement remained valid until its independent close.
+
+Use the [shared model build](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+from the same sources as the replay.
+
+```sh
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gallium-resolve color-3-reuse
+```
+
+The Linux MMIO fixture also tested abort and reset in progress at
+cleanup entry, owner retirement and context teardown. None advanced
+the invalidation sequence. A wrong sequence, busy VM, asserted IRQ,
+missing external drain or an executor failure alongside a valid ACK
+kept the job, its backing and the original GEMs in quarantine. These
+negative receipt tests use the CPU peer in `test_native_mmio_capture.py`.
+
 ## Combined mainline source validation
 
 The native VS/FS program snapshot now captures its complete source view and
