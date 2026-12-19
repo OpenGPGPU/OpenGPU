@@ -154,3 +154,31 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
 python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/test_native_sample_owner_oracle.py
 ```
+
+## Joint geometry draws
+
+The five-stage path accepts late-test version 3 only with both GJP6
+sample inputs and GSS7 ordered dither. It accepts version 1 for ordinary
+writes. Alpha to coverage remains unsupported on this joint route. The
+Linux ASan/UBSan snapshot test exercised all three domains, rejection of
+missing permissions and unsupported versions, mutation after capture and
+retirement. The sanitized Mesa producer passed both GSS7 settings and the
+GSS6 floating-point control.
+
+Two original Gallium isoline patch draws on the same model blended
+per-sample shader outputs into linear RGBA8 using Multiply. The checker
+compared the protected state, all six shaded samples at three window
+coordinates, the other 58 clear samples and allocation padding. All six
+shaded samples differed between the settings. The draws used the same
+GJP6 sample-qualified shader and retained the original four-sample view.
+
+```sh
+python3 -B scripts/test_protected_tessellation_joint.py --sanitize
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+for mode in off on; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+    --ordinary-advanced-blend isoline --advanced-blend-equation multiply \
+    --joint-sample-inputs qualifiers --joint-dither "$mode" --timeout 10800
+done
+```
