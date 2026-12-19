@@ -93,7 +93,7 @@ private[graphics] object PointLineReference {
   def raster(t: Triangle, kind: Int, s: Settings, g: GraphicsConfig, z: Sizes = Sizes()): Vector[Quad] = {
     val data = t.values.copy(
       inv = t.values.inv.take(kind + 1).padTo(3, E()),
-      depth = t.values.depth.take(kind + 1).padTo(3, BigInt(0)),
+      depth = t.values.depth.take(kind + 1),
       values = t.values.values.take(kind + 1).padTo(3, Vector.fill(t.values.values.head.size)(BigInt(0)))
     )
     samples(t.coords, kind, s, g, z).map { ss =>

@@ -36,7 +36,8 @@ class PolygonDepthOffsetRasterSpec extends AnyFlatSpec {
       for (i <- 0 until 4) {
         val a = o.lanes(i); val s = q.samples(i)
         a.x.expect(s.x.S); a.y.expect(s.y.S); a.coverageMask.expect(s.mask.U); a.covered.expect((s.mask != 0).B)
-        val raw = linear(current, s); a.windowDepth.expect(biased(raw).U); a.sampleDepthValid.expect(true.B)
+        val raw = FragmentInterpolationReference.linearDepth(s.edges, s.area, current.values.depth.take(kind + 1))
+        a.windowDepth.expect(biased(raw).U); a.sampleDepthValid.expect(true.B)
         if (bias.sig != 0 && biased(raw) != clamp(pack(calc(decode(clamp(pack(raw))), bias, 0)))) unclampedWitness += 1
         for (c <- 0 until 8) a.varyings(c / 4)(c % 4).expect(q.lanes(i).values(c).U)
         for (sample <- 0 until 4) {

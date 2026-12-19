@@ -37,7 +37,7 @@ private[graphics] object SampleDepthReference {
           } else {
             val a = t.coords(0); val b = t.coords(1); val dx = b._1 - a._1; val dy = b._2 - a._2
             val length = dx * dx + dy * dy; val dot = (x - a._1) * dx + (y - a._2) * dy
-            linear(Vector(length - dot, dot, BigInt(0)), length, t.values.depth.take(2).padTo(3, BigInt(0)))
+            linear(Vector(length - dot, dot, BigInt(0)), length, t.values.depth.take(2))
           }
         }
       }

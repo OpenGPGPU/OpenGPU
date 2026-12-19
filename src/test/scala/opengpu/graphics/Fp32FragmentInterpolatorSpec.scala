@@ -33,10 +33,20 @@ private[graphics] object FragmentInterpolationReference {
       }
     if (sig.bitLength > 24) E(n < 0, exponent + 1, sig >> 1) else E(n < 0, exponent, sig)
   }
+  private def less(a: E, b: E): Boolean = { val (an, ad) = rational(a); val (bn, bd) = rational(b); an * bd < bn * ad }
+  def boundDepth(raw: E, edges: Vector[BigInt], area: BigInt, active: Vector[E]): E = {
+    if (edges.forall(e => e == 0 || e.signum == area.signum)) {
+      val minimum = active.reduce((a, b) => if (less(a, b)) a else b);
+      val maximum = active.reduce((a, b) => if (less(a, b)) b else a)
+      if (less(raw, minimum)) minimum else if (less(maximum, raw)) maximum else raw
+    } else raw
+  }
   def linearDepth(edges: Vector[BigInt], area: BigInt, depth: Vector[BigInt]): E = {
     val base = decode(depth.head)
-    val terms = (1 to 2).map(i => calc(edge(edges(i)), calc(decode(depth(i)), base, 1), 2))
-    calc(base, calc(calc(terms(0), terms(1), 0), edge(area), 3), 0)
+    val terms =
+      (1 to 2).map(i => if (i >= depth.size) E() else calc(edge(edges(i)), calc(decode(depth(i)), base, 1), 2))
+    val raw = calc(base, calc(calc(terms(0), terms(1), 0), edge(area), 3), 0)
+    if (depth.size == 3) boundDepth(raw, edges, area, depth.map(decode)) else raw
   }
   def lane(d: Data, s: Sample): Lane = {
     def sum(v: Vector[E]): E = calc(calc(v(0), v(1), 0), v(2), 0)
