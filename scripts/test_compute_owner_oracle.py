@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from compute_checked_gather_source import verify_flow_program, verify_public_gles31
 from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, LOOP_BARRIER_CASE, SHARED_BARRIER_MASK_CASE,
                                  STORAGE_LOOP_CASE, STORAGE_LOOP_SCHEMA, WORKGROUP_BARRIER_CASES)
 from compute_owner_oracle import SparseMemory, expected_shared, verify, union_original_memory
@@ -29,6 +30,43 @@ def memory(path, output=None, corrupt=()):
 
 
 class OracleTests(unittest.TestCase):
+    def test_compute_flow_order_and_termination(self):
+        fence, join = 0x0330000f, 0x205b
+        write = [0x3a0b002b, 0x437c002b, fence]
+        # Loop at 0..14, nested conditional at 5..12 and backedge 13 -> 1.
+        program = [0x02003c5b, 0x02001a5b, *write, 0x00003e5b, 0x00000a5b,
+                   *write, join, join, join, 0xfd1ff06f, join, fence,
+                   *write, *write, fence, 0x30500073, 0xa5a5a5a5]
+        verify_flow_program(program)
+        for index, replacement in ((1, 0x0200185b), (6, 0x0000045b), (7, 0), (8, 0), (9, 0),
+                                   (12, 0), (13, 0xfd5ff06f), (14, 0), (15, 0), (17, 0x30500073),
+                                   (22, 0), (23, 0), (24, 1)):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                changed = program.copy()
+                changed[index] = replacement
+                verify_flow_program(changed)
+
+    def test_compute_flow_checks_inactive_and_returned_lanes(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='compute-flow-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            memory(initial)
+            guard = 0xdeadbeef
+            expected = struct.pack('<16I', 65547, guard, guard, 27, 196762, 196762, guard, 28,
+                                   590096, 590096, 590096, 29, 1771035, 1771035, 590330, 30)
+            description = dict(outputPhysical=0x2000, gather={})
+            memory(returned, expected)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description, flow=True)
+                with self.assertRaises(ValueError):
+                    verify_public_gles31(before, after, description)
+            for offset in (*range(0, 64, 4), 64, 4096):
+                memory(returned, expected, [(0x2000 + offset, 1)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description, flow=True)
+
     def test_workgroup_barriers_check_distinct_groups_and_guard(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
