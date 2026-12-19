@@ -108,10 +108,10 @@ bool opengpu_screen_vertex_textures(struct pipe_screen *screen)
 
 int opengpu_native_color_format(enum pipe_format format)
 {
-    if (format == PIPE_FORMAT_R8G8B8A8_UNORM || format == PIPE_FORMAT_R32G32B32A32_UINT ||
-        opengpu_gallium_color_mip_format(format))
-        return opengpu_buffer_sampler_format(format);
-    return -1;
+    /* The first 36 storage IDs are the complete typed color attachment
+     * catalog. Sampled mip chains have additional layout requirements. */
+    const int id = opengpu_buffer_sampler_format(format);
+    return (unsigned)id <= OPENGPU_TEXTURE_FORMAT_RGBA32F ? id : -1;
 }
 
 int opengpu_native_depth_format(enum pipe_format format)

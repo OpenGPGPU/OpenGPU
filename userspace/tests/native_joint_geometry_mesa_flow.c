@@ -2838,6 +2838,8 @@ static int sample_fixture_wait(unsigned handle, int *status)
     return 0;
 }
 
+#include "gallium_texture_inventory.h"
+
 struct sample_resolve_fixture {
     const char *name;
     enum pipe_format format;
@@ -2916,7 +2918,8 @@ static void sample_resolve_case(struct pipe_context *pipe, const struct sample_r
     const unsigned destination_pitch = (!depth && format != PIPE_FORMAT_R8G8B8A8_UNORM) || opengpu_fp32_depth_format(format) ?
         (22 * bytes_per_sample + 63u) & ~63u : pipe_opengpu_resource_pitch(opengpu_resource(destination)->gpu);
     assert(destination_pitch >= 22 * bytes_per_sample);
-    const bool columns = fixture->sample_zero && util_format_get_nr_components(format) == 3;
+    const bool columns = fixture->sample_zero &&
+        (bytes_per_sample == 3 || bytes_per_sample == 6 || bytes_per_sample == 12);
     const unsigned width = columns ? 1 : 17, height = 17;
     /* Reuse the two-record live bridge to observe adjacent columns on
      * one device. CPU preflight also checks a third column. */
@@ -3002,6 +3005,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING,
     SAMPLE_DRAW_VERTEX_BITFIELDS,
     SAMPLE_DRAW_FRAGMENT_BITFIELDS,
+    SAMPLE_COLOR_RESOLVES,
 };
 
 static void bind_sample_sampler_array(struct pipe_context *pipe, void *linked, bool nested)
@@ -3788,6 +3792,20 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
         const unsigned raster_mask = variant == SAMPLE_DRAW_PIXEL_MASK ? 11u :
             variant == SAMPLE_DRAW_RASTER_MASK ? 5u : ~0u;
         sample_draw_case(pipe, sources, live_samples, variant, raster_mask);
+    } else if (variant == SAMPLE_COLOR_RESOLVES) {
+        assert(!live_directory && (live_samples == 2 || live_samples == 4));
+        for (unsigned id = 0; id < ARRAY_SIZE(test_sample_zero_ids); ++id) {
+            const int raw = test_sample_zero_ids[id];
+            const struct sample_resolve_fixture fixture = {
+                .format = test_image_formats[id].pipe, .samples = live_samples,
+                .sample_zero = true, .color_format = raw < 0 ? id : (unsigned)raw,
+            };
+            assert(util_format_get_blocksize(fixture.format) == test_image_formats[id].bytes);
+            assert(opengpu_native_color_format(fixture.format) == (int)id);
+            sample_resolve_case(pipe, &fixture);
+        }
+        assert(resolve_expected.submits == ARRAY_SIZE(test_sample_zero_ids) + 6 &&
+            sample_expected.submits == resolve_expected.submits && sample_expected.waits == sample_expected.submits);
     } else if (live_resolve) {
         sample_resolve_case(pipe, live_resolve);
     } else if (sampler_array) {
@@ -3853,6 +3871,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     if (variant == SAMPLE_DRAW_CUBE_ATTACHMENT) {
         puts(live_directory ? "Gallium cube-array face draw and sampling retired with observed GPU mapping cleanup." :
                               "Gallium cube-array face draw and sampling passed protected admission.");
+        return 0;
+    }
+    if (variant == SAMPLE_COLOR_RESOLVES) {
+        printf("All 36 Gallium color attachments passed %ux sample-zero resolve admission.\n", live_samples);
         return 0;
     }
     if (live_resolve) {
@@ -4046,6 +4068,9 @@ int main(int argc, char **argv)
         return image_extent_preflight();
     if (argc == 4 && !strcmp(argv[1], "--sample-draw-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_COVERAGE, NULL, 0);
+    if (argc == 4 && !strcmp(argv[1], "--sample-color-resolves-preflight") &&
+        (!strcmp(argv[3], "2") || !strcmp(argv[3], "4")))
+        return sample_fixture(NULL, argv[2], NULL, SAMPLE_COLOR_RESOLVES, NULL, argv[3][0] - '0');
     if (argc == 4 && !strcmp(argv[1], "--sample-screen-linear-preflight"))
         return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_SCREEN_LINEAR, NULL, 0);
     if (argc == 4 && !strcmp(argv[1], "--sample-texture-arrays-preflight"))

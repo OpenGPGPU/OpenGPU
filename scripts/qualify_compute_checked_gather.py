@@ -443,6 +443,10 @@ def replay_gallium_resolves(gpu, source, directory, dut, image, timeout, cases, 
             subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-resolve-preflight',
                                         '/replay/sample-profile.bin', case], check=True, timeout=timeout)
         if preflight:
+            for samples in ('2', '4'):
+                check_inputs(identities)
+                subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-color-resolves-preflight',
+                                            '/replay/sample-profile.bin', samples], check=True, timeout=timeout)
             check_inputs(identities)
             subprocess.run(container + ['/replay/build/native-five-geometry', '--sample-draw-preflight',
                                         '/source/userspace/tests/native_sample_essl', '/replay/sample-profile.bin'],

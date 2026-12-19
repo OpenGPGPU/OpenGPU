@@ -6,6 +6,7 @@
 #define OPENGPU_GALLIUM_JOINT_GEOMETRY 1
 #include "../gallium/opengpu_screen.c"
 #include "opengpu_image_views.h"
+#include "gallium_texture_inventory.h"
 
 struct pipe_opengpu_resource { uint32_t bytes, pitch; };
 static unsigned allocations;
@@ -368,49 +369,19 @@ static void check_sample_only_color_mips(void)
 
 static void check_uncompressed_sampler_layouts(void)
 {
-    /* Indexed by storage ID. Independently specify the byte count so
-     * three-component formats cannot silently become four-component. */
-    static const struct { enum pipe_format pipe; unsigned bytes; } formats[] = {
-        {PIPE_FORMAT_R8_UNORM,1}, {PIPE_FORMAT_R8G8_UNORM,2},
-        {PIPE_FORMAT_R8G8B8_UNORM,3}, {PIPE_FORMAT_R8G8B8A8_UNORM,4},
-        {PIPE_FORMAT_B5G6R5_UNORM,2}, {PIPE_FORMAT_A4B4G4R4_UNORM,2},
-        {PIPE_FORMAT_A1B5G5R5_UNORM,2}, {PIPE_FORMAT_R10G10B10A2_UNORM,4},
-        {PIPE_FORMAT_R8G8B8A8_SRGB,4},
-        {PIPE_FORMAT_R8_SINT,1}, {PIPE_FORMAT_R8_UINT,1},
-        {PIPE_FORMAT_R16_SINT,2}, {PIPE_FORMAT_R16_UINT,2},
-        {PIPE_FORMAT_R32_SINT,4}, {PIPE_FORMAT_R32_UINT,4},
-        {PIPE_FORMAT_R8G8_SINT,2}, {PIPE_FORMAT_R8G8_UINT,2},
-        {PIPE_FORMAT_R16G16_SINT,4}, {PIPE_FORMAT_R16G16_UINT,4},
-        {PIPE_FORMAT_R32G32_SINT,8}, {PIPE_FORMAT_R32G32_UINT,8},
-        {PIPE_FORMAT_R8G8B8A8_SINT,4}, {PIPE_FORMAT_R8G8B8A8_UINT,4},
-        {PIPE_FORMAT_R16G16B16A16_SINT,8}, {PIPE_FORMAT_R16G16B16A16_UINT,8},
-        {PIPE_FORMAT_R32G32B32A32_SINT,16}, {PIPE_FORMAT_R32G32B32A32_UINT,16},
-        {PIPE_FORMAT_R10G10B10A2_UINT,4},
-        {PIPE_FORMAT_R16_FLOAT,2}, {PIPE_FORMAT_R32_FLOAT,4},
-        {PIPE_FORMAT_R16G16_FLOAT,4}, {PIPE_FORMAT_R32G32_FLOAT,8},
-        {PIPE_FORMAT_R16G16B16_FLOAT,6}, {PIPE_FORMAT_R32G32B32_FLOAT,12},
-        {PIPE_FORMAT_R16G16B16A16_FLOAT,8}, {PIPE_FORMAT_R32G32B32A32_FLOAT,16},
-        {PIPE_FORMAT_R8_SNORM,1}, {PIPE_FORMAT_R8G8_SNORM,2},
-        {PIPE_FORMAT_R8G8B8_SNORM,3}, {PIPE_FORMAT_R8G8B8A8_SNORM,4},
-        {PIPE_FORMAT_R8G8B8_SINT,3}, {PIPE_FORMAT_R8G8B8_UINT,3},
-        {PIPE_FORMAT_R16G16B16_SINT,6}, {PIPE_FORMAT_R16G16B16_UINT,6},
-        {PIPE_FORMAT_R32G32B32_SINT,12}, {PIPE_FORMAT_R32G32B32_UINT,12},
-        {PIPE_FORMAT_R8G8B8_SRGB,3}, {PIPE_FORMAT_R11G11B10_FLOAT,4}, {PIPE_FORMAT_R9G9B9E5_FLOAT,4},
-        {PIPE_FORMAT_Z16_UNORM,2}, {PIPE_FORMAT_Z24X8_UNORM,4}, {PIPE_FORMAT_Z32_FLOAT,4},
-        {PIPE_FORMAT_Z24_UNORM_S8_UINT,4}, {PIPE_FORMAT_Z32_FLOAT_S8X24_UINT,8}
-    };
-    _Static_assert(ARRAY_SIZE(formats) == 54, "incomplete GLES 3.0 texture inventory");
     const enum pipe_texture_target targets[] = {
         PIPE_TEXTURE_2D, PIPE_TEXTURE_2D_ARRAY, PIPE_TEXTURE_CUBE, PIPE_TEXTURE_3D,
     };
     struct opengpu_screen screen = {.sample_frame = {.width = 640}};
     fragment_textures = fp32_filtering = true;
-    for (unsigned id = 0; id < ARRAY_SIZE(formats); ++id) {
+    for (unsigned id = 0; id < ARRAY_SIZE(test_image_formats); ++id) {
+        assert(opengpu_native_color_format(test_image_formats[id].pipe) ==
+            (id < ARRAY_SIZE(test_sample_zero_ids) ? (int)id : -1));
         for (unsigned t = 0; t < ARRAY_SIZE(targets); ++t) {
             const enum pipe_texture_target target = targets[t];
             const bool volume = target == PIPE_TEXTURE_3D;
             const unsigned layers = target == PIPE_TEXTURE_CUBE ? 6 : target == PIPE_TEXTURE_2D_ARRAY ? 3 : 1;
-            const struct pipe_resource info = {.target=target, .format=formats[id].pipe, .width0=9, .height0=9,
+            const struct pipe_resource info = {.target=target, .format=test_image_formats[id].pipe, .width0=9, .height0=9,
                 .depth0=volume ? 5 : 1, .array_size=layers, .last_level=3, .bind=PIPE_BIND_SAMPLER_VIEW};
             bool supported = screen_is_format_supported(&screen.base, info.format, target, 0, 0, info.bind);
             if (volume && id >= 49) {
@@ -421,11 +392,11 @@ static void check_uncompressed_sampler_layouts(void)
             struct pipe_resource *r = resource_create(&screen.base, &info);
             assert(r);
             const struct opengpu_image_layout *layout = &opengpu_resource(r)->image;
-            assert(layout->format == id && layout->block_bytes == formats[id].bytes && layout->levels == 4);
+            assert(layout->format == id && layout->block_bytes == test_image_formats[id].bytes && layout->levels == 4);
             unsigned offset = 0;
             for (unsigned level = 0; level < 4; ++level) {
                 const unsigned edge = 9 >> level;
-                const unsigned row = (edge * formats[id].bytes + 63) & ~63u;
+                const unsigned row = (edge * test_image_formats[id].bytes + 63) & ~63u;
                 const unsigned planes = volume ? (level < 2 ? 5 >> level : 1) : layers;
                 const struct opengpu_image_level *view = &layout->level[level];
                 assert(view->offset == offset && view->width == edge && view->height == edge &&
@@ -565,17 +536,9 @@ static void check_compressed_layouts(struct opengpu_screen *screen)
 
 static void check_sample_zero_formats(void)
 {
-    /* Color attachment IDs 0..35. Three-channel byte and float storage
-     * has no equal-width integer attachment in this ABI. */
-    static const int expected[] = {
-        10, 12, -1, 22, 12, 12, 12, 22, 22,
-        9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
-        12, 22, 22, 24, -1, -1, 24, 26,
-    };
-    _Static_assert(ARRAY_SIZE(expected) == OPENGPU_TEXTURE_FORMAT_RGBA32F + 1, "missing color format");
-    for (unsigned id = 0; id < ARRAY_SIZE(expected); ++id) {
+    for (unsigned id = 0; id < ARRAY_SIZE(test_sample_zero_ids); ++id) {
         int raw = opengpu_gallium_sample_zero_format(id);
-        assert(raw == expected[id]);
+        assert(raw == test_sample_zero_ids[id]);
         if (raw >= 0) {
             assert(opengpu_compute_texture_formats[raw].kind);
             assert(opengpu_compute_texture_formats[raw].block_bytes == opengpu_compute_texture_formats[id].block_bytes);
