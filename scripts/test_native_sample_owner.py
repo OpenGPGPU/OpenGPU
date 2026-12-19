@@ -366,6 +366,21 @@ class SampleProtocolTests(unittest.TestCase):
         self.assertEqual(payloads[52], [0x5a000000, 0x5a000000, 0x5affffff, 0x5a000000])
         self.assertEqual(payloads[53], [0x5a3f800000, 0x5a00000000, 0x5a3f800000, 0x5a00000000])
 
+    def test_public_expanded_rgb_uploads_distinguish_padding_and_converted_alpha(self):
+        from native_sample_owner_oracle import GLES_UPLOAD_FORMATS, gles_upload_row, gles_upload_storage
+
+        expanded = {
+            2: (3, 4, bytes.fromhex('ff000000 ff000000 00000000 00000000')),
+            5: (3, 4, bytes.fromhex('00000000 ff000000 ff000000 00000000')),
+            38: (39, 4, bytes.fromhex('0000007f 0000007f 7f00007f 7f00007f')),
+            46: (8, 4, bytes.fromhex('000000ff ff0000ff ff0000ff ff0000ff')),
+        }
+        for group in GLES_UPLOAD_FORMATS.values():
+            for slot, (fmt, size, red) in enumerate(group):
+                with self.subTest(fmt=fmt):
+                    native = (fmt, size, gles_upload_row(fmt, size, red, slot))
+                    self.assertEqual(gles_upload_storage(fmt, size, red, slot), expanded.get(fmt, native))
+
     def test_split_fragment_texture_table_requires_reversed_high_units(self):
         from types import SimpleNamespace
         from native_sample_owner_oracle import verify_combo_texture_table
