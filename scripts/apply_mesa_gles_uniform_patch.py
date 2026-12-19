@@ -27,6 +27,7 @@ ES32_VERSION_GATES_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-version-gate
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
 TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
 CSO_GEOMETRY_TESS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch"
+CSO_CALLBACK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-stage-callbacks.patch"
 STAGE_LINK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-stage-link-limits.patch"
 STAGE_LINK_OBJECT = STATE_TRACKER / "st_glsl_to_ir.cpp"
 STAGE_LINK_PREIMAGE = "345214b32e71f6ac379bd8e2d56299c61b164a6a82242412ee594014380052df"
@@ -43,7 +44,8 @@ TEXTURE_PREIMAGE = "9777d0b1e24057ab99aab48e8922e85a5dd1ced0d5ffac816feb52bc125a
 TEXTURE_POSTIMAGE = "73a4dd6936a48553f4149098a39e9dbd19aa2fb9bb1045f1b7df186038465736"
 CSO_OBJECT = Path("src/gallium/auxiliary/cso_cache/cso_context.c")
 CSO_PREIMAGE = "14cc52ce4592e4fb86a7b1b34c3b0625a0b45cd4ff64fad3c76fc14a3419d20e"
-CSO_POSTIMAGE = "15b74079e45f1054f117bd8327df6eb1050fb24a512becaf4f885257e8e628c8"
+CSO_GEOMETRY_POSTIMAGE = "15b74079e45f1054f117bd8327df6eb1050fb24a512becaf4f885257e8e628c8"
+CSO_POSTIMAGE = "cd5763a92d2613a108809a94b3179affb55aa9925678b61e0285e47bfaa1e7a7"
 GLES_EXTENSIONS_POSTIMAGE = "d54748cc67f34677826814333aac2e44f415073b48321e90f5f22a60a3c4aa0d"
 GLES_CONTEXT_POSTIMAGE = "a7c7c9dd336763110c1aa39777daaf8473be0adcc15f646d6a21fbba8c497b03"
 PUBLIC_BLOCKS_POSTIMAGE = "08ec2d242a18dee68d1e3fc42119d02fa05c22ca3b9f3a059d5b7d8ca9fda819"
@@ -120,7 +122,7 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
     for path, (before, after, patch) in SINGLE_FILE_PATCHES.items():
         data = (mesa / path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        if digest not in (before, after):
+        if digest not in (before, after) and not (path == CSO_OBJECT and digest == CSO_GEOMETRY_POSTIMAGE):
             raise ValueError(f"unexpected Mesa source for {path}, SHA-256 {digest}")
         if digest == before:
             single_file_pending.append(patch)
@@ -169,6 +171,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
     for patch in single_file_pending:
         apply_patch(target, patch.read_text())
+    if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE:
+        apply_patch(target, CSO_CALLBACK_PATCH.read_text())
     for path, (_, after, _) in SINGLE_FILE_PATCHES.items():
         if hashlib.sha256((target / path).read_bytes()).hexdigest() != after:
             raise ValueError(f"Mesa postimage differs for {path}")
