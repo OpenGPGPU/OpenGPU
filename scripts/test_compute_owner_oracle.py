@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from compute_checked_gather_source import verify_flow_program, verify_public_gles31
+from compute_checked_gather_source import verify_flow_program, verify_offset_program, verify_public_gles31
 from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, LOOP_BARRIER_CASE, SHARED_BARRIER_MASK_CASE,
                                  STORAGE_LOOP_CASE, STORAGE_LOOP_SCHEMA, WORKGROUP_BARRIER_CASES)
 from compute_owner_oracle import SparseMemory, expected_shared, fp32_fma_bits, verify, union_original_memory
@@ -70,6 +70,35 @@ class OracleTests(unittest.TestCase):
                 changed = program.copy()
                 changed[index] = replacement
                 verify_flow_program(changed)
+
+    def test_compute_offset_captures_before_each_sample(self):
+        tail = [0x5e054b57, 0x0f9cb02b, 0x0f9cc02b, 0x0f9cd02b, 0x0f6ce02b, 0x0f9cf02b, 0x137c0d2b]
+        program = [0x01f00513, *tail, 0x0e100513, *tail]
+        verify_offset_program(program)
+        for i in range(len(program)):
+            with self.subTest(word=i), self.assertRaises(ValueError):
+                changed = program.copy()
+                changed[i] ^= 0x100000 if i % 8 == 0 else 1
+                verify_offset_program(changed)
+        with self.assertRaises(ValueError):
+            verify_offset_program(program[:7] + program[8:] + program[7:8])
+
+    def test_compute_offset_results_and_guards(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='compute-offset-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            memory(initial)
+            expected = struct.pack('<8I', 11, 65536, 43, 19, 37, 65536, 43, 19) * 2
+            description = dict(outputPhysical=0x2000, gather={'offset': 1})
+            memory(returned, expected)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (8, 12, 56, 60, 64):
+                memory(returned, expected, [(0x2000 + offset, 1)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
 
     def test_compute_flow_checks_inactive_and_returned_lanes(self):
         parent = ROOT / '.artifacts'
