@@ -321,11 +321,20 @@ def resolved_pixel(case, x, y):
 
 def resolve_load_bytes(case):
     _, _, samples, sample_bytes = GALLIUM_RESOLVE_CASES[case]
+    width = 17
+    if case in RGB_COLUMN_RESOLVES:
+        width, samples = 1, 1
     selected_samples = 1 if case.endswith('-sample0') or case == 'd24s8' else samples
-    # Each selected span fits one aligned 64-bit word or a whole number
-    # of words. R8 sample zero can start at byte 0 or 4 of such a word.
-    bytes_per_pixel = (selected_samples * sample_bytes + 7) & ~7
-    return (1 if case in RGB_COLUMN_RESOLVES else 17) * 17 * bytes_per_pixel
+    # Resolve reads each distinct local 64-bit word once in scan order.
+    # A refill credits only bytes within the active width of this tile.
+    stride = samples * sample_bytes
+    total = 0
+    for left in range(0, width, 16):
+        pixels = min(width - left, 16)
+        words = {(x * stride + byte) // 8 for x in range(pixels)
+                 for byte in range(selected_samples * sample_bytes)}
+        total += sum(min(8, pixels * stride - word * 8) for word in words)
+    return 17 * total
 
 
 def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile, *,
