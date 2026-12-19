@@ -197,7 +197,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
             if stage_precision:
                 build_recipe += ' --geometry-stage-precision'
         elif volume_textures:
-            build_recipe += ' --geometry-volume-offsets' if volume_textures == 'offset' else ' --geometry-volume-textures'
+            volume_mode = {'offset': 'offsets', 'gradient': 'gradients', True: 'textures'}[volume_textures]
+            build_recipe += ' --geometry-volume-' + volume_mode
         elif projective_textures:
             build_recipe += ' --geometry-projective-textures'
         elif projective_shadow_textures:
@@ -1385,6 +1386,8 @@ def main():
                          help='fault the projected 3D mip line in FS and repeat the original draw')
     fixture.add_argument('--ordinary-volume-offsets', choices=MESA_DOMAINS,
                          help='replay five linked textureProjLodOffset samples with signed 3D offsets')
+    fixture.add_argument('--ordinary-volume-gradients', choices=MESA_DOMAINS,
+                         help='replay textureProjGradOffset with explicit 3D gradients in VS and FS')
     fixture.add_argument('--ordinary-compressed-textures', choices=MESA_DOMAINS,
                          help='replay five linked Gallium ASTC and ETC2/EAC mip views on GJP5 Verilator')
     fixture.add_argument('--ordinary-shadow-gather-textures', choices=MESA_DOMAINS,
@@ -1466,7 +1469,8 @@ def main():
                      args.ordinary_multisample_textures or args.ordinary_layered_textures or
                      args.ordinary_gather_textures or args.ordinary_projective_textures or
                      args.ordinary_projective_shadow_textures or args.ordinary_shadow_gather_textures or
-                     args.ordinary_volume_textures or args.ordinary_volume_offsets or args.ordinary_volume_offset_recovery or
+                     args.ordinary_volume_textures or args.ordinary_volume_offsets or args.ordinary_volume_gradients or
+                     args.ordinary_volume_offset_recovery or
                      args.ordinary_border_textures or args.ordinary_compressed_textures or args.ordinary_texture_extents or
                      ('triangle' if args.ordinary_volume_extent or args.ordinary_varying_capacity
                       or attachmentless_sample_mode is not None else None))
@@ -1478,7 +1482,9 @@ def main():
     projective_textures = args.ordinary_projective_textures is not None
     projective_shadow_textures = args.ordinary_projective_shadow_textures is not None
     volume_recovery = args.ordinary_volume_offset_recovery is not None
-    volume_textures = 'offset' if args.ordinary_volume_offsets or volume_recovery else args.ordinary_volume_textures is not None
+    volume_textures = ('gradient' if args.ordinary_volume_gradients else
+                       'offset' if args.ordinary_volume_offsets or volume_recovery else
+                       args.ordinary_volume_textures is not None)
     gather_textures = args.gather_textures or args.ordinary_gather_textures is not None or projective_textures
     compressed_textures = args.ordinary_compressed_textures is not None
     texture_extents = 'volume' if args.ordinary_volume_extent else args.ordinary_texture_extents is not None

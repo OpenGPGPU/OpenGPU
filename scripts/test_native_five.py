@@ -492,11 +492,17 @@ gl_Position = position;
                     fragment_sample = sample
             elif volume_textures:
                 projector = 'uintBitsToFloat(0x40000000u | (defaults[0].x & 1u))'
-                if volume_textures == 'offset':
+                if volume_textures in ('offset', 'gradient'):
                     # The projected mip-one texel is (2,0,1). Move to
                     # (1,1,3) before mirrored repeat selects slice zero.
                     fetch = sample = fragment_sample = (
                         f'textureProjLodOffset(stage_image,vec4(1.25,0.25,1.5,{projector}),1.0,ivec3(-1,1,2))')
+                    if volume_textures == 'gradient':
+                        # Only dR/dy selects mip one. Keep TES on explicit LOD.
+                        evaluation_fetch = fetch
+                        fetch = fragment_sample = (
+                            f'textureProjGradOffset(stage_image,vec4(1.25,0.25,1.5,{projector}),'
+                            'vec3(0.0),vec3(0.0,0.0,0.5),ivec3(-1,1,2))')
                 else:
                     fetch = sample = fragment_sample = f'textureProjLod(stage_image,vec4(0.75,0.75,3.5,{projector}),1.0)'
                 size = 'textureSize(stage_image,1).z'
@@ -754,6 +760,9 @@ def main():
     geometry_textures.add_argument('--geometry-volume-offsets', action='store_const', const='offset',
                                    dest='geometry_volume_textures',
                                    help='offset all three axes of the projected 3D mip in each stage')
+    geometry_textures.add_argument('--geometry-volume-gradients', action='store_const', const='gradient',
+                                   dest='geometry_volume_textures',
+                                   help='select the projected 3D mip by an explicit R gradient in VS and FS')
     ap.add_argument('--geometry-compressed-format-matrix', action='store_true',
                     help='record all sampled components in the original compressed-draw outputs')
     geometry_textures.add_argument('--geometry-indexed-blend', action='store_true',

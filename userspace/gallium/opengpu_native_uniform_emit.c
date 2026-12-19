@@ -330,7 +330,8 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
         } else if (token.Type == TGSI_TOKEN_TYPE_INSTRUCTION) {
             struct tgsi_instruction i;
             memcpy(&i, t + pos, 4);
-            const bool gradients = i.Opcode == TGSI_OPCODE_TXD && stage && checked_texture;
+            /* TXD carries both gradients explicitly, including in VS. */
+            const bool gradients = i.Opcode == TGSI_OPCODE_TXD && checked_texture;
             const bool bias = i.Opcode == TGSI_OPCODE_TXB || i.Opcode == TGSI_OPCODE_TXB2;
             const unsigned texture_opcode = gradients || bias ? TGSI_OPCODE_TEX : i.Opcode;
             const bool texture = i.Texture && checked_texture && opengpu_checked_texture_function(texture_opcode);
