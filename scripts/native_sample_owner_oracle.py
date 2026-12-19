@@ -2595,12 +2595,20 @@ def projective_pixel(x, y, *, offsets=False):
     return bytes((sample(0, s)[0], sample(2, s)[1], sample(1, s)[2], sample(0, -s)[3]))
 
 
-def sampler_texel(level, x, y):
+def sampler_texel(level, x, y, *, generated=False):
+    if generated and level:
+        # Each mip texel covers an exact square of the patched base.
+        # These colors have integral means at both levels.
+        size = 1 << level
+        taps = [sampler_texel(0, x * size + dx, y * size + dy) for dy in range(size) for dx in range(size)]
+        sums = [sum(channel) for channel in zip(*taps)]
+        require(all(value % len(taps) == 0 for value in sums), 'ambiguous generated mip texel')
+        return bytes(value // len(taps) for value in sums)
     patch = 8 if level == 0 and 1 <= x <= 2 and 1 <= y <= 2 else 0
     return bytes(8 + 64 * level + 16 * y + 4 * x + 32 * c + patch for c in range(4))
 
 
-def sampler_pixel(x, y):
+def sampler_pixel(x, y, *, generated=False):
     # Compute the four bilinear taps in unnormalized texel space. S mirrors
     # individual indices and T clamps. The two extreme LOD inputs are
     # clamped to half way between consecutive levels by the sampler object.
@@ -2619,14 +2627,14 @@ def sampler_pixel(x, y):
         color = 0
         for mip in (lower, lower + 1):
             size = 4 >> mip
-            color += sum(wx * wy * sampler_texel(mip, u, v)[source]
+            color += sum(wx * wy * sampler_texel(mip, u, v, generated=generated)[source]
                          for u, wx in taps(s, size, True) for v, wy in taps(t, size, False)) / 2
         require(color.denominator == 1, 'ambiguous filtered byte')
         result.append(int(color))
     return bytes(result)
 
 
-def verify_rgba8_mips(initial, description, space, writable, root_va, root, *, filtered=False):
+def verify_rgba8_mips(initial, description, space, writable, root_va, root, *, filtered=False, generated=False):
     ident = GALLIUM_SAMPLE_IDENTITY
     require(len(description['textures']) == 1 and root[:8] == (0x47585201, 128, 1, *ident, 1, 1) and
             root[8:18] == (root_va + 128, root_va + 192, 0, root_va + 192, root_va + 320, 0,
@@ -2642,7 +2650,6 @@ def verify_rgba8_mips(initial, description, space, writable, root_va, root, *, f
     require(sampler[:12] == (0x47585301, 64, 1, *ident, 0, *filters) and
             lod and sampler[14:] == (0, 0), 'wrong mip sampler or LOD bounds')
     swizzle = (2, 0, 3, 1) if filtered else (0, 1, 2, 3)
-    texel = sampler_texel if filtered else projective_texel
     image = struct.unpack('<32I', space.read(root[11], 128))
     base = image[15]
     extent = 6 * 64 + 4
@@ -2663,7 +2670,8 @@ def verify_rgba8_mips(initial, description, space, writable, root_va, root, *, f
                                start, width, width, 1, 1, 64, 0) and not any(level[19:24]) and
                 level[24] == 4 and not any(level[25:]), f'wrong projective mip {mip} layout')
         for y in range(width):
-            row = b''.join(texel(mip, x, y) for x in range(width))
+            row = b''.join(sampler_texel(mip, x, y, generated=generated) if filtered else projective_texel(mip, x, y)
+                           for x in range(width))
             require(space.read(start + 64 * y, len(row)) == row, f'wrong projective mip {mip} row {y}')
         start += 64 * width
 
@@ -2734,10 +2742,10 @@ def verify_public_gles31_projective_draw(initial, returned, description, program
 
 
 def verify_public_gles31_mip_sampler_draw(initial, returned, description, programs, capture_data,
-                                          observed_profile, *, owner_profile):
+                                          observed_profile, *, owner_profile, generated=False):
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile)
-    verify_rgba8_mips(initial, description, space, writable, root_va, root, filtered=True)
+    verify_rgba8_mips(initial, description, space, writable, root_va, root, filtered=True, generated=generated)
     words = [word for word, in struct.iter_unpack('<I', programs[1])]
     ops = [(word >> 26, word >> 12 & 7) for word in words if word & 127 == 0x2b]
     pairs = [(3, pair) for pair in range(8)]
@@ -2746,7 +2754,7 @@ def verify_public_gles31_mip_sampler_draw(initial, returned, description, progra
     for i, word in enumerate(words):
         if word & 127 == 0x2b and word >> 26 == 4 and not word & 0x1000:
             require(words[i - 2:i] == [0x5e00bdd7, 0x5e003d57], 'wrong sampler unit or LOD mode')
-    pixels = b''.join(sampler_pixel(x, y) for y in range(4) for x in range(4))
+    pixels = b''.join(sampler_pixel(x, y, generated=generated) for y in range(4) for x in range(4))
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        pixels)
     return command
