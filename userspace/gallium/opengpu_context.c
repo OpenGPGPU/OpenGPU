@@ -2046,10 +2046,17 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
 static void *create_shader(struct pipe_context *pipe,
                            const struct pipe_shader_state *state, int want_fs)
 {
+    bool legacy = true;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     struct opengpu_native_five_stage *joint = NULL;
     struct pipe_shader_state converted;
     const bool native_sample = opengpu_screen_sample_runtime(pipe->screen) != NULL;
+    if (native_sample) {
+        /* Legacy draw_vbo_impl needs both cores. A protected sample host
+         * can omit either one and uses the original stage tokens instead. */
+        const uint64_t cores = OPENGPU_CAP_VERTEX_CORE | OPENGPU_CAP_FRAGMENT_CORE;
+        legacy = (pipe_opengpu_screen_capabilities(opengpu_screen_gpu(pipe->screen)) & cores) == cores;
+    }
     if (state && state->type == PIPE_SHADER_IR_NIR) {
         joint = opengpu_native_five_stage_create(pipe->screen, state,
             want_fs ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX);
@@ -2061,7 +2068,7 @@ static void *create_shader(struct pipe_context *pipe,
         state = &converted;
     }
 #endif
-    struct opengpu_shader *shader = lower_shader(state, want_fs);
+    struct opengpu_shader *shader = legacy ? lower_shader(state, want_fs) : NULL;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     if (!shader && ((joint && joint->linked && octx(pipe)->native_joint_geometry) ||
                     (native_sample && state && state->type == PIPE_SHADER_IR_TGSI && state->tokens))) {
@@ -2071,14 +2078,6 @@ static void *create_shader(struct pipe_context *pipe,
     }
     if (shader) {
         shader->joint = joint;
-        /* A sample host can expose the protected shader path without
-         * the legacy vertex or fragment core. Binding a lowered copy
-         * to a missing core would fail even for a valid native draw. */
-        if (native_sample && state && state->type == PIPE_SHADER_IR_TGSI && state->tokens) {
-            uint64_t caps = pipe_opengpu_screen_capabilities(opengpu_screen_gpu(pipe->screen));
-            if (!(caps & (want_fs ? OPENGPU_CAP_FRAGMENT_CORE : OPENGPU_CAP_VERTEX_CORE)))
-                shader->joint_only = true;
-        }
         if (!joint && native_sample && state && state->type == PIPE_SHADER_IR_TGSI && state->tokens) {
             shader->sample_tokens = tgsi_dup_tokens(state->tokens);
             if (!shader->sample_tokens) {
