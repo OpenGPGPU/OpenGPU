@@ -114,7 +114,7 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                    varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False, joint_dither=None,
                    joint_alpha_to_coverage=False,
                    attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
-                   volume_recovery=False):
+                   volume_recovery=False, cancel_held_read=False):
     require(patch_recipe is None or (mesa_root is not None and patch_recipe in PATCH_LAYOUTS),
             'invalid original Mesa patch recipe')
     if producer_memory_mib is None:
@@ -137,6 +137,10 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
         environment['OPENGPU_TEST_VOLUME_READ_FAULT_RECOVERY'] = '1'
     if precision_recovery:
         environment['OPENGPU_TEST_PRECISION_READ_FAULT_RECOVERY'] = '1'
+    if cancel_held_read:
+        require(sum((compressed_recovery, precision_recovery, volume_recovery)) == 1,
+                'cancellation requires one read recovery recipe')
+        environment['OPENGPU_TEST_CANCEL_HELD_READ'] = '1'
     if compressed_read_fault:
         environment['OPENGPU_TEST_COMPRESSED_READ_FAULT'] = '1'
     if compressed_recovery:
@@ -555,7 +559,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
              sample_followup_profile=None, joint_sample_inputs=False, joint_dither=None, attachmentless_sample_mode=None,
              joint_alpha_to_coverage=False,
              ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
-             volume_recovery=False):
+             volume_recovery=False, cancel_held_read=False):
     session, results = directory / 'session', directory / 'results'
     memory, layout = session / 'union.memory', session / 'original-inputs.json'
     first = session / 'record-0.capture'
@@ -576,6 +580,7 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                                          cross_context=cross_context, tessellation_mode=tessellation_mode,
                                          paired_recovery=paired_recovery, compressed_recovery=compressed_recovery,
                                          precision_recovery=precision_recovery, volume_recovery=volume_recovery,
+                                         cancel_held_read=cancel_held_read,
                                          indexed_blend=indexed_blend,
                                          advanced_blend=advanced_blend, advanced_srgb=advanced_srgb,
                                          advanced_barrier=advanced_barrier, polygon_offset=polygon_offset,
@@ -660,6 +665,9 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     read_stage = 'tes' if cross_context else uniform_stage
                     if mode == 'read-fault':
                         mode = MESA_READ_FAULT_MODES.get(uniform_stage, mode)
+                if cancel_held_read and index == 0:
+                    require(read_recovery and mode == FRAGMENT_READ_FAULT, 'no selected fragment read to cancel')
+                    mode = 'cancel'
                 if patch_reply_recovery:
                     if row['patchEndpoint'] == 'low':
                         patch_recovery = patch_reply_recovery
@@ -959,7 +967,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
         texture_extents=False, varying_capacity=False, joint_then_sample=False, joint_sample_inputs=False, joint_dither=None,
         joint_alpha_to_coverage=False,
         attachmentless_sample_mode=None, ordinary_gs_draw=False, stage_precision=False, precision_recovery=False,
-        volume_recovery=False):
+        volume_recovery=False, cancel_held_read=False):
     sampler_arrays = sampler_arrays or varying_capacity
     require(not projective_textures or (gather_textures and ordinary_domain is not None and verilator),
             'projective textures require the shared ordinary 4x4 texture fixture and a Verilator executor')
@@ -995,6 +1003,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                          layered_textures or gather_textures or border_textures or shadow_gather_textures or
                          compressed_textures or volume_textures or projective_shadow_textures or texture_extents)
     read_recovery = compressed_recovery or precision_recovery or volume_recovery
+    require(not cancel_held_read or (verilator and read_recovery),
+            'held read cancellation requires a Verilator read recovery recipe')
     require(not volume_recovery or (volume_textures == 'offset' and
             not (stage_precision or compressed_textures or compressed_read_fault or compressed_recovery)),
             'volume read recovery requires the projected 3D offset draw')
@@ -1203,7 +1213,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                     joint_alpha_to_coverage=joint_alpha_to_coverage,
                     attachmentless_sample_mode=attachmentless_sample_mode, ordinary_gs_draw=ordinary_gs_draw,
                     stage_precision=stage_precision, precision_recovery=precision_recovery,
-                    volume_recovery=volume_recovery)
+                    volume_recovery=volume_recovery, cancel_held_read=cancel_held_read)
                 bridge = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
                 def start(memory, results, session):
@@ -1256,6 +1266,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                        sample_followup_profile=sample_followup_profile,
                                        ordinary_gs_draw=ordinary_gs_draw, stage_precision=stage_precision,
                                        precision_recovery=precision_recovery, volume_recovery=volume_recovery,
+                                       cancel_held_read=cancel_held_read,
                                        joint_sample_inputs=joint_sample_inputs, joint_dither=joint_dither,
                                        joint_alpha_to_coverage=joint_alpha_to_coverage,
                                        attachmentless_sample_mode=attachmentless_sample_mode)
@@ -1307,6 +1318,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--producer-memory-mib', type=int,
                         help='producer container memory limit (default 6144 for Mesa and 768 for synthetic)')
+    parser.add_argument('--cancel-held-read', action='store_true',
+                        help='hold the first fragment read until reset in a two-draw Verilator recovery case')
     compressed_faults = parser.add_mutually_exclusive_group()
     compressed_faults.add_argument('--compressed-read-fault', action='store_true',
                                    help='fault the original fragment sampler compressed-data read and verify DRM retirement')
@@ -1508,6 +1521,9 @@ def main():
     projective_textures = args.ordinary_projective_textures is not None
     projective_shadow_textures = args.ordinary_projective_shadow_textures is not None
     volume_recovery = args.ordinary_volume_offset_recovery is not None
+    if args.cancel_held_read and not (args.verilator and
+            (precision_recovery or volume_recovery or args.compressed_read_fault_recovery)):
+        parser.error('--cancel-held-read requires --verilator and a fragment read recovery recipe')
     volume_textures = ('gradient' if args.ordinary_volume_gradients else
                        'offset' if args.ordinary_volume_offsets or volume_recovery else
                        args.ordinary_volume_textures is not None)
@@ -1668,7 +1684,7 @@ def main():
         joint_alpha_to_coverage=args.joint_alpha_to_coverage,
         attachmentless_sample_mode=attachmentless_sample_mode,
         ordinary_gs_draw=args.ordinary_gs_draw, stage_precision=stage_precision, precision_recovery=precision_recovery,
-        volume_recovery=volume_recovery)
+        volume_recovery=volume_recovery, cancel_held_read=args.cancel_held_read)
     if attachmentless_sample_mode is not None:
         print(f'Attachmentless Gallium PATCHES at {args.attachmentless_patch_samples} samples verified '
               'private frame state, memory guards, retirement and cleanup.')
@@ -1700,6 +1716,10 @@ def main():
         format_name = 'sRGB' if args.advanced_blend_srgb else 'RGBA32F'
         print(f'Original Gallium {ordinary_draw} PATCHES draw verified {advanced_blend}, '
               f'{format_name} multisampled pixels, allocation guards and acknowledged retirement.')
+    elif args.cancel_held_read:
+        resource = '3D mip' if volume_recovery else 'precision input' if precision_recovery else 'compressed mip'
+        print(f'Original Gallium {ordinary_draw} PATCHES verified cancellation at a held {resource} read, '
+              'reset notification, drain, unchanged attachments and healthy reuse on the same device.')
     elif volume_recovery:
         print(f'Original Gallium {ordinary_draw} PATCHES preserved attachments on an FS volume read fault '
               'and reused the original 3D mip on the same device.')
