@@ -995,6 +995,8 @@ int main(int argc, char **argv)
         return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_DUAL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-indexed-draw"))
         return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_DUAL_INDEXED);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-dual-stage-msaa-draw"))
+        return public_es31_full_resource_combo(argv[2], argv[3], argc == 5 ? argv[4] : NULL, COMBO_SPLIT_MSAA);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-ubo-alias-limit-draw"))
         return public_es31_ubo_alias_limit(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-edge-tie-draw"))

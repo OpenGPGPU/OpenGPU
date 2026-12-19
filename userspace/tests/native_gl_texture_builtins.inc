@@ -91,8 +91,10 @@ static int wait_public_mrt_textures(unsigned handle, int *status)
             bindings = i + 1;
     assert(bindings && public_mrt_colors[0] && public_mrt_colors[1] &&
            public_mrt_colors[2] && public_mrt_colors[3]);
+    const bool resolve = public_sample_case == GLES_SAMPLE_DUAL_STAGE_DRAW;
     native_sample_gl_vertex_live(session, sample_live_directory, &sample_live_plan, bindings,
-                                 public_mrt_colors, ARRAY_SIZE(public_mrt_colors), false);
+                                 resolve ? public_sample_images : public_mrt_colors,
+                                 resolve ? ARRAY_SIZE(public_sample_images) : ARRAY_SIZE(public_mrt_colors), resolve);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     ++sample_expected.waits;
@@ -5027,7 +5029,7 @@ static void enable_independent_blend(void)
     color_mask(3, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 }
 
-enum public_combo_mode { COMBO_FRAGMENT, COMBO_DUAL, COMBO_SPLIT, COMBO_DUAL_INDEXED };
+enum public_combo_mode { COMBO_FRAGMENT, COMBO_DUAL, COMBO_SPLIT, COMBO_DUAL_INDEXED, COMBO_SPLIT_MSAA };
 
 static const GLubyte dual_stage_clear[4] = {32, 64, 72, 9};
 
@@ -5061,9 +5063,8 @@ static void prepare_dual_stage_tests(void)
     assert(glGetError() == GL_NO_ERROR);
 }
 
-/* The two stages share the same sixteen images in opposite orders. The
- * coordinate changes halfway through each array, so stale parameter pairs
- * and swapped stage tables change different channels of the result. */
+/* The fragment stage uses units 111..96. The vertex stage samples either
+ * those images in reverse order or a distinct set on units 0..15. */
 enum { DUAL_STAGE_TEXTURE_BASE = 112 - PUBLIC_FULL_COMBO_TEXTURES };
 
 static void dual_stage_texels(unsigned index, GLubyte texels[8])
@@ -5313,6 +5314,8 @@ static void verify_full_combo_uniforms(const struct drm_opengpu_native_layered_d
 static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *argument, enum public_combo_mode mode)
 {
     const bool dual_stage = mode != COMBO_FRAGMENT;
+    const bool split = mode == COMBO_SPLIT || mode == COMBO_SPLIT_MSAA;
+    const bool indexed = mode == COMBO_DUAL_INDEXED || mode == COMBO_SPLIT_MSAA;
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
     struct drm_opengpu_submit_native_binned *request = argument;
     assert(request->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && request->plan_count == 1);
@@ -5321,10 +5324,10 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
            list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
     const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
     if (dual_stage)
-        verify_dual_stage_textures(entries, mode == COMBO_SPLIT);
+        verify_dual_stage_textures(entries, split);
     else
         verify_full_combo_textures(entries);
-    public_texture_count = mode == COMBO_SPLIT ? list->count : PUBLIC_FULL_COMBO_TEXTURES;
+    public_texture_count = split ? list->count : PUBLIC_FULL_COMBO_TEXTURES;
 
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     unsigned found = 0, depth_handle = 0;
@@ -5334,8 +5337,10 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
         const unsigned slot = images[i].index;
         assert(images[i].access == 3 && images[i].gem_handle &&
                images[i].gem_handle < next_bo && bos[images[i].gem_handle].data);
+        for (unsigned unit = 0; unit < public_texture_count; ++unit)
+            assert(public_texture_views[unit].handle != images[i].gem_handle);
         if (slot == PUBLIC_FULL_COMBO_COLORS) {
-            assert(!depth_handle && mode == COMBO_DUAL_INDEXED);
+            assert(!depth_handle && indexed);
             depth_handle = images[i].gem_handle;
             continue;
         }
@@ -5343,14 +5348,20 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
         for (unsigned previous = 0; previous < slot; ++previous)
             if (found & (1u << previous))
                 assert(public_mrt_colors[previous] != images[i].gem_handle);
-        for (unsigned unit = 0; unit < public_texture_count; ++unit)
-            assert(public_texture_views[unit].handle != images[i].gem_handle);
         public_mrt_colors[slot] = images[i].gem_handle;
         found |= 1u << slot;
     }
-    assert(found == 0xfu && !!depth_handle == (mode == COMBO_DUAL_INDEXED));
+    assert(found == 0xfu && !!depth_handle == indexed);
     for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot)
         assert(public_mrt_colors[slot] != depth_handle);
+    if (mode == COMBO_SPLIT_MSAA) {
+        const struct opengpu_native_layered_frame *frame = (const void *)(uintptr_t)request->frame;
+        const struct opengpu_typed_fragment_state *state = (const void *)(uintptr_t)request->states;
+        assert(frame->words[OPENGPU_NATIVE_LAYERED_FRAME_FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE_WORD] == 2 &&
+               state->words[OPENGPU_TYPED_FRAGMENT_STATE_RASTERMASK_WORD] == 0x1c);
+        memcpy(public_sample_images, public_mrt_colors, sizeof(public_mrt_colors));
+        public_sample_images[GL_PROTECTED_DEPTH_SLOT] = depth_handle;
+    }
 
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     if (dual_stage) {
@@ -5364,7 +5375,7 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
     const unsigned defaults[] = {plan->draw.fragment_uniforms.defaults.handle,
                                  plan->draw.vertex_uniforms.defaults.handle};
     for (unsigned stage = 0; stage < (dual_stage ? 2 : 1); ++stage) {
-        assert(defaults[stage] != ubo_handle);
+        assert(defaults[stage] != ubo_handle && defaults[stage] != depth_handle && ubo_handle != depth_handle);
         for (unsigned unit = 0; unit < public_texture_count; ++unit)
             assert(ubo_handle != public_texture_views[unit].handle &&
                    defaults[stage] != public_texture_views[unit].handle);
@@ -5375,7 +5386,7 @@ static int submit_public_es31_full_resource_combo(unsigned long ioctl, void *arg
         const struct drm_opengpu_compute_uniform_view *binding = &plan->draw.bindings[i];
         assert(binding->handle && binding->handle < next_bo && bos[binding->handle].data &&
                !binding->offset && binding->bytes == 3 * 4 * sizeof(float));
-        assert(binding->handle != ubo_handle && binding->handle != defaults[0] &&
+        assert(binding->handle != depth_handle && binding->handle != ubo_handle && binding->handle != defaults[0] &&
                binding->handle != defaults[1]);
         for (unsigned previous = 0; previous < i; ++previous)
             assert(plan->draw.bindings[previous].handle != binding->handle);
@@ -5410,6 +5421,11 @@ static int submit_dual_stage_combo(unsigned long ioctl, void *argument)
 static int submit_split_combo(unsigned long ioctl, void *argument)
 {
     return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_SPLIT);
+}
+
+static int submit_split_msaa(unsigned long ioctl, void *argument)
+{
+    return submit_public_es31_full_resource_combo(ioctl, argument, COMBO_SPLIT_MSAA);
 }
 
 static int submit_dual_stage_indexed(unsigned long ioctl, void *argument)
@@ -5550,13 +5566,19 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     const char *directory, enum public_combo_mode mode)
 {
     const bool dual_stage = mode != COMBO_FRAGMENT;
-    const bool split = mode == COMBO_SPLIT;
-    const bool indexed = mode == COMBO_DUAL_INDEXED;
+    const bool msaa = mode == COMBO_SPLIT_MSAA;
+    const bool split = mode == COMBO_SPLIT || msaa;
+    const bool indexed = mode == COMBO_DUAL_INDEXED || msaa;
+    const unsigned samples = msaa ? 4 : 1;
+    if (msaa) {
+        public_sample_case = GLES_SAMPLE_DUAL_STAGE_DRAW;
+        public_sample_count = samples;
+    }
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-        indexed ? submit_dual_stage_indexed : split ? submit_split_combo :
+        msaa ? submit_split_msaa : indexed ? submit_dual_stage_indexed : split ? submit_split_combo :
         dual_stage ? submit_dual_stage_combo : submit_fragment_combo, false);
     native_sync_wait = wait_public_mrt_textures;
     gl_require_integer(GL_MAJOR_VERSION, 3);
@@ -5578,7 +5600,7 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
-        colors[slot] = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 4);
+        colors[slot] = new_sample_renderbuffer(glRenderbufferStorageMultisample, GL_RGBA8, samples, WIDTH, 4);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + slot, GL_RENDERBUFFER, colors[slot]);
     }
     static const GLenum draw_buffers[PUBLIC_FULL_COMBO_COLORS] = {
@@ -5586,13 +5608,18 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     glDrawBuffers(PUBLIC_FULL_COMBO_COLORS, draw_buffers);
     GLuint depth = 0;
     if (indexed) {
-        depth = new_sample_renderbuffer(NULL, GL_DEPTH24_STENCIL8, 1, WIDTH, 4);
+        depth = new_sample_renderbuffer(glRenderbufferStorageMultisample, GL_DEPTH24_STENCIL8, samples, WIDTH, 4);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
     }
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glViewport(0, 0, WIDTH, 4);
     if (indexed) {
         prepare_dual_stage_tests();
+        if (msaa) {
+            gl_require_integer(GL_SAMPLES, 4);
+            glEnable(GL_SAMPLE_COVERAGE);
+            glSampleCoverage(0.5f, GL_TRUE);
+        }
     } else {
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -5638,7 +5665,16 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
-    if (directory) {
+    if (msaa) {
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_SAMPLE_COVERAGE);
+        glReadBuffer(GL_COLOR_ATTACHMENT1);
+        public_sample_resolve = true;
+        resource_ioctl = submit_public_multisample;
+        native_sync_wait = wait_public_multisample;
+        resolve_public_samples(framebuffer, true);
+        assert(sample_expected.submits == 2 && sample_expected.waits == 2);
+    } else if (directory) {
         for (unsigned slot = 0; slot < PUBLIC_FULL_COMBO_COLORS; ++slot) {
             GLubyte expected[4], pixels[4][WIDTH][4];
             if (indexed) {
@@ -5673,7 +5709,7 @@ static int public_es31_full_resource_combo(const char *graphics_profile, const c
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     printf("Default OpenGL ES 3.1 %s draw %s.\n",
-           indexed ? "dual-stage-indexed" : split ? "dual-stage-split" :
+           msaa ? "dual-stage-msaa" : indexed ? "dual-stage-indexed" : split ? "dual-stage-split" :
            dual_stage ? "dual-stage-resources" : "full-resource-combo",
            directory ? "completed with device readback" : "passed protected submission");
     return 0;
