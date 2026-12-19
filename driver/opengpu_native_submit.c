@@ -38,6 +38,18 @@ struct native_sources {
     bool producers_complete;
 };
 
+/* An enqueue failure leaves no scheduler job to hold the lookup references.
+ * If revocation fails as well, retain the entire array and its length with
+ * the owner before the normal submission cleanup drops its references. */
+static void native_quarantine_sources(struct opengpu_sched_job *job, struct native_sources *sources)
+{
+    WRITE_ONCE(job->gpu->hw.wedged, true);
+    job->native_quarantine_refs = sources->refs;
+    job->native_quarantine_refcount = sources->count;
+    sources->refs = NULL;
+    sources->count = 0;
+}
+
 struct joint_texture_capture {
     struct opengpu_six_stage_texture_source source;
     struct opengpu_six_stage_texture_binding_source bindings[OPENGPU_SIX_STAGE_TEXTURE_STAGE_COUNT]
@@ -666,11 +678,8 @@ out_exec:
     if(job){
         int revoke=job->native_owner?opengpu_private_snapshot_retire(job->native_owner):0;
         if(revoke){
-            /* Keep every original object reference, the context/owner and the
-             * job together. Unmap failure cannot authorize backing release. */
-            WRITE_ONCE(gpu->hw.wedged,true);
-            job->native_quarantine_refs=sources.refs;
-            sources.refs=NULL;sources.count=0;ret=revoke;
+            native_quarantine_sources(job, &sources);
+            ret=revoke;
             dev_err(gpu->dev,"retaining failed native submission after owner revocation failure: %d\n",revoke);
         }else kfree(job);
     }
@@ -894,9 +903,8 @@ out_exec:
     if(job){
         int revoke=job->native_owner?opengpu_private_snapshot_retire(job->native_owner):0;
         if(revoke){
-            WRITE_ONCE(gpu->hw.wedged,true);
-            job->native_quarantine_refs=sources.refs;job->native_quarantine_refcount=sources.count;
-            sources.refs=NULL;sources.count=0;ret=revoke;
+            native_quarantine_sources(job, &sources);
+            ret=revoke;
             dev_err(gpu->dev,"retaining protected tessellation originals after owner revocation failure: %d\n",revoke);
         }else kfree(job);
     }
@@ -1456,11 +1464,7 @@ out_exec:
         int revoke = job->native_owner ? opengpu_private_snapshot_retire(job->native_owner) : 0;
 
         if (revoke) {
-            WRITE_ONCE(gpu->hw.wedged, true);
-            job->native_quarantine_refs = sources.refs;
-            job->native_quarantine_refcount = sources.count;
-            sources.refs = NULL;
-            sources.count = 0;
+            native_quarantine_sources(job, &sources);
             ret = revoke;
             dev_err(gpu->dev, "retaining joint tessellation originals after revocation failure: %d\n", revoke);
         } else {
