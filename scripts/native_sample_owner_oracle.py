@@ -29,6 +29,7 @@ COLOR_RESOLVE_BYTES = (1, 2, 3, 4, 2, 2, 2, 4, 4, 1, 1, 2, 2, 4, 4, 2, 2, 4, 4, 
 GALLIUM_RESOLVE_CASES = {
     # Attachment slot, native format, samples and bytes per sample.
     **{f'color-{fmt}': (0, fmt, 4, size) for fmt, size in enumerate(COLOR_RESOLVE_BYTES)},
+    'color-3-reuse': (0, 3, 4, 4),
     'rgba8': (0, 3, 4, 4),
     'rgba8-srgb': (0, 8, 4, 4),
     'r8-sample0': (0, 10, 4, 1),
@@ -391,6 +392,19 @@ def resolve_load_bytes(case):
     return height * total
 
 
+def verify_replacement_gem(initial, description, writable):
+    source, size = original_gem(initial, description['source'])
+    fresh, length = original_gem(initial, description['replacement'])
+    require(fresh != source and length == size and initial.read(fresh, length) == b'\x3c' * length,
+            'recycled handle did not acquire distinct initialized storage')
+    end = fresh + length
+    for entry in description['resourceMaps'] + description['privateSegments']:
+        start = uint(entry['physical'], 64)
+        require(start >= end or start + uint(entry['bytes'], 64) <= fresh,
+                'replacement GEM mapped by original job')
+    require(all(a >= end or b <= fresh for a, b in writable), 'replacement GEM acquired write authority')
+
+
 def verify_gallium_resolve(initial, returned, description, programs, capture_data, observed_profile, *,
                            case='rgba8', owner_profile=SAMPLE_INTERPOLATION_PROFILE, previous=None):
     """Check one clipped resolve, including an optional adjacent raw RGB column."""
@@ -457,6 +471,8 @@ def verify_gallium_resolve(initial, returned, description, programs, capture_dat
                                          destination_pitch, destination_offset, destination_row, True)
     require(all(b <= source or a >= source + source_size for a, b in writable),
             'source sample allocation acquired write authority')
+    if case == 'color-3-reuse':
+        verify_replacement_gem(initial, description, writable)
     expected_source = bytearray(b'\xa5' * source_size)
     for y in range(19):
         for x in range(20):
