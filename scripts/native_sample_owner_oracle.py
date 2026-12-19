@@ -12573,6 +12573,7 @@ TYPED_MRT_GROUPS = (
     (11, 12, 13, 14), (15, 16, 17, 18), (19, 20, 21, 22), (23, 24, 25, 26),
     (28, 29, 30, 31), (34, 35, 22, 3),
 )
+GALLIUM_RGB_TARGETS = (2, 32, 33, 35)
 
 
 def typed_mrt_texel(fmt):
@@ -12598,8 +12599,8 @@ def typed_mrt_texel(fmt):
     return 0, packed[fmt - 4].to_bytes(size, 'little')
 
 
-def verify_public_typed_mrt(initial, returned, description, programs, capture_data, observed_profile,
-                            *, owner_profile, group):
+def verify_typed_mrt(initial, returned, description, programs, capture_data, observed_profile,
+                     *, owner_profile, group):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data, observed_profile, 1,
         owner_profile=owner_profile, samples=1)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -12621,11 +12622,12 @@ def verify_public_typed_mrt(initial, returned, description, programs, capture_da
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
                           field(state, sc, 'fragment.shaderPc'), vertices)
     allowed, images = [], []
-    for slot, (allocation, fmt) in enumerate(zip(description['colors'], TYPED_MRT_GROUPS[group], strict=True)):
+    formats = GALLIUM_RGB_TARGETS if group == 'rgb' else TYPED_MRT_GROUPS[group]
+    for slot, (allocation, fmt) in enumerate(zip(description['colors'], formats, strict=True)):
         kind, texel = typed_mrt_texel(fmt)
         # GL_RGB8 is a Mesa RGBX8 renderbuffer. Preserve the fourth byte
         # independently of its initial contents and suppress alpha stores.
-        storage, mask = (3, 7) if fmt == 2 else (fmt, 15)
+        storage, mask = (3, 7) if fmt == 2 and group != 'rgb' else (fmt, 15)
         size_bytes = COLOR_RESOLVE_BYTES[storage]
         color = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
         require(tuple(get(color + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) ==

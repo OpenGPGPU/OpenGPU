@@ -367,7 +367,8 @@ class SampleByteOracleTests(unittest.TestCase):
     def test_typed_mrt_attachment_bits(self):
         formats = {fmt for group in oracle.TYPED_MRT_GROUPS for fmt in group}
         self.assertEqual(formats, set(range(36)) - {32, 33})
-        for group in oracle.TYPED_MRT_GROUPS:
+        self.assertEqual((formats - {2}) | set(oracle.GALLIUM_RGB_TARGETS), set(range(36)))
+        for group in (*oracle.TYPED_MRT_GROUPS, oracle.GALLIUM_RGB_TARGETS):
             self.assertEqual(len(set(group)), 4)
             for fmt in group:
                 kind, texel = oracle.typed_mrt_texel(fmt)

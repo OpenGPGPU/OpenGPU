@@ -221,7 +221,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         verify_public_gles_runtime_gather_draw,
                                         verify_public_gles_stencil_draw,
                                         verify_public_gles_stencil_raster,
-                                        verify_public_indexed_blend_draw, verify_public_typed_mrt, TYPED_MRT_GROUPS,
+                                        verify_public_indexed_blend_draw, verify_typed_mrt, TYPED_MRT_GROUPS,
                                         verify_public_multisample_draw, verify_public_attachmentless_draw,
                                         verify_public_multisample_resolve)
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
@@ -637,7 +637,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if typed_mrt is not None:
-                confirmation = f'GLES typed MRT {typed_mrt} passed device readback.'
+                label = 'Gallium typed RGB' if typed_mrt == 'rgb' else f'GLES typed MRT {typed_mrt}'
+                confirmation = f'{label} passed device readback.'
                 require(confirmation in (directory / 'bridge.log').read_text().splitlines(),
                         'typed MRT producer did not confirm all four readbacks')
             if args.gallium_resolve:
@@ -958,6 +959,8 @@ def main(argv=None):
                       help='replay four different renderbuffer dimensions in one OpenGL draw')
     mode.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)),
                       help='check a scissored draw to four typed GLES attachments')
+    mode.add_argument('--gallium-typed-rgb', action='store_true',
+                      help='check a scissored draw to unpadded RGB8, RGB16F and RGB32F attachments')
     mode.add_argument('--public-gl-multisample', action='store_const', const='coverage',
                       help='replay an original 4x OpenGL draw and resolve in the same protected context')
     mode.add_argument('--public-gles-multisample-dither', dest='public_gl_multisample', choices=DITHER_CASES,
@@ -1734,15 +1737,16 @@ def main(argv=None):
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
-    if args.public_gles_typed_mrt is not None:
+    if args.public_gles_typed_mrt is not None or args.gallium_typed_rgb:
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('typed MRT requires the shared Verilator model, producer programs and a single sample')
-        group = args.public_gles_typed_mrt
+        group = 'rgb' if args.gallium_typed_rgb else args.public_gles_typed_mrt
         run(args, owner_profile=shared_profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=partial(verify_public_typed_mrt, owner_profile=shared_profile, group=group),
+            verify_case=partial(verify_typed_mrt, owner_profile=shared_profile, group=group),
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True, typed_mrt=group)
-        print(f'Public GLES typed MRT {group} matched four original attachments, guards, GNY2 and cleanup: PASS')
+        label = 'Gallium typed RGB' if group == 'rgb' else f'Public GLES typed MRT {group}'
+        print(f'{label} matched four original attachments, guards, GNY2 and cleanup: PASS')
         return
     if shared_profile and not (args.public_gl_attachmentless or args.public_gl_depth_texture or args.public_gl_multisample or
                                args.public_gl_sample_rate or minimum or args.public_gl_indexed_blend or
