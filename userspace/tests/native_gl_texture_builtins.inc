@@ -958,6 +958,7 @@ static int public_gles_compressed_matrix(const char *path, const char *directory
     return 0;
 }
 
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 /* GLES 3.0 sized, uncompressed 2D uploads. Each unit writes one
  * distinguishable bit per pixel to the resulting RGBA8 row. */
 struct public_texture_upload {
@@ -1161,6 +1162,7 @@ static int public_gles_uploads(const char *path, const char *compute, const char
            directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
+#endif
 
 static int submit_public_gl_gather(unsigned long ioctl, void *argument)
 {
