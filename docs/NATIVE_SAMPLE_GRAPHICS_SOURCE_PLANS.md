@@ -254,7 +254,7 @@ The new112 CPU entry also writes two independently versioned
 unchanged. Each sidecar records the original GEM handle, allocation PA/extent
 and logical offset/bytes for both original programs, all 24 UBOs and two
 defaults, frame resources, vertex input/scratch and the 16KiB completion view.
-It includes both private RX addresses, complete original 308/301-word programs,
+It includes both private RX addresses, complete original vertex and fragment programs,
 stage layouts, linked binding-to-slot observations, GUR/GUB addresses and 5-bit
 indices, private segment/resource mappings and the actual Sv32 root/leaf words
 and permissions. A separate compiler-reflection file comes from the unchanged

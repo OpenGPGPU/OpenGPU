@@ -137,3 +137,49 @@ python3 -B scripts/test_protected_tessellation_submit.py
 python3 -B scripts/test_native_sample_graphics.py
 python3 -B scripts/test_native_sample_graphics_source.py
 ```
+
+## Gallium graphics uniform bounds
+
+The private `opengpu_pipe_set_graphics_uniform_bounds(pipe, 1)` control
+applies to subsequent draws on that context. Enabling it requires the
+64-bit Linux capability reply to equal one. Each binned, layered sample or
+joint geometry submission rechecks support before passing
+`OPENGPU_GRAPHICS_UNIFORM_BOUNDS`. Loss of support returns
+`EOPNOTSUPP` without issuing the draw. Disabling the policy works even
+after loss of support. New contexts start strict. This control leaves
+public robust context creation and compute policy unchanged.
+
+The original Mesa uniform fixture passed with two queued draws, 24 blocks
+and 1024 default components per stage. The test read both the VS and FS
+root headers through the Linux model's Sv32 mappings, checked strict
+reuse, and exercised lost capabilities and an ioctl failure followed by
+retry. The layered fixtures kept the original VS and FS (294 and 286
+words) and covered two contexts. They used a synthetic extended
+capability at the submission boundary. Joint geometry captured the
+requested flag at an injected ioctl failure and passed strict Linux
+preflight across the three tessellation domains. The latter checks cover
+CPU submission and policy isolation. Shader execution is covered separately
+by the [graphics load tests](UNIFORM_BUFFER_RESOURCES.md#graphics-uniform-block-bounds).
+
+Run in the Linux Mesa environment with a fresh output directory.
+
+```sh
+set -e
+out=$(mktemp -d)
+python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
+  --build "$out/ordinary" --native-kernel-root "$PWD"
+for record in SAMPLE_WORDS SAMPLE_INTERPOLATION_WORDS
+do
+  PYTHONPATH=scripts python3 -B -c 'import sys; from pathlib import Path; import owner_resource_contract as records; from test_gallium_sample_graphics_bridge import profile; Path(sys.argv[2]).write_bytes(profile(getattr(records, sys.argv[1])))' \
+    "$record" "$out/$record.ognp"
+  python3 -B scripts/test_gallium_sample_graphics_uniforms.py --sanitize \
+    --build "$out/$record" --native-kernel-root "$PWD" --cpu-capture-only \
+    --profile-wire "$out/$record.ognp"
+done
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize --build "$out/joint"
+mkdir -p "$out/session"
+"$out/joint/native-five-geometry" "$out/joint/sources" --cpu-preflight "$out/session"
+```
+
+The [live controller rejection tests](NATIVE_SAMPLE_GRAPHICS_LIVE_FAILURE.md)
+also passed with the original Mesa producer and a synthetic CPU peer.
