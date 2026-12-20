@@ -60,7 +60,8 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       local: Boolean,
       fragmentImages: Boolean = false,
       fragmentBuffers: Boolean = false,
-      vertexBounds: Boolean = false
+      vertexBounds: Boolean = false,
+      texelBounds: Boolean = false
   ) =
     new GpuHostSystemAxi(
       graphics,
@@ -81,9 +82,11 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       vectorCacheSets = 4,
       vectorCacheWays = 1,
       exposePerformance = true,
-      nativeProtectedSources = vertexBounds,
+      nativeProtectedSources = vertexBounds || texelBounds,
+      graphicsTexelFetchBoundsAvailable = texelBounds,
       nativeBinnedGraphics = Some(
         profile(local).copy(
+          preflightDescriptors = texelBounds,
           fragmentBuffers = fragmentBuffers,
           vertex = p.copy(input = p.input.copy(attributeBounds = vertexBounds))
         )
@@ -762,6 +765,91 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       pop(); v
     }
   }
+  if (getClass == classOf[NativeBinnedGraphicsVirtualImageHostAxiSpec])
+    it should "bound vertex and fragment texel fetches across two CUs with Sv32" in {
+      simulate(host(local = false, texelBounds = true)) { d =>
+        initialize(d)
+        vm(d)
+        assert(axiRead(d, 0x4f8) == 79)
+        val image = new Image(d)
+        val data = NativeTextureFetchTestData
+        def put(a: BigInt, v: BigInt): Unit = image.word(image.pa(a), v)
+        def byte(a: BigInt, v: Int): Unit = { image.memory(image.pa(a)) = v }
+        def fetch(unit: Int, x: Int): Seq[BigInt] = {
+          def splat(vd: Int, rs: Int): BigInt =
+            BigInt(0x17) << 26 | BigInt(1 << 25 | rs << 15 | 4 << 12 | vd << 7 | 0x57)
+          def op(fn: Int, rd: Int, lhs: Int, rhs: Int, field: Int = 0): BigInt =
+            BigInt(fn) << 26 | BigInt(1 << 25 | rhs << 20 | lhs << 15 | field << 12 | rd << 7 | 0x2b)
+          val setup = Seq(
+            addi(12, 0, unit),
+            splat(5, 12),
+            splat(6, 0),
+            addi(12, 0, x),
+            splat(8, 12),
+            addi(12, 0, 1),
+            splat(9, 12)
+          )
+          setup ++ Seq(op(3, 0, 8, 9)) ++ (1 until 8).map(i => op(3, 0, 6, 6, i)) ++ Seq(op(5, 7, 5, 6))
+        }
+        // Each frame uses cold physical pages. A miss still has to read the
+        // selected stage's binding and level, but never its backing texels.
+        for (((bounded, outside), frame) <- Seq((true, true), (true, false), (false, false)).zipWithIndex) {
+          image.setup(1)
+          val id = Seq[BigInt](7, 8, image.generation)
+          val raw = BigInt(0xff8040c0L)
+          val vs = image.region + 0x180000
+          val fs = image.region + 0x280000
+          val views = for ((base, stage, unit) <- Seq((vs, 0, 31), (fs, 1, 17))) yield {
+            data.roots(put, stage = stage, id = id, offset = base)
+            val view = data.install(
+              put,
+              byte,
+              unit,
+              format = TextureImageFormat.id("RGBA8"),
+              stage = stage,
+              id = id,
+              raw = raw,
+              offset = base
+            )
+            if (bounded) {
+              put(base + data.root, BigInt("47585281", 16))
+              put(base + data.root + 8, 129)
+            }
+            val pc = image.region + 0x24000 + stage * 4096
+            val prefix = if (stage == 0) vertexProgram else fragmentProgram
+            val store =
+              if (stage == 0) Seq.empty
+              else (0 until 4).flatMap(location => Seq(addi(6, 7, (10 + location * 4) * 32), vm(6, 7, true)))
+            val code = prefix.dropRight(1) ++ fetch(unit, if (!outside) 1 else if (stage == 0) -1 else 2) ++
+              store ++ Seq(prefix.last)
+            code.zipWithIndex.foreach { case (word, i) => put(pc + i * 4, word) }
+            for (h <- 0 until 2) {
+              val record = image.region + (if (stage == 0) 0x12000 + h * 4096 else 0x20000 + h * 512)
+              val fields =
+                if (stage == 0) NativeBinnedGraphicsLayout.drawFields(new NativeBinnedGraphicsDrawRecord)
+                else TypedFragmentStateLayout.fields(new TypedFragmentState(f))
+              val path = if (stage == 0) "draw.vertex.geometry.vertex." else "fragment."
+              image.patchRecord(record, fields, path + "shaderPc", pc)
+              image.patchRecord(record, fields, path + "resources.version", 1)
+              image.patchRecord(record, fields, path + "resources.address", base + data.root)
+            }
+            (base + data.levels + unit * 128, view)
+          }
+          image.expectedSampledRed = Some(if (outside) BigInt(0) else views.last._2.expected.head)
+          axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
+          image.submit(212 + frame)
+          image.run(id = 212 + frame)
+          image.verify()
+          for ((level, view) <- views) {
+            assert(image.reads.contains(image.pa(level)))
+            val page = image.pa(view.address) >> 12
+            assert(image.reads.exists(a => (a >> 12) == page) == !outside)
+          }
+          image.pop()
+        }
+      }
+    }
+
   if (getClass == classOf[NativeBinnedGraphicsVirtualImageHostAxiSpec])
     it should "zero short vertex attributes through Sv32 and two CUs without changing the next draw" in {
       simulate(host(local = false, vertexBounds = true)) { d =>
