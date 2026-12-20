@@ -165,7 +165,7 @@ SAMPLE_GENERATED_INCLUDES = frozenset((
     'native_enqueue_under_test.inc', 'native_scheduler_under_test.inc',
     'native_admission_under_test.inc', 'native_submit_under_test.inc',
     *(f'native_mmio_{name}_under_test.inc' for name in
-      ('fault', 'fence', 'fault_record', 'job_id', 'complete', 'reset_request', 'reset_notify',
+      ('fault', 'fence', 'fault_record', 'job_id', 'complete', 'reset_request', 'reset_notify', 'context_reset',
        'abort', 'reset_pending', 'result_error',
        'drain', 'irq', 'enable_irqs', 'quiesce', 'kick', 'set_satp', 'activate_locked',
        'busy', 'wait_idle', 'activate', 'enable', 'flush', 'flush_asid', 'disable',
@@ -175,7 +175,7 @@ SAMPLE_PRODUCER_ROOTS = (
     'scripts/native_sample_live_producer.c', 'scripts/native_sample_submit_producer.c',
     'driver/opengpu_native_frame.c', 'driver/opengpu_native_frame_internal.h',
     'userspace/opengpu_native_sample_graphics.c', 'userspace/opengpu_native_sample_graphics.h',
-    'driver/opengpu_hw.c', 'driver/opengpu_device.h',
+    'driver/opengpu_hw.c', 'driver/opengpu_device.h', 'driver/opengpu_compute.c',
     'driver/opengpu_scheduler.c', 'driver/opengpu_admission.c', 'driver/opengpu_native_submit.c')
 GRAPHICS_CHECKERS = (
     'scripts/qualify_native_sample_graphics_owner.py', 'scripts/native_sample_graphics_inputs.py',

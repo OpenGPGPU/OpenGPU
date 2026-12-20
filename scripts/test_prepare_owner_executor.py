@@ -728,7 +728,8 @@ class ExecutorTests(unittest.TestCase):
 
     def test_sample_fixture_default_macro_binds_the_real_recursive_production_closure(self):
         kind='native-sample-graphics';path,record=self.sample_fixture(kind)
-        for name in ('driver/opengpu_protected_tessellation.c',
+        for name in ('driver/opengpu_compute.c',
+                     'driver/opengpu_protected_tessellation.c',
                      'driver/opengpu_protected_tessellation.h',
                      'driver/opengpu_tessellation_program_snapshot.h',
                      'driver/opengpu_tessellation_uniform_sequence_abi.h'):
