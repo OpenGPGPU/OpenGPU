@@ -54,6 +54,8 @@ int cs_buffer_kernel_begin(const struct cs_buffer_kernel_input *in, struct cs_bu
         s->gpu.hw.compute_counter_transport = true;
         s->gpu.hw.compute_resource_flags |= OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS;
     }
+    if (in->texel_fetch_bounds_supported)
+        s->gpu.hw.compute_resource_flags |= OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
     if (in->bounds_supported) {
         s->gpu.hw.compute_counter_transport = true;
         s->gpu.hw.compute_resource_flags |= bounds_features;

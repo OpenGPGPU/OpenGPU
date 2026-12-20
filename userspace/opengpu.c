@@ -245,6 +245,12 @@ int opengpu_has_graphics_uniform_bounds(int fd)
     return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
 }
 
+int opengpu_compute_texel_fetch_bounds_supported(int fd)
+{
+    struct drm_opengpu_param param = {.param = OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS};
+    return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
+}
+
 int opengpu_compute_buffer_bounds_supported(int fd)
 {
     struct drm_opengpu_param param = {.param = OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS};

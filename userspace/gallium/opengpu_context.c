@@ -198,6 +198,7 @@ struct opengpu_context {
     /* A separate kernel context avoids shader/texture slot aliasing with draws. */
     struct pipe_opengpu_context *cs_gpu;
     bool cs_buffer_bounds;
+    bool cs_texel_fetch_bounds;
     bool graphics_uniform_bounds;
     bool vertex_attribute_bounds;
     bool fragment_buffer_bounds;
@@ -8893,6 +8894,20 @@ invalid:
     gpu_failed(fragment ? "invalid fragment storage view" : "invalid exact compute storage view");
 }
 
+int opengpu_pipe_set_compute_texel_fetch_bounds(struct pipe_context *pipe, int enable)
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    struct opengpu_context *ctx = octx(pipe);
+    if (ctx->cs_gpu) {
+        if (pipe_opengpu_set_compute_texel_fetch_bounds(ctx->cs_gpu, enable)) return -1;
+    } else if (enable && !pipe_opengpu_screen_compute_texel_fetch_bounds(opengpu_screen_gpu(pipe->screen))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    ctx->cs_texel_fetch_bounds = !!enable;
+    return 0;
+}
+
 int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
@@ -9064,6 +9079,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (!ctx->cs_gpu) {
         ctx->cs_gpu = pipe_opengpu_context_create(screen);
         if (!ctx->cs_gpu) goto fail;
+        if (ctx->cs_texel_fetch_bounds && pipe_opengpu_set_compute_texel_fetch_bounds(ctx->cs_gpu, 1))
+            goto reset;
         if (ctx->cs_buffer_bounds && pipe_opengpu_set_compute_buffer_bounds(ctx->cs_gpu, 1))
             goto reset;
         if (pipe_opengpu_bind_cs(ctx->cs_gpu, ctx->cs->program.code,

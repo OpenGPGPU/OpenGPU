@@ -255,6 +255,7 @@ static int submit_buffers(unsigned long request, void *arg)
     unsigned context = in->command.launch.context_id, sync = in->command.launch.out_syncobj;
     assert(in->command.launch.flags == expected_compute_flags);
     in->bounds_supported = compute_bounds_reply == 1;
+    in->texel_fetch_bounds_supported = texel_fetch_bounds_reply == 1;
     assert(contexts[context].live && live_sync[sync] && !jobs[sync].live && !buffer_jobs[sync].input);
     in->shared_base=limit_shared_base;in->shared_bytes=limit_shared_bytes;in->shared_lanes=limit_shared_lanes;
     memcpy(in->bindings, contexts[context].b, sizeof(in->bindings));
