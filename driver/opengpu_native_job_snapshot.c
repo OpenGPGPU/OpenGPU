@@ -324,6 +324,12 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.primitive_inputs=profile.version==OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION;
         profile.fragment_interpolation=get(f,F(INTERPOLATIONPROGRAMVERSION))==
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
+        if(s->fragment_buffers){
+            const struct opengpu_native_fragment_buffers *b=&s->fragment_buffers[p->state_handle];
+            profile.fragment_readable=b->readable;
+            profile.fragment_writable=b->writable;
+            profile.fragment_counter=b->counter.handle!=0;
+        }
         profile.direct_texture_root=fragment_textures;
         profile.fragment_sampler_arrays=fragment_textures && s->fragment_sampler_arrays;
         profile.texture_units[0]=fragment_textures?s->direct_textures->maps[fragment].active_mask:0;

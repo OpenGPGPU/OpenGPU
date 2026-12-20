@@ -23,7 +23,13 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     captured_view=*view;view=&captured_view;
     captured_profile=*profile;profile=&captured_profile;
     bool checked_textures = profile->texture_units[0] || profile->texture_units[1] || profile->texture_units[2];
+    const struct opengpu_shader_fragment_buffers buffers={
+        .readable=profile->fragment_readable, .writable=profile->fragment_writable,
+        .counter=profile->fragment_counter
+    };
+    bool has_buffers=buffers.readable || buffers.writable || buffers.counter;
     if(!view->handle || view->pad ||
+        (has_buffers && profile->stage!=1) ||
         !view->bytes || view->bytes>4u*OPENGPU_SHADER_MAX_INSTRUCTIONS ||
         ((view->offset|view->bytes|view->entry_offset)&3u) ||
         view->entry_offset>=view->bytes || view->offset>~(u64)0-view->bytes ||
@@ -64,12 +70,13 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
             }
         }
     }
-    if(!opengpu_native_shader_validate_words_interpolation_checked(words+view->entry_offset/4,
+    if(!opengpu_native_shader_validate_words_resources_checked(words+view->entry_offset/4,
         (view->bytes-view->entry_offset)/4,profile->staging_bytes,profile->capacity,
         profile->stage,profile->version,profile->attributes,profile->varyings,profile->colors,
         profile->scalar_fpu,profile->owned_uniforms,profile->geometry_inputs,
         profile->sample_inputs,profile->primitive_inputs,profile->geometry_pixel_mask,
-        checked_textures ? profile->texture_units : NULL,profile->fragment_interpolation)) {ret=-EINVAL;goto done;}
+        checked_textures ? profile->texture_units : NULL,profile->fragment_interpolation,
+        has_buffers ? &buffers : NULL)) {ret=-EINVAL;goto done;}
     ret=opengpu_private_snapshot_append_code(owner,bytes,view->bytes,&result.segment);
     if(!ret){result.entry_offset=view->entry_offset;*output=result;}
 done:

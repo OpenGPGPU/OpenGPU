@@ -778,6 +778,42 @@ static void test_compute_uniform_admission(void)
     assert(!uniform_valid(p, 513));
 }
 
+static void test_native_fragment_buffers(void)
+{
+    /* Validate the same instruction forms used by compute, with only the
+     * selected state's independent storage and counter grants. */
+    const uint32_t programs[][5]={
+        {0x010072d7u,0x5e003157u,resource_texture(true,15,0,3,2,2),OPENGPU_SHADER_CEASE},
+        {0x010072d7u,0x5e003157u,resource_texture(true,14,0,0,2,0),
+            resource_texture(true,16,0,0,2,2),OPENGPU_SHADER_CEASE},
+        {0x010072d7u,0x5e003157u,resource_texture(true,24,0,0,2,2),
+            resource_texture(true,25,1,3,2,2),OPENGPU_SHADER_CEASE},
+        {0x010072d7u,0x5e003157u,resource_texture(true,18,0,3,2,0),OPENGPU_SHADER_CEASE}
+    };
+    for(unsigned v=1;v<=10;v++){
+        bool gs=v==5 || v==7 || v==10,sample=v==6 || v==7 || v==9,primitive=v==8 || v==9;
+        for(unsigned op=0;op<4;op++){
+            const uint32_t *code=programs[op];
+            unsigned words=(op==0 || op==3)?4:5;
+            assert(!opengpu_native_shader_validate_words_interpolation_checked(
+                code,words,16384,128,1,v,0,0,1,true,false,gs,sample,primitive,v==10,NULL,false));
+            for(unsigned mask=0;mask<512;mask++){
+                struct opengpu_shader_fragment_buffers b={mask&15,(mask>>4)&15,(mask&256)!=0};
+                bool expected=op==0?b.readable:op==1?b.writable:op==2?(b.readable&b.writable):b.counter;
+                assert(opengpu_native_shader_validate_words_resources_checked(
+                    code,words,16384,128,1,v,0,0,1,true,false,gs,sample,primitive,v==10,
+                    NULL,false,&b)==expected);
+            }
+        }
+    }
+    struct opengpu_shader_fragment_buffers b={15,15,true};
+    assert(!opengpu_native_shader_validate_words_resources_checked(
+        programs[0],4,16384,128,0,1,0,0,0,true,false,false,false,false,false,NULL,false,&b));
+    b.readable=16;
+    assert(!opengpu_native_shader_validate_words_resources_checked(
+        programs[3],4,16384,128,1,1,0,0,1,true,false,false,false,false,false,NULL,false,&b));
+}
+
 static void test_native_uniform_admission(void)
 {
     const unsigned capacities[] = {1,16,128,255};
@@ -1125,6 +1161,7 @@ int main(void)
 {
     test_shared_own_proof_bounds();
     test_native_uniform_admission();
+    test_native_fragment_buffers();
     test_compute_shared_admission();
     unsigned shared_allocations=proof_allocations;
     test_compute_uniform_admission();
