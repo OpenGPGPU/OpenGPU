@@ -110,10 +110,10 @@ static void live_maps_json(FILE *f, struct native_kernel_session *s,
     unsigned segments = 0;
     for (const struct snapshot_segment *segment = owner->segments; segment; segment = segment->next)
         fprintf(f, "%s{\"va\":%llu,\"physical\":%llu,\"bytes\":%llu,"
-            "\"allocationBytes\":%llu,\"executable\":%s}", segments++ ? "," : "",
+            "\"allocationBytes\":%llu,\"executable\":%s,\"writable\":%s}", segments++ ? "," : "",
             (unsigned long long)segment->va, (unsigned long long)segment->backing.dma,
             (unsigned long long)segment->bytes, (unsigned long long)segment->backing.size,
-            segment->executable ? "true" : "false");
+            segment->executable ? "true" : "false", segment->feedback ? "true" : "false");
     fputs("],\"resourceMaps\":[", f);
     unsigned maps = 0;
     for (const struct snapshot_resource *resource = owner->resources; resource; resource = resource->next)
