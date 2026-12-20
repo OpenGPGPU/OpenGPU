@@ -40,11 +40,30 @@ matched the final values at all three sample counts.
 | 2x | 256 | 1,705 |
 | 4x | 512 | 1,707 |
 
-The second hardware case stalls public output until
+The second standalone hardware case stalls public output until
 admission stops at 68 quads, holds the oldest result through cancellation,
 drains ordered results and exact pass totals, then checks early EOF and healthy
 4x reuse. The [early depth comparison](CONSERVATIVE_EARLY_DEPTH.md)
 checks the rendered results through the actual CU and raster pipeline.
+
+## Two-CU host backend
+
+All eight `TypedTileRenderPipeline` definitions in the assertion-enabled
+GSS6/GJP6 emission instantiate the same `TypedTilePixelBackend` definition.
+Its 142 reachable definitions include one native pixel backend and use
+sixteen physical 64-bit SRAMs. Preparation checks the original host, all
+eight parents and their selected child, the complete component hierarchy
+and the pinned vendor models. Simulation reads the emitted RTL in place.
+
+The host retains 285 ports. It consumes just the status, fault offset and
+passing sample count from each quad and has no payload on the end handshake.
+The test checks those three fields, pass totals for quads, depth/stencil
+writes and fills, and the final dirty words against the sequential reference.
+The host backend matched the interval and total clocks in all 15 stream
+measurements and three same-sample runs above. Per-quad diagnostics and the
+ordered cancellation sequence use the full 314-port standalone backend.
+These results measure one engine. The eight parent definitions do not
+establish eight simultaneous execution slots.
 
 ## Attachment locality
 
@@ -70,7 +89,24 @@ separate qualifications.
 
 ## Reproduction
 
-Run deliberately outside PR/nightly lanes, from the repository root:
+For the two-CU case, set `DUT` to the
+[shared GSS6/GJP6 build](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw).
+Use a fresh output directory for each command that creates files.
+
+```sh
+python3 -B scripts/prepare_native_pixel_rate.py joint "$DUT" .artifacts/joint-pixel
+sbt -J-Xmx4G -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
+  -Dopengpu.simJobs=1 -Dopengpu.simHierarchy=Rgba8BlendFmaEngine \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.nativePixelRateModel="$PWD/.artifacts/joint-pixel" \
+  'Test / runMain opengpu.graphics.QualifyNativeProductionPixelRate --emit-wrapper .artifacts/joint-wrapper' \
+  'Test / runMain opengpu.graphics.QualifyNativeProductionPixelRate --reports .artifacts/joint-reports'
+python3 -B scripts/prepare_native_pixel_rate.py check-wrapper .artifacts/joint-pixel \
+  .artifacts/joint-wrapper/NativeProductionPixelHarness.sv
+```
+
+Run the standalone and locality checks outside PR/nightly lanes.
 
 ```sh
 git submodule update --init depends/asap7_sram_0p0
@@ -95,7 +131,7 @@ sbt -J-Xmx5G -J-XX:ActiveProcessorCount=2 -Dopengpu.productQualification=0 \
 
 Use fresh output directories and freeze production/build sources, the SRAM pin
 and prepared inputs until execution ends. Preparation and execution verify the
-source inventory, hashes and complete copied RTL. The result gate requires both
-cases with no failures, skips or missing results. Admit emission and simulation
+source inventory, hashes and complete RTL. The result gate requires one host
+case or both standalone cases with no failures, skips or missing results. Admit emission and simulation
 separately; the latter needs native build headroom beyond its 4 GiB JVM heap.
 Remove the temporary model, logs and reports when validation ends.
