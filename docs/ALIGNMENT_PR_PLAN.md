@@ -662,22 +662,22 @@ texture units 是不同的合同，不能靠扩大同一个数组或复用可信
 | P29 | 全资源 robustness、reset 与对象生命周期 | 各owner越界/权限/上下文隔离、原GEM删除/重绑、fault来源、quarantine、reset/cancel/drain及健康复用；不能提前释放活动输入或伪造ACK | P11、P12、P16、P28 | 完成。收尾验收随 [#1375](https://github.com/OpenGPGPU/OpenGPU/pull/1375) 受保护合入。[按资源分类的验收与复现](NATIVE_PROTECTED_SUBMISSION.md#resource-isolation-and-recovery-coverage)覆盖地址与权限、上下文和原始分配的隔离。双 CU GSS6/GJP6 的 4× Gallium resolve 在提交后关闭并复用源句柄，设备只读原 GEM，清理确认后才释放。五阶段原 Gallium 绘制在精确算术输入、3D mip 和压缩纹理读响应被挂起时取消，核对 Linux 故障归属、复位通知、排空与附件保护，随后在同一 DUT、RAM、页表根和 ASID 上健康重试。物理读故障对照也通过。Linux 主机用例验证回滚失败保留原引用，复位未结束、错误确认或执行器报错均不能授权释放。[查询对象](VISIBILITY_QUERIES.md#query-object-ownership)拒绝跨上下文操作。着色器逐资源越界返回值和公开 API 的健壮访问能力仍由 P31/P32 单独验收。 |
 | P30 | Visibility/primitive queries 与通用 fence 合同 | 实际query结果、scope/ordering/overflow、completion/fence跨资源/上下文、timeout/error/reset与对象寿命；原API路径及完整host证据 | P11、P29 | 完成。收尾验收随 [#1376](https://github.com/OpenGPGPU/OpenGPU/pull/1376) 受保护合入。双 CU GSS6/GJP6 [公开 OpenGL 可见性查询与共享同步](VISIBILITY_QUERIES.md#public-query-and-fence-ordering)在两层无附件帧的 1×、2×、4× 下分别读回 16、32、64 个通过样本。原始提交上下文销毁后，共享上下文仍能等待、查询并释放同步对象。[公开 GLES 变换反馈](PRIMITIVE_QUERIES.md#public-gles-transform-feedback-query)核对交错与分离布局、暂停与继续、光栅丢弃、延迟写确认、原缓冲区和两次提交的图元计数。API 计数来自 GTF1 已确认写入。专用 GQP1 与可见性 RTL 另测饱和、作用域、权限故障及复位复用。Linux 主机验证等待超时、中断重试、失败隔离与查询归属，P11/P29 另覆盖跨资源发布、配对命令及取消排空。 |
 | P31 | Debug/object API 与 reset/robust 状态交付 | message过滤、标签/group/callback、对象诊断、readn边界与reset cause交付；真实API调用到原driver状态及顺序/溢出/生命周期检查 | P29、P30 | 调试、对象和复位状态交付已验证。[日志与回调](DEBUG_MESSAGE_LOG.md#public-debug-log)覆盖过滤、分组、顺序、溢出、短读和复用，[对象标签](DEBUG_LABELS_GROUPS.md#public-object-lifetimes)覆盖删除与故障后的生命周期。桌面 GL 和显式 GLES 3.2 通过[有界读取与复位轮询](CONTEXT_ROBUSTNESS.md#gles-bounded-getters-and-reset-polling)。双 CU GSS6/GJP6 [原始绘制回放](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch)中，Linux 看门狗向提交和空闲上下文各交付一次有责和无责复位，管理取消报告未知原因。逐资源着色器健壮访问仍待验收。 |
-| P32 | 编译器/驱动/API 联合入口和真实能力报告 | 原应用/GL/ESSL入口覆盖前述功能，资源/版本/扩展查询只报告已满足的合同；缺callback/lowering/validator接线逐项补齐并用真实调用验收 | P13–P31、P39、P40 | 待闭合 |
+| P32 | 编译器/驱动/API 联合入口和真实能力报告 | 原应用/GL/ESSL入口覆盖前述功能，资源/版本/扩展查询只报告已满足的合同；缺callback/lowering/validator接线逐项补齐并用真实调用验收 | P13–P31、P39、P40 | [默认 GLES 3.1](MOBILE_GPU_RESOURCE_LIMITS.md#default-gles-version-and-storage-reporting) 核对版本、扩展枚举、六阶段 24 项存储上限及链接诊断。双 CU GSS6/GJP6 已验证运行时 gather 偏移及多样本纹理。默认 GLES 3.2、片元存储访问及其余扩展合同待验收。 |
 
 各功能 PR 应包含其实际 compiler/driver/API 接线与限定范围测试。P32负责
 联合入口和报告的一致性，不是用一个总开关绕过前面未实现或未验证的功能。
 本GPU仓库的PR/保护规则不施加到独立LLVM、Yosys或FlashSim仓库。
 
 公开 GLES 3.1 与 3.2 的版本验收使用固定 Mesa 的默认上下文，不设置版本或扩展覆盖。
-Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当前数组上限为 256；无附件
-采样数则从 `PIPE_FORMAT_NONE` 的 render-target 查询获得。单层 1×、2×、4×
-验证见[无附件 visibility 回放](VISIBILITY_QUERIES.md#attachmentless-mesa-draws)。
-公开报告需要验证所报层数及采样数组合，包括多层绘制的层选择和越界行为。
-另须在默认 API 上验证纹理 gather 的运行时偏移、独立 stencil 纹理和多样本纹理，
-并核对版本、扩展及各阶段资源上限。GLES 3.2 还须通过片元 image、SSBO 和原子计数器
+GLES 3.1 已检查无附件帧缓冲的 256 层与四样本上限、九种层数和采样数组合及越界状态保持。
+[无附件绘制](VISIBILITY_QUERIES.md#attachmentless-mesa-draws)与
+[双层查询](VISIBILITY_QUERIES.md#public-query-and-fence-ordering)另行验证层选择和样本计数。
+默认 GLES 已通过运行时偏移、四个独立偏移、多样本纹理与
+[独立 stencil 纹理](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-standalone-stencil-texture)的 API 读回。
+GLES 3.2 还须通过片元 image、SSBO 和原子计数器
 的原 API 提交与结果验证，以及 P13–P31 中对应的扩展合同。
 
-双 CU GSS6/GJP6 的联合发现预检中，默认 Mesa 结合图形和计算能力报告 GLES 3.1，并保留顶点和片元各 12 个 uniform blocks。默认图形专用配置报告 GLES 3.0。公开绘制已核对 API 像素读回，公开计算派发已核对原 SSBO 输出。计算结果的 API 读回及完整版本验收仍待完成。
+双 CU GSS6/GJP6 的联合发现预检中，默认 Mesa 结合图形和计算能力报告 GLES 3.1，并保留顶点和片元各 12 个 uniform blocks。默认图形专用配置报告 GLES 3.0。公开绘制已核对 API 像素读回，[计算派发](GALLIUM_COMPUTE.md#public-gles-31-compute-texture-replay)已通过 `glMapBufferRange` 核对原 SSBO 的全部 16 个输出字。
 [结果与复现](GALLIUM_COMPUTE.md#default-gles-uniform-blocks-with-compute-discovery)
 
 原 ESSL 3.10 的 `imulExtended` 和 `umulExtended` 已通过双 CU 的普通 Gallium
