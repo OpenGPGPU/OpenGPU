@@ -169,6 +169,63 @@ for suite in compute_indirect image_ordering buffer_flow atomic_counter; do
 done
 ```
 
+## Bounded compute texel fetches
+
+GCR1 bit 26 advertises bounded integer fetches from captured shader operands.
+`EmitGpuTop --compute-texel-fetch-bounds` requires `--compute-resources`.
+Existing profiles keep bit 26 clear. Linux query
+`OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS` (17) requires the bit, texture
+command support and transport, unified commands and protected VM state.
+The private Gallium setter `opengpu_pipe_set_compute_texel_fetch_bounds`
+accepts an exact 1 from this query and rechecks support for texture launches.
+
+Launch flag `OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS` (bit 3) requires a texture
+table and a VM-enabled context. Linux sets bit 7 of both words 0 and 2 in
+the private GXR root. The two valid pairs are `0x47585281/0x81` and
+`0x47585282/0x81`. GXB records, API-unit maps, command versions, events and
+the independent buffer policy keep their existing meanings. A partial marker
+fails root validation. Sampling and size queries can share these roots.
+Legacy coordinate packets reject the marked dialect.
+
+A bounded fetch returns zero after swizzle when signed coordinates plus
+offsets, layers, faces, relative LOD or sample indices fall outside the
+admitted view. No texel data read is issued for that lane. An invalid LOD
+still requires successful base-level admission and sampler compatibility.
+Invalid offsets, unused operands, malformed metadata, cancellation and
+memory errors remain faults. In particular, the high bits of a sample
+index survive operand capture as an overflow flag until the policy is
+known. A strict fetch with an oversized sample can read metadata before
+failing. It cannot wrap to a low sample.
+
+The fragment, compute and tessellation evaluation tests checked mixed
+lanes, constant-one swizzles, integer and floating results, recovery and
+held completions. Two CUs with Sv32, four lanes and two warps per CU
+ran successive strict and bounded scalar and vector kernels, checking
+writes, traps and physical reads. The AXI host read the discovery bit
+and exercised direct and indirect legacy commands. The Linux and Mesa
+22.3.6 tests checked the original ESSL 3.20 direct and indirect submissions,
+capability loss, retry and restoration of strict roots with modeled kernel
+services. Original Mesa command replay on RTL, graphics submission controls
+and the public robust context remain open.
+
+Run the following in the [local qualification environments](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+
+```sh
+sbt 'runMain opengpu.elaboration.EmitComputeResourceAbi --check' \
+  'testOnly opengpu.system.NativeAlignmentHostProfileSpec opengpu.system.ComputeResourceCapabilitiesAxiSpec' \
+  'testOnly opengpu.graphics.GpuHostComputeTextureCommandSpec' \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute checked compute sampler selection"' \
+  'testOnly opengpu.graphics.TextureSampleExecuteUnitSpec -- -z "bound captured texel fetches" -z "apply checked signed integer offsets" -z "fetch explicit multisample" -z "add the captured image base level" -z "drain captured integer" -z "sample, fetch and query a compute-stage" -z "fetch and query all buffer formats"'
+CC='gcc -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie'
+export CC
+for suite in local_limits feature_query texture_ioctl_flow uniform_flow texture_submit texture_job_records texture_prepare; do
+  python3 -B "scripts/test_compute_$suite.py" || exit 1
+done
+unset CC
+python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize \
+  --build .artifacts/bounded-textures
+```
+
 ## Linux direct-compute workgroups
 
 The driver previously rejected local products above 32 even when GCR1 reported

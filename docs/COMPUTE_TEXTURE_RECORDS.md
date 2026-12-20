@@ -8,6 +8,10 @@ its one-bit vertex/fragment stage and is unchanged. The remaining word offsets,
 magic and sizes are shared. Output consists of host words that the caller must
 serialize little-endian.
 
+The [bounded compute fetch policy](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
+changes two header words when Linux builds a private root for captured
+coordinates. The record encoders and legacy packet format stay strict.
+
 The encoder checks the root's count, table alignment, exclusive 33-bit limits,
 record strides and binding-table extent, plus the binding's unit, expected type
 and target, the packet's face field, sampler filter/wrap and LOD encoding, and
