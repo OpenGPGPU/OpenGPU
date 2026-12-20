@@ -2849,6 +2849,63 @@ static void check_renderbuffer_limits(void)
     assert(glGetError() == GL_NO_ERROR);
 }
 
+static void check_es31_attachmentless_limits(void)
+{
+    const PFNGLFRAMEBUFFERPARAMETERIPROC set =
+        (PFNGLFRAMEBUFFERPARAMETERIPROC)_glapi_get_proc_address("glFramebufferParameteri");
+    const PFNGLGETFRAMEBUFFERPARAMETERIVPROC get =
+        (PFNGLGETFRAMEBUFFERPARAMETERIVPROC)_glapi_get_proc_address("glGetFramebufferParameteriv");
+    assert(set && get);
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT);
+
+    /* This is a metadata check. No backing image or draw is needed at the axis limit. */
+    static const struct {
+        GLenum limit, parameter;
+        GLint maximum;
+    } axes[] = {
+        {GL_MAX_FRAMEBUFFER_WIDTH, GL_FRAMEBUFFER_DEFAULT_WIDTH, 2048},
+        {GL_MAX_FRAMEBUFFER_HEIGHT, GL_FRAMEBUFFER_DEFAULT_HEIGHT, 2048},
+        {GL_MAX_FRAMEBUFFER_LAYERS, GL_FRAMEBUFFER_DEFAULT_LAYERS, PUBLIC_ARRAY_LAYERS},
+        {GL_MAX_FRAMEBUFFER_SAMPLES, GL_FRAMEBUFFER_DEFAULT_SAMPLES, 4},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(axes); ++i) {
+        gl_require_integer(axes[i].limit, axes[i].maximum);
+        set(GL_FRAMEBUFFER, axes[i].parameter, axes[i].maximum);
+        assert(glGetError() == GL_NO_ERROR);
+        const GLint invalid[] = {-1, axes[i].maximum + 1};
+        for (unsigned j = 0; j < ARRAY_SIZE(invalid); ++j) {
+            set(GL_FRAMEBUFFER, axes[i].parameter, invalid[j]);
+            assert(glGetError() == GL_INVALID_VALUE);
+            GLint value = -1;
+            get(GL_FRAMEBUFFER, axes[i].parameter, &value);
+            assert(glGetError() == GL_NO_ERROR && value == axes[i].maximum);
+        }
+    }
+    set(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, 4);
+    set(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, 4);
+    const GLint layers[] = {1, 2, PUBLIC_ARRAY_LAYERS};
+    const GLint samples[] = {0, 2, 4};
+    for (unsigned i = 0; i < ARRAY_SIZE(layers); ++i) {
+        set(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, layers[i]);
+        for (unsigned j = 0; j < ARRAY_SIZE(samples); ++j) {
+            set(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, samples[j]);
+            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            GLint l = -1, s = -1;
+            get(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_LAYERS, &l);
+            get(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_SAMPLES, &s);
+            assert(glGetError() == GL_NO_ERROR && l == layers[i] && s == samples[j]);
+        }
+    }
+    glDeleteFramebuffers(1, &framebuffer);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
 /* The compute limits must not grant fragment programs access to the
  * compute-only storage, image and counter descriptors. */
 static void check_graphics_storage_limits(struct st_manager *manager)
@@ -3057,6 +3114,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
     check_stage_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();
+    check_es31_attachmentless_limits();
     GLint viewport[2] = {0, 0};
     glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
     assert(glGetError() == GL_NO_ERROR && viewport[0] == 2048 && viewport[1] == 2048);
