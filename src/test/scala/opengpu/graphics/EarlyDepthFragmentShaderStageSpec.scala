@@ -135,4 +135,112 @@ class EarlyDepthFragmentShaderStageSpec extends AnyFlatSpec {
         }
     }
   }
+
+  it should "capture fragment buffers at draw acceptance and reject unsafe publications before staging" in {
+    simulate(
+      new FragmentShaderStage(
+        config,
+        fragment,
+        SharedCuShaderConfig(2),
+        graphics,
+        earlyDepthInput = true,
+        imageAvailable = true,
+        fragmentBuffersAvailable = true
+      )
+    ) { d =>
+      val h = new Driver(d)
+      val tasks = d.io.fragmentBuffers.get
+      def publish(): Unit = {
+        tasks.storage.enabled.poke(true.B)
+        tasks.counter.enabled.poke(true.B)
+        for ((table, base, size) <- Seq((tasks.storage.table, 0x8000, 256), (tasks.counter.table, 0x8100, 64))) {
+          h.identity(table.identity)
+          table.version.poke(1.U)
+          table.base.poke(base.U)
+          table.limit.poke((base + size).U)
+        }
+      }
+      def reject(safe: Boolean = false): Unit = {
+        h.begin(safe = safe)
+        h.identity(d.io.inputEnd.bits.identity)
+        d.io.inputEnd.valid.poke(true.B)
+        d.io.inputEnd.ready.expect(true.B)
+        h.tick()
+        d.io.inputEnd.valid.poke(false.B)
+        h.complete(1, 0)
+      }
+      publish()
+      reject(safe = true)
+      tasks.storage.table.identity.context.poke(99.U)
+      reject()
+      publish()
+      tasks.counter.table.identity.generation.poke(10.U)
+      reject()
+      publish()
+      tasks.storage.table.base.poke(0x8004.U)
+      reject()
+      publish()
+      tasks.counter.table.version.poke(3.U)
+      reject()
+
+      publish()
+      val snapshot = tasks.peek().litValue
+      h.begin(safe = false)
+      zero(tasks)
+      h.send()
+      // Accept one scratch write at a time before returning the shared L1 invalidate.
+      var transfers = 0
+      while (!d.io.shared.invalidate.valid.peek().litToBoolean) {
+        h.until(d.io.memoryRequest.valid.peek().litToBoolean || d.io.shared.invalidate.valid.peek().litToBoolean)
+        if (d.io.memoryRequest.valid.peek().litToBoolean) {
+          assert(transfers < 64)
+          val req = d.io.memoryRequest.bits
+          req.isWrite.expect(true.B)
+          val tag = req.transactionId.peek().litValue
+          d.io.memoryRequest.ready.poke(true.B)
+          h.tick()
+          d.io.memoryRequest.ready.poke(false.B)
+          zero(d.io.memoryResponse.bits)
+          d.io.memoryResponse.bits.transactionId.poke(tag.U)
+          d.io.memoryResponse.valid.poke(true.B)
+          h.until(d.io.memoryResponse.ready.peek().litToBoolean)
+          h.tick()
+          d.io.memoryResponse.valid.poke(false.B)
+          transfers += 1
+        }
+      }
+      assert(transfers > 0)
+      val shared = d.io.shared
+      shared.invalidateDone.bits.lineAddress.poke(shared.invalidate.bits.lineAddress.peek().litValue.U)
+      shared.invalidate.ready.poke(true.B)
+      h.tick()
+      shared.invalidate.ready.poke(false.B)
+      shared.invalidateDone.valid.poke(true.B)
+      h.until(shared.invalidateDone.ready.peek().litToBoolean)
+      h.tick()
+      shared.invalidateDone.valid.poke(false.B)
+      h.until(shared.launch.valid.peek().litToBoolean)
+      for (_ <- 0 until 4) {
+        shared.launch.valid.expect(true.B)
+        shared.imageTask.get.stage.expect(GraphicsStage.fragment.U)
+        assert(shared.fragmentBuffers.get.peek().litValue == snapshot)
+        h.tick()
+      }
+      shared.launch.ready.poke(true.B)
+      h.tick()
+      shared.launch.ready.poke(false.B)
+      d.io.cancel.poke(true.B)
+      shared.completion.bits.success.poke(true.B)
+      shared.completion.valid.poke(true.B)
+      h.until(shared.completion.ready.peek().litToBoolean)
+      h.tick()
+      shared.completion.valid.poke(false.B)
+      h.until(d.io.completion.valid.peek().litToBoolean)
+      d.io.completion.bits.status.expect(4.U)
+      d.io.completion.bits.earlyEligibleQuads.expect(0.U)
+      d.io.completion.ready.poke(true.B)
+      h.tick()
+      d.io.busy.expect(false.B)
+    }
+  }
 }

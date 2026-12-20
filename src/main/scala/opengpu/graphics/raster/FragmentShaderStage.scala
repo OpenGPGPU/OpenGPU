@@ -176,8 +176,49 @@ class FragmentShaderStage(
     primitiveIdInput: Boolean = false,
     geometryMaskControl: Boolean = false,
     checkedTextures: Boolean = false,
-    retainInterpolation: Boolean = false
+    retainInterpolation: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      p: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      earlyDepthInput: Boolean,
+      geometryInput: Boolean,
+      imageAvailable: Boolean,
+      inputReturnCredit: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      checkedTextures: Boolean,
+      retainInterpolation: Boolean
+  ) = this(
+      config,
+      p,
+      shared,
+      g,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      groupedTexture,
+      earlyDepthInput,
+      geometryInput,
+      imageAvailable,
+      inputReturnCredit,
+      sampleShading,
+      primitiveIdInput,
+      geometryMaskControl,
+      checkedTextures,
+      retainInterpolation,
+      false
+    )
+
   def this(
       config: GpuConfig,
       p: FragmentShaderConfig,
@@ -310,10 +351,12 @@ class FragmentShaderStage(
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
         imageAvailable = imageAvailable,
-        fragmentInterpolationAvailable = retainInterpolation
+        fragmentInterpolationAvailable = retainInterpolation,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val imageTask = if (imageAvailable) Some(Input(new ShaderImageTask)) else None
+    val fragmentBuffers = Option.when(fragmentBuffersAvailable)(Input(new opengpu.system.FragmentBufferTasks))
     val payload = payloadConfig.map(q => new FragmentPayloadPort(config, q))
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 4));
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))
@@ -419,14 +462,20 @@ class FragmentShaderStage(
       nativeResources = true,
       nativeUniforms = true,
       imageStage = if (imageAvailable) Some(GraphicsStage.fragment) else None,
-      fragmentInterpolationAvailable = retainInterpolation
+      fragmentInterpolationAvailable = retainInterpolation,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
-  private val imageCapture = if (imageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
+  private val imageCapture =
+    if (imageAvailable) Some(Module(new GraphicsImageDrawCapture(fragmentBuffersAvailable))) else None
   imageCapture.foreach { c =>
     c.io.capture := io.draw.fire; c.io.task := io.imageTask.get
     c.io.identity := io.draw.bits.identity; c.io.sideEffectFree := io.draw.bits.earlyDepthSafe
     shader.io.imageTask.get := c.io.captured
+    io.fragmentBuffers.foreach { buffers =>
+      c.io.fragmentBuffers.get := buffers
+      shader.io.fragmentBuffers.get := c.io.capturedBuffers.get
+    }
   }
   private val texture = Module(
     new NativeShaderTextureUnit(
