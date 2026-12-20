@@ -11,7 +11,7 @@ The C discovery helper checks both the MMIO aperture and the magic.
 
 | Address | Register | Contract |
 |---|---|---|
-| `0x440` | CONTROL | Bit 0 enables compute uniforms; bits 9:8 select root version. |
+| `0x440` | CONTROL | Bit 0 enables compute uniforms, bits 9:8 select the root version and bit 10 requests zero on block misses. |
 | `0x444` | ROOT | GPU address of the GUR1 root record. |
 | `0x448` | CONTEXT | Publication context. |
 | `0x44c` | PASS | Publication pass. |
@@ -47,10 +47,30 @@ graphics layout compatibility, C encoders, and a two-CU AXI host exercising
 12 bindings, direct and indirect commands, faults, completion ownership and
 reset recovery. These checks do not establish the remaining H7 requirements.
 
-Local validation can be reproduced with:
+## Shader block bounds
+
+GUM1 captures bit 10 of CONTROL on submission. With a compute version 1
+root, `0x101` retains strict bounds and `0x501` returns zero for an aligned
+word beyond a validated uniform block. No data read is issued for that word.
+The root and binding still need to pass identity, stage, permission and
+allocation checks. Default uniforms (slot 31), unaligned offsets, failed
+reads and cancellation retain their errors. The two-bit root version field
+keeps its original meaning. Graphics stages cannot select this policy.
+
+The four-lane execution test checks valid loads before and after two equal
+misses, the last word below 4 GiB, address carry and fault attribution.
+The two-CU AXI test issues the same twelve-block kernel twice. Offset 4
+on the four-byte first block traps in strict mode. With bit 10 set the host
+skips that block's data, reads the other eleven and completes without
+writes, even after software clears bit 10 for the next command. The ordinary
+C encoder continues to emit `0x101`.
 
 ```sh
 python3 scripts/test_driver.py
 python3 scripts/test_test_selection.py
-sbt 'testOnly opengpu.graphics.GpuCommandMmioComputeUniformSpec opengpu.graphics.ComputeUniformCommandAbiSpec opengpu.graphics.ComputeUniformRecordAbiSpec opengpu.system.GpuHostComputeUniformCommandSpec'
+sbt 'testOnly opengpu.graphics.ShaderUniformExecuteUnitSpec opengpu.graphics.ComputeUniformCuServiceSpec opengpu.graphics.GpuCommandMmioComputeUniformSpec opengpu.graphics.ComputeUniformCommandAbiSpec opengpu.graphics.ComputeUniformRecordAbiSpec opengpu.system.TessellationUniformAbiSpec'
+sbt -J-Xmx4G -Dopengpu.productQualification=0 -Dopengpu.simJobs=1 \
+  -Dopengpu.simHierarchy=GpuComputeUnit -Dopengpu.simLowMem=1 \
+  -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  'testOnly opengpu.system.GpuHostComputeUniformCommandSpec'
 ```
