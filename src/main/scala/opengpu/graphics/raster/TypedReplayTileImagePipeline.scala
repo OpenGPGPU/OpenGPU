@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse, ShaderPayloadBinding}
-import opengpu.system.{SharedCuGraphicsPort, SharedCuShaderConfig}
+import opengpu.system.{FragmentBufferTasks, SharedCuGraphicsPort, SharedCuShaderConfig}
 
 class TypedReplayMemorySpan extends Bundle { val base = UInt(32.W); val limit = UInt(33.W) }
 class TypedReplayTileDescriptor extends Bundle {
@@ -42,8 +42,28 @@ class TypedReplayTileImagePipelineIO(
     payloadConfig: Option[ShaderPayloadConfig],
     groupedTexture: Boolean = false,
     fragmentImageAvailable: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Bundle {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      sharedConfig: SharedCuShaderConfig,
+      payloadConfig: Option[ShaderPayloadConfig],
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      fragmentInterpolationAvailable: Boolean
+  ) = this(
+    config,
+    p,
+    sharedConfig,
+    payloadConfig,
+    groupedTexture,
+    fragmentImageAvailable,
+    fragmentInterpolationAvailable,
+    false
+  )
+
   val grouped = if (groupedTexture) Some(new NativeRgba8TextureRendererPorts(sharedConfig.numComputeUnits, 1)) else None
   val begin = Flipped(Decoupled(new TypedReplayTileDescriptor));
   val in = Flipped(Decoupled(new WindowPrimitiveReplay(p)))
@@ -55,6 +75,7 @@ class TypedReplayTileImagePipelineIO(
       sharedConfig.taskIdWidth,
       sharedConfig.numComputeUnits,
       imageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
   )
@@ -93,8 +114,57 @@ class TypedReplayTileImagePipeline(
     checkedFragmentTextures: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      storage: TypedTileColorConfig,
+      engine: Int,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      allowEmptyStates: Boolean,
+      geometryMaskControl: Boolean,
+      checkedFragmentTextures: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      rasterCenterCoverage: Boolean
+  ) = this(
+    config,
+    p,
+    f,
+    shared,
+    g,
+    storage,
+    engine,
+    useSramBlackBoxes,
+    payload,
+    payloadOwner,
+    groupedTexture,
+    fragmentImageAvailable,
+    geometryInput,
+    sampleShading,
+    primitiveIdInput,
+    allowEmptyStates,
+    geometryMaskControl,
+    checkedFragmentTextures,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    rasterCenterCoverage,
+    false
+  )
+  require(!fragmentBuffersAvailable || fragmentImageAvailable, "fragment buffers require a native publication reader")
+
   def this(
       config: GpuConfig,
       p: VertexShaderStageConfig,
@@ -217,7 +287,8 @@ class TypedReplayTileImagePipeline(
       payload,
       groupedTexture,
       fragmentImageAvailable,
-      fragmentInterpolationAvailable
+      fragmentInterpolationAvailable,
+      fragmentBuffersAvailable
     )
   )
   val fragmentTextures = Option.when(checkedFragmentTextures)(IO(Input(new SixStageTextureStageResources)))
@@ -235,6 +306,7 @@ class TypedReplayTileImagePipeline(
       preparedGeometry = true,
       groupedTexture = groupedTexture,
       fragmentImageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       geometryInput = geometryInput,
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
@@ -253,6 +325,8 @@ class TypedReplayTileImagePipeline(
   private val readerRequest = Wire(Decoupled(new ComputeMemoryRequest(config, 64, 4)))
   private val readerResponse = Wire(Flipped(Decoupled(new ComputeMemoryResponse(64, 4))))
   private val readerBusy = Wire(Bool()); private val readerCancel = Wire(Bool())
+  private val admittedBuffers =
+    Option.when(fragmentBuffersAvailable)(WireDefault(0.U.asTypeOf(new FragmentBufferTasks)))
   private val admittedImage = WireDefault(0.U.asTypeOf(new ShaderImageTask))
   if (fragmentImageAvailable) {
     val reader = Module(
@@ -268,6 +342,7 @@ class TypedReplayTileImagePipeline(
         fragmentInterpolationAvailable = fragmentInterpolationAvailable,
         rasterSampleMask = rasterSampleMask,
         rasterCenterCoverage = rasterCenterCoverage,
+        fragmentBuffersAvailable = fragmentBuffersAvailable,
         orderedDither = storage.orderedDither
       )
     )
@@ -278,6 +353,7 @@ class TypedReplayTileImagePipeline(
     readerResult.bits.state := reader.io.out.bits.state; readerResult.bits.hit := reader.io.out.bits.stateHit
     readerResult.bits.readLines := reader.io.out.bits.stateReadLines; reader.io.out.ready := readerResult.ready
     admittedImage := reader.io.out.bits.image
+    admittedBuffers.foreach(_ := reader.io.out.bits.fragmentBuffers.get)
     readerRequest <> reader.io.memoryRequest; reader.io.memoryResponse <> readerResponse
     reader.io.cancel := readerCancel; reader.io.invalidate := io.begin.fire; readerBusy := reader.io.busy
   } else {
@@ -308,6 +384,8 @@ class TypedReplayTileImagePipeline(
   private val phase = RegInit(State.idle); private val descriptor = Reg(new TypedReplayTileDescriptor)
   private val current = Reg(new WindowPrimitiveReplay(p)); private val shader = Reg(new TypedFragmentState(f))
   image.io.fragmentInterpolationVersion.foreach(_ := shader.interpolationProgramVersion)
+  private val shaderBuffers = Option.when(fragmentBuffersAvailable)(Reg(new FragmentBufferTasks))
+  shaderBuffers.foreach(image.io.fragmentBuffers.get := _)
   private val shaderImage = if (fragmentImageAvailable) Some(Reg(new ShaderImageTask)) else None
   shaderImage.foreach(v => image.io.fragmentImageTask.get := v)
   private val recordResult = Reg(new TypedReplayPrimitiveCompletion);
@@ -422,7 +500,9 @@ class TypedReplayTileImagePipeline(
       fail(readerResult.bits.status, 1, descriptor.states.base); phase := State.closing
     }
       .otherwise {
-        shader := readerResult.bits.state; shaderImage.foreach(_ := admittedImage); phase := State.checkState
+        shader := readerResult.bits.state; shaderImage.foreach(_ := admittedImage)
+        shaderBuffers.foreach(_ := admittedBuffers.get)
+        phase := State.checkState
       }
   }
   private val arbiter = Module(new RRArbiter(new ComputeMemoryRequest(config, 64, 32), 2))

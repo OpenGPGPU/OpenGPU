@@ -124,6 +124,36 @@ object TypedFragmentStateLayout {
       primitiveIdInput: Boolean,
       geometryMaskControl: Boolean,
       orderedDither: Boolean
+  ): (Bool, Bool) =
+    errors(
+      d,
+      arena,
+      f,
+      g,
+      c,
+      imageAvailable,
+      nativeAdvanced,
+      geometryInput,
+      sampleShading,
+      primitiveIdInput,
+      geometryMaskControl,
+      orderedDither,
+      false
+    )
+  def errors(
+      d: TypedFragmentState,
+      arena: PrimitiveStateDescriptor,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      c: GpuConfig,
+      imageAvailable: Boolean,
+      nativeAdvanced: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      orderedDither: Boolean,
+      fragmentBuffersAvailable: Boolean
   ): (Bool, Bool) = {
     val checks = (0 until engines).map { e =>
       val view = scratch(d, e); val shader = WireDefault(d.fragment); shader.scratch := view
@@ -147,7 +177,8 @@ object TypedFragmentStateLayout {
     }).reduce(_ || _)
     val unused = d.scratch.zipWithIndex.map { case (v, i) => (i + 1).U < d.engineCount || !v.asUInt.orR }.reduce(_ && _)
     val invalid = !ShaderImagePublication.legal(
-      d.image
+      d.image,
+      fragmentBuffersAvailable
     ) || (!imageAvailable.B && d.image.asUInt.orR) || !TypedBlendState.legalFragmentStateVersion(
       d.version,
       d.blend,
@@ -189,8 +220,41 @@ class TypedFragmentStateReader(
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
     rasterCenterCoverage: Boolean = false,
-    orderedDither: Boolean = false
+    orderedDither: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      imageAvailable: Boolean,
+      nativeAdvanced: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      rasterCenterCoverage: Boolean,
+      orderedDither: Boolean
+  ) = this(
+    config,
+    f,
+    g,
+    imageAvailable,
+    nativeAdvanced,
+    geometryInput,
+    sampleShading,
+    primitiveIdInput,
+    geometryMaskControl,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    rasterCenterCoverage,
+    orderedDither,
+    false
+  )
+  require(!fragmentBuffersAvailable || imageAvailable, "GIR2 needs fragment publication support")
+
   def this(
       config: GpuConfig,
       f: FragmentShaderConfig,
@@ -314,7 +378,8 @@ class TypedFragmentStateReader(
         sampleShading,
         primitiveIdInput,
         geometryMaskControl,
-        orderedDither
+        orderedDither,
+        fragmentBuffersAvailable
       )
       val legacyPadding = snapshot.version === 1.U && snapshot.blend.buffers.asUInt.orR
       val unsupportedImage = !imageAvailable.B && snapshot.image.asUInt.orR
