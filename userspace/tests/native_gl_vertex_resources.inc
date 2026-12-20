@@ -588,7 +588,7 @@ enum { PUBLIC_FEEDBACK_BYTES = 512, PUBLIC_FEEDBACK_FIRST = 64, PUBLIC_FEEDBACK_
        PUBLIC_FEEDBACK_THIRD = 448 };
 static struct {
     struct drm_opengpu_joint_feedback_layout layout;
-    unsigned id, submits, waits, syncobj;
+    unsigned id, submits, waits, syncobj, color;
     bool separate;
 } public_feedback;
 
@@ -630,6 +630,18 @@ static int submit_public_feedback(unsigned long ioctl, void *argument)
            feedback->flags == (public_feedback.submits ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0));
     const struct opengpu_native_binned_draw *draw = (const void *)(uintptr_t)request->draws;
     assert(draw->words[OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_VERSION_WORD] == 2);
+    const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
+    const struct opengpu_native_frame_resource *views = (const void *)(uintptr_t)request->resources;
+    sample_live_plan = plan->draw;
+    unsigned image = 0;
+    for (unsigned i = 0; i < request->resource_count; ++i) {
+        if (views[i].role == OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE) {
+            assert(!image && !views[i].index && !views[i].offset);
+            image = views[i].gem_handle;
+        }
+    }
+    assert(image && (!public_feedback.submits || public_feedback.color == image));
+    public_feedback.color = image;
     assert(!native_kernel_syncobj_register(session, request->out_syncobj));
     const int error = native_kernel_submit(session, request, NULL, NULL);
     if (error) {
@@ -652,15 +664,37 @@ static int wait_public_feedback(unsigned handle, int *status)
         assert((1 + public_feedback.waits) * bytes <= target->bytes &&
                target->offset + target->bytes <= bos[target->handle].size);
         /* Test the app's mapping and untouched guards with a CPU control peer. */
-        memset(bos[target->handle].data + target->offset + public_feedback.waits * bytes,
-               0x31 + public_feedback.waits, bytes);
+        if (!sample_live_directory)
+            memset(bos[target->handle].data + target->offset + public_feedback.waits * bytes,
+                   0x31 + public_feedback.waits, bytes);
     }
-    assert(!native_feedback_cpu_complete(session, handle, public_feedback.waits != 0,
-                                         public_feedback.waits != 0, 0));
+    if (sample_live_directory)
+        native_sample_gl_feedback_live(session, handle, sample_live_directory, &sample_live_plan,
+                                       public_feedback.color, &layout->targets[0]);
+    else
+        assert(!native_feedback_cpu_complete(session, handle, public_feedback.waits != 0,
+                                             public_feedback.waits != 0, 0));
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     ++public_feedback.waits;
     return 0;
+}
+
+static void check_public_feedback_bytes(GLubyte *expected, bool separate)
+{
+    for (unsigned i = 0; i < 6; ++i) {
+        const float *position = gl_positions + 4 * (i % 3);
+        const float values[9] = {position[0], position[1], position[2], position[3],
+            position[0] + 0.5f, position[1] + 1.0f, position[2] + 2.0f, position[3] + 3.0f,
+            position[0] + 5.0f};
+        if (separate) {
+            memcpy(expected + PUBLIC_FEEDBACK_FIRST + 16 * i, values, 16);
+            memcpy(expected + PUBLIC_FEEDBACK_SECOND + 16 * i, values + 4, 16);
+            memcpy(expected + PUBLIC_FEEDBACK_THIRD + 4 * i, values + 8, 4);
+        } else {
+            memcpy(expected + PUBLIC_FEEDBACK_FIRST + sizeof(values) * i, values, sizeof(values));
+        }
+    }
 }
 
 static void draw_public_feedback(bool separate)
@@ -704,18 +738,29 @@ static void draw_public_feedback(bool separate)
     glEndTransformFeedback();
     glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
     glDisable(GL_RASTERIZER_DISCARD);
-    GLuint primitives;
+    GLuint available = GL_FALSE, primitives;
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &available);
+    assert(available == GL_TRUE);
     glGetQueryObjectuiv(query, GL_QUERY_RESULT, &primitives);
     assert(primitives == 2 && public_feedback.waits == 2 && glGetError() == GL_NO_ERROR);
 
-    const unsigned bytes = separate ? 48 : 108;
-    memset(initial + PUBLIC_FEEDBACK_FIRST, 0x31, bytes);
-    memset(initial + PUBLIC_FEEDBACK_FIRST + bytes, 0x32, bytes);
-    if (separate) {
-        memset(initial + PUBLIC_FEEDBACK_SECOND, 0x31, bytes);
-        memset(initial + PUBLIC_FEEDBACK_SECOND + bytes, 0x32, bytes);
-        memset(initial + PUBLIC_FEEDBACK_THIRD, 0x31, 12);
-        memset(initial + PUBLIC_FEEDBACK_THIRD + 12, 0x32, 12);
+    if (sample_live_directory) {
+        check_public_feedback_bytes(initial, separate);
+        GLubyte pixels[WIDTH * HEIGHT * 4];
+        glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned i = 0; i < sizeof(pixels); ++i)
+            assert(pixels[i] == 255);
+    } else {
+        const unsigned bytes = separate ? 48 : 108;
+        memset(initial + PUBLIC_FEEDBACK_FIRST, 0x31, bytes);
+        memset(initial + PUBLIC_FEEDBACK_FIRST + bytes, 0x32, bytes);
+        if (separate) {
+            memset(initial + PUBLIC_FEEDBACK_SECOND, 0x31, bytes);
+            memset(initial + PUBLIC_FEEDBACK_SECOND + bytes, 0x32, bytes);
+            memset(initial + PUBLIC_FEEDBACK_THIRD, 0x31, 12);
+            memset(initial + PUBLIC_FEEDBACK_THIRD + 12, 0x32, 12);
+        }
     }
     const void *mapped = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(initial), GL_MAP_READ_BIT);
     assert(mapped && !memcmp(mapped, initial, sizeof(initial)) && glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER));
@@ -728,7 +773,7 @@ static void draw_public_feedback(bool separate)
     assert(glGetError() == GL_NO_ERROR);
 }
 
-static int public_vertex_feedback_preflight(const char *path)
+static int public_vertex_feedback(const char *path, const char *directory, bool separate)
 {
     assert(!getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
            !getenv("MESA_EXTENSION_OVERRIDE"));
@@ -758,8 +803,14 @@ static int public_vertex_feedback_preflight(const char *path)
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glViewport(0, 0, WIDTH, HEIGHT);
     const GLuint vertices = bind_gl_triangle();
-    draw_public_feedback(false);
-    draw_public_feedback(true);
+    if (directory) {
+        sample_live_directory = directory;
+        draw_public_feedback(separate);
+        joint_geometry_feedback_live_cleanup(session);
+    } else {
+        draw_public_feedback(false);
+        draw_public_feedback(true);
+    }
     glDeleteBuffers(1, &vertices);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &image);
@@ -773,7 +824,8 @@ static int public_vertex_feedback_preflight(const char *path)
     assert(!native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
     no_leaks();
-    puts("Public GLES vertex feedback passed target ranges, pause/resume, counts and readback with a CPU control peer.");
+    puts(directory ? "Public GLES feedback passed two device checkpoints, query, mapping and cleanup." :
+         "Public GLES vertex feedback passed target ranges, pause/resume, counts and readback with a CPU control peer.");
     return 0;
 }
 
@@ -1387,7 +1439,13 @@ int main(int argc, char **argv)
     if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--texture-capacity"))
         return public_texture_capacity(argv[2], argc == 4 ? argv[3] : NULL);
     if (argc == 3 && !strcmp(argv[1], "--vertex-feedback-preflight"))
-        return public_vertex_feedback_preflight(argv[2]);
+        return public_vertex_feedback(argv[2], NULL, false);
+    if (argc == 5 && !strcmp(argv[1], "--vertex-feedback-live")) {
+        const bool separate = !strcmp(argv[4], "separate");
+        if (!separate && strcmp(argv[4], "interleaved"))
+            return 2;
+        return public_vertex_feedback(argv[2], argv[3], separate);
+    }
     if (argc == 4 && !strcmp(argv[1], "--indexed-blend-preflight"))
         return public_indexed_blend(argv[3], strtoul(argv[2], NULL, 10), NULL);
     if (argc == 5 && !strcmp(argv[1], "--indexed-blend-live"))

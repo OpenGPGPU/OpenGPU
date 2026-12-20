@@ -1066,6 +1066,10 @@ static void live_feedback_exchange(struct native_mmio_state *m, unsigned opcode,
         for (unsigned n = 0; n < OPENGPU_JOINT_GEOMETRY_COMPLETION_WORDS; n++)
             m->regs[native_mmio_joint_geometry_detail_address(n) / 4] = live_u32(wire);
         m->receipt_loaded = true;
+    } else if (opcode == GPU_UCMD_OP_NATIVE_BINNED_RENDER) {
+        for (unsigned n = 0; n < OPENGPU_NATIVE_BINNED_COMPLETION_WORDS; n++)
+            m->regs[OPENGPU_NATIVE_BINNED_COMPLETION_BASE / 4 + n] = live_u32(wire);
+        m->receipt_loaded = true;
     }
     live_end(wire);
 }
@@ -1083,7 +1087,10 @@ static void live_feedback_control_ack(struct native_mmio_state *m)
 static void live_feedback_geometry_ack(struct opengpu_device *gpu)
 {
     live_require(live_feedback.record && live_feedback.record->job->gpu == gpu, "geometry feedback draw owner");
-    live_feedback_exchange(native_mmio_state(gpu), GPU_UCMD_OP_TESSELLATION, NULL);
+    const unsigned opcode = live_feedback.record->job->joint_geometry_report ?
+        GPU_UCMD_OP_TESSELLATION : GPU_UCMD_OP_NATIVE_BINNED_RENDER;
+    live_require(gpu->hw.unified_opcode == opcode, "feedback draw opcode changed");
+    live_feedback_exchange(native_mmio_state(gpu), opcode, NULL);
     live_require(opengpu_irq_handler(0, gpu) == IRQ_HANDLED, "feedback draw IRQ");
 }
 
@@ -1154,15 +1161,16 @@ static void live_publish_append(struct native_kernel_session *s, dma_addr_t fron
     m->allocation_signature = native_mmio_allocation_signature();
 }
 
-void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned syncobj,
-    const char *directory, bool append)
+static void live_feedback_run(struct native_kernel_session *s, unsigned syncobj,
+    const char *directory, bool append, bool vertex)
 {
     const unsigned index = live_feedback.completed;
     const bool restore = index != 0;
     struct native_kernel_record *record = native_session_record(s, index);
     live_require(index < (append ? 2u : 1u) && s->record_count == index + 1 && record && record->job &&
         record->job->joint_feedback && record->job->joint_feedback->restore == restore && !record->verified &&
-        !live_feedback.record, "unexpected original GJP4 draw or checkpoint state");
+        !record->job->joint_report && !!record->job->joint_geometry_report == !vertex &&
+        !live_feedback.record, "unexpected original feedback draw or checkpoint state");
     live_require(native_kernel_syncobj_status(s, syncobj) == 0, "feedback fence was not pending");
     for (struct fixture_dependency *d = record->job->base.dependencies; d; d = d->next)
         live_require(dma_fence_is_signaled(d->fence) && !d->fence->error, "feedback draw dependency");
@@ -1182,9 +1190,10 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned 
     live_feedback.record = record;
     const unsigned phases = live_feedback.phase + 4 + restore;
     opengpu_hw_enable_irqs(&s->gpu);
-    struct dma_fence *hardware = opengpu_protected_tessellation_job_run(record->job);
+    struct dma_fence *hardware = vertex ? opengpu_native_binned_job_run(record->job) :
+                                         opengpu_protected_tessellation_job_run(record->job);
     live_require(!IS_ERR(hardware) && hardware && dma_fence_is_signaled(hardware) && !hardware->error &&
-        record->job->joint_geometry_report->valid && !s->gpu.hw.feedback_owner &&
+        (vertex || record->job->joint_geometry_report->valid) && !s->gpu.hw.feedback_owner &&
         !m->native_waiting && live_feedback.phase == phases, "feedback draw and checkpoint retirement");
     live_feedback_exchange(m, 0, NULL);
     live_require(m->regs[GPU_REG_UCMD_STATUS / 4] == GPU_UCMD_STATUS_READY &&
@@ -1197,6 +1206,27 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned 
     dma_fence_signal(&record->job->base.s_fence->finished);
     live_require(native_kernel_syncobj_status(s, syncobj) == 1, "feedback application fence retirement");
 }
+
+void joint_geometry_feedback_live_run(struct native_kernel_session *s, unsigned syncobj,
+    const char *directory, bool append)
+{
+    live_feedback_run(s, syncobj, directory, append, false);
+}
+
+#ifdef OPENGPU_MESA_JOINT_GEOMETRY
+void native_sample_gl_feedback_live(struct native_kernel_session *s, unsigned syncobj, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan, unsigned color,
+    const struct drm_opengpu_compute_uniform_view *target)
+{
+    live_set_directory(directory);
+    publish_sample_gl_draw(s, live_feedback.completed, plan, 1, &color, 1, target, "feedback");
+    live_feedback_run(s, syncobj, directory, true, true);
+    if (live_feedback.completed == 2) {
+        const unsigned handles[] = {target->handle, color};
+        sample_gl_readback(s, handles, 2);
+    }
+}
+#endif
 
 void joint_geometry_feedback_live_cleanup(struct native_kernel_session *s)
 {
