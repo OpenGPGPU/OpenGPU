@@ -44,8 +44,54 @@ class NativeBinnedGraphicsJobReader(
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
     rasterCenterCoverage: Boolean = false,
-    orderedDither: Boolean = false
+    orderedDither: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      commandIdWidth: Int,
+      p: VertexShaderStageConfig,
+      engines: Int,
+      virtualImageViews: Boolean,
+      allowWideTileCount: Boolean,
+      preflightDescriptors: Boolean,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      nativeAdvanced: Boolean,
+      imageAvailable: Boolean,
+      nativeGeometry: Boolean,
+      nativeLayered: Boolean,
+      preserveChildFaultAfterCancel: Boolean,
+      sampleShading: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      fragmentPixelMask: Boolean,
+      rasterCenterCoverage: Boolean,
+      orderedDither: Boolean
+  ) = this(
+    config,
+    commandIdWidth,
+    p,
+    engines,
+    virtualImageViews,
+    allowWideTileCount,
+    preflightDescriptors,
+    f,
+    g,
+    nativeAdvanced,
+    imageAvailable,
+    nativeGeometry,
+    nativeLayered,
+    preserveChildFaultAfterCancel,
+    sampleShading,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    fragmentPixelMask,
+    rasterCenterCoverage,
+    orderedDither,
+    false
+  )
+
   require(config.xLen == 32 && commandIdWidth > 0 && commandIdWidth <= 12 && engines >= 1 && engines <= 4)
   require(
     !nativeLayered || (nativeGeometry && virtualImageViews && allowWideTileCount),
@@ -55,7 +101,8 @@ class NativeBinnedGraphicsJobReader(
     !preserveChildFaultAfterCancel || nativeLayered,
     "late owned-child fault priority belongs to an explicit layered source route"
   )
-  private val preflight = preflightDescriptors || nativeAdvanced || nativeGeometry
+  require(!fragmentBuffersAvailable || imageAvailable, "fragment buffers require the native resource reader")
+  private val preflight = preflightDescriptors || nativeAdvanced || nativeGeometry || fragmentBuffersAvailable
   val memoryTransactions = if (preflight) 8 else 4
   import NativeBinnedGraphicsLayout._
   import NativeTypedGraphicsLayout.{check, receive, adapt}
@@ -105,6 +152,24 @@ class NativeBinnedGraphicsJobReader(
   private val index = RegInit(0.U(32.W)); private val issuedDraws = RegInit(0.U(32.W));
   private val completedDraws = RegInit(0.U(32.W))
   private val arrayEnd = Reg(UInt(33.W))
+  private def vertexScratchEnd: UInt = {
+    val v = draw.vertex.geometry.vertex
+    val stride = (config.lanes * config.warps * 4).U
+    v.scratch.base.pad(48) + (7.U +& (v.attributeSlots << 2) +& (v.varyingSlots << 2) +& Mux(
+      v.version === 2.U,
+      1.U,
+      0.U
+    )) * stride
+  }
+  private def writablePassSpans: Seq[(UInt, UInt)] = {
+    val bins = pass.bins
+    Seq(
+      (bins.producer.arena.base, bins.producer.arena.limit),
+      (bins.bins.pool.base, bins.bins.pool.limit),
+      (bins.bins.directoryBase, bins.bins.directoryLimit)
+    ) ++
+      pass.scratch.take(engines).map(s => (s.base, s.limit))
+  }
   private def aliasesDescriptors(base: UInt, end: UInt): Bool =
     base < end && ((base < binding.base +& jobBytes.U && end > binding.base) ||
       (base < job.frameBase +& frameBytes.U && end > job.frameBase) ||
@@ -310,32 +375,78 @@ class NativeBinnedGraphicsJobReader(
   // Separate ownership for GFS reads. Four spare descriptor IDs are used;
   // renderer IDs remain at 16+. Every offered lookup and read survives cancel.
   if (preflight) {
-    val reader = Module(
-      new TypedFragmentStateReader(
-        config,
-        f,
-        g,
-        imageAvailable,
-        nativeAdvanced,
-        geometryInput = nativeGeometry,
-        sampleShading = sampleShading,
-        primitiveIdInput = fragmentPixelMask,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
-        rasterSampleMask = rasterSampleMask,
-        rasterCenterCoverage = rasterCenterCoverage,
-        orderedDither = orderedDither
+    val lookup = Wire(Decoupled(new TypedFragmentStateLookup))
+    val result = Wire(Decoupled(new TypedFragmentStateResult(f)))
+    val (stateRequest, stateResponse, active) = if (fragmentBuffersAvailable) {
+      val reader = Module(
+        new TypedFragmentImageStateReader(
+          config,
+          f,
+          g,
+          nativeAdvanced,
+          geometryInput = nativeGeometry,
+          sampleShading = sampleShading,
+          primitiveIdInput = fragmentPixelMask,
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+          rasterSampleMask = rasterSampleMask,
+          rasterCenterCoverage = rasterCenterCoverage,
+          orderedDither = orderedDither,
+          fragmentBuffersAvailable = true
+        )
       )
-    )
-    reader.io.lookup.valid := stateOffered; reader.io.lookup.bits.arena := pass.states
-    reader.io.lookup.bits.handle := draw.state
-    reader.io.invalidate := io.submit.fire
-    reader.io.cancel := stop && !stateOffered
-    reader.io.result.ready := statePending
-    stateBusy := reader.io.busy
-    when(reader.io.lookup.fire) { stateOffered := false.B; statePending := true.B }
-    when(reader.io.result.fire) {
+      reader.io.in.valid := lookup.valid; reader.io.in.bits.state := lookup.bits
+      lookup.ready := reader.io.in.ready
+      reader.io.invalidate := io.submit.fire; reader.io.cancel := stop && !stateOffered
+      result.valid := reader.io.out.valid; reader.io.out.ready := result.ready
+      val publication = reader.io.out.bits
+      val tasks = publication.fragmentBuffers.get
+      val root = publication.state.image
+      // No output, bin or command interval may overlap a GIR2 root or its
+      // immutable tables. Allocation provenance still belongs to the publisher.
+      def unsafe(base: UInt, limit: UInt): Bool =
+        aliasesDescriptors(base, limit) || aliasesCompletion(base, limit) ||
+          overlap(base, limit, draw.vertex.geometry.vertex.scratch.base, vertexScratchEnd) ||
+          writablePassSpans.map { case (a, b) => overlap(base, limit, a, b) }.reduce(_ || _) ||
+          (if (virtualImageViews) aliasesImages(base, limit) else false.B)
+      val aliases = root.version === 2.U && (unsafe(root.address, root.address +& 64.U) ||
+        (publication.image.enabled && unsafe(publication.image.table.base, publication.image.table.limit)) ||
+        (tasks.storage.enabled && unsafe(tasks.storage.table.base, tasks.storage.table.limit)) ||
+        (tasks.counter.enabled && unsafe(tasks.counter.table.base, tasks.counter.table.limit)))
+      result.bits.identity := pass.states.identity; result.bits.handle := draw.state
+      result.bits.status := Mux(publication.status === 0.U && aliases, 2.U, publication.status)
+      result.bits.stateValid := publication.stateValid && !aliases
+      result.bits.state := publication.state
+      result.bits.hit := publication.stateHit; result.bits.readLines := publication.stateReadLines
+      (reader.io.memoryRequest, reader.io.memoryResponse, reader.io.busy)
+    } else {
+      val reader = Module(
+        new TypedFragmentStateReader(
+          config,
+          f,
+          g,
+          imageAvailable,
+          nativeAdvanced,
+          geometryInput = nativeGeometry,
+          sampleShading = sampleShading,
+          primitiveIdInput = fragmentPixelMask,
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+          rasterSampleMask = rasterSampleMask,
+          rasterCenterCoverage = rasterCenterCoverage,
+          orderedDither = orderedDither
+        )
+      )
+      reader.io.lookup <> lookup; result <> reader.io.result
+      reader.io.invalidate := io.submit.fire; reader.io.cancel := stop && !stateOffered
+      (reader.io.memoryRequest, reader.io.memoryResponse, reader.io.busy)
+    }
+    lookup.valid := stateOffered; lookup.bits.arena := pass.states
+    lookup.bits.handle := draw.state
+    result.ready := statePending
+    stateBusy := active
+    when(lookup.fire) { stateOffered := false.B; statePending := true.B }
+    when(result.fire) {
       statePending := false.B
-      val r = reader.io.result.bits
+      val r = result.bits
       val scratchSafe = (0 until 4)
         .map { e =>
           val view = TypedFragmentStateLayout.scratch(r.state, e)
@@ -411,20 +522,20 @@ class NativeBinnedGraphicsJobReader(
       // GFS and GNG share the existing four spare tags; no capacity is removed.
       val selectGeometry = geometryOffered || geometryPending || geometry.io.busy
       assert(
-        !(selectGeometry && (stateOffered || statePending || reader.io.busy)),
+        !(selectGeometry && (stateOffered || statePending || active)),
         "native GFS/GNG memory ownership overlapped"
       )
-      childRequest.valid := Mux(selectGeometry, geometry.io.memoryRequest.valid, reader.io.memoryRequest.valid)
-      childRequest.bits := Mux(selectGeometry, geometry.io.memoryRequest.bits, reader.io.memoryRequest.bits)
+      childRequest.valid := Mux(selectGeometry, geometry.io.memoryRequest.valid, stateRequest.valid)
+      childRequest.bits := Mux(selectGeometry, geometry.io.memoryRequest.bits, stateRequest.bits)
       geometry.io.memoryRequest.ready := childRequest.ready && selectGeometry
-      reader.io.memoryRequest.ready := childRequest.ready && !selectGeometry
+      stateRequest.ready := childRequest.ready && !selectGeometry
       geometry.io.memoryResponse.valid := childResponse.valid && selectGeometry;
       geometry.io.memoryResponse.bits := childResponse.bits
-      reader.io.memoryResponse.valid := childResponse.valid && !selectGeometry;
-      reader.io.memoryResponse.bits := childResponse.bits
-      childResponse.ready := Mux(selectGeometry, geometry.io.memoryResponse.ready, reader.io.memoryResponse.ready)
+      stateResponse.valid := childResponse.valid && !selectGeometry;
+      stateResponse.bits := childResponse.bits
+      childResponse.ready := Mux(selectGeometry, geometry.io.memoryResponse.ready, stateResponse.ready)
     } else {
-      childRequest <> reader.io.memoryRequest; reader.io.memoryResponse <> childResponse
+      childRequest <> stateRequest; stateResponse <> childResponse
     }
     val arbiter = Module(new RRArbiter(new ComputeMemoryRequest(config, 64, 8), 2))
     val queue = Module(new Queue(new ComputeMemoryRequest(config, 64, 8), 2, pipe = true))
@@ -505,12 +616,7 @@ class NativeBinnedGraphicsJobReader(
     }
     is(Phase.decodePass) {
       val bins = pass.bins
-      val writable = Seq(
-        (bins.producer.arena.base, bins.producer.arena.limit),
-        (bins.bins.pool.base, bins.bins.pool.limit),
-        (bins.bins.directoryBase, bins.bins.directoryLimit)
-      ) ++
-        pass.scratch.take(engines).map(s => (s.base, s.limit))
+      val writable = writablePassSpans
       val immutable = !writable
         .map { case (base, end) =>
           aliasesDescriptors(base, end) || aliasesCompletion(base, end) ||
@@ -575,12 +681,7 @@ class NativeBinnedGraphicsJobReader(
     }
     is(Phase.decodeDraw) {
       val v = draw.vertex.geometry.vertex
-      val stride = (config.lanes * config.warps * 4).U
-      val vertexEnd = v.scratch.base.pad(48) + (7.U +& (v.attributeSlots << 2) +& (v.varyingSlots << 2) +& Mux(
-        v.version === 2.U,
-        1.U,
-        0.U
-      )) * stride
+      val vertexEnd = vertexScratchEnd
       val staticAdmission =
         if (preflight)
           NativeBinnedDescriptorPreflight.vertex(
