@@ -209,3 +209,59 @@ Neither measurement establishes a DRAM clock or product frame rate.
 sbt -Dopengpu.simJobs=1 -Dopengpu.simSeparateBuild=1 \
   'testOnly opengpu.system.ComputeMemoryAxiMasterSpec'
 ```
+
+## Shared two-CU replay
+
+The assertion-enabled GSS6/GJP6 host at [#1381](https://github.com/OpenGPGPU/OpenGPU/pull/1381)
+ran original Mesa programs with two CUs, the native texture pool,
+four tile engines, protected Sv32 mappings and a 256-bit AXI interface.
+The endpoint tests above measure a resident stream. The full host tests
+below check instruction execution, attachment contents and ownership.
+Their service cycles include work beyond the texture and pixel pipelines.
+
+- Ordinary Gallium isoline and quad PATCHES retired in 92,554 and 147,192
+  service cycles. Both checked linked texture bindings, all four multisample
+  color attachments, allocation guards and device cleanup. The isoline draw
+  used the TCS route through pool slot 5. Quad filtering combined texel and
+  floating-point border taps.
+- A public GLES 3.1 indexed 4×4 draw used 32 textures and 24 uniform blocks
+  across VS and FS. The oracle matched 256 RGBA8 samples and 64 D24S8
+  samples, including masked samples, then checked the scissored resolve
+  and readback in a 6×6 target. Separate Gallium RGBA8 and D24S8 resolves
+  checked every tile and the completion record before cleanup.
+- The isoline run injected a physical read fault on the original 3D mip
+  selected by a fragment offset lookup. The failing draw preserved the
+  attachments and retired in 89,188 service cycles. The same device
+  reused the original mip on the healthy draw, which retired in 95,906
+  service cycles and acknowledged cleanup.
+
+These checks complete the functional replay for the
+[texture endpoint](NATIVE_PRODUCTION_TEXTURE_RATE.md#two-cu-gss6-and-gjp6-endpoint)
+and [pixel backend](NATIVE_PRODUCTION_PIXEL_RATE.md#two-cu-host-backend).
+The [fixed workload](#one-to-two-cus-with-a-fixed-shader-workload) and
+[proportional resources](#native-scaling-with-a-fixed-axi-interface)
+measure CU scaling separately. The optional one-cluster-per-CU setting
+was used only in the proportional study. The shared production host kept
+the default one cluster for two CUs. No mapped host clock, DRAM rate,
+six-scene frame rate or four-CU result follows from these checks.
+
+Check out `06947318d` for the host replay. Use the
+[shared GSS6/GJP6 model and pinned Mesa setup](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+Set `DUT` to the prepared model directory and use the same build throughout.
+
+```sh
+set -e
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-dual-stage-msaa-draw
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gallium-resolve rgba8 --gallium-resolve d24s8
+for domain in isoline quad
+do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --ordinary-border-textures "$domain" --executor-build "$DUT/verilator" \
+    --dut-dir "$DUT/rtl" --timeout 10800
+done
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --ordinary-volume-offset-recovery isoline --executor-build "$DUT/verilator" \
+  --dut-dir "$DUT/rtl" --timeout 10800
+```
