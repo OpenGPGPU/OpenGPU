@@ -189,6 +189,43 @@ class ShaderUniformExecuteUnitSpec extends AnyFlatSpec {
       }
     }
 
+  for (stage <- Seq(0, 1, 3, 4, 5)) it should s"return zero for individual graphics block misses stage=$stage" in {
+    simulate(
+      new ShaderUniformExecuteUnit(
+        GpuConfig(lanes = 4, warps = 2),
+        stage,
+        geometryAvailable = stage == 3,
+        tessellationAvailable = stage >= 4
+      )
+    ) { d =>
+      val t = new Driver(d, stage, 4); t.fixture()
+      val version = if (stage >= 4) 3 else if (stage == 3) 2 else 1
+      val first = if (stage == 1) 12 else 0
+      val view = table + first * 64
+      t.memory.putWord(root, 0x47555280 + version)
+      t.memory.putWord(root + 8, 0x80 + version)
+      t.start(offsets = Seq(BigInt(0xfffffffcL)))
+      t.finish(0, Seq(BigInt(0)))
+      assert(t.memory.seen.map(_.address).toVector == Seq(root, view))
+      val before = t.memory.seen.size
+      t.start(true, Seq[BigInt](0, 11, 11, 0), Seq[BigInt](0, 16384, 16384, 4))
+      t.finish(0, Seq(value(first, 0), BigInt(0), BigInt(0), value(first, 4)))
+      assert(
+        t.memory.seen.drop(before).map(_.address).toVector ==
+          Seq(root, view, base(first), root, view + 11 * 64, root, view, base(first))
+      )
+      val top = BigInt(1) << 32
+      t.record(view, t.view(first, top - 256, 256))
+      t.memory.putWord(top - 4, 0x12345678)
+      t.start(true, Seq.fill(4)(BigInt(0)), Seq[BigInt](252, 256, 0xfffffffcL, 258), mask = 7)
+      t.finish(0, Seq(BigInt(0x12345678), BigInt(0), BigInt(0), t.old(3)))
+      t.start(true, Seq.fill(4)(BigInt(0)), Seq[BigInt](252, 256, 0xfffffffcL, 258))
+      t.finish(2, source = 3)
+      t.healthy()
+      t.start(offsets = Seq(BigInt(16384))); t.finish(2, source = 3)
+    }
+  }
+
   it should "return zero only for aligned compute block misses under the captured policy" in {
     simulate(new ShaderUniformExecuteUnit(GpuConfig(lanes = 4, warps = 2), 2, allowRobustBlocks = true)) { d =>
       val t = new Driver(d, 2, 4); t.fixture()

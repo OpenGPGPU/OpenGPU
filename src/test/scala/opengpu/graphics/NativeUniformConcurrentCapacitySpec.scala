@@ -223,9 +223,12 @@ class NativeUniformConcurrentCapacitySpec extends AnyFlatSpec {
         var updates = Seq.empty[(BigInt, BigInt)]; val gpuStores = mutable.Set.empty[BigInt]
         val commandResults = mutable.ArrayBuffer.empty[Int]
         val publicationIds = 82 to 86
+        var bounded = false
         def expected(stage: Int): Seq[BigInt] = {
           val ordinary = NativeUniformTestData.expected(stage)
-          if (translated) ordinary.updated(11, if (stage == 0) publishedVertex else publishedFragment) else ordinary
+          if (bounded) ordinary.updated(5, BigInt(0))
+          else if (translated) ordinary.updated(11, if (stage == 0) publishedVertex else publishedFragment)
+          else ordinary
         }
         def tick(): Unit = {
           assert(cycle < 600000, "concurrent native uniform tasks did not drain")
@@ -302,7 +305,9 @@ class NativeUniformConcurrentCapacitySpec extends AnyFlatSpec {
           d.clock.step(); cycle += 1
         }
         def until(condition: => Boolean): Unit = while (!condition) tick()
-        for ((spillVertex, iteration) <- Seq(false, true).zipWithIndex) {
+        val spills = if (translated) Seq(false, true) else Seq(false, true, true)
+        for ((spillVertex, iteration) <- spills.zipWithIndex) {
+          bounded = !translated && iteration == 1
           vertices = 0; quads = 0; overlapCycles = 0; overlappingRoots.clear(); dataLines.clear();
           d.io.start.poke(false.B)
           commandResults.clear(); gpuStores.clear(); heldStoreCount = 0; blockedCycles = 0; obsoleteWrites = 0
@@ -323,6 +328,18 @@ class NativeUniformConcurrentCapacitySpec extends AnyFlatSpec {
           root.zipWithIndex.foreach { case (w, i) => put(0x26000 + 4 * i, if (i == 13) BigInt(0x26100) else w) }
           defaultView.zipWithIndex.foreach { case (w, i) => put(0x26100 + 4 * i, w) }
           NativeUniformTestData.fixture(1, fs + fp, put)
+          if (bounded) {
+            // Keep the final nonzero word in the mapped allocation. Only its logical
+            // view is shortened. Both stages must skip the line and continue at block six.
+            for (address <- Seq(0x24000, 0x26000)) {
+              put(address, 0x47555281); put(address + 8, 129)
+            }
+            for (index <- Seq(5, 17)) {
+              val limit = NativeUniformTestData.base(index) + 16380
+              assert(word(limit) == NativeUniformTestData.value(index, 16380))
+              put(NativeUniformTestData.table + index * 64 + 36, limit)
+            }
+          }
           val pcOffset = if (translated) iteration * 0x10000 else 0
           val vpc = 0x1000 + pcOffset; val fpc = 0x10000 + pcOffset
           program(0, attributes).zipWithIndex.foreach { case (w, i) => put(vpc + 4 * i, w) }
@@ -421,7 +438,11 @@ class NativeUniformConcurrentCapacitySpec extends AnyFlatSpec {
           assert(vertices == 128 && quads == 32 && overlapCycles > 0 && overlappingRoots.size == 2)
           for (i <- 0 until 24) {
             val base = if (translated && i == 23) reboundBase else NativeUniformTestData.base(i)
-            assert(dataLines(pa(base + 16380) & ~BigInt(63)))
+            val miss = bounded && (i == 5 || i == 17)
+            assert(
+              dataLines(pa(base + 16380) & ~BigInt(63)) == !miss,
+              s"unexpected access to binding $i bounded=$bounded"
+            )
           }
           if (translated) {
             assert(
@@ -456,7 +477,7 @@ class NativeUniformConcurrentCapacitySpec extends AnyFlatSpec {
           until(d.io.idle.peek().litToBoolean); assert(pending.isEmpty && offered.isEmpty);
           d.io.poolDrained.expect(true.B); d.io.reservedBytes.expect(0.U)
           info(
-            s"NATIVE_UNIFORM_CONCURRENT translatedPublication=$translated threadsPerStage128=true sharedCUs2=true sharedBindings24=true blocksPerStage12=true vertexSpill=$spillVertex fragmentSpill=true fixedPayload65536=true overlappingRootReads=true exactAllExports=true delayedReorderedReplies=true heldCompletion=true immutableDefaults=true producerStores=${gpuStores.size} blockedLaunchCycles=$blockedCycles"
+            s"NATIVE_UNIFORM_CONCURRENT translatedPublication=$translated boundedBlocks=$bounded threadsPerStage128=true sharedCUs2=true sharedBindings24=true blocksPerStage12=true vertexSpill=$spillVertex fragmentSpill=true fixedPayload65536=true overlappingRootReads=true exactAllExports=true delayedReorderedReplies=true heldCompletion=true immutableDefaults=true producerStores=${gpuStores.size} blockedLaunchCycles=$blockedCycles"
           )
         }
       }
