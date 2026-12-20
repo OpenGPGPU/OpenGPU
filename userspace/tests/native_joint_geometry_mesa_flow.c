@@ -2291,11 +2291,45 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
     return original;
 }
 
+/* Exercise the optional ioctl flag on the CPU fixture only. Never forward
+ * this synthetic capability to a live owner or create an extra fence. */
+static int uniform_bounds_parameter(unsigned param, uint64_t *value)
+{
+    if (param != OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS)
+        return parameter(param, value);
+    *value = 1;
+    return 0;
+}
+static int reject_bounded_joint(unsigned long request, void *argument)
+{
+    struct drm_opengpu_submit_tessellation_joint_geometry *job = argument;
+    assert(request == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY);
+    assert(job->joint.flags == 1 && job->joint.range_count && !job->joint.fence_seqno);
+    errno = EIO;
+    return -1;
+}
+static void check_joint_uniform_flags(struct pipe_context *pipe,
+    const struct opengpu_native_joint_build_source *owner)
+{
+    int (*saved_parameter)(unsigned, uint64_t *) = native_parameter_query;
+    int (*saved_ioctl)(unsigned long, void *) = resource_ioctl;
+    uint64_t fence = 0xabcd;
+
+    native_parameter_query = uniform_bounds_parameter;
+    resource_ioctl = reject_bounded_joint;
+    assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe, 1));
+    assert(opengpu_native_joint_build_source_submit(owner, 0, 1, &fence) < 0);
+    assert(errno == EIO && fence == 0xabcd);
+    assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe, 0));
+    resource_ioctl = saved_ioctl;
+    native_parameter_query = saved_parameter;
+}
+
 static void submit_domain(struct pipe_context *pipe,
     struct opengpu_native_five_source *source, const char *directory, unsigned record, unsigned domain,
     enum patch_recipe patch, unsigned input_vertices, bool instance_divisor, bool pixel_mask, bool attribute_capacity,
     unsigned fragment_abi, bool report_context, enum joint_geometry_texture_recipe texture_recipe,
-    FILE *layout)
+    bool check_uniform_flags, FILE *layout)
 {
     struct opengpu_native_five_description shader;
     assert(!opengpu_native_five_source_describe(source, &shader));
@@ -2376,6 +2410,8 @@ static void submit_domain(struct pipe_context *pipe,
     /* The linked bundle alone holds all five original program objects. */
     for (unsigned i = 0; i < 5; i++) assert(bos[shader.code[i].handle].handle);
     uint64_t fence = 0;
+    if (check_uniform_flags)
+        check_joint_uniform_flags(pipe, owner);
     int status = opengpu_native_joint_build_source_submit(owner, 0, 1, &fence);
     if (status) fprintf(stderr, "Original Mesa geometry domain %u DRM submission: %d\n", domain, errno);
     assert(!status && fence);
@@ -4677,7 +4713,7 @@ int main(int argc, char **argv)
                 -1, NULL, NULL, texture_recipe, uniform_rebind ? &rebound_source : NULL);
         }
         submit_domain(row_pipe, source, argv[3], record, domain, patch, input_vertices, instance_divisor, pixel_mask,
-            attribute_capacity, fragment_abi, cross_context, texture_recipe, layout);
+            attribute_capacity, fragment_abi, cross_context, texture_recipe, use_fixture_profile && !record, layout);
     }
     assert(!rebound_source);
     fputs("]}\n", layout);

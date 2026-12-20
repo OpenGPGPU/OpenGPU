@@ -11,7 +11,10 @@
  * Source observations happen inside the real post-producer copy callback.
  * This header does not advertise a device capability or execute a GPU. */
 struct native_kernel_profile *graphics_native_profile_read(const char *path);
-#ifdef OPENGPU_NATIVE_MMIO
+#ifndef OPENGPU_NATIVE_MMIO
+void graphics_native_test_uniform_capability(struct native_kernel_session *);
+void graphics_native_check_uniform_policies(struct native_kernel_session *);
+#else
 int graphics_native_host_execute(struct native_kernel_session *session,const char *directory,
     struct native_graphics_source_record records[2]);
 #endif

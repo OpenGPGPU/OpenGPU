@@ -611,7 +611,7 @@ static void word_results(unsigned stage,const struct opengpu_native_uniform_prog
     }
 }
 static const struct opengpu_native_submit_sources *native_transport_source;
-static unsigned native_transport_calls, native_transport_fail;
+static unsigned native_transport_calls, native_transport_fail, native_transport_flags;
 /* Exact original code-GEM inputs consumed by the explicit program-owner
  * qualification. These are temporary inputs, removed with its private build. */
 static void native_program_inputs(const struct opengpu_native_graphics_sources *sources,
@@ -632,7 +632,7 @@ static int native_transport(unsigned long request,void *arg)
     const struct opengpu_native_submit_sources *source=native_transport_source;
     struct drm_opengpu_submit_native_binned *command=arg;
     assert(request==DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED&&source);
-    assert(command->version==1&&!command->flags&&!command->pad&&!command->fence_seqno&&
+    assert(command->version==1&&command->flags==native_transport_flags&&!command->pad&&!command->fence_seqno&&
         !command->reserved[0]&&!command->reserved[1]&&command->out_syncobj==source->out_syncobj&&
         command->in_syncobj==source->in_syncobj&&command->job==(uintptr_t)source->job&&
         command->frame==(uintptr_t)&source->frame->frame&&command->draws==(uintptr_t)source->draws&&
@@ -728,13 +728,54 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
     native_transport_fail=0;
     assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence)&&sequence==0xf00d12345678ull&&
         native_transport_calls==calls+2);
+    if(!native_parameter_query) {
+        unsigned queries=graphics_bounds_queries;
+        assert(opengpu_pipe_set_graphics_uniform_bounds(NULL,1)<0 && errno==EINVAL);
+        assert(opengpu_pipe_set_graphics_uniform_bounds(pipe,1)<0 && errno==EOPNOTSUPP);
+        graphics_bounds_reply=UINT64_C(0x100000001);
+        assert(opengpu_pipe_set_graphics_uniform_bounds(pipe,1)<0 && errno==EOPNOTSUPP);
+        assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence));
+        assert(graphics_bounds_queries==queries+2 && native_transport_calls==calls+3);
+        graphics_bounds_reply=1;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+        graphics_bounds_reply=0;
+        sequence=0xabcd;
+        assert(opengpu_native_graphics_submit(pipe,&submission,&sequence)<0 && errno==EOPNOTSUPP &&
+            sequence==0xabcd && native_transport_calls==calls+3);
+        graphics_bounds_reply=1;
+        native_transport_flags=1;
+        native_transport_fail=1;
+        assert(opengpu_native_graphics_submit(pipe,&submission,&sequence)<0 && errno==EIO && sequence==0xabcd);
+        native_transport_fail=0;
+        assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence) && sequence==0xf00d12345678ull);
+        native_transport_flags=0;
+        graphics_bounds_reply=0;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+        assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence));
+        assert(graphics_bounds_queries==queries+6 && native_transport_calls==calls+6);
+    }
 #ifdef OPENGPU_CS_NATIVE_KERNEL
     assert(observation && native_session);
     observation->width=observation->height=4;observation->color_handle=windows[0].handle;
     observation->color_offset=64;observation->color_bytes=256;observation->row_pitch=64;
     native_source_record=observation;resource_ioctl=native_actual_transport;
+#if !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
+    if(!native_kernel_records){
+        graphics_native_test_uniform_capability(native_session);
+        graphics_bounds_reply=1;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+    }
+#endif
     sequence=0;
     assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence)&&sequence);
+#if !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
+    if(native_kernel_records==1){
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+        graphics_bounds_reply=0;
+    } else {
+        graphics_native_check_uniform_policies(native_session);
+    }
+#endif
     char path[4096];assert(snprintf(path,sizeof(path),"%s/%s.source.json",directory,prefix)>0);
     FILE *stream=fopen(path,"wx");assert(stream);
     assert(!graphics_native_source_write(native_session,stream,observation)&&!fclose(stream));
