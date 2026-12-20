@@ -497,8 +497,8 @@ published Sv32 mappings, verified the exact copied instructions, sparse
 and full tables, a cross-page counter view and both table versions. They
 rejected physical aliases through distinct handles, invalid masks and
 ranges, stale state references, unauthorized operations and lookup errors.
-These CPU tests use modeled kernel primitives. The DRM ioctl still has
-no user-supplied fragment buffer transport. The public limits are unchanged.
+These CPU tests use modeled kernel primitives. The [DRM submission checks](NATIVE_DESCRIPTOR_PREFLIGHT.md#native-fragment-buffer-submission)
+cover GEM references, dependencies and retirement. Public limits are unchanged.
 
 ```sh
 set -e
