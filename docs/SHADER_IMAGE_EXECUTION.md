@@ -612,6 +612,18 @@ private code, the original view bytes and permissions, strict and bounded
 tables, and that reusing the pixel program captured the replacement buffer.
 The CPU fixture enables the optional capability in a separate context.
 
+The Gallium `draw_vbo` preflight passes linked NIR through the normal
+vertex and fragment state callbacks. The fragment shader declares storage
+or counter use, so the driver selects the checked compiler and version 6.
+Two indexed draws on a 4×4 surface kept the same program, replaced the read
+buffer and passed the original storage and counter windows to Linux. A
+following draw using extended multiplication took version 2 with the old
+buffers still bound. This check uses a standalone compiler with private
+limits, a synthetic discovery bit and modeled retirement. It leaves public
+GLES limits and device readback untested. With the feature both present
+and absent, the original 1×, 2× and 4× draws and 2× and 4× resolves passed
+with leak detection enabled.
+
 Linux OS primitives and the hardware kick are modeled. RTL execution of
 the same shader ran separately. This private call does not advertise
 public fragment storage or robust contexts. Reproduce in the Linux Mesa
@@ -633,6 +645,29 @@ PY
     --native-kernel-root "$PWD" --build "$PWD/.artifacts/fs-$sample" \
     --cpu-capture-only --profile-wire "$profile"
 done
+python3 -B scripts/test_native_five.py --joint-geometry-producer --sanitize \
+  --build "$PWD/.artifacts/fs-pipe"
+PYTHONPATH=scripts python3 -B - <<'PY'
+from pathlib import Path
+from owner_resource_contract import SAMPLE_INTERPOLATION_WORDS
+from test_gallium_graphics_uniforms import write_sources
+from test_gallium_sample_graphics_bridge import profile
+out = Path(".artifacts/fs-inputs")
+out.mkdir()
+write_sources(out)
+words = [dict(w, value=w["value"] | 16) if w["address"] == 0x4f8 else w
+         for w in SAMPLE_INTERPOLATION_WORDS]
+(out / "buffers.ognp").write_bytes(profile(words))
+(out / "strict.ognp").write_bytes(profile(SAMPLE_INTERPOLATION_WORDS))
+PY
+export ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1
+.artifacts/fs-pipe/native-five-geometry --sample-fragment-buffers-preflight \
+  .artifacts/fs-inputs .artifacts/fs-inputs/buffers.ognp
+for profile in strict buffers; do
+  .artifacts/fs-pipe/native-five-geometry --sample-draw-preflight \
+    userspace/tests/native_sample_essl ".artifacts/fs-inputs/$profile.ognp"
+done
+unset ASAN_OPTIONS UBSAN_OPTIONS
 python3 -B scripts/test_gallium_compute.py
 python3 -B scripts/test_gallium_compute.py --fixture framebuffer-blit
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
