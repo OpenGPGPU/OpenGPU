@@ -58,7 +58,8 @@ applies that policy to a context's subsequent compute submissions, including
 after replacement of its internal compute context.
 [Graphics uniform block bounds](UNIFORM_BUFFER_RESOURCES.md#graphics-uniform-block-bounds)
 can be selected on an empty private snapshot and cover aligned word loads
-in VS, FS, GS, TCS and TES.
+in VS, FS, GS, TCS and TES. The [Gallium draw control](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
+selects this policy per context and checks support at submission.
 
 The protected bounds and reset tests do not guarantee zero reads and
 discarded writes for all out-of-range shader accesses. Public reset

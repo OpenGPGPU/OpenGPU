@@ -38,7 +38,7 @@ Run from a clean committed checkout with the configured workspace Mesa/SDK:
 ```sh
 python3 -B scripts/test_native_sample_graphics_live_failure.py \
   --run-original-mesa-live-cpu-failure \
-  --compiler-image sha256:cc860b33283c55bb906f73dbe48621b6dbb4dcce6d65098f7f29550e49459d72 \
+  --compiler-image sha256:45f7cba3a9a8042cd6e0a285d2da6baba4d0647990017c4aefa7dca2bcf5227f \
   --timeout 900
 ```
 
