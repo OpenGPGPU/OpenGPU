@@ -5,10 +5,20 @@ import chisel3.util._
 import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse, VectorTlbFlush}
 
-/** One texture cluster per CU pair. The stage supplies the one-hot ownership mask from its SharedCuGraphicsPort; a held
-  * offer and every accepted lease keep their placement even if the external task selector later changes. All clusters
-  * share one VM/publication epoch. Physical data and PTW ports retain separate per-cluster ID spaces for the enclosing
-  * memory fabric.
+object NativeRgba8TexturePool {
+  def clusterCount(computeUnits: Int, cusPerCluster: Int): Int = {
+    require(computeUnits >= 1 && computeUnits <= 16)
+    require(cusPerCluster == 1 || cusPerCluster == 2)
+    val n = (computeUnits + cusPerCluster - 1) / cusPerCluster
+    require(n <= 8, "the texture memory fabric and event counters support eight clusters")
+    n
+  }
+}
+
+/** One texture cluster per CU pair by default. The stage supplies the one-hot ownership mask from its
+  * SharedCuGraphicsPort; a held offer and every accepted lease keep their placement even if the external task selector
+  * later changes. All clusters share one VM/publication epoch. Physical data and PTW ports retain separate per-cluster
+  * ID spaces for the enclosing memory fabric.
   */
 class NativeRgba8TexturePool(
     config: GpuConfig = GpuConfig(),
@@ -17,15 +27,17 @@ class NativeRgba8TexturePool(
     p: TextureImageAddressConfig = TextureImageAddressConfig(),
     useBlackBoxes: Boolean = false,
     maxOutstandingPerClient: Int = 1,
-    sharedOutstandingRows: Int = 0
+    sharedOutstandingRows: Int = 0,
+    cusPerCluster: Int = 2
 ) extends Module {
-  require(numComputeUnits >= 1 && numComputeUnits <= 16 && clients >= 1 && clients <= 16)
+  require(clients >= 1 && clients <= 16)
+  require(cusPerCluster == 2 || sharedOutstandingRows > 0, "per-CU placement requires the shared request window")
   require(isPow2(maxOutstandingPerClient) && maxOutstandingPerClient <= 32 && clients * maxOutstandingPerClient <= 128)
   require(
     sharedOutstandingRows == 0 || (isPow2(sharedOutstandingRows) && sharedOutstandingRows <= 128 &&
       sharedOutstandingRows >= clients * 4 && maxOutstandingPerClient == 1)
   )
-  val clusters: Int = (numComputeUnits + 1) / 2
+  val clusters: Int = NativeRgba8TexturePool.clusterCount(numComputeUnits, cusPerCluster)
   private val clusterBits = math.max(1, log2Ceil(clusters))
   val io = IO(new Bundle {
     val client = Vec(clients, Flipped(new NativeRgba8TextureClientIO))
@@ -39,7 +51,15 @@ class NativeRgba8TexturePool(
   })
   if (sharedOutstandingRows > 0) {
     val shared = Module(
-      new NativeRgba8TextureSharedPool(config, numComputeUnits, clients, p, useBlackBoxes, sharedOutstandingRows)
+      new NativeRgba8TextureSharedPool(
+        config,
+        numComputeUnits,
+        clients,
+        p,
+        useBlackBoxes,
+        sharedOutstandingRows,
+        cusPerCluster
+      )
     )
     io.client <> shared.io.client; shared.io.cuMask := io.cuMask
     io.memoryRequest <> shared.io.memoryRequest; shared.io.memoryResponse <> io.memoryResponse

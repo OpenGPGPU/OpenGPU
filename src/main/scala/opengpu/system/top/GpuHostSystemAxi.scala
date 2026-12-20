@@ -395,9 +395,12 @@ class GpuHostSystemAxi(
         .getOrElse(1 << log2Ceil(usedExact))
   private val groupedNativeTexture =
     typedGraphics.exists(_.groupedTexture) || nativeBinnedGraphics.exists(_.groupedTexture)
+  private val cusPerTextureCluster = nativeBinnedGraphics.map(_.cusPerTextureCluster).getOrElse(2)
+  private val nativeTextureClusters =
+    if (groupedNativeTexture) NativeRgba8TexturePool.clusterCount(numComputeUnits, cusPerTextureCluster) else 0
   private val legacyGraphicsHostTransactions =
     if (groupedNativeTexture)
-      NativeRgba8TextureMemoryFabric.transactions(baseGraphicsHostTransactions, (numComputeUnits + 1) / 2)
+      NativeRgba8TextureMemoryFabric.transactions(baseGraphicsHostTransactions, nativeTextureClusters)
     else baseGraphicsHostTransactions
   private val tessellationTransactions = nativeBinnedGraphics
     .map { n =>
@@ -925,10 +928,11 @@ class GpuHostSystemAxi(
             numComputeUnits,
             clients.client.length,
             useBlackBoxes = useBlackBoxes,
-            sharedOutstandingRows = 128
+            sharedOutstandingRows = 128,
+            cusPerCluster = cusPerTextureCluster
           )
         )
-        val memory = Module(new NativeRgba8TextureMemoryFabric(gpuConfig, baseTransactions, (numComputeUnits + 1) / 2))
+        val memory = Module(new NativeRgba8TextureMemoryFabric(gpuConfig, baseTransactions, nativeTextureClusters))
         pool.io.client <> clients.client; pool.io.cuMask := clients.cuMask
         nativeTextureGroupEvent := PopCount(pool.io.client.map(_.request.fire))
         for (n <- 0 until pool.clusters) {
