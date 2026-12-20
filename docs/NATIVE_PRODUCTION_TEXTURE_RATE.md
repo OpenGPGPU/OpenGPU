@@ -1,7 +1,52 @@
 # Production native texture rate
 
-The explicit local `QualifyNativeHostTextureRate` qualification passes one
-hardware case using unchanged SV copied from the emitted four-engine host.
+## Two-CU GSS6 and GJP6 endpoint
+
+The isoline tessellation control endpoint and the one physical RGBA8 pool
+in the dual-CU host sustained **one bilinear result per clock**. The test
+issued 128 vector instructions across eight warps of 16 lanes. An independent
+FP32 filter checked all 2,048 results from four distinct RGBA8 taps and all
+four component selectors. The central 1,984 requests and their corresponding
+replies each occupied consecutive clocks. Every reply followed its request
+by 93 clocks in tag order. The measured phase including startup and drain
+took 2,149 clocks, with zero further descriptor, data or page-walk reads.
+
+The wrapper connects the checked TCS endpoint to pool slot 5 and leaves the
+other 13 clients idle. Preparation and replay verify the original host route
+for all 62 signals, including the intermediate isoline instances, and
+reconstruct all 997 wrapper ports and their connections. The endpoint and
+pool reach 114 and 106 definitions respectively, with 183 distinct definitions
+in total. Simulation reads these files in place from the assertion-enabled
+host emission and uses the pinned eight 32-bit and six 64-bit SRAMs.
+The test drives the endpoint instruction interface. It excludes CU instruction
+issue, full application replay and frame timing. See the
+[characteristic rates](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#two-cu-checked-endpoint)
+and [Sv32 ownership cases](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#two-cu-translated-service)
+for the behavior under other loads.
+
+Use the [shared two-CU build](SAMPLE_RATE_SHADING.md#sample-inputs-during-a-joint-geometry-draw)
+with sample transport, joint sample inputs and advanced blend. Set `DUT`
+to the build directory containing `rtl` and `verilator`. Keep the production
+sources and model frozen through the run. The reports directory must be fresh.
+
+```sh
+python3 -B scripts/prepare_native_host_texture_rate.py joint "$DUT" .artifacts/host-texture
+python3 -B scripts/prepare_native_host_texture_rate.py check-joint .artifacts/host-texture/manifest.json
+sbt -J-Xmx4G -J-XX:ActiveProcessorCount=3 -Dopengpu.productQualification=0 \
+  -Dopengpu.simJobs=1 -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.nativeHostTextureModel="$PWD/.artifacts/host-texture" \
+  'Test / runMain opengpu.graphics.QualifyNativeHostTextureRate --reports .artifacts/joint-reports'
+```
+
+Use `--sram-source` during preparation if the pinned SRAM checkout is
+outside this worktree. The checker rejects a changed connection even if
+the wrapper digest in the local manifest was recomputed.
+
+## Four-CU extension
+
+The earlier `QualifyNativeHostTextureRate` run passed one hardware case
+using unchanged SV copied from the emitted four-engine host.
 The vertex and fragment endpoint closures contain 101 definitions each; the
 shared pool contains 104, including sixteen pinned 32-bit SRAMs and twelve
 pinned 64-bit SRAMs. Their union is 178 SV files. Endpoint uniform lookup remains enabled in RTL;
