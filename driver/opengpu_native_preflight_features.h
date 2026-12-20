@@ -72,7 +72,7 @@ static inline bool opengpu_read_native_preflight_support(
     void *context, u32 (*read_reg)(void *, u32), bool *transport)
 {
     return opengpu_read_native_preflight_features(id, resource_flags, capabilities,
-        mmio_bytes, context, read_reg, transport, NULL);
+        mmio_bytes, context, read_reg, transport, 0);
 }
 
 /* Verified GNP1 implies native input discovery and the GTF1 aperture.
