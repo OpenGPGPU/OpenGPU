@@ -60,6 +60,10 @@ after replacement of its internal compute context.
 can be selected on an empty private snapshot and cover aligned word loads
 in VS, FS, GS, TCS and TES. The [Gallium draw control](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
 selects this policy per context and checks support at submission.
+[Fragment storage and counters](SHADER_IMAGE_EXECUTION.md#fragment-buffer-tasks)
+use version 2 tables for aligned out-of-range words. A bounded task and
+a strict task ran concurrently on two CUs. [Private Gallium submissions](SHADER_IMAGE_EXECUTION.md#gallium-fragment-buffer-submission)
+select this independently of uniform and compute bounds.
 
 The protected bounds and reset tests do not guarantee zero reads and
 discarded writes for all out-of-range shader accesses. Public reset
