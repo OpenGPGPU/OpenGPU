@@ -42,20 +42,20 @@ class SharedShaderTaskRouter(
       tessellationInfoAvailable: Boolean,
       fragmentInterpolationAvailable: Boolean
   ) = this(
-      config,
-      numComputeUnits,
-      numClients,
-      taskIdWidth,
-      tasksPerClient,
-      shaderPayload,
-      geometryAvailable,
-      tessellationAvailable,
-      imageAvailable,
-      evaluationPatchAvailable,
-      tessellationInfoAvailable,
-      fragmentInterpolationAvailable,
-      false
-    )
+    config,
+    numComputeUnits,
+    numClients,
+    taskIdWidth,
+    tasksPerClient,
+    shaderPayload,
+    geometryAvailable,
+    tessellationAvailable,
+    imageAvailable,
+    evaluationPatchAvailable,
+    tessellationInfoAvailable,
+    fragmentInterpolationAvailable,
+    false
+  )
 
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(

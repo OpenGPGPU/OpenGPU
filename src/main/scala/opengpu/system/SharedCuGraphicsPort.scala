@@ -133,17 +133,17 @@ class SharedCuGraphicsPort(
       tessellationInfoAvailable: Boolean,
       fragmentInterpolationAvailable: Boolean
   ) = this(
-      config,
-      commandIdWidth,
-      numComputeUnits,
-      geometryAvailable,
-      tessellationAvailable,
-      imageAvailable,
-      evaluationPatchAvailable,
-      tessellationInfoAvailable,
-      fragmentInterpolationAvailable,
-      false
-    )
+    config,
+    commandIdWidth,
+    numComputeUnits,
+    geometryAvailable,
+    tessellationAvailable,
+    imageAvailable,
+    evaluationPatchAvailable,
+    tessellationInfoAvailable,
+    fragmentInterpolationAvailable,
+    false
+  )
 
   require(!fragmentBuffersAvailable || imageAvailable, "fragment buffers require a trusted stage tag")
   def this(
