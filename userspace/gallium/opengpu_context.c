@@ -198,6 +198,7 @@ struct opengpu_context {
     /* A separate kernel context avoids shader/texture slot aliasing with draws. */
     struct pipe_opengpu_context *cs_gpu;
     bool cs_buffer_bounds;
+    bool graphics_uniform_bounds;
     struct opengpu_compute_state *cs, *cs_states;
     struct pipe_shader_buffer cs_buffers[4];
     struct pipe_shader_buffer cs_counter;
@@ -7929,6 +7930,34 @@ int opengpu_native_joint_cache_read(struct pipe_context *pipe,struct opengpu_nat
     *context=pipe_opengpu_context_id(ctx->gpu);
     return 0;
 }
+static int check_graphics_uniform_bounds(struct pipe_context *pipe)
+{
+    if (!opengpu_has_graphics_uniform_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return 0;
+}
+
+int opengpu_pipe_set_graphics_uniform_bounds(struct pipe_context *pipe, int enable)
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    if (enable && check_graphics_uniform_bounds(pipe)) return -1;
+    octx(pipe)->graphics_uniform_bounds = !!enable;
+    return 0;
+}
+
+/* Recheck at submission. The kernel alone selects the private roots with
+ * active blocks, leaving any default-only stages in their strict encoding. */
+int opengpu_native_graphics_uniform_flags(struct pipe_context *pipe, uint32_t *flags)
+{
+    if (!pipe || !flags) { errno = EINVAL; return -1; }
+    bool enabled = octx(pipe)->graphics_uniform_bounds;
+    if (enabled && check_graphics_uniform_bounds(pipe)) return -1;
+    *flags = enabled ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS : 0;
+    return 0;
+}
+
 uint32_t opengpu_native_graphics_context_id(struct pipe_context *pipe)
 {
     if (!pipe || !octx(pipe)->native_layout_valid) return 0;

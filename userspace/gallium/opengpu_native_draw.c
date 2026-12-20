@@ -231,7 +231,10 @@ int opengpu_native_graphics_submit(struct pipe_context *pipe,
     const uint32_t *job=source->job->words;
     if (job[OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_CONTEXT_WORD]!=context_id ||
         job[OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWCOUNT_WORD]!=source->draw_count) { errno=EINVAL;return -1; }
+    uint32_t flags=0;
+    if(source->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
     const struct drm_opengpu_submit_native_binned command={
+        .flags=flags,
         .version=1,.context_id=context_id,.in_syncobj=source->in_syncobj,.out_syncobj=source->out_syncobj,
         .job=(uintptr_t)source->job,.frame=(uintptr_t)&source->frame->frame,
         .draws=(uintptr_t)source->draws,.draws_bytes=(uint64_t)source->draw_count*OPENGPU_NATIVE_BINNED_DRAW_BYTES,

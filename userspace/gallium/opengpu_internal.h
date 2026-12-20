@@ -105,6 +105,8 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
                                                  void *priv, unsigned flags);
 /* Narrow compute policy. Does not implement PIPE_CONTEXT_ROBUST_BUFFER_ACCESS. */
 int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable);
+int opengpu_pipe_set_graphics_uniform_bounds(struct pipe_context *pipe, int enable);
+int opengpu_native_graphics_uniform_flags(struct pipe_context *pipe, uint32_t *flags);
 /* Borrowed sources from actual stage constant callbacks; no job submission or
  * ownership transfer occurs until the protected native producer accepts them. */
 int opengpu_native_graphics_uniform_sources(struct pipe_context *pipe,

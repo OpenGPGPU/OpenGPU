@@ -57,6 +57,7 @@ int opengpu_visibility_query_control(int fd, struct drm_opengpu_visibility_query
 int opengpu_compute_local_limits(int fd, uint32_t *items, uint32_t *axis);
 /* Only an explicit positive query authorizes OPENGPU_COMPUTE_BUFFER_BOUNDS. */
 int opengpu_compute_buffer_bounds_supported(int fd);
+int opengpu_has_graphics_uniform_bounds(int fd);
 /* GCR1 shared-SRAM base/bytes/lanes, or all zero when unavailable. Results
  * are published together only after every query and range check succeeds.
  * Older drivers may reject the queries; no graphics-config fallback is used. */
