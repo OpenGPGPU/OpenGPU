@@ -312,6 +312,49 @@ static void compiled_geometry_submit(const char *const paths[4])
     puts("Original Mesa VS/GS/ABI7 FS on the protected version-2 ioctl, RX code and GNG1 flat mask PASS (CPU only)");
 }
 
+static void layered_buffer_submit(struct native_kernel_session *s,struct native_test_record *r,
+    struct drm_opengpu_native_layered_draw_plan *plan,u32 completion)
+{
+    struct drm_opengpu_submit_native_binned args=r->submit;
+    struct drm_opengpu_native_program_view previous=plan->draw.fragment_program;
+    u32 counter=test_gem(s,4096).handle;
+    struct drm_opengpu_native_fragment_buffers b={
+        .counter={.handle=counter,.offset=4092,.bytes=4}};
+    args.reserved[1]=(uintptr_t)&b;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    args.version=6;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EOPNOTSUPP);
+    s->gpu.hw.native_sources.fragment_buffers=true;
+    args.reserved[1]=0;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    args.reserved[1]=(uintptr_t)&b;
+    b.counter.handle=completion;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    b.counter.handle=1;b.counter.offset=4;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    b.counter.handle=counter;b.counter.offset=4092;
+    assert(!s->count && args.fence_seqno==0xfeed && !s->sync[args.out_syncobj].fence);
+    u32 code=test_gem(s,4096).handle;
+    const u32 program[]={0x010072d7,0x5e003157,0x4a01062b,0x30500073};
+    for(unsigned i=0;i<sizeof(program)/4;i++)word(original_handle(s,code)->gem.vaddr,4*i,program[i]);
+    plan->draw.fragment_program=(struct drm_opengpu_native_program_view){.handle=code,.bytes=sizeof(program)};
+    word(original_handle(s,counter)->gem.vaddr,4092,123);
+    assert(!native_kernel_submit(s,&args,NULL,NULL) && s->count==1 && args.fence_seqno!=0xfeed);
+    assert(!native_kernel_original_close(s,counter) && native_kernel_original_refcount(s,counter)==1);
+    struct opengpu_sched_job *job=native_record(s,0);
+    u32 va;
+    assert(!opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
+    u32 frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+    u32 root=test_read_va(s,state+14*4),table=test_read_va(s,root+14*4);
+    assert(test_read_va(s,state+13*4)==2 && test_read_va(s,root)==0x47495202);
+    assert(!test_read_va(s,root+11*4) && !test_read_va(s,root+12*4));
+    assert(test_read_va(s,root+13*4)==1 && test_read_va(s,test_read_va(s,table+40))==123);
+    assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
+    assert(!native_kernel_original_refcount(s,counter));
+    plan->draw.fragment_program=previous;
+    s->gpu.hw.native_sources.fragment_buffers=false;
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==1 || argc==5);
@@ -348,6 +391,7 @@ int main(int argc,char **argv)
     assert(native_pointer_valid(0x1234) && !native_pointer_valid(0x100001234ULL));
     assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
     layered_compat=false;
+    layered_buffer_submit(s,r,plan,output.handle);
     view.reserved[1]=1;
     assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && s->count==0 && r->submit.fence_seqno==seqno);view.reserved[1]=0;
     r->submit.plan_stride=792;

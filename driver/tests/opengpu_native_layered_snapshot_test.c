@@ -71,7 +71,7 @@ static void layered_init(struct graph_records *g,struct drm_opengpu_native_layer
 static void layered_fragment_buffers(struct graph_records *g,struct opengpu_device *gpu,
                                      struct opengpu_render_context *context)
 {
-    struct opengpu_native_fragment_buffers b[GRAPH_STATES]={0};
+    struct drm_opengpu_native_fragment_buffers b[GRAPH_STATES]={0};
     struct opengpu_native_job_source s=g->source;
     s.fragment_buffers=b;s.fragment_buffer_count=GRAPH_STATES;
     b[1].readable=b[1].writable=15;

@@ -347,10 +347,10 @@ static void graph_buffer_record(struct opengpu_vm *vm, u32 record, u32 binding,
 }
 
 static void graph_buffer_publication(struct graph_records *g,struct opengpu_device *gpu,
-    struct opengpu_render_context *context,const struct opengpu_native_fragment_buffers *expected,
+    struct opengpu_render_context *context,const struct drm_opengpu_native_fragment_buffers *expected,
     bool bounds)
 {
-    struct opengpu_native_fragment_buffers staged[GRAPH_STATES];
+    struct drm_opengpu_native_fragment_buffers staged[GRAPH_STATES];
     memcpy(staged,expected,sizeof(staged));
     struct opengpu_native_job_source s=g->source;
     s.fragment_buffers=staged;s.fragment_buffer_count=GRAPH_STATES;s.fragment_buffer_bounds=bounds;
@@ -364,7 +364,7 @@ static void graph_buffer_publication(struct graph_records *g,struct opengpu_devi
     assert(!opengpu_private_snapshot_address(owner,segment,&job));
     u32 frame=graph_read(vm,job+21*4,3),states=graph_read(vm,frame+292*4,3);
     for(u32 i=0;i<GRAPH_STATES;i++){
-        const struct opengpu_native_fragment_buffers *b=&expected[i];
+        const struct drm_opengpu_native_fragment_buffers *b=&expected[i];
         bool storage=b->readable || b->writable,counter=b->counter.handle!=0;
         u32 f=states+i*512,version=bounds?2:1,root=graph_read(vm,f+14*4,3);
         assert(graph_read(vm,f+13*4,3)==(storage||counter?2u:0u));
@@ -410,7 +410,7 @@ static const u32 graph_fragment_program[]={
 static void graph_fragment_instructions(struct graph_records *g,struct opengpu_device *gpu,
     struct opengpu_render_context *context,u32 output,u32 counter)
 {
-    struct opengpu_native_fragment_buffers b[GRAPH_STATES]={
+    struct drm_opengpu_native_fragment_buffers b[GRAPH_STATES]={
         {.readable=1,.writable=1,.storage={[0]={.handle=output,.offset=7936,.bytes=268}},
          .counter={.handle=counter,.offset=4092,.bytes=32}}
     };
@@ -452,7 +452,7 @@ static void graph_buffer_matrix(struct graph_records *g,struct opengpu_device *g
                                 struct opengpu_render_context *context)
 {
     u32 output=graph_alloc(gpu,12288),counter=graph_alloc(gpu,8192);
-    struct opengpu_native_fragment_buffers b[GRAPH_STATES]={
+    struct drm_opengpu_native_fragment_buffers b[GRAPH_STATES]={
         {.readable=1,.writable=8,
          .storage={[0]={.handle=graph_ubo[0],.offset=256,.bytes=64},
                    [3]={.handle=output,.offset=7936,.bytes=268}},
@@ -477,7 +477,7 @@ static void graph_buffer_matrix(struct graph_records *g,struct opengpu_device *g
 
     for(u32 kind=0;kind<24;kind++){
         struct opengpu_native_job_source bad=s;
-        struct opengpu_native_fragment_buffers views[GRAPH_STATES];
+        struct drm_opengpu_native_fragment_buffers views[GRAPH_STATES];
         memcpy(views,b,sizeof(views));bad.fragment_buffers=views;
         struct drm_opengpu_compute_uniform_view *w=&views[0].storage[3],*c=&views[0].counter;
         u32 *changed=NULL;
@@ -523,7 +523,7 @@ static void graph_buffer_matrix(struct graph_records *g,struct opengpu_device *g
     graph_resolve_failure=graph_resolves;graph_reject(gpu,context,&s,-EIO);
     graph_resolve_failure=0;
 
-    b[1]=(struct opengpu_native_fragment_buffers){0};
+    b[1]=(struct drm_opengpu_native_fragment_buffers){0};
     memset(b[0].storage,0,sizeof(b[0].storage));b[0].readable=b[0].writable=0;
     graph_buffer_publication(g,gpu,context,b,false);
 }

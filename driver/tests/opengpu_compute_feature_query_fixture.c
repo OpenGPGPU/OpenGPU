@@ -46,6 +46,18 @@ int main(void)
     _Static_assert(OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 == (1u << 25), "GCR1 bounds");
     _Static_assert(OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS==13 && OPENGPU_GRAPHICS_UNIFORM_BOUNDS==1,
         "graphics uniform bounds ABI");
+    _Static_assert(OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS==14 && OPENGPU_FRAGMENT_BUFFER_BOUNDS==2,
+        "native fragment buffer ABI");
+    p.param=OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS;
+    for(unsigned bits=0;bits<16;bits++){
+        gpu.mmu.enabled=!!(bits&1);
+        gpu.hw.native_descriptor_preflight=!!(bits&2);
+        gpu.hw.native_sources.available=!!(bits&4);
+        gpu.hw.native_sources.fragment_buffers=!!(bits&8);
+        p.value=99;
+        assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file) && p.value==(bits==15));
+    }
+    gpu.hw.native_sources.fragment_buffers=false;
     p.param=OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS;
     for(unsigned bits=0;bits<16;bits++){
         gpu.mmu.enabled=!!(bits&1);
