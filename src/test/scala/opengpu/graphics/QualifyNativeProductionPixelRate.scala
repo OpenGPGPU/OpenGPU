@@ -76,7 +76,7 @@ private[graphics] class NativeProductionPixelHarness extends Module {
   io <> dut.io.io; depthBounds := dut.io.depthBounds
 }
 
-/** Independent pixel oracle and selected rate/drain fixtures retain their original logic. */
+/** Check resident traffic against a sequential, byte-addressed reference. */
 @DoNotDiscover
 class NativeProductionPixelRateQualification extends AnyFlatSpec {
   private val nativeSamples = true
@@ -99,6 +99,14 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
       stencil: Boolean = true,
       front: Face = Face(),
       back: Face = Face()
+  )
+  private case class Stream(
+      name: String,
+      tests: Tests,
+      blend: Boolean = true,
+      dither: Boolean = false,
+      discard: Boolean = false,
+      overlap: Boolean = false
   )
   private case class Expected(
       tested: Int,
@@ -163,7 +171,14 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
     ): Unit = {
       prepare(a, b, m, colors, tile); submitBegin()
     }
-    def prepare(a: View, b: View, m: Int = 2, colors: Vector[String] = Vector("RGBA8"), tile: Int = 3): Unit = {
+    def prepare(
+        a: View,
+        b: View,
+        m: Int = 2,
+        colors: Vector[String] = Vector("RGBA8"),
+        tile: Int = 3,
+        discardColor: Boolean = false
+    ): Unit = {
       tileLog2 = tile
       completedWrites = 0; completedFills = 0; submittedQuads = 0
       primary = a; secondary = b; mode = m; colorNames = colors; model.clear(); backing.clear(); validDS.clear();
@@ -198,9 +213,10 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
       for ((name, i) <- colors.zipWithIndex) {
         val f = format(name); val c = q.colors.colors(i); c.enabled.poke(true.B);
         c.format.poke(TypedColorFormat.id(name).U)
-        c.offset.poke(offset.U); c.channelMask.poke(15.U); c.loadOp.poke(1.U); colorOffsets :+= offset
+        c.offset.poke(offset.U); c.channelMask.poke(15.U); c.loadOp.poke((if (discardColor) 2 else 1).U)
+        colorOffsets :+= offset
         val clear = Vector(fp(0.1), fp(0.2), fp(0.3), fp(1)); c.clear.zip(clear).foreach { case (x, y) => x.poke(y.U) }
-        val value = encode(name, clear)._1
+        val value = if (discardColor) BigInt(0) else encode(name, clear)._1
         for (j <- 0 until count * f.bytes) model(offset + j) = ((value >> (8 * (j % f.bytes))) & 255).toInt
         offset += count * f.bytes
       }
@@ -226,7 +242,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
       d.io.reply.ready.poke(true.B); tick(); d.io.reply.ready.poke(false.B); d.io.maintenance.poke(false.B); value
     }
     private def sourceColor(i: Int, l: Int, seed: Int): Vector[BigInt] = if (format(colorNames(i)).kind == 0)
-      Vector(fp(0.15 * (seed + l + 1)), fp(0.5), fp(1), fp(0.75))
+      Vector(fp(0.125 * ((seed + l) % 7 + 1)), fp(0.5), fp(1), fp(0.75))
     else Vector(BigInt("ffffffff", 16), BigInt(0x80000000L + l), BigInt(seed * 100 + l), BigInt(l + 1))
     def packet(
         seed: Int = 0,
@@ -239,13 +255,15 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
         depthValues: Option[Vector[Vector[BigInt]]] = None,
         overrideDepth: Boolean = true,
         blendState: Option[TypedBlendReference.State] = None,
-        origin: (Int, Int) = (0, 0)
+        origin: (Int, Int) = (0, 0),
+        dither: Boolean = false
     ): Expected = {
       val b = d.io.in.bits; zero(b); val q = b.color.quad; identity(q.identity); q.sequence.poke((100 + seed).U);
       q.primitiveId.poke((20 + seed).U)
       q.partIndex.poke((seed % 7).U); q.instanceId.poke(2.U); q.sampleMode.poke(mode.U);
       q.colorSlots.poke(colorNames.size.U); q.frontFacing.poke(front.B)
       blendState.foreach(s => TypedBlendReference.poke(b.color.blend, s))
+      b.color.dither.poke(dither.B)
       b.state.version.poke(1.U); b.state.depthEnable.poke(state.depth.B); b.state.depthWrite.poke(state.write.B);
       b.state.depthFunction.poke(state.function.U)
       b.state.stencilEnable.poke(state.stencil.B)
@@ -326,7 +344,8 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
               val value = blendState
                 .map(s => TypedBlendReference.blend(colorNames(i), source, get(a, f.bytes), s))
                 .getOrElse(source)
-              put(a, f.bytes, encode(colorNames(i), value)._1)
+              val rank = if (dither) ditherRank(x, y) else -1
+              put(a, f.bytes, encode(colorNames(i), value, rank = rank)._1)
               for (w <- a / 8 to (a + f.bytes - 1) / 8) changed += w
             }
           }
@@ -355,7 +374,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
     }
     def verify(): Unit = {
       for (a <- changed.toVector.sorted) {
-        val (data, available, _) = memory(a); assert(available)
+        val (data, available, dirty) = memory(a); assert(available && dirty)
         assert(
           data == word(model, a),
           s"late pixel word$a observed=${data.toString(16)} expected=${word(model, a).toString(16)}"
@@ -382,24 +401,38 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
     it should "overlap native quads at the full sample rate while preserving logical counters and every canonical word" in {
       simulate(model()) { d =>
         val t = new Driver(d)
-        for (mode <- 0 to 2) {
-          t.begin(m = mode, tile = 4)
+        val passing = Tests(function = 6, front = Face(zpass = 5))
+        val streams = Seq(
+          Stream("alpha", passing),
+          Stream("replace", Tests(function = 1, front = Face(zpass = 6)), blend = false),
+          Stream("discard-dither", passing, dither = true, discard = true),
+          Stream("depth-reject", Tests(function = 2, front = Face(zfail = 6))),
+          Stream("stencil-reject", Tests(front = Face(function = 7, fail = 5))),
+          Stream("same-sample", Tests(function = 6, front = Face(zpass = 6)), overlap = true)
+        )
+        for (mode <- 0 to 2; stream <- streams) {
+          val load = if (stream.discard) 2 else 1
+          t.prepare(View(4, 0, load), View(0, 0), m = mode, tile = 4, discardColor = stream.discard)
+          t.submitBegin()
           def run(n: Int, base: Int): (Int, Int) = {
             val expected = mutable.Queue.empty[(Int, Expected)]
             var sent = 0; var retired = 0; var offered = -1; var clocks = 0
             val replies = mutable.ArrayBuffer.empty[Int]
             d.io.out.ready.poke(true.B)
-            while (retired < n && clocks < n * (1 << mode) * 20 + 1000) {
+            val budget = n * (1 << mode) * (if (stream.overlap) 160 else 20) + 1000
+            while (retired < n && clocks < budget) {
               if (sent < n) {
                 if (offered != sent) {
                   val seed = base + sent
                   val e = t.packet(
                     seed = seed,
-                    state = Tests(function = 6, front = Face(zpass = 5)),
+                    state = stream.tests,
+                    z = if (stream.overlap) fp((1 + seed % 6) * 0.125) else fp(0.25),
                     allLanes = true,
                     masks = Vector.fill(4)((1 << (1 << mode)) - 1),
-                    blendState = Some(TypedBlendReference.State()),
-                    origin = ((sent % 8) * 2, ((sent / 8) % 8) * 2)
+                    blendState = Option.when(stream.blend)(TypedBlendReference.State()),
+                    origin = if (stream.overlap) (0, 0) else ((sent % 8) * 2, ((sent / 8) % 8) * 2),
+                    dither = stream.dither
                   )
                   expected.enqueue((seed, e)); offered = sent
                 };
@@ -413,6 +446,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
                 r.status.expect(0.U); r.sequence.expect((100 + seed).U); r.primitiveId.expect((20 + seed).U);
                 r.partIndex.expect((seed % 7).U)
                 r.testedSamples.expect(e.tested.U); r.passingSamples.expect(e.passed.U)
+                r.stencilRejected.expect(e.sfail.U); r.depthRejected.expect(e.zfail.U)
                 r.depthUpdates.expect(e.depth.U); r.stencilUpdates.expect(e.stencil.U)
                 r.dsReads.expect(e.reads.U); r.dsFills.expect(e.fills.U); r.dsWrites.expect(e.writes.U)
                 r.colors.sequence.expect((100 + seed).U); r.colors.touchedSamples.expect(e.passed.U)
@@ -431,12 +465,23 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
               ._1
             (clocks, longest)
           }
-          run(64, 0); val hot = run(128, 64)
-          assert(hot._2 == 128, s"native complete-quad interval failed mode=$mode result=$hot")
-          t.verify(); t.finish()
-          info(
-            s"NATIVE_PIXEL_OWNER_RATE mode=$mode hotQuads=128 hotSamples=${512 << mode} cycles=${hot._1} completeQuadInterval=${1 << mode} consecutiveQuads=${hot._2} exactLogicalCounters=true exactCanonicalWords=true"
-          )
+          withClue(s"stream=${stream.name} mode=$mode ") {
+            if (stream.overlap) {
+              val (clocks, _) = run(32, 0)
+              info(s"NATIVE_PIXEL_HAZARD mode=$mode quads=32 samples=${128 << mode} cycles=$clocks")
+            } else {
+              run(64, 0)
+              val (clocks, consecutive) = run(128, 64)
+              assert(consecutive == 128, s"complete-quad interval failed clocks=$clocks consecutive=$consecutive")
+              info(
+                s"NATIVE_PIXEL_OWNER_RATE stream=${stream.name} mode=$mode hotQuads=128 hotSamples=${512 << mode} " +
+                  s"cycles=$clocks completeQuadInterval=${1 << mode} consecutiveQuads=$consecutive"
+              )
+            }
+            t.verify()
+            t.finish()
+            assert(t.refills == 0, "clear/discard fetched old attachment data")
+          }
         }
       }
     }
