@@ -573,6 +573,49 @@ sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=4 -Dopengpu.simLowMem=1 \
 sbt 'testOnly opengpu.system.GpuSystemFragmentBuffersSpec'
 ```
 
+## Gallium fragment buffer submission
+
+The private `opengpu_native_graphics_program_create_buffers` entry compiles
+an ordinary ABI4 fragment shader. Each source capture reads the current
+Gallium fragment storage slots and the context-wide hardware counter
+binding. The snapshot names only the slots used by the shader. Compute
+storage has separate bindings. The driver retains incoming resources
+before dropping any outgoing references, and a failed update invalidates
+the affected slots until rebound.
+
+Pass one captured `fragment_buffers` record per state in GFS order to
+`opengpu_native_graphics_submit`. Keep the referenced bindings and program
+alive through submission. This selects version 5. Only the explicit
+`fragment_buffer_bounds` option requests bounded access. Compilation,
+capture and submission each require the native fragment buffer query to
+return exactly one. Without a buffer record array, submission stays on
+version 1 and rejects the bounds flag.
+
+The [linked shader](#linked-fragment-buffer-programs) passed the real
+Linux submit handler with strict and bounded tables on a 4×4 frame.
+The test followed Sv32 mappings to the original input, output and
+cross-page counter, compared the private RX words with all 68 compiler
+words and checked permissions and exact view sizes. After closing the
+handles and destroying the context, the queued job retained the original
+resources until retirement. A second context, compute rebinding, an
+unaligned offset, an oversized range, a short counter view, missing write
+permission and loss of support were checked separately.
+
+Linux OS primitives and the hardware kick are modeled. RTL execution of
+the same shader ran separately. This private call does not advertise
+public fragment storage or robust contexts. Reproduce in the Linux Mesa
+environment with the following commands.
+
+```sh
+python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
+  --native-kernel-root "$PWD" --build "$PWD/.artifacts/fs-submit"
+python3 -B scripts/test_gallium_compute.py
+python3 -B scripts/test_gallium_compute.py --fixture framebuffer-blit
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_job_snapshot.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_sample_graphics.py
+```
+
 ## Cached image-store publication
 
 A private-cache reader that joins an already-published L2 miss must still be
