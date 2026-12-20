@@ -150,7 +150,8 @@ class GpuHostSystemAxi(
     jointGeometryFeedback: Boolean = false,
     exposeJointPatchReplies: Boolean = false,
     jointGeometryCheckedTextures: Boolean = false,
-    nativeSampleAlphaToCoverage: Boolean = false
+    nativeSampleAlphaToCoverage: Boolean = false,
+    computeBufferBoundsAvailable: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -581,6 +582,7 @@ class GpuHostSystemAxi(
         computeUniformAvailable = computeUniformAvailable,
         computeTextureAvailable = computeTextureAvailable,
         atomicCounterAvailable = atomicCounterAvailable,
+        computeBufferBoundsAvailable = computeBufferBoundsAvailable,
         computeResources = Some(opengpu.config.ComputeResourceProfile(gpuConfig, numComputeUnits, memoryAxiDataBytes)),
         primitiveQueries = primitiveQueries,
         transformFeedback = nativeFeedback,

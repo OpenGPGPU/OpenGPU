@@ -106,7 +106,8 @@ class GpuHostAxi(
     nativeRasterSampleMask: Boolean = false,
     nativeFragmentPixelMask: Boolean = false,
     nativeRasterCenterCoverage: Boolean = false,
-    nativeOrderedDither: Boolean = false
+    nativeOrderedDither: Boolean = false,
+    computeBufferBoundsAvailable: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -943,7 +944,8 @@ class GpuHostAxi(
               jointTessellationAvailable = jointTessellationProfile.nonEmpty,
               jointTessellationGeometryAvailable = jointTessellationGeometryHost,
               checkedComputeTexturesAvailable = computeTextureAvailable && jointTessellationGeometryProfile
-                .exists(p => (p.flags & TessellationJointGeometryHostProtocol.profileCheckedTextures) != 0)
+                .exists(p => (p.flags & TessellationJointGeometryHostProtocol.profileCheckedTextures) != 0),
+              computeBufferBoundsAvailable = computeBufferBoundsAvailable
             )
             .map(_.U(32.W))
         )(((beatAddr - ComputeResourceCapabilities.base.U) >> 2)(3, 0))

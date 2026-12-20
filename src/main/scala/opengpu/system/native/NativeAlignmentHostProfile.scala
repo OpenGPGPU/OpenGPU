@@ -26,7 +26,8 @@ final case class NativeAlignmentHostConfig(
     jointGeometryMaskControl: Boolean = false,
     jointGeometryFeedback: Boolean = false,
     jointGeometryCheckedTextures: Boolean = false,
-    nativeSampleAlphaToCoverage: Boolean = false
+    nativeSampleAlphaToCoverage: Boolean = false,
+    computeBufferBoundsAvailable: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -141,7 +142,8 @@ final case class NativeAlignmentHostConfig(
         imageFloatExchangeAvailable = imageFloatExchange,
         jointTessellationAvailable = jointTessellationNative,
         jointTessellationGeometryAvailable = jointTessellationGeometryNative,
-        checkedComputeTexturesAvailable = jointGeometryCheckedTextures
+        checkedComputeTexturesAvailable = jointGeometryCheckedTextures,
+        computeBufferBoundsAvailable = computeBufferBoundsAvailable
       )
     ) ++
       block(0x160, NativeBinnedGraphicsCapabilities.words(native, computeUnits, graphics)) ++
@@ -286,5 +288,6 @@ class NativeAlignmentHostSystemAxi(
       jointGeometryMaskControl = profile.jointGeometryMaskControl,
       jointGeometryFeedback = profile.jointGeometryFeedback,
       exposeJointPatchReplies = exposeJointPatchReplies,
-      jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures
+      jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures,
+      computeBufferBoundsAvailable = profile.computeBufferBoundsAvailable
     )

@@ -28,14 +28,16 @@ class GpuHostComputeUniformCommandSpec extends AnyFlatSpec with GpuHostTestSuppo
         vectorCacheWays = 1,
         memoryAxiDataBytes = 32,
         enableIndirectCompute = true,
-        computeUniformAvailable = true
+        computeUniformAvailable = true,
+        storageAvailable = true,
+        atomicCounterAvailable = true,
+        computeBufferBoundsAvailable = true
       )
     ) { d =>
       initialize(d); axiWrite(d, RenderHostRegs.IRQ, 1)
-      assert(
-        (axiRead(d, ComputeResourceCapabilities.base + 8) & 64) != 0,
-        "software discovers compute uniform transport before probing its optional registers"
-      )
+      val flags = axiRead(d, ComputeResourceCapabilities.base + 8)
+      val required = (1 << 25) | 256 | 64 | 32
+      assert((flags & required) == required, "software discovers bounds and all three publishers before probing them")
       assert(axiRead(d, I.MAGIC) == BigInt("47554d01", 16))
       axiWrite(d, I.CONTROL, 0x101)
       axiWrite(d, I.CONTROL, 0x103, expectedResponse = 2)
