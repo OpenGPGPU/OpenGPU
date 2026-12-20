@@ -60,7 +60,7 @@ GNP1 occupies eight words.
 | 3 | `2048` | GNF bytes |
 | 4 | `2048` | GND bytes |
 | 5 | `512` | GFS bytes |
-| 6 | `15` or `31` | All draws, referenced states, typed compatibility, complete drain. Bit 4 adds [fragment buffers](#native-fragment-buffer-submission). |
+| 6 | `15`, `31`, `47` or `63` | All draws, referenced states, typed compatibility, complete drain. Bit 4 adds [fragment buffers](#native-fragment-buffer-submission). Bit 5 adds [bounded vertex attributes](#bounded-vertex-attributes). |
 | 7 | `0` | reserved |
 
 The driver rejects any unknown feature, changed fixed field or nonzero reserved bit. Missing presence
@@ -70,6 +70,91 @@ state do not mutate discovery. GNP presence is independent of advanced blending.
 A custom integrated configuration with preflight alone has 80 discovery words
 and flags `0x17fff`; with advanced blending it has 88 words and flags `0x1ffff`.
 Neither custom configuration is the frozen v2 product qualification.
+
+## Bounded vertex attributes
+
+GNP1 word 6 bit 5 requires protected sources (GCR1 bit 17). Linux reports
+`OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS` (16) as one only with validated
+preflight, protected sources and an enabled MMU. The private Gallium
+control `opengpu_pipe_set_vertex_attribute_bounds(pipe, 1)` checks for
+an exact 64-bit reply of one. Native binned, layered and joint geometry
+submissions recheck support. Capability loss returns `EOPNOTSUPP` before
+submission. New contexts start strict.
+
+`OPENGPU_VERTEX_ATTRIBUTE_BOUNDS` (submit bit 2) selects the policy for
+one private owner, independently of uniform and fragment buffer controls.
+Userspace still supplies GND word 327 as 1 or 2. After validating the
+original record and views, Linux sets bit 7 in the private copy only.
+The original format limits apply to both `0x81` and `0x82`. Older fetchers
+reject both encodings. Plain versions keep strict faults on all hosts.
+
+For an enabled array the fetcher checks each declared component against
+the exclusive logical limit before using a cached line or issuing a read.
+A partial or absent component decodes from zero. Packed 2:10:10:10 values
+require all four bytes. Undeclared lanes keep their typed defaults and
+disabled arrays keep their constants. Restart is recognized before index
+bias. A biased index outside the unsigned 32-bit range cannot select a
+wrapped element. Instanced bindings use their own divisor and base, and
+an overflowing instance element affects only its binding.
+
+The policy does not relax alignment, layout, GEM extent, aliasing, scratch,
+array count, indirect argument or index stream checks. A fault on a valid
+read still aborts the draw. A protected nonempty draw needs a nonempty,
+mapped view for each used binding. This is a private control. Public
+robust contexts remain unavailable.
+
+AXI discovery covered all four feature combinations. The fetcher tests
+covered all 25 formats, cached partial tails, packed words, restart,
+large products, signed bias, sliced instancing, the last word below
+4 GiB, cancellation with a held result, memory faults and reuse.
+Linux and Mesa CPU tests checked the unchanged original GND, private
+short views and flags across queued draws, version 8 layered image
+submission, PATCHES and joint geometry. The tests use modeled OS and
+hardware submission primitives. The [Mesa reproduction commands](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
+exercise the vertex and uniform controls together. In the layered sample
+tests, the three successive vertex views were 48, 43 and 48 bytes with
+the vertex and fragment controls enabled only for the middle draw.
+
+The two-CU virtual image host (four lanes, two warps per CU) passed
+17×9 rendering with 2× MSAA through Sv32. The first draw retained
+22 bytes of a 48-byte FP32 color array. The second vertex retained one
+complete component and the third retained none. The independent raster
+reference changed with that truncation. Both the mixed-policy frame and
+a subsequent strict frame matched all four color attachments, depth,
+resolves and guards byte for byte. These GPU-resident draws exercise
+the RTL separately from the Linux and Mesa tests.
+
+The opt-in two-CU GSS7/GJP6 configuration passed full-capacity FIRRTL
+and SystemVerilog emission. The four fetchers include the policy and
+the emitted GNP1 features are 63. Execution of the original Mesa draws
+on that full configuration remains pending.
+
+```sh
+out=$(mktemp -d .artifacts/vertex-bounds.XXXXXXXX)
+sbt -J-Xmx6G -Dopengpu.productQualification=0 \
+  "Test / runMain opengpu.system.PrepareProtectedJointOwnerHost $out/host.fir --joint-geometry-vertex-bounds"
+"$CHISEL_FIRTOOL_PATH/firtool" "$out/host.fir" -format=fir --mlir-disable-threading \
+  --split-verilog -o="$out/rtl" --lowering-options=disallowLocalVariables,disallowPackedArrays \
+  --enable-layers=Verification,Verification.Assert
+test -s "$out/rtl/GpuHostSystemAxi.sv"
+sbt 'runMain opengpu.elaboration.EmitNativeDescriptorPreflightAbi --check' \
+  'testOnly opengpu.graphics.VertexInputFetcherSpec opengpu.system.NativeDescriptorPreflightCapabilitiesAxiSpec' \
+  'testOnly opengpu.graphics.TessellationVertexDrawReaderSpec opengpu.graphics.NativeLayeredGraphicsJobReaderSpec' \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "advertise bounded vertex"'
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=4 -Dopengpu.simLowMem=1 \
+  -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.simHierarchy=GpuComputeUnit,Fp32PrimitiveRasterEngine,Rgba8BlendFmaEngine \
+  'testOnly opengpu.graphics.NativeBinnedGraphicsVirtualImageHostAxiSpec -- -z "zero short vertex attributes"'
+export OPENGPU_TEST_SANITIZERS=1
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_native_input_snapshot.py --sanitize
+python3 -B scripts/test_native_submit.py
+python3 -B scripts/test_native_layered_submit.py
+python3 -B scripts/test_native_sample_transport.py
+python3 -B scripts/test_native_sample_graphics.py
+python3 -B scripts/test_tessellation_vertex_source.py --sanitize
+python3 -B scripts/test_tessellation_vertex_plan.py --sanitize
+```
 
 ## Native fragment buffer submission
 
