@@ -70,6 +70,17 @@ static inline bool opengpu_hw_compute_buffer_bounds_supported(
         (capabilities & transport) == transport;
 }
 
+static inline bool opengpu_hw_compute_texel_fetch_bounds_supported(
+    u32 flags, u32 capabilities, bool texture_transport)
+{
+    const u32 required = OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
+    const u32 transport = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE;
+
+    return texture_transport && (flags & required) == required &&
+        (capabilities & transport) == transport;
+}
+
 static inline bool opengpu_compute_checked_textures_supported(
     u32 flags, u32 capabilities, bool texture_transport)
 {

@@ -103,6 +103,14 @@ static void indirect_v2_cases(struct drm_device *drm,struct drm_file *file,
         g->hw.compute_counter_transport=has_counter;
         g->hw.compute_uniform_transport=has_uniforms;
         const u32 saved_flags=g->hw.compute_resource_flags;
+        const bool bounded_fetch = mode==3 || mode==6;
+        if(bounded_fetch) {
+            request.resources.resources.resources.launch.flags|=OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
+            assert(opengpu_compute_indirect_resources_ioctl(drm,&request,file)==-EOPNOTSUPP);
+            assert(source.refs==1 && !buffers);
+            g->hw.compute_resource_flags|=OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS |
+                OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
+        }
         if(mode==6) {
             g->hw.compute_resource_flags|=bounds_features;
             request.resources.resources.resources.launch.flags|=OPENGPU_COMPUTE_BUFFER_BOUNDS;
@@ -117,6 +125,11 @@ static void indirect_v2_cases(struct drm_device *drm,struct drm_file *file,
         assert(job->kernel.storage_enabled==(mode==1||mode>=5));
         assert(job->kernel.image_enabled==(mode==2||mode>=5));
         assert(job->kernel.texture_enabled==(mode==3||mode>=5));
+        if(job->kernel.texture_enabled) {
+            const u32 marker=bounded_fetch ? 0x80u : 0u;
+            assert(word(job->texture_records.cpu,0)==(0x47585201u|marker));
+            assert(word(job->texture_records.cpu,2)==(1u|marker));
+        }
         for(unsigned i=0;i<job->object_count;i++)for(unsigned j=0;j<i;j++)assert(job->objects[i]!=job->objects[j]);
         if(mode>=5)assert(job->object_count==(has_uniforms?51u:38u)+(has_counter?1u:0u));
         finish(g,job,0);assert(!buffers&&source.refs==1&&context->refs==1);

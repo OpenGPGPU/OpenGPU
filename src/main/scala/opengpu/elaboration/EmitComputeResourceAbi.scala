@@ -42,7 +42,8 @@ object EmitComputeResourceAbi {
       "#define OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_V1 (1u << 22)\n" +
       "#define OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1 (1u << 23)\n" +
       "#define OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 (1u << 24)\n" +
-      "#define OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 (1u << 25)\n#endif\n"
+      "#define OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 (1u << 25)\n" +
+      "#define OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1 (1u << 26)\n#endif\n"
     val defaults = c.words(ComputeResourceProfile(GpuConfig(), 1, 8))
     val mobile = c.words(ComputeResourceProfile(GpuConfig(), 4, 32))
     val json = s"""{

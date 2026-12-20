@@ -110,8 +110,10 @@ class GpuHostAxi(
     computeBufferBoundsAvailable: Boolean = false,
     graphicsUniformBoundsAvailable: Boolean = false,
     nativeFragmentBuffersAvailable: Boolean = false,
-    nativeVertexBoundsAvailable: Boolean = false
+    nativeVertexBoundsAvailable: Boolean = false,
+    computeTexelFetchBoundsAvailable: Boolean = false
 ) extends Module {
+  require(!computeTexelFetchBoundsAvailable || computeTextureAvailable)
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
     jointTessellationProfile.isEmpty || (jointTessellationHost && nativeProtectedSources &&
@@ -955,7 +957,8 @@ class GpuHostAxi(
               jointTessellationGeometryAvailable = jointTessellationGeometryHost,
               checkedComputeTexturesAvailable = computeTextureAvailable && jointTessellationGeometryProfile
                 .exists(p => (p.flags & TessellationJointGeometryHostProtocol.profileCheckedTextures) != 0),
-              computeBufferBoundsAvailable = computeBufferBoundsAvailable
+              computeBufferBoundsAvailable = computeBufferBoundsAvailable,
+              computeTexelFetchBoundsAvailable = computeTexelFetchBoundsAvailable
             )
             .map(_.U(32.W))
         )(((beatAddr - ComputeResourceCapabilities.base.U) >> 2)(3, 0))

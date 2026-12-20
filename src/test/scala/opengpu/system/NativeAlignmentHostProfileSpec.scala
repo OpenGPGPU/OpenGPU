@@ -6,6 +6,21 @@ import opengpu.testutil.GraphicsTestResolution
 import org.scalatest.flatspec.AnyFlatSpec
 
 class NativeAlignmentHostProfileSpec extends AnyFlatSpec {
+  it should "advertise bounded compute texel fetches independently of buffer bounds" in {
+    val p = NativeAlignmentHostProfile.target
+    val original = p.requiredDiscovery.toMap
+    val bounded = p.copy(computeTexelFetchBoundsAvailable = true).requiredDiscovery.toMap
+    assert(ComputeResourceCapabilities.computeTexelFetchBounds == (1 << 26))
+    assert((original(0x368) & (1 << 26)) == 0)
+    assert(bounded == original.updated(0x368, original(0x368) | (1 << 26)))
+    assertThrows[IllegalArgumentException] {
+      ComputeResourceCapabilities.words(
+        opengpu.config.ComputeResourceProfile(p.execution, p.computeUnits, p.axiDataBytes),
+        computeTexelFetchBoundsAvailable = true
+      )
+    }
+  }
+
   it should "advertise compute bounds only on request and only with all three transports" in {
     val p = NativeAlignmentHostProfile.target
     val original = p.requiredDiscovery.toMap

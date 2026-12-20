@@ -82,6 +82,21 @@ int main(void)
         assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file) && p.value==(bits==15));
     }
     gpu=(struct opengpu_device){0};
+    _Static_assert(OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1 == (1u << 26) &&
+        OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS == 17 && OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS == 8,
+        "bounded compute texel fetch ABI");
+    p.param=OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS;
+    for (unsigned bits=0;bits<32;bits++) {
+        gpu.hw.compute_resource_flags =
+            (bits&1 ? OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1 : 0) |
+            (bits&2 ? OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS : 0);
+        gpu.hw.capabilities = (bits&4 ? GPU_CAP_PROTECTED_VM_STATE : 0) |
+            (bits&8 ? GPU_CAP_UNIFIED_COMMANDS : 0);
+        gpu.hw.compute_texture_transport = bits&16;
+        assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file));
+        assert(p.value == (bits == 31));
+    }
+    gpu=(struct opengpu_device){0};
     p.param=OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS;
     for (unsigned bits=0;bits<512;bits++) {
         gpu.hw.compute_resource_flags =
