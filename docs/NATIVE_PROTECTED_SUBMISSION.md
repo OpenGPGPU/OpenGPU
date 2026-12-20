@@ -180,6 +180,59 @@ missing external drain or an executor failure alongside a valid ACK
 kept the job, its backing and the original GEMs in quarantine. These
 negative receipt tests use the CPU peer in `test_native_mmio_capture.py`.
 
+## Cancellation during fragment reads
+
+On the shared two-CU GSS6/GJP6 model, three original Gallium isoline
+patch draws stopped with a selected fragment read outstanding. The
+inputs were a precision test operand, an offset 3D mip lookup and a
+compressed texture. The controller selected the physical line through
+the protected five-stage graph. In each case the response was held for
+124 cycles, including 100 during reset. The Linux abort recorded the
+command, opcode and submitting VM cookie. The context ioctl delivered
+one unknown reset cause for the administrative abort. The interrupt,
+external drain and failed fence retired before cleanup could proceed.
+
+Each cancelled draw preserved its attachments. The retry used a new
+command tag with the original programs, Sv32 root and ASID on the same
+DUT and RAM. It used fresh attachments because the failed reservation
+remained associated with the first outputs. Both texture cases reused
+the selected physical source line. The independent image and guard
+checks, owner revocation and context teardown passed. A separate
+precision run injected a physical read failure instead of a reset and
+also passed the healthy retry.
+
+Use the [shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+and run each case separately.
+
+```sh
+run_joint_recovery() {
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+    --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 10800 "$@"
+}
+run_joint_recovery --ordinary-stage-precision-recovery isoline --cancel-held-read
+run_joint_recovery --ordinary-volume-offset-recovery isoline --cancel-held-read
+run_joint_recovery --ordinary-compressed-textures isoline --compressed-read-fault-recovery --cancel-held-read
+run_joint_recovery --ordinary-stage-precision-recovery isoline
+```
+
+## Resource isolation and recovery coverage
+
+The protected submission checks combine the cases above with earlier
+owner-specific qualifications. The individual reports identify the
+tested configurations and their limits.
+
+| Resource or lifetime | Checked behavior |
+| --- | --- |
+| Vertex, index and attachment views | [Last binding and shortened views](NATIVE_RASTER_CAPABILITIES.md#full-vertex-input-and-raster-boundaries), [blit faults, delayed read and write responses](NATIVE_FRAMEBUFFER_BLIT_SAMPLE_OWNER.md#actual-complete-host-execution-p06), original resolve handle reuse and write guards |
+| Uniforms, patch and geometry storage | [Stage faults and cancellation](TESSELLATION_CHECKED_UNIFORMS.md#full-owner-fault-and-cancellation-recovery), [same virtual address under separate roots](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tes-patch-replay-across-two-sv32-contexts) and [paired compute and geometry fences](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#same-vm-driver-fences) |
+| Storage, image, shared memory, counters and textures | [Endpoint, alias and permission tests](P10_ATOMIC_QUALIFICATION.md), [combined bindings, delayed responses and same-ID reuse](P12_RESOURCE_COEXISTENCE.md#complete-host-execution) and the fragment reads above |
+| API and driver objects | [Context-owned query objects](VISIBILITY_QUERIES.md#query-object-ownership), [recycled handles and rollback](#native-rollback-and-handle-reuse), [quarantine on invalid cleanup](#reusing-a-live-resolve-source-handle) and [Linux reset notification](CONTEXT_ROBUSTNESS.md#linux-reset-transport-and-context-ownership) |
+
+These results establish protected ownership, fault attribution and
+recovery within the tested resource contracts. They do not establish
+shader-level zero reads or discarded writes for every invalid access,
+nor do they enable a public robust-access context.
+
 ## Combined mainline source validation
 
 The native VS/FS program snapshot now captures its complete source view and
