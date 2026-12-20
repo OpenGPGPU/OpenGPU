@@ -109,6 +109,29 @@ private[graphics] final class ShaderTextureNamespace(
     }
     .getOrElse(true.B)
 
+  // Only kernel-built roots may opt in. Both header words must carry the marker.
+  // Strip it on line zero only, then check the complete original record and namespace.
+  def boundedRoot(data: UInt): Bool = data(7) && data(64 + 7)
+  def receiveRoot(
+      fields: Seq[NativeTypedGraphicsLayout.Field],
+      line: UInt,
+      data: UInt,
+      write: Bool,
+      allowBounds: Boolean = true
+  ): Bool = {
+    val bounded = allowBounds.B && line === 0.U && boundedRoot(data)
+    val headerMask = ((BigInt(1) << 7) | (BigInt(1) << 71)).U
+    receive(
+      fields,
+      ShaderTextureRootLayout.words,
+      ShaderTextureRootLayout.magic,
+      SixStageTextureResources.rootMagic,
+      line,
+      Mux(bounded, data ^ headerMask, data),
+      write
+    )
+  }
+
   def receive(
       fields: Seq[NativeTypedGraphicsLayout.Field],
       words: Int,

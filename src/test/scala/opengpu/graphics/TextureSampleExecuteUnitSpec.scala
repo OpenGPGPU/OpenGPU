@@ -51,8 +51,9 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
       var n = 0; while (!p && n < 30000) { tick(); n += 1 };
       assert(p, s"floating execution stalled: ${memory.seen.takeRight(8)}")
     }
+    var resourceVersion = 1
     def context(): Unit = {
-      d.io.resources.version.poke(1.U); d.io.resources.address.poke(root.U); identity(d.io.identity)
+      d.io.resources.version.poke(resourceVersion.U); d.io.resources.address.poke(root.U); identity(d.io.identity)
     }
     def put(a: BigInt, v: BigInt): Unit = memory.putWord(a, v)
     def byte(a: BigInt, v: Int): Unit = { memory.bytes(a) = v }
@@ -585,6 +586,136 @@ class TextureSampleExecuteUnitSpec extends AnyFlatSpec {
         )
       }
     }
+  for (stage <- Seq(1, 2, 5))
+    it should s"bound captured texel fetches without hiding invalid resources or memory faults stage=$stage" in {
+      val checked = stage != 1
+      simulate(
+        new NativeShaderTextureUnit(
+          GpuConfig(lanes = 4, warps = 2),
+          stage,
+          sixStageTexture = checked,
+          checkedComputeRoot = stage == 2
+        )
+      ) { d =>
+        val t = new Driver(d); t.clear()
+        val origin = Seq[BigInt](1, 1) ++ Seq.fill(14)(BigInt(0))
+        val zero = Seq.fill(4)(BigInt(0))
+        val high = BigInt("ffffffff", 16)
+        val api = if (checked) 95 else 0
+        val units = Seq.fill(4)(BigInt(api))
+        val magic = BigInt(if (checked) "47585202" else "47585201", 16)
+        def policy(bounded: Boolean): Unit = {
+          roots(t.put, stage, count = 1)
+          if (checked) {
+            t.resourceVersion = 2
+            d.io.bindingMap.get.activeMask.poke(1.U)
+            d.io.bindingMap.get.words(0).poke(api.U)
+            t.put(root + 18 * 4, 1); t.put(root + 19 * 4, api)
+            t.put(bindings, BigInt("47584202", 16)); t.put(bindings + 7 * 4, api)
+          }
+          t.put(root, if (bounded) magic | 128 else magic)
+          t.put(root + 8, if (bounded) 129 else 1)
+        }
+        def scalar(
+            coords: Seq[BigInt],
+            expected: BigInt = 0,
+            c: Int = 0,
+            fault: Boolean = false,
+            ms: Boolean = false,
+            address: Option[BigInt] = None
+        ): Unit = {
+          t.parameters(coords)
+          t.issue(false, false, c, units, zero, integer = !ms, ms = ms)
+          t.retire(false, false, Seq(expected), fault, address)
+        }
+        def noData(): Unit = assert(t.memory.seen.drop(t.before).forall(_.address < 0x20000))
+        val view = install(t.put, t.byte, 0, 3, stage = stage, swizzle = Seq(0, 1, 2, 5))
+        val outside = origin.updated(0, BigInt(2))
+        val highLod = origin.updated(5, high)
+        policy(false)
+        scalar(outside, fault = true); noData()
+        t.put(root + 8, 129)
+        scalar(outside, fault = true); noData()
+        t.put(root, magic | 128); t.put(root + 8, 1)
+        scalar(outside, fault = true); noData()
+        policy(true)
+        scalar(origin, view.expected.head)
+        scalar(origin, fp(1f), c = 3)
+        scalar(origin.updated(0, high).updated(13, BigInt(2)), view.expected.head)
+        for (
+          miss <- Seq(
+            outside,
+            origin.updated(0, high),
+            origin.updated(1, high),
+            origin.updated(0, BigInt(0x7fffffff)).updated(13, BigInt(7)),
+            highLod,
+            origin.updated(5, BigInt(1))
+          )
+        ) {
+          scalar(miss, c = 3); noData()
+        }
+        // Blend an active miss on each side of a valid lane with an inactive lane.
+        t.parameters(outside)
+        t.parameters(origin, mask = 2)
+        t.parameters(highLod, mask = 4)
+        t.issue(true, false, 0, units, zero, mask = 7, integer = true)
+        t.retire(true, false, Seq(BigInt(0), view.expected.head, BigInt(0), previous(3)))
+        assert(t.memory.seen.drop(t.before).count(_.address >= 0x20000) == 1)
+        // Sampling and size share this exact root, with no change of semantics.
+        t.parameters(Seq(fp(0.75f), fp(0.75f)) ++ origin.drop(2))
+        t.sample(units = units); t.retire(false, false, Seq(view.expected.head))
+        t.issue(false, false, 0, units, zero, query = true); t.retire(false, false, Seq(BigInt(2)))
+        scalar(highLod.updated(13, BigInt(256)), fault = true); noData()
+        scalar(outside.updated(4, high), fault = true); noData()
+        for (
+          (a, bad) <- Seq(
+            root + 31 * 4 -> BigInt(1),
+            bindings + 12 * 4 -> BigInt(1),
+            bindings + 10 * 4 -> BigInt(2),
+            bindings + 11 * 4 -> BigInt(1),
+            samplers -> BigInt(0),
+            levels + 17 * 4 -> BigInt(1)
+          )
+        ) {
+          val saved = t.memory.word(a)
+          t.put(a, bad); scalar(highLod, fault = true); noData(); t.put(a, saved)
+        }
+        for (a <- Seq(levels, view.address & ~BigInt(63))) {
+          t.memory.faultAt = Set(a)
+          scalar(if (a == levels) highLod else origin, fault = true, address = Some(a))
+          t.memory.faultAt = Set.empty
+          scalar(origin, view.expected.head)
+        }
+        t.parameters(highLod)
+        t.issue(false, false, 0, units, zero, integer = true)
+        t.until(t.memory.seen.drop(t.before).exists(_.address == levels))
+        d.io.cancel.poke(true.B); t.retire(false, false, Seq(BigInt(0)), fault = true); noData()
+        scalar(origin, view.expected.head)
+        for ((target, field, valid, limit) <- Seq((1, 3, 2, 3), (2, 4, 5, 6), (3, 2, 1, 2))) {
+          val v = install(t.put, t.byte, 0, 3, target, stage)
+          policy(true)
+          scalar(origin.updated(field, BigInt(valid)), v.expected.head)
+          for (bad <- Seq(BigInt(limit), high)) { scalar(origin.updated(field, bad)); noData() }
+        }
+        val samples = Seq[BigInt](51, 52, 53, 54)
+        installMS(t.put, t.byte, 0, TextureImageFormat.id("R32UI"), samples, stage, interleaved = true)
+        policy(true)
+        scalar(origin.updated(6, BigInt(3)), 54, ms = true)
+        for (bad <- Seq(BigInt(4), BigInt(8), high)) {
+          scalar(origin.updated(6, bad), ms = true); noData()
+        }
+        policy(false); scalar(origin.updated(6, BigInt(8)), fault = true, ms = true); noData()
+        val buffer = installBuffer(t.put, t.byte, 0, TextureImageFormat.id("R32I"), stage = stage)
+        policy(true)
+        val first = Seq.fill(16)(BigInt(0))
+        for (bad <- Seq(BigInt(65536), high)) {
+          scalar(first.updated(0, bad)); noData()
+        }
+        scalar(first.updated(0, BigInt(65535)), buffer.expected.head)
+        policy(false); scalar(first.updated(0, high), fault = true); noData()
+      }
+    }
+
   for (stage <- 0 to 1) it should s"fetch explicit multisample texels through the sample operand stage=$stage" in {
     simulate(new NativeShaderTextureUnit(GpuConfig(lanes = 4, warps = 2), stage)) { d =>
       val t = new Driver(d); roots(t.put, stage); t.clear()
