@@ -25,7 +25,9 @@ static bool rendered_compute_request(unsigned long request, void *arg, int *erro
         }
         if (p->param == OPENGPU_PARAM_COMPUTE_LOCAL_ITEMS || p->param == OPENGPU_PARAM_COMPUTE_LOCAL_AXIS ||
             p->param == OPENGPU_PARAM_COMPUTE_SHARED_BASE || p->param == OPENGPU_PARAM_COMPUTE_SHARED_BYTES ||
-            p->param == OPENGPU_PARAM_COMPUTE_SHARED_LANES) {
+            p->param == OPENGPU_PARAM_COMPUTE_SHARED_LANES ||
+            p->param == OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS ||
+            p->param == OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS) {
             uint64_t value;
             *error = compute_host_query(rendered_compute.host, p->param, &value);
             if (!*error)

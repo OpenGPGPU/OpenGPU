@@ -420,6 +420,7 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
+    bounded = description['gather'].get('bounded')
     offset = description['gather'].get('offset')
     operation = 4 if offset else 29 if description['gather'].get('msaa') else 28
     require({5, operation} <= vector_texture_ops and
@@ -446,14 +447,15 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
             descriptor[11] - descriptor[10] == 64 and
             translate(memory, satp, descriptor[10], 15) == output[0] and
             (output[0], output[0] + 64) in writable and
-            memory.read(output[0], 64) == (GUARD * 16 if flow else bytes(64)),
+            memory.read(output[0], 64) == (GUARD * 16 if flow or bounded else bytes(64)),
             'default GLES compute lost its original writable SSBO extent')
 
     root = description['textureRoot']
     table = words(root, 32)
+    policy = 0x80 if bounded else 0
     require((registers[0x484], registers[0x488], translate(memory, satp, root, 15)) ==
             (root, context, description['texturePhysical']) and
-            table[:8] == (0x47585202, 128, 1, context, 0, 0, 2, 2) and table[18:21] == (3, 128, 0),
+            table[:8] == (0x47585202 | policy, 128, 1 | policy, context, 0, 0, 2, 2) and table[18:21] == (3, 128, 0),
             'default GLES compute changed its protected sampler table')
     gather_float = bool(description['gather'].get('float'))
     gather_signed = bool(description['gather'].get('signed'))
@@ -476,6 +478,11 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
         base = level[12]
         if slot == 0:
             first = buffer[0] + 4092
+            if bounded:
+                guard = struct.pack('<3I', 91, 92, 93)
+                require(first + BUFFER_RANGE_BYTES + 12 <= sum(buffer) and
+                        memory.read(first - 12, 12) == guard and memory.read(first + BUFFER_RANGE_BYTES, 12) == guard,
+                        'missing nonzero texels outside the protected buffer view')
             last = first + BUFFER_RANGE_BYTES - BUFFER_RANGE_STRIDE
             pages = range((base + 4095) & ~4095, base + BUFFER_RANGE_BYTES, 4096)
             require(first + BUFFER_RANGE_BYTES <= sum(buffer) and
@@ -514,6 +521,8 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
 
 def verify_public_gles31(initial, returned, description, *, flow=False):
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
+    if description['gather'].get('bounded'):
+        values = (11, 37, 0, 0)
     if flow:
         # Derive each partial sum directly from the checked source texels.
         # The odd iteration only executes in lanes two and three.

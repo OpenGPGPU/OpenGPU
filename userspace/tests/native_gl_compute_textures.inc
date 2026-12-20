@@ -9,6 +9,7 @@ static struct {
     bool msaa;
     bool flow;
     bool offset;
+    bool bounded;
     bool published;
     void *storage[ARRAY_SIZE(bos)];
     bool owned[ARRAY_SIZE(bos)];
@@ -69,6 +70,7 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_compute_resources *submit = argument;
         const struct drm_opengpu_compute *launch = &submit->launch;
         const uint32_t grid[] = {1, 1, 1}, local[] = {4, 1, 1};
+        assert(launch->flags == (public_compute.bounded ? OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS : 0));
         assert(rendered_compute.context && launch->context_id == rendered_compute.context &&
                !rendered_compute.syncobj && launch->out_syncobj &&
                !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
@@ -154,10 +156,10 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         assert(length > 0 && (size_t)length < sizeof(path));
         FILE *metadata = fopen(path, "wx");
         assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d,"
-                                   "\"border\":%d,\"msaa\":%d,\"offset\":%d}\n",
+                                   "\"border\":%d,\"msaa\":%d,\"offset\":%d,\"bounded\":%d}\n",
                                    (unsigned long long)physical, (unsigned long long)bytes,
                                    public_compute.buffer_signed, public_compute.buffer_float,
-                                   public_compute.border, public_compute.msaa, public_compute.offset) > 0 &&
+                                   public_compute.border, public_compute.msaa, public_compute.offset, public_compute.bounded) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1, public_compute.flow);
@@ -187,6 +189,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL, NULL, false);
+    if (public_compute.bounded)
+        assert(!opengpu_pipe_set_compute_texel_fetch_bounds(context->pipe, 1));
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     unsigned reserved;
@@ -236,12 +240,15 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "layout(binding=1) uniform highp %s gatherView;"
         "layout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
-        "%s value=texelFetch(bufferView,int(lane&1u)*(count-1)).r;"
+        "%s value=texelFetch(bufferView,%s).r;"
         "uvec4 gathered; %s %s}",
         public_compute.msaa ? "#extension GL_OES_texture_storage_multisample_2d_array : require\n" : "",
         public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
         public_compute.msaa ? "sampler2DMSArray" : "usampler2D",
         public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
+        /* Lanes 0..3 read first, last, -1 and count, respectively. */
+        public_compute.bounded ? "int(lane&1u)*(count-1+2*int(lane>>1u))-int(lane>>1u)" :
+                                 "int(lane&1u)*(count-1)",
         gather_fetch,
         public_compute.flow ? loop : public_compute.buffer_float ?
             "pixels[lane]=uvec4(floatBitsToUint(value),uint(count),gathered.xy);" :
@@ -266,13 +273,19 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     glGenTextures(ARRAY_SIZE(textures), textures);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
     uint32_t initial[16] = {0};
-    if (public_compute.flow)
+    if (public_compute.flow || public_compute.bounded)
         for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
             initial[i] = 0xdeadbeef;
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
     glBindBuffer(GL_TEXTURE_BUFFER_OES, data[1]);
-    glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, NULL, GL_STATIC_DRAW);
+    const GLuint guard[3] = {91, 92, 93};
+    glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES +
+                 (public_compute.bounded ? sizeof(guard) : 0), NULL, GL_STATIC_DRAW);
+    if (public_compute.bounded) {
+        glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET - sizeof(guard), sizeof(guard), guard);
+        glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, sizeof(guard), guard);
+    }
     const GLuint first[] = {public_compute.buffer_float ? 0x41300000u : 11, 0, 0};
     /* 0x41300000 is the bit pattern of 11.0f; 0x42140000 is 37.0f. */
     const GLuint last[] = {public_compute.buffer_float ? 0x42140000u : 37, 0, 0};
@@ -346,11 +359,13 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
                                                  37, 65536, 0x3e088889u, 0x3e088889u,
                                                  11, 65536, 0x3e008081u, 0x3e008081u,
                                                  37, 65536, 0x3e34b4b5u, 0x3e34b4b5u};
-        const GLuint plain_expected[16] = {
+        GLuint plain_expected[16] = {
             public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
+        if (public_compute.bounded)
+            plain_expected[8] = plain_expected[12] = 0;
         static const GLuint expected_flow[16] = {
             65547, 0xdeadbeef, 0xdeadbeef, 27,
             196762, 196762, 0xdeadbeef, 28,
