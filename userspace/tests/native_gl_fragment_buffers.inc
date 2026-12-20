@@ -44,18 +44,27 @@ static int missing_fragment_buffer_parameter(unsigned param, uint64_t *value)
     return param == OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS ? -EINVAL : sample_preflight_parameter(param, value);
 }
 
+static int missing_fragment_image_parameter(unsigned param, uint64_t *value)
+{
+    return param == OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES ? -EINVAL : sample_preflight_parameter(param, value);
+}
+
 static void check_fragment_buffer_boundaries(struct pipe_screen *screen)
 {
     /* A legacy kernel cannot supply the protected task even if the hardware
      * reports GNP1 support. Keep independent compute resources available. */
     native_parameter_query = missing_fragment_buffer_parameter;
-    const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS,
+    const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS, PIPE_SHADER_CAP_MAX_SHADER_IMAGES,
         PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS};
-    const unsigned limits[] = {4, 8, 1};
+    const unsigned limits[] = {4, 4, 8, 1};
     for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) {
         assert(!screen->get_shader_param(screen, PIPE_SHADER_FRAGMENT, caps[i]));
         assert(screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, caps[i]) == (int)limits[i]);
     }
+    native_parameter_query = missing_fragment_image_parameter;
+    assert(!screen->get_shader_param(screen, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_SHADER_IMAGES));
+    assert(screen->get_shader_param(screen, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_SHADER_BUFFERS) == 4);
+    assert(screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_SHADER_IMAGES) == 4);
     native_parameter_query = sample_preflight_parameter;
 
     /* Sharing the last binding keeps all five SSBOs individually legal
@@ -67,6 +76,11 @@ static void check_fragment_buffer_boundaries(struct pipe_screen *screen)
          "layout(std430,binding=3) readonly buffer D {uint d;};"
          "layout(std430,binding=3) readonly buffer E {uint e;};"
          "void main(){result=a+b+c+d+e;}", "fragment shader storage blocks"},
+        {"layout(r32ui,binding=0) readonly uniform highp uimage2D a[4];"
+         "layout(r32ui,binding=0) readonly uniform highp uimage2D b;"
+         "void main(){result=imageLoad(a[0],ivec2(0)).x+imageLoad(a[1],ivec2(0)).x+"
+         "imageLoad(a[2],ivec2(0)).x+imageLoad(a[3],ivec2(0)).x+imageLoad(b,ivec2(0)).x;}",
+         "fragment shader image uniforms"},
         {"layout(binding=0,offset=0) uniform highp atomic_uint c[9];"
          "void main(){result=atomicCounter(c[8]);}", "fragment shader atomic counters"},
     };

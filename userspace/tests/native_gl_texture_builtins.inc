@@ -2930,7 +2930,7 @@ static void check_graphics_storage_limits(struct st_manager *manager, bool fragm
     const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS, PIPE_SHADER_CAP_MAX_SHADER_IMAGES,
         PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS};
     const GLint compute[] = {4, 4, 8, 1};
-    const GLint fragment[] = {4, 0, 8, 1};
+    const GLint fragment[] = {4, 4, 8, 1};
     struct pipe_screen *screen = manager->screen;
     for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
         const GLenum names[] = {limits[i].ssbo, limits[i].image, limits[i].counters, limits[i].buffers};
@@ -2943,14 +2943,13 @@ static void check_graphics_storage_limits(struct st_manager *manager, bool fragm
     }
     const struct {
         const char *declaration, *read, *error;
-        bool needs_buffers;
     } cases[] = {
         {"layout(std430,binding=0) readonly buffer Data { uint value; };", "value",
-         "fragment shader storage blocks", true},
+         "fragment shader storage blocks"},
         {"layout(r32ui,binding=0) readonly uniform highp uimage2D inputImage;",
-         "imageLoad(inputImage,ivec2(0)).x", "fragment shader image uniforms", false},
+         "imageLoad(inputImage,ivec2(0)).x", "fragment shader image uniforms"},
         {"layout(binding=0,offset=0) uniform highp atomic_uint counter;",
-         "atomicCounter(counter)", "fragment shader atomic counters", true},
+         "atomicCounter(counter)", "fragment shader atomic counters"},
     };
     for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
         char text[GL_BLOCK_SHADER_BYTES];
@@ -2961,7 +2960,7 @@ static void check_graphics_storage_limits(struct st_manager *manager, bool fragm
             compile_gl_shader(GL_FRAGMENT_SHADER, text),
         };
         check_stage_output_program(pair, ARRAY_SIZE(pair),
-            fragment_buffers && cases[i].needs_buffers ? NULL : cases[i].error);
+            fragment_buffers ? NULL : cases[i].error);
     }
     const GLuint cs = compile_gl_shader(GL_COMPUTE_SHADER,
         "#version 310 es\nlayout(local_size_x=1) in;"

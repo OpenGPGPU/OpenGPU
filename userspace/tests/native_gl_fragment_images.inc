@@ -1,0 +1,145 @@
+/* SPDX-License-Identifier: MIT */
+/* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
+static struct drm_opengpu_compute_uniform_view public_image_views[4];
+
+static int submit_public_fragment_images(unsigned long request, void *argument)
+{
+    assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    const struct drm_opengpu_submit_native_binned *draw = argument;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION && !draw->flags &&
+           draw->plan_count == 1 && draw->reserved[1]);
+    const struct drm_opengpu_native_fragment_resources *res = (const void *)(uintptr_t)draw->reserved[1];
+    assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
+    unsigned writes = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const struct drm_opengpu_compute_image_view *v = &res->images[i];
+        const bool write = !!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE);
+        assert(v->slot && v->flags == (OPENGPU_COMPUTE_IMAGE_BY_SIZE |
+               (write ? OPENGPU_COMPUTE_IMAGE_WRITE : OPENGPU_COMPUTE_IMAGE_READ)));
+        assert(!v->target && v->level == 1 && v->offset == 1024 && v->row_pitch == 64 &&
+               v->storage_format == 26 && v->image_format == 26 && v->width == 4 && v->height == 4 &&
+               v->depth == 1 && v->layers == 1 && !v->slice_pitch && !v->layer_pitch && !v->layer);
+        writes += write;
+        public_image_views[i] = (struct drm_opengpu_compute_uniform_view){
+            .handle = v->slot, .offset = v->offset, .bytes = 256,
+        };
+        for (unsigned j = 0; j < i; ++j) assert(v->slot != res->images[j].slot);
+    }
+    assert(writes == 1);
+    return submit_public_textured_draw(argument);
+}
+
+static int wait_public_fragment_images(unsigned handle, int *status)
+{
+    if (!sample_live_directory)
+        return sample_fixture_wait(handle, status);
+    assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
+    native_sample_gl_images_live(session, sample_live_directory, &sample_live_plan, public_texture_color,
+                                  public_image_views);
+    *status = native_kernel_syncobj_status(session, handle);
+    assert(*status == 1);
+    ++sample_expected.waits;
+    return 0;
+}
+
+static int public_es31_fragment_images(const char *graphics_profile, const char *compute_profile,
+                                      const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_fragment_images, false);
+    native_sync_wait = wait_public_fragment_images;
+    check_default_es31_version(&manager);
+    check_graphics_storage_limits(&manager, true);
+    /* Mesa counts the four compute and four fragment image uniforms. */
+    gl_require_integer(GL_MAX_COMBINED_IMAGE_UNIFORMS, 8);
+    gl_require_integer(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 12);
+    const PFNGLBINDIMAGETEXTUREPROC bind_image =
+        (PFNGLBINDIMAGETEXTUREPROC)_glapi_get_proc_address("glBindImageTexture");
+    const PFNGLTEXSTORAGE2DPROC storage =
+        (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
+    const PFNGLMEMORYBARRIERPROC barrier =
+        (PFNGLMEMORYBARRIERPROC)_glapi_get_proc_address("glMemoryBarrier");
+    assert(bind_image && storage && barrier);
+
+    GLuint framebuffer, textures[4], texels[4][16][4];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearBufferuiv(GL_COLOR, 0, (GLuint[4]){0});
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, 2, 2);
+    glGenTextures(4, textures);
+    for (unsigned i = 0; i < 4; ++i) {
+        for (unsigned p = 0; p < 16; ++p)
+            for (unsigned c = 0; c < 4; ++c)
+                texels[i][p][c] = 0x81000000u + (i << 16) + (p << 8) + c;
+        glBindTexture(GL_TEXTURE_2D, textures[i]);
+        storage(GL_TEXTURE_2D, 2, GL_RGBA32UI, 8, 8);
+        glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 4, 4, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels[i]);
+        bind_image(i, textures[i], 1, GL_FALSE, 0, i == 1 ? GL_WRITE_ONLY : GL_READ_ONLY, GL_RGBA32UI);
+        assert(glGetError() == GL_NO_ERROR);
+    }
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\nprecision highp int;"
+        "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
+        "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
+        "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
+        "layout(rgba32ui,binding=2) readonly uniform highp uimage2D d;"
+        "layout(location=0) out uvec4 color;"
+        "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
+        "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);"
+        "imageStore(dst,p,v);color=v;}", 1, NULL);
+    glUseProgram(program);
+    const char *names[] = {"b", "dst", "d", "a"};
+    for (GLint i = 0; i < 4; ++i) {
+        GLint binding = -1;
+        const GLint location = glGetUniformLocation(program, names[i]);
+        assert(location >= 0);
+        glGetUniformiv(program, location, &binding);
+        assert(binding == i);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    barrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        GLuint pixels[4][4];
+        glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
+        assert(glGetError() == GL_NO_ERROR);
+        const unsigned source[] = {3, 0, 2, 3};
+        for (unsigned i = 0; i < 4; ++i) {
+            const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
+            for (unsigned c = 0; c < 4; ++c) {
+                texels[1][p][c] = texels[source[c]][p][c];
+                assert(pixels[i][c] == texels[1][p][c]);
+            }
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            GLuint result[16][4];
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 1);
+            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            glReadPixels(0, 0, 4, 4, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+            assert(glGetError() == GL_NO_ERROR && !memcmp(result, texels[i], sizeof(result)));
+        }
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        bind_image(i, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(4, textures);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default GLES 3.1 fragment image readback passed." :
+                     "Default GLES 3.1 fragment image submission passed CPU preflight.");
+    return 0;
+}

@@ -45,6 +45,29 @@ def joint_sample_profiles(*, joint_sample_inputs=False, ordered_dither=False, fr
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_fragment_image_loads_stores_and_untouched_border(self):
+        from native_fragment_buffer_oracle import check_fragment_image_results
+        import struct
+
+        original = [(0x81010000 + 256*i, 0x81010001 + 256*i, 0x81010002 + 256*i, 0x81010003 + 256*i)
+                    for i in range(16)]
+        active = (5, 6, 9, 10)
+        pixels = [(0x81030000 + 256*i, 0x81000001 + 256*i, 0x81020002 + 256*i, 0x81030003 + 256*i)
+                  for i in active]
+        for i, pixel in zip(active, pixels):
+            original[i] = pixel
+        image = bytearray().join(struct.pack('<4I', *v) for v in original)
+        check_fragment_image_results(pixels, image)
+        for i in range(0, 256, 4):
+            image[i] ^= 1
+            with self.subTest(offset=i), self.assertRaises(ValueError):
+                check_fragment_image_results(pixels, image)
+            image[i] ^= 1
+        with self.assertRaises(ValueError):
+            check_fragment_image_results(pixels[::-1], image)
+        with self.assertRaises(ValueError):
+            check_fragment_image_results(pixels[:-1], image)
+
     def test_fragment_buffer_readback_requires_two_independent_atomic_orders(self):
         from itertools import permutations
         from native_fragment_buffer_oracle import check_fragment_results

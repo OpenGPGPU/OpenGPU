@@ -222,7 +222,8 @@ INTERPOLATION_CHECKERS = (
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
     'userspace/tests/native_gl_vertex_fetch.inc', 'userspace/tests/native_gl_texture_builtins.inc',
-    'userspace/tests/native_gl_fragment_buffers.inc', 'scripts/native_fragment_buffer_oracle.py',
+    'userspace/tests/native_gl_fragment_buffers.inc', 'userspace/tests/native_gl_fragment_images.inc',
+    'scripts/native_fragment_buffer_oracle.py',
     'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc',
     'userspace/tests/native_gl_typed_mrt.inc',
     'userspace/tests/native_sample_essl/extended-multiply.vert', 'userspace/tests/native_sample_essl/typed-rgb.frag',
@@ -263,7 +264,7 @@ GRAPHICS_MESA_INCLUDES = frozenset((
     'program/prog_parameter.h', 'state_tracker/st_atom.h', 'state_tracker/st_context.h', 'state_tracker/st_extensions.h',
     'state_tracker/st_sampler_view.h', 'state_tracker/st_texture.h', 'util/bitscan.h', 'util/format/u_format.h',
     'tgsi/tgsi_build.h', 'tgsi/tgsi_dump.h', 'tgsi/tgsi_parse.h', 'tgsi/tgsi_text.h', 'tgsi/tgsi_ureg.h',
-    'util/ralloc.h', 'util/u_debug_cb.h', 'util/u_inlines.h', 'util/u_memory.h', 'util/u_pack_color.h', 'util/u_surface.h',
+    'util/ralloc.h', 'util/u_debug.h', 'util/u_debug_cb.h', 'util/u_inlines.h', 'util/u_memory.h', 'util/u_pack_color.h', 'util/u_surface.h',
     'util/u_transfer.h', 'util/u_upload_mgr.h'))
 
 
