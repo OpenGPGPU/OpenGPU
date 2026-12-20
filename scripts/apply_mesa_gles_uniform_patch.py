@@ -26,6 +26,7 @@ TESS_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-tessellation-limits.patc
 ES32_VERSION_GATES_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-version-gates.patch"
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
 RESET_POLL_PATCH = ROOT / "scripts/patches/mesa-22.3.6-reset-status-poll.patch"
+ROBUST_CONTEXT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-robust-context.patch"
 RESET_OBJECT = STATE_TRACKER / "st_cb_flush.c"
 RESET_PREIMAGE = "02d3e46eff890ae0414a02bae992d1df4b57d5c741f9eaae76ce5b893bafdab4"
 RESET_POSTIMAGE = "c4d136f17e302822f69d12327288b87055e3d9971e3a3efac2a6b6d322890a39"
@@ -63,8 +64,13 @@ ES_GPU_SHADER5_POSTIMAGE = "e15c171ddc81562f3e7c3090a6836f2fa96a697b734c773178a2
 ES_CUBE_ARRAY_POSTIMAGE = "7463b9dc75dd802cc4feb400bc0ad2b04f1fe42da09adf42419fbf22975f007c"
 ES_GEOMETRY_SHADER_POSTIMAGE = "b9f073dd4473dc5dbb8223786477d5f61569ecb9725d9b9c756b372cd06768ce"
 ES_TESSELLATION_SHADER_POSTIMAGE = "a86e587412c01d7076d612d8d17ed7f16493f307b4c271a296f7314a6f271a30"
-ES32_VERSION_GATES_POSTIMAGE = "c967d07b166cd954ecf6c90b5c9e347e83e877482483d1f94164e3978a0ae743"
-TESS_LIMITS_POSTIMAGE = "7d52aa82bc552bb67e3f79b030ae19ecbe4a9ff778cc993a5bd2bbb2c19492b6"
+LEGACY_ROBUST_POSTIMAGES = (
+    "c967d07b166cd954ecf6c90b5c9e347e83e877482483d1f94164e3978a0ae743",
+    "7d52aa82bc552bb67e3f79b030ae19ecbe4a9ff778cc993a5bd2bbb2c19492b6",
+)
+ES32_VERSION_GATES_POSTIMAGE = "56b41ea7a8774af7cb50c99dc985169ccac5b2a5aec7f90c63df28e13c21b8bd"
+TESS_LIMITS_POSTIMAGE = "0eee5c36eef7aa91a970bd69e7552131bd43289cdbf049a41aae48bea04bc7f7"
+GLES_MANAGER_POSTIMAGE = "0e90027dd11067c8d25fd4ce64a39f0a26f067a8639e5d5e470b6591d69c3e02"
 SOURCES = {
     "st_extensions.h": (
         "28dd91cdfa72dbfd8c9a175d63fad1273cb79080b7535e70f8dfdfcc20d83888",
@@ -76,7 +82,7 @@ SOURCES = {
     ),
     "st_manager.c": (
         "af90fd27ea3aa59f6f63a58f2618e7c241e07857694ddc74b8ab8611f86c9286",
-        "0e90027dd11067c8d25fd4ce64a39f0a26f067a8639e5d5e470b6591d69c3e02",
+        "f314c991a66b591a90b7973cd5f5d1df4a8cc1c287862b0a5b8a92a8c2fd2d19",
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
@@ -84,12 +90,13 @@ SOURCES = {
     ),
 }
 PRIOR_POSTIMAGES = {
+    "st_manager.c": (GLES_MANAGER_POSTIMAGE,),
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
     "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE,
                         ES_SAMPLE_POSTIMAGE, OCCLUSION_QUERY_POSTIMAGE, ES_TEXTURE_FORMATS_POSTIMAGE,
                         DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE, ES_GPU_SHADER5_POSTIMAGE,
                         ES_CUBE_ARRAY_POSTIMAGE, ES_GEOMETRY_SHADER_POSTIMAGE,
-                        ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE),
+                        ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
     RESET_OBJECT: (RESET_PREIMAGE, RESET_POSTIMAGE, RESET_POLL_PATCH),
@@ -144,7 +151,13 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
                   for part in re.split(r"(?m)(?=^--- a/)", PATCH.read_text()) if part}
         selected = "".join(chunks[path] for path in pending)
         apply_patch(target, selected)
+    manager = target / STATE_TRACKER / "st_manager.c"
+    if hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE:
+        apply_patch(target, ROBUST_CONTEXT_PATCH.read_text())
     extensions = target / STATE_TRACKER / "st_extensions.c"
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() in LEGACY_ROBUST_POSTIMAGES:
+        extensions.write_bytes(extensions.read_bytes().replace(
+            b"      extensions->ARB_robust_buffer_access_behavior = GL_TRUE;\n", b""))
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == GLES_EXTENSIONS_POSTIMAGE:
         apply_patch(target, PUBLIC_BLOCK_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == PUBLIC_BLOCKS_POSTIMAGE:

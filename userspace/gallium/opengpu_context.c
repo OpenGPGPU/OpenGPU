@@ -8935,7 +8935,11 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
 {
     struct opengpu_context *ctx;
 
-    (void)flags;
+    /* Reset status reporting does not implement robust buffer accesses. */
+    if (flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) {
+        errno = EOPNOTSUPP;
+        return NULL;
+    }
     ctx = CALLOC_STRUCT(opengpu_context);
     if (!ctx)
         return NULL;

@@ -1,6 +1,6 @@
 --- a/src/mesa/state_tracker/st_extensions.c
 +++ b/src/mesa/state_tracker/st_extensions.c
-@@ -1828,6 +1828,24 @@
+@@ -1828,6 +1828,23 @@
  
     consts->NoPrimitiveBoundingBoxOutput = true;
  
@@ -18,7 +18,6 @@
 +      extensions->EXT_draw_buffers2 = GL_TRUE;
 +      extensions->ARB_draw_buffers_blend = GL_TRUE;
 +      extensions->OES_copy_image = GL_TRUE;
-+      extensions->ARB_robust_buffer_access_behavior = GL_TRUE;
 +      extensions->KHR_robustness = GL_TRUE;
 +   }
 +

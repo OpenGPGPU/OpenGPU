@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 from apply_mesa_gles_uniform_patch import (
+    ROBUST_CONTEXT_PATCH, GLES_MANAGER_POSTIMAGE, LEGACY_ROBUST_POSTIMAGES,
     CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, ES_SAMPLE_POSTIMAGE, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
     DEPTH_CUBE_PATCH, DEPTH_CUBE_POSTIMAGE, ES_TEXTURE_FORMATS_PATCH, ES_TEXTURE_FORMATS_POSTIMAGE,
     ES_VERTEX_FEEDBACK_PATCH, ES_VERTEX_FEEDBACK_POSTIMAGE,
@@ -83,6 +84,20 @@ def main():
     context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "--reverse",
                "--directory", str(mesa), "--input"]
+    manager = mesa / STATE_TRACKER / "st_manager.c"
+    run([*reverse, str(ROBUST_CONTEXT_PATCH)])
+    assert hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE
+    # Upgrade the two pinned revisions that overstated buffer robustness.
+    for index in (1, 0):
+        if not index:
+            run([*reverse, str(TESS_LIMITS_PATCH)])
+        marker = b"      extensions->KHR_robustness = GL_TRUE;\n"
+        old = b"      extensions->ARB_robust_buffer_access_behavior = GL_TRUE;\n" + marker
+        extensions.write_bytes(extensions.read_bytes().replace(marker, old))
+        assert hashlib.sha256(extensions.read_bytes()).hexdigest() == LEGACY_ROBUST_POSTIMAGES[index]
+        run(stage)
+        assert hashlib.sha256(manager.read_bytes()).hexdigest() == SOURCES["st_manager.c"][1]
+        assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
     run([*reverse, str(CSO_CALLBACK_PATCH)])
     assert hashlib.sha256((mesa / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE
     run(stage)
@@ -153,7 +168,7 @@ def main():
     run(stage)
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
-    for path in (source, context, extensions, mesa / QUERY_OBJECT, mesa / TEXTURE_OBJECT, mesa / CSO_OBJECT,
+    for path in (source, context, manager, extensions, mesa / QUERY_OBJECT, mesa / TEXTURE_OBJECT, mesa / CSO_OBJECT,
                  mesa / VERTEX_ARRAY_OBJECT, mesa / STAGE_LINK_OBJECT, mesa / RESET_OBJECT):
         patched = path.read_bytes()
         edited = patched + b"\n/* local unknown change */\n"
