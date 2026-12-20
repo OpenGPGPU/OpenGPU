@@ -263,7 +263,7 @@ class EarlyDepthRenderQualificationSpec extends AnyFlatSpec {
   it should "match actual late rendering and stencil outcomes while removing only certified occluded shader work" in {
     simulate(new EarlyDepthRenderHarness) { d =>
       val h = new Driver(d)
-      for (mode <- Seq(0, 2)) {
+      for (mode <- 0 to 2) {
         def run(early: Boolean): Vector[DrawResult] = {
           h.begin(mode); h.memory.putWord(0x300000, 0)
           val near = h.draw(0, safe = early, depth = 0.25)

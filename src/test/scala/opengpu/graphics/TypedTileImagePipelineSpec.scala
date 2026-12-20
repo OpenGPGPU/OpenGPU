@@ -10,7 +10,8 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-private class TypedTileImageHarness(local: Boolean = true, oneSlot: Boolean = false) extends Module {
+private class TypedTileImageHarness(local: Boolean = true, oneSlot: Boolean = false, val nativePixels: Boolean = false)
+    extends Module {
   val cfg = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
   val p = VertexShaderStageConfig(VertexInputFetchConfig(2, 2), 2); val f = FragmentShaderConfig(2, 4)
   val payload =
@@ -42,6 +43,7 @@ private class TypedTileImageHarness(local: Boolean = true, oneSlot: Boolean = fa
       f,
       SharedCuShaderConfig(2),
       g = GraphicsConfig(screenWidth = 8, screenHeight = 8),
+      storage = if (nativePixels) NativeBinnedGraphicsConfig.fourEngine.storage else TypedTileColorConfig(),
       payload = if (local) Some(payload) else None
     )
   )
@@ -313,7 +315,8 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
     var vertexLaunches = 0; var fragmentLaunches = 0; var refills = 0
     var holdAt: Option[Int] = None; var held: Option[BigInt] = None;
     var fault: (BigInt, Boolean) => Boolean = (_, _) => false
-    var attachmentWrites = 0; var blockStoreAck = false; var holdFinalStore = false; var passSerial = 0;
+    var attachmentReads = 0; var attachmentWrites = 0; var blockStoreAck = false; var holdFinalStore = false;
+    var passSerial = 0;
     var loadStart = false
     val expectedStoreAddresses = mutable.Set.empty[BigInt]; val writtenStoreAddresses = mutable.Set.empty[BigInt]
     var backings = Vector.empty[(Int, Int, BigInt, Int)]
@@ -323,7 +326,8 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
     val view = View(0, 0, 4, 4, Fp32ViewportReference.fp(0.75), Fp32ViewportReference.fp(0.25))
     var settings = TriangleRasterReference.Settings(width = 4, height = 4, maxX = 4, maxY = 4)
     var expected = Vector.empty[FragmentExpected]
-    val names = Vector("RGB8", "RGBA32UI", "RGBA8I", "RGBA16F"); val offsets = Vector(4096, 8192, 16384, 20480)
+    val names = if (d.nativePixels) Vector("RGBA8") else Vector("RGB8", "RGBA32UI", "RGBA8I", "RGBA16F")
+    val offsets = Vector(4096, 8192, 16384, 20480)
     val initial = mutable.Map.empty[Int, Int]; val model = mutable.Map.empty[Int, Int];
     val changed = mutable.Set.empty[Int]
     var sampleDepthDifferences = 0
@@ -372,6 +376,7 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
       if (d.io.memoryRequest.valid.peek().litToBoolean && d.io.memoryRequest.ready.peek().litToBoolean) {
         requests += 1; val r = d.io.memoryRequest.bits; val a = r.address.peek().litValue;
         val write = r.isWrite.peek().litToBoolean; val failed = fault(a, write)
+        if (!write && a >= 0x400000) attachmentReads += 1
         val attachment = write && a >= 0x400000
         if (attachment) {
           attachmentWrites += 1; val mask = r.byteMask.peek().litValue
@@ -416,8 +421,12 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
         pulseCancel: Boolean = false,
         pulsePoolCancel: Boolean = false,
         resolve: Boolean = false,
-        sourceStore: Boolean = true
+        sourceStore: Boolean = true,
+        discard: Boolean = false
     ): Unit = {
+      require(!load || !discard)
+      val op = if (load) AttachmentLoadOp.load else if (discard) AttachmentLoadOp.discard else AttachmentLoadOp.clear
+      attachmentReads = 0
       sourceStored = sourceStore; resolveBackings = Vector.empty; sampleDepthDifferences = 0; ordinal = 0;
       attachmentWrites = 0; holdFinalStore = false; expectedStoreAddresses.clear(); writtenStoreAddresses.clear();
       loadStart = load; physicalInitial.clear(); backings = Vector.empty; settings = settings.copy(mode = mode);
@@ -427,17 +436,18 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
       c.identity.context.poke(7.U); c.identity.pass.poke(8.U); c.identity.generation.poke(9.U)
       c.tileLog2.poke(3.U); c.tileWidth.poke(4.U); c.tileHeight.poke(4.U); c.sampleMode.poke(mode.U);
       c.reservedBytes.poke(4096.U)
-      q.depth.format.poke(4.U); q.depth.loadOp.poke((if (load) 0 else 1).U); q.depth.clearDepth.poke(fp(1).U)
+      q.depth.format.poke(4.U); q.depth.loadOp.poke(op.U); q.depth.clearDepth.poke(fp(1).U)
       for (a <- 0 until 64 * (1 << mode)) {
-        val v = BigInt(0xffffff); for (b <- 0 until 4) initial(a * 4 + b) = ((v >> (8 * b)) & 255).toInt
+        val v = if (discard) BigInt(0) else BigInt(0xffffff)
+        for (b <- 0 until 4) initial(a * 4 + b) = ((v >> (8 * b)) & 255).toInt
       }
       for (i <- names.indices) {
         val v = c.colors(i); val f = format(names(i));
         val clear = if (f.kind == 0) Vector(0.1, 0.2, 0.3, 0.4).map(fp) else Vector(0, 1, 2, 3).map(BigInt(_))
         v.enabled.poke(true.B); v.format.poke(TypedColorFormat.id(names(i)).U); v.offset.poke(offsets(i).U);
-        v.channelMask.poke(15.U); v.loadOp.poke((if (load) 0 else 1).U)
+        v.channelMask.poke(15.U); v.loadOp.poke(op.U)
         for (j <- 0 until 4) v.clear(j).poke(clear(j).U)
-        val encoded = encode(names(i), clear)._1
+        val encoded = if (discard) BigInt(0) else encode(names(i), clear)._1
         for (a <- 0 until 64 * (1 << mode); b <- 0 until f.bytes)
           initial(offsets(i) + a * f.bytes + b) = ((encoded >> (8 * b)) & 255).toInt
       }
@@ -455,7 +465,8 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
         }
         for (y <- 0 until 9; x <- 0 until 13 * (1 << mode); b <- 0 until bytes) {
           val a = base + y * pitch + x * bytes + b
-          val value = BigInt(initial.getOrElse(offset + b, 0)); memory(a) = value; physicalInitial(a) = value
+          val value = if (d.nativePixels && !load) BigInt(0xd3) else BigInt(initial.getOrElse(offset + b, 0))
+          memory(a) = value; physicalInitial(a) = value
         }
         backings :+= (offset, bytes, base, pitch)
         if (resolve) {
@@ -535,9 +546,11 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
       v.sampler.texHeight.poke(1.U)
       val f = packet.fragment; f.version.poke((if (abi2) 2 else 1).U); f.identity.context.poke(7.U);
       f.identity.pass.poke(8.U); f.identity.generation.poke(9.U)
-      f.shaderPc.poke((if (abi2) 0x5000 else 0x2000).U); f.varyingSlots.poke(1.U); f.colorSlots.poke(4.U);
-      f.colorMask.poke(15.U); f.sampleMode.poke(settings.mode.U); f.allowDepthOverride.poke(true.B)
-      for (c <- 0 until 4) f.colorTypes(c).poke(format(names(c)).kind.U)
+      // The program writes its depth and control after four output slots.
+      // The export mask selects which of those slots have bound attachments.
+      f.shaderPc.poke((if (abi2) 0x5000 else 0x2000).U); f.varyingSlots.poke(1.U); f.colorSlots.poke(4.U)
+      f.colorMask.poke(((1 << names.size) - 1).U); f.sampleMode.poke(settings.mode.U); f.allowDepthOverride.poke(true.B)
+      for (c <- names.indices) f.colorTypes(c).poke(format(names(c)).kind.U)
       // Each draw owns an immutable uniform view; CPU writes behind a live L2
       // line are not GPU publication. Separate scratch views avoid that alias.
       val scratch = 0x110000 + ordinal * 0x1000
@@ -679,6 +692,12 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
       until(d.io.passCompletion.valid.peek().litToBoolean); val r = d.io.passCompletion.bits; r.status.expect(status.U);
       r.faultStage.expect(stage.U); r.renderer.draws.expect(ordinal.U)
       if (status == 0) {
+        // Observe the physical bus before the explicit post-pass cache probes.
+        if (d.nativePixels)
+          assert(
+            if (loadStart) attachmentReads > 0 else attachmentReads == 0,
+            s"unexpected physical reads=$attachmentReads"
+          )
         verifyBacking(); verifyCached(backings.head._3)
         if (loadStart) assert(r.transfers.readLines.peek().litValue > 0) else r.transfers.readLines.expect(0.U)
         r.transfers.writeLines.expect(attachmentWrites.U)
@@ -699,6 +718,28 @@ class TypedTileImagePipelineSpec extends AnyFlatSpec {
       assert(pending.isEmpty && offered.isEmpty && fill.isEmpty); d.io.passCompletion.ready.poke(true.B); tick();
       d.io.passCompletion.ready.poke(false.B)
       until(d.io.idle.peek().litToBoolean); d.io.busy.expect(false.B)
+    }
+  }
+
+  it should "keep native RGBA8 and D24S8 local until final store and resolve local=true oneSlot=false" in {
+    simulate(new TypedTileImageHarness(nativePixels = true)) { d =>
+      val t = new Driver(d)
+      for (mode <- 0 to 2; discard <- Seq(false, true)) {
+        t.begin(mode, resolve = true, sourceStore = !discard, discard = discard)
+        for (second <- Seq(false, true)) {
+          val before = t.passing
+          t.descriptor(depthFunction = if (second) 1 else 6, ctrl = if (second) 7 else 5, blended = second)
+          t.submit(); t.finish(); t.verify()
+          assert(t.accepted > 0 && t.passing > before && t.attachmentReads == 0)
+        }
+        t.end()
+        info(s"NATIVE_PIXEL_LOCALITY mode=$mode discard=$discard draws=2 reads=0 writes=${t.attachmentWrites}")
+      }
+      // A real load on a fresh allocation must trigger both observers.
+      t.begin(2, load = true, resolve = true, sourceStore = false)
+      t.descriptor(depthFunction = 6, ctrl = 5, blended = true); t.submit(); t.finish(); t.verify()
+      assert(t.attachmentReads > 0 && t.passing > 0)
+      t.end()
     }
   }
 
