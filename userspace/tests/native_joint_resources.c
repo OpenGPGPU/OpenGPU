@@ -111,8 +111,8 @@ void native_joint_test(struct opengpu_native_joint_link *link,const char *output
     assert(opengpu_native_tess_pack(&capacity,&packed)&&!memcmp(&packed,&unchanged,sizeof(packed)));
     struct opengpu_native_joint_input input;assert(!opengpu_native_joint_link_capture(link,&input));
     if(indirect)original_indirect_guards(&input);
-    /* An actual floating NEXT_TCS VS must not open legacy NEXT_FRAGMENT
-     * acceptance, even if its original property is explicitly changed. */
+    /* Ordinary VS compilation requires NEXT_FRAGMENT. Check the same
+     * binary32 payload with both successors and reject a double opcode. */
     {
         struct tgsi_parse_context parse;unsigned fp=0,property=0;
         assert(tgsi_parse_init(&parse,input.tokens[0])==TGSI_PARSE_OK);
@@ -122,7 +122,7 @@ void native_joint_test(struct opengpu_native_joint_link *link,const char *output
                parse.FullToken.FullProperty.Property.PropertyName==TGSI_PROPERTY_NEXT_SHADER)property=at+1;
             if(parse.FullToken.Token.Type==TGSI_TOKEN_TYPE_INSTRUCTION&&
                (parse.FullToken.FullInstruction.Instruction.Opcode==TGSI_OPCODE_ADD||
-                parse.FullToken.FullInstruction.Instruction.Opcode==TGSI_OPCODE_MUL))fp++;
+                parse.FullToken.FullInstruction.Instruction.Opcode==TGSI_OPCODE_MUL))fp=at;
         }
         tgsi_parse_free(&parse);
         if(fp){
@@ -132,6 +132,19 @@ void native_joint_test(struct opengpu_native_joint_link *link,const char *output
             struct opengpu_native_uniform_program machine,saved_machine;
             memset(&layout,0xa5,sizeof(layout));saved_layout=layout;
             memset(&machine,0xa5,sizeof(machine));saved_machine=machine;
+            assert(opengpu_native_uniform_compile(input.tokens[0],0,128,&layout,&machine));
+            assert(!memcmp(&layout,&saved_layout,sizeof(layout))&&!memcmp(&machine,&saved_machine,sizeof(machine)));
+            assert(!opengpu_native_uniform_compile(words,0,128,&layout,&machine));
+            struct tgsi_instruction arithmetic;
+            memcpy(&arithmetic,words+fp,sizeof(arithmetic));
+            const uint32_t opcode=arithmetic.Opcode==TGSI_OPCODE_ADD ? 0x02001057u : 0x92001057u;
+            unsigned found=0;
+            for(unsigned i=0;i<machine.words;i++)
+                found+=(machine.code[i]&0xfe00707fu)==opcode;
+            assert(found);
+            saved_layout=layout;saved_machine=machine;
+            arithmetic.Opcode=TGSI_OPCODE_DADD;
+            memcpy(words+fp,&arithmetic,sizeof(arithmetic));
             assert(opengpu_native_uniform_compile(words,0,128,&layout,&machine));
             assert(!memcmp(&layout,&saved_layout,sizeof(layout))&&!memcmp(&machine,&saved_machine,sizeof(machine)));
             free(words);

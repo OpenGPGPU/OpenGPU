@@ -364,7 +364,7 @@ def main(*, build_only=False):
             assert str(path) in bound or str(path) in private or str(path) in external,'unbound final MMD '+str(path)
     compiles=[c for c in commands if '-c' in c['argv']]
     fresh=sum(not c.get('reusedExactInputs') for c in compiles);reused=len(compiles)-fresh
-    print(f'NATIVE_JOINT_CPU PASS actualMesa linked4stage baseCases3 storeCases2 levelCases1 full48blocks/4defaults/API71 retained52views old308/301/v1/v2 bytes domains={a.domains} mutants={a.negative_controls} compilesFresh={fresh} exactReuse={reused} MMDdeps={len(actual_dependencies)} external={len(external)} childMaxRssKiB={resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss} GPU=false submit=false')
+    print(f'NATIVE_JOINT_CPU PASS actualMesa linked4stage baseCases3 storeCases2 levelCases1 full48blocks/4defaults/API71 retained52views reference308/301 cursor294/286 v1/v2 bytes domains={a.domains} mutants={a.negative_controls} compilesFresh={fresh} exactReuse={reused} MMDdeps={len(actual_dependencies)} external={len(external)} childMaxRssKiB={resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss} GPU=false submit=false')
 
 
 def packet_paths(target):

@@ -173,6 +173,10 @@ def main():
             assert changed.count(str(obj))==1;changed[-1]=str(out/name);run(changed,name+'-link')
             run([out/name,*args],name+'-rejected',-6)
             assert needle in (out/(name+'-rejected.log')).read_text()
+        mutant('mutant-payload-step','userspace/gallium/opengpu_native_uniform_emit.c',
+          '((uint32_t)delta & 0xfffu) << 20 | reg << 15',
+          '((uint32_t)(delta + 4) & 0xfffu) << 20 | reg << 15',
+          [sources/'full.vert',sources/'full.frag','legacy'], 'data, expected, bytes')
         mutant('mutant-no-resource-retain','userspace/gallium/opengpu_context.c',
           'pipe_resource_reference(&lease.resources[stage][slot],cb->buffer);',
           '(void)cb;', [sources/'full320.vert',sources/'full8.frag',out/'mutant-refs',1], 'bos[handle].handle')
@@ -180,5 +184,5 @@ def main():
           'f[F(FRAGMENT_VERSION)]=fs->abi_version;','f[F(FRAGMENT_VERSION)]=1;',
           [cases/'ordinary.vert',cases/'flat-mrt.frag',out/'mutant-abi',0], 'e.state.words[56]==m->abi_version')
     unchanged();assert snapshot(mesa,mb,libraries,drm,gpu)==external
-    print(f'NATIVE_GRAPHICS_V2_CPU PASS actualMesa lifecycle5 legacy308/301 negativeControls={a.negative_controls} units30 MMDdeps={len(dependencies)} external={len(external)} GPU=false submit=false')
+    print(f'NATIVE_GRAPHICS_V2_CPU PASS actualMesa lifecycle5 reference308/301 cursor294/286 negativeControls={a.negative_controls} units30 MMDdeps={len(dependencies)} external={len(external)} GPU=false submit=false')
 if __name__=='__main__':main()
