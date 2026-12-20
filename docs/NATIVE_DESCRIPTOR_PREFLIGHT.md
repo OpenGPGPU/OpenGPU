@@ -50,7 +50,7 @@ window moves. All older native/command/resource blocks end at or below GAB1's
 `[0x480,0x498)` and counters `[0x4a0,0x4c0)` retain their addresses. Frozen GDB1
 and the GAB1 advanced transport record are unchanged.
 
-The eight exact words are:
+GNP1 occupies eight words.
 
 | Word | Value | Meaning |
 | --- | --- | --- |
@@ -60,10 +60,10 @@ The eight exact words are:
 | 3 | `2048` | GNF bytes |
 | 4 | `2048` | GND bytes |
 | 5 | `512` | GFS bytes |
-| 6 | `15` | all draws, referenced states, typed compatibility, complete drain |
+| 6 | `15` or `31` | All draws, referenced states, typed compatibility, complete drain. Bit 4 adds [fragment buffers](#native-fragment-buffer-submission). |
 | 7 | `0` | reserved |
 
-The driver rejects any changed/unknown field or reserved bit. Missing presence
+The driver rejects any unknown feature, changed fixed field or nonzero reserved bit. Missing presence
 and older ABI paths make no optional MMIO reads. All writes, including zero
 strobes, fail; held reads, burst boundaries, aliases, reset and protected VM
 state do not mutate discovery. GNP presence is independent of advanced blending.
@@ -71,21 +71,93 @@ A custom integrated configuration with preflight alone has 80 discovery words
 and flags `0x17fff`; with advanced blending it has 88 words and flags `0x1ffff`.
 Neither custom configuration is the frozen v2 product qualification.
 
+## Native fragment buffer submission
+
+GNP1 word 6 bit 4 advertises GIR2 with image, storage, storage atomic and
+counter execution. The host requires the corresponding GCR1 bits 4, 5, 10
+and 8. Unknown features, missing services and a nonzero reserved word
+invalidate discovery. A device without GNP1 still performs no optional read.
+Linux reports `OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS` (14) as one only with
+protected sources, descriptor preflight, GIR2 support and an enabled MMU.
+
+The 128-byte `SUBMIT_NATIVE_BINNED` request retains the existing plan sizes.
+Two versions use `reserved[1]` for a pointer to an array of 88-byte
+`drm_opengpu_native_fragment_buffers` records in GFS order. The length is
+`states_bytes / 512`. Each record contains four storage views, a counter
+view and two 4-bit masks for readable and writable slots. The views name
+original GEM handles, offsets and lengths. Unused fields must be zero.
+
+| Version | Draw plan | `reserved[0]` |
+| --- | --- | --- |
+| 5 | Ordinary, 792 bytes | Zero |
+| 6 | Layered, 2056 bytes | Writable GNY2 completion view |
+
+Both versions use strict table bounds by default. Only these two versions
+accept `OPENGPU_FRAGMENT_BUFFER_BOUNDS` (bit 1). The independent uniform
+block flag remains subject to its own capability. These versions do not
+combine the texture or feedback pointer formats with buffer views.
+
+Linux retains the original objects, waits on producers and on prior
+readers of writable views, then builds private GIR2 and GSB1 records.
+The job holds its references and reservation fences through retirement.
+Tests checked the two submit versions, unsupported hardware, invalid
+pointers and ranges, permissions, aliases with code and completion,
+timed-out dependencies, unchanged output fences on rejection, closed
+handles, the copied RX instructions and the original mappings.
+The 32-bit i386, 64-bit x86 and AArch64 layout probes passed.
+
+Six AXI cases verified discovery. The independent Linux probe covered
+4,096 feature and prerequisite combinations. The ordinary 17×9 two-CU
+host test reads the extended feature word and exercises the load, atomic
+add and counter increment sequence used by the version 5 fixture.
+The Linux tests use modeled kernel primitives. RTL execution and ioctl
+tests are separate. Public shader lowering and advertised API limits
+remain open.
+
+```sh
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=4 -Dopengpu.simLowMem=1 \
+  -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.simHierarchy=GpuComputeUnit,Fp32PrimitiveRasterEngine,Rgba8BlendFmaEngine \
+  'set Test / parallelExecution := false' \
+  'runMain opengpu.elaboration.EmitNativeDescriptorPreflightAbi --check' \
+  'testOnly opengpu.system.NativeDescriptorPreflightCapabilitiesAxiSpec' \
+  'testOnly opengpu.graphics.NativeBinnedGraphicsHostAxiSpec -- -z "preflight GIR2" -z "execute a fragment image store"'
+# Linux
+set -e
+export OPENGPU_TEST_SANITIZERS=1 UBSAN_OPTIONS=halt_on_error=1
+out=$(mktemp -d)
+for name in native_preflight_discovery native_sources_discovery native_geometry_transport_discovery native_sample_transport; do
+  cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Idriver "driver/tests/opengpu_${name}_test.c" -o "$out/check"
+  "$out/check"
+  echo "$name passed"
+done
+rm -f "$out/check"
+rmdir "$out"
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_native_submit.py
+python3 -B scripts/test_native_sample_graphics.py
+python3 -B scripts/test_protected_tessellation_submit.py
+```
+
+Run `python3 -B scripts/test_native_layered_submit.py` with a compiler
+supporting native and `-m32` layouts on Linux or with Clang on macOS.
+
 ## Validation and reproduction
 
 The two enabled reader RTL cases cover a three-draw job with malformed final
 GND/GFS, strict advanced/integer admission, reordered tagged replies, descriptor
 and GFS memory backpressure, single-cycle cancellation, late memory faults,
 held begin/completion and healthy reuse. Negative cases observe zero child
-begin/draw offers accepted. Four AXI cases cover enabled/off and ABI1/2 native
-profiles. Two pure ABI/configuration cases and actual generator checks pass.
+begin/draw offers accepted. Six AXI cases cover disabled and enabled ABI 1 and ABI 2 profiles,
+protected sources and the optional buffer record. Two pure ABI/configuration cases and actual generator checks pass.
 The C discovery test checks the literal record and all 256 single-bit changes.
 Eight existing regression cases also pass: three off-profile native reader
 cases (snapshots/4 GiB, malformed admission, held cancellation), three vertex
 input cases (16 attributes, invalid layouts, 4 GiB), and the unchanged vertex
 shader/bin admission cases. The latter use existing actual 2CU, 4-lane/2-warp
 component fixtures; they are not full 2CU, 16-lane/8-warp product qualification.
-The 16 Scala cases and C tests do not demonstrate a protected GNJ ioctl.
+The preflight and regression cases cover the hardware and its discovery.
+The protected ioctl tests are described above.
 
 Use a short GPU-local temporary path for sbt's Unix socket. Cold compilation of
 the complete test sources needs 3 GiB; the selected simulations use 2 GiB.
