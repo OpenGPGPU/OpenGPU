@@ -373,6 +373,45 @@ The test does not provide graphics descriptor admission, host publication,
 cross-domain barriers or API conformance. The full-system case remains local;
 bounded shader, dispatcher and router cases provide routine CI feedback.
 
+## Fragment buffer tasks
+
+With `fragmentBuffersAvailable`, the shared fragment launch carries a storage
+table and an atomic counter table. Both are optional. The configuration
+requires the trusted graphics stage tag and both CU services. The draw owner
+checks the enabled tables against the draw identity and rejects unsupported
+versions, invalid aligned ranges and the early-depth side-effect-free promise.
+The selected tables stay with the draw across batches. Vertex launches clear
+both grants. The router snapshots each pair in its own slot, including while
+the CU is blocked. The system checks the fragment stage and agreement between
+all enabled table identities, including an enabled image table. It keeps the
+storage and counter leases asserted while graphics work is queued or waiting
+for completion consumption. The upstream owner must still validate and pin
+the tables, backing allocations and address space through drain.
+
+Two clients with the same local tag and different generations ran concurrently
+on two CUs. Changing inputs after admission did not change the accepted
+tables. Four lanes per task stored and read back 3, added 12 in total to a
+different storage word and incremented the fourth counter by 4. The test checks
+returned old values, every surrounding guard byte, write replies delayed by
+17 clocks and stalled retirement. Vertex and compute tags, mismatched owners,
+a stale descriptor, an inconsistent image and a disabled grant all trapped
+without a write. A subsequent counter task succeeded. Helper lanes read
+storage but only real lanes updated memory. An all-helper group issued no writes.
+
+The option defaults off. These checks cover the supplied tasks and tile draw
+admission. Native memory publication, Linux submission and public fragment
+limits require separate qualification.
+
+```sh
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
+  -Dopengpu.simHierarchy=GpuComputeUnit -Dopengpu.simLowMem=1 \
+  -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.system.GpuSystemFragmentBuffersSpec opengpu.graphics.KernelShaderStageImageRoutingSpec opengpu.graphics.SharedShaderTaskRouterSmallSpec opengpu.system.GpuSystemGraphicsImageSpec opengpu.system.GpuSystemGraphicsImageRoutedSpec' \
+  'testOnly opengpu.graphics.EarlyDepthFragmentShaderStageSpec opengpu.graphics.GraphicsImageDrawCaptureSpec opengpu.graphics.VertexFragmentImageAdmissionSpec opengpu.graphics.TypedTileFragmentImageElaborationSpec' \
+  'testOnly opengpu.system.GpuSystemStorageSpec opengpu.system.GpuSystemAtomicCounterSpec opengpu.system.GpuSystemStorageAtomicSpec'
+```
+
 ## Cached image-store publication
 
 A private-cache reader that joins an already-published L2 miss must still be
