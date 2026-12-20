@@ -40,6 +40,30 @@ class TypedBinnedFragmentImageElaborationSpec extends AnyFlatSpec {
     )
     assert(rtl.contains("imageTask"))
   }
+  it should "route GIR2 through both native binned owners with state preflight" in {
+    val cfg = GpuConfig(lanes = 4, warps = 2)
+    for (layered <- Seq(false, true)) {
+      val native = NativeBinnedGraphicsConfig(
+        engines = 1,
+        payload = None,
+        nativeGeometry = layered,
+        pagedCapacity = 65536,
+        fragmentBuffers = true
+      )
+      assert(native.descriptorPreflight)
+      val rtl = ChiselStage.emitCHIRRTL(
+        new MemoryNativeBinnedGraphicsPipeline(
+          cfg,
+          native,
+          SharedCuShaderConfig(2),
+          GraphicsConfig(screenWidth = 4, screenHeight = 4),
+          fragmentImageAvailable = true
+        )
+      )
+      assert(rtl.contains("fragmentBuffers") && rtl.contains("ShaderImagePublicationReader"))
+    }
+  }
+
   it should "expose the fragment image sideband through the native binned owner only when enabled" in {
     val cfg = GpuConfig(lanes = 4, warps = 2)
     val p = VertexShaderStageConfig(VertexInputFetchConfig(2, 2), 1)
@@ -57,7 +81,7 @@ class TypedBinnedFragmentImageElaborationSpec extends AnyFlatSpec {
     )
     val disabled =
       ChiselStage.emitCHIRRTL(new MemoryNativeBinnedGraphicsPipeline(cfg, native(1), SharedCuShaderConfig(1), g))
-    assert(!disabled.contains("imageTask"))
+    assert(!disabled.contains("imageTask") && !disabled.contains("fragmentBuffers"))
     for (engines <- Seq(1, 2)) {
       val enabled = ChiselStage.emitCHIRRTL(
         new MemoryNativeBinnedGraphicsPipeline(
@@ -68,7 +92,7 @@ class TypedBinnedFragmentImageElaborationSpec extends AnyFlatSpec {
           fragmentImageAvailable = true
         )
       )
-      assert(enabled.contains("imageTask"))
+      assert(enabled.contains("imageTask") && !enabled.contains("fragmentBuffers"))
     }
   }
 

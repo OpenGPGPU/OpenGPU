@@ -56,27 +56,31 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
     groupedTexture = groupedTexture,
     transformFeedback = transformFeedback
   )
-  private def host(local: Boolean, fragmentImages: Boolean = false) = new GpuHostSystemAxi(
-    graphics,
-    gpu,
-    numComputeUnits = if (groupedTexture) 4 else 2,
-    transactionsPerCu = if (fragmentImages) 8 else 4,
-    imageAvailable = fragmentImages,
-    nativeFragmentImages = fragmentImages,
-    fragCore = true,
-    sharedGraphics = true,
-    parallelGraphics = true,
-    memoryAxiDataBytes = 32,
-    instructionCacheSets = 4,
-    instructionCacheWays = 1,
-    vectorCacheSets = 4,
-    vectorCacheWays = 1,
-    exposePerformance = true,
-    nativeBinnedGraphics = Some(profile(local)),
-    visibilityQueries = visibilityQueries,
-    primitiveQueries = primitiveQueries,
-    tessellationNative = tessellationHostCompatibility
-  )
+  private def host(local: Boolean, fragmentImages: Boolean = false, fragmentBuffers: Boolean = false) =
+    new GpuHostSystemAxi(
+      graphics,
+      gpu,
+      numComputeUnits = if (groupedTexture) 4 else 2,
+      transactionsPerCu = if (fragmentBuffers) 16 else if (fragmentImages) 8 else 4,
+      storageAvailable = fragmentBuffers,
+      storageAtomicAvailable = fragmentBuffers,
+      atomicCounterAvailable = fragmentBuffers,
+      imageAvailable = fragmentImages,
+      nativeFragmentImages = fragmentImages,
+      fragCore = true,
+      sharedGraphics = true,
+      parallelGraphics = true,
+      memoryAxiDataBytes = 32,
+      instructionCacheSets = 4,
+      instructionCacheWays = 1,
+      vectorCacheSets = 4,
+      vectorCacheWays = 1,
+      exposePerformance = true,
+      nativeBinnedGraphics = Some(profile(local).copy(fragmentBuffers = fragmentBuffers)),
+      visibilityQueries = visibilityQueries,
+      primitiveQueries = primitiveQueries,
+      tessellationNative = tessellationHostCompatibility
+    )
   private def parkMemory(d: GpuHostSystemAxi): Unit = {
     // MMIO can advance the DUT between driver calls. Accept no memory request
     // until serviceMemoryMaster owns and records every AXI handshake.
@@ -747,6 +751,131 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       pop(); v
     }
   }
+  if (getClass == classOf[NativeBinnedGraphicsHostAxiSpec])
+    it should "preflight GIR2 and execute per-draw fragment buffers through Sv32" in {
+      simulate(host(local = false, fragmentImages = true, fragmentBuffers = true)) { d =>
+        initialize(d); val image = new Image(d); vm(d)
+        val fields = TypedFragmentStateLayout.fields(new TypedFragmentState(f))
+        def op(fn: Int, rd: Int, vs1: Int, vs2: Int = 0, form: Int = 0, opcode: Int = 0x2b): BigInt =
+          (BigInt(fn) << 26) | (BigInt(1) << 25) | (BigInt(vs2) << 20) | (BigInt(vs1) << 15) |
+            (BigInt(form) << 12) | (BigInt(rd) << 7) | opcode
+        def splat(rd: Int, n: Int): BigInt = op(23, rd, n, form = 3, opcode = 0x57)
+        // Load an addend from each draw's storage, accumulate it at byte 72 and
+        // increment counter 3. A helper lane can read but cannot contribute.
+        val effects = Vector(
+          BigInt("0104f057", 16),
+          splat(2, 0),
+          splat(3, 3),
+          splat(4, 4),
+          op(15, 10, 2, 4),
+          addi(3, 0, 72),
+          op(23, 5, 3, form = 4, opcode = 0x57),
+          op(24, 0, 10, 2),
+          op(25, 11, 2, 5, form = 1),
+          op(18, 12, 3)
+        )
+        (startup ++ effects ++ fragmentProgram.drop(startup.size)).zipWithIndex.foreach { case (v, i) =>
+          image.word(image.pa(0x402000 + 4 * i), v)
+        }
+        def root(h: Int) = image.region + 0x28000 + h * 0x400
+        def target(h: Int) = image.region + 0x29000 + h * 0x400
+        def put(va: BigInt, words: Seq[BigInt]): Unit =
+          words.zipWithIndex.foreach { case (v, i) => image.word(image.pa(va + i * 4), v) }
+        def prepare(): Unit = {
+          image.setup()
+          for (h <- 0 until 2) {
+            val state = image.region + 0x20000 + h * 512
+            image.patchRecord(state, fields, "image.version", 2)
+            image.patchRecord(state, fields, "image.address", root(h))
+            val storage = root(h) + 64; val counter = storage + 256
+            put(
+              root(h),
+              Seq[BigInt](
+                ShaderImagePublicationLayout.bufferMagic,
+                64,
+                2,
+                7,
+                8,
+                image.generation,
+                GraphicsStage.fragment,
+                0,
+                0,
+                0,
+                0,
+                1 + h,
+                storage,
+                2 - h,
+                counter,
+                0
+              )
+            )
+            def descriptor(address: BigInt, base: BigInt, size: Int): Unit =
+              put(
+                address,
+                Seq[BigInt](
+                  opengpu.core.memory.StorageDescriptorLayout.magic,
+                  64,
+                  1,
+                  7,
+                  8,
+                  image.generation,
+                  0,
+                  1,
+                  1,
+                  1,
+                  base,
+                  base + size,
+                  0,
+                  base,
+                  base + math.max(64, size),
+                  0
+                )
+              )
+            descriptor(storage, target(h), 128)
+            descriptor(counter, target(h) + 128, 32)
+            for (i <- 0 until 192) image.memory(image.pa(target(h) + i)) = 0xa5
+            image.word(image.pa(target(h) + 4), 3 + h)
+            image.word(image.pa(target(h) + 72), 100 + h)
+            image.word(image.pa(target(h) + 140), 150 + h)
+          }
+          axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
+        }
+        def check(n: BigInt): Unit = for (h <- 0 until 2; i <- 0 until 192) {
+          val expected = Map[Int, BigInt](4 -> (3 + h), 72 -> (100 + h + n * (3 + h)), 140 -> (150 + h + n))
+          val byte = expected.get(i & ~3).map(w => ((w >> ((i % 4) * 8)) & 255).toInt).getOrElse(0xa5)
+          assert(image.memory(image.pa(target(h) + i)) == byte, s"draw=$h byte=$i samples=$n expected=$byte")
+        }
+        // Only the second root is malformed. Preflight must reject it before the first draw can write.
+        prepare(); image.word(image.pa(root(1) + 60), 1)
+        image.submit(190); image.run(status = 1, id = 190)
+        assert(image.reads.contains(image.pa(root(1))) && image.writes.isEmpty); check(0); image.pop()
+        prepare(); image.word(image.pa(root(1) + 48), image.region + 0x10000)
+        image.submit(191); image.run(status = 2, id = 191); assert(image.writes.isEmpty); check(0); image.pop()
+        prepare(); image.submit(192)
+        def accesses(xs: Iterable[BigInt]) = xs
+          .filter(a => a >= image.pa(root(0)) && a < image.pa(target(1) + 192))
+          .groupBy(identity)
+          .toSeq
+          .sortBy(_._1)
+          .map { case (a, x) => s"${(a - image.pa(image.region)).toString(16)}:${x.size}" }
+        try image.run(id = 192)
+        catch {
+          case e: org.scalatest.exceptions.TestFailedException =>
+            fail(
+              s"fragment resource reads=${accesses(image.reads)} writes=${accesses(image.writes)}: ${e.getMessage}",
+              e
+            )
+        }
+        assert(image.expectedPassingSamples > 0 && image.expectedPassingSamples % 2 == 0)
+        check(image.expectedPassingSamples / 2)
+        for (h <- 0 until 2) {
+          assert(image.reads.count(_ == image.pa(root(h))) >= 2)
+          assert(image.reads.contains(image.pa(root(h) + 64)) && image.reads.contains(image.pa(root(h) + 320)))
+          assert(image.writes.contains(image.pa(target(h) + 64)) && image.writes.contains(image.pa(target(h) + 128)))
+        }
+        image.verify(); image.pop()
+      }
+    }
   if (getClass == classOf[NativeBinnedGraphicsHostAxiSpec])
     it should "execute a fragment image store through the native host" in {
       simulate(host(local = false, fragmentImages = true)) { d =>

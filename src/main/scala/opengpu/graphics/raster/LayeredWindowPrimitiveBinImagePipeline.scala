@@ -53,8 +53,56 @@ class LayeredWindowPrimitiveBinImagePipeline(
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      engines: Int,
+      pageBytes: Int,
+      writeCredits: Int,
+      tileSlots: Int,
+      pagedCapacity: Int,
+      storage: TypedTileColorConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      fragmentPixelMask: Boolean,
+      rasterCenterCoverage: Boolean
+  ) = this(
+    config,
+    p,
+    f,
+    shared,
+    g,
+    engines,
+    pageBytes,
+    writeCredits,
+    tileSlots,
+    pagedCapacity,
+    storage,
+    useSramBlackBoxes,
+    payload,
+    payloadOwner,
+    groupedTexture,
+    fragmentImageAvailable,
+    sampleShading,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    fragmentPixelMask,
+    rasterCenterCoverage,
+    false
+  )
+
   require(engines >= 1 && engines <= 4 && p.varyings == f.varyings && f.colors == 4)
   private val sharedConfig = shared; private val payloadConfig = payload
   private val metadataId = writeCredits; private val producerId = writeCredits + (if (pagedCapacity > 0) 1 else 0)
@@ -74,7 +122,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
         imageAvailable = fragmentImageAvailable,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val grouped =
@@ -113,6 +162,7 @@ class LayeredWindowPrimitiveBinImagePipeline(
         fragmentImageAvailable,
         sampleShading = sampleShading,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable,
         rasterSampleMask = rasterSampleMask,
         fragmentPixelMask = fragmentPixelMask,
         rasterCenterCoverage = rasterCenterCoverage
@@ -127,7 +177,8 @@ class LayeredWindowPrimitiveBinImagePipeline(
       shared.taskIdWidth,
       shaderPayload = payload,
       imageAvailable = fragmentImageAvailable,
-      fragmentInterpolationAvailable = fragmentInterpolationAvailable
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
   private object State extends ChiselEnum { val idle, validate, admit, start, run, closing, finish, complete = Value }

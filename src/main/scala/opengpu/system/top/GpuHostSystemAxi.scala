@@ -188,6 +188,11 @@ class GpuHostSystemAxi(
   require(!imageAtomicAvailable || imageAvailable, "image atomics require image execution")
   require(!imageFloatExchangeAvailable || imageAtomicAvailable, "float image exchange requires image atomic execution")
   require(!storageAtomicAvailable || storageAvailable, "storage atomics require storage execution")
+  private val nativeFragmentBuffers = nativeBinnedGraphics.exists(_.fragmentBuffers)
+  require(
+    !nativeFragmentBuffers || (nativeFragmentImages && storageAvailable && atomicCounterAvailable),
+    "fragment buffer publication requires native image, storage and counter execution"
+  )
   require(
     !nativeFragmentImages || (imageAvailable && nativeBinnedGraphics.nonEmpty && sharedGraphics),
     "native fragment images require an image-enabled shared-CU binned host"
@@ -658,6 +663,7 @@ class GpuHostSystemAxi(
         geometryAvailable = tessellationNative || nativeBinnedGraphics.exists(_.nativeGeometry),
         tessellationAvailable = tessellationNative,
         graphicsImageAvailable = nativeFragmentImages,
+        fragmentBuffersAvailable = nativeFragmentBuffers,
         imageAtomicAvailable = imageAtomicAvailable,
         storageAtomicAvailable = storageAtomicAvailable,
         evaluationPatchAvailable = jointTessellationNative || jointTessellationGeometryNative,
@@ -823,6 +829,7 @@ class GpuHostSystemAxi(
               hostShaderTasksPerClient,
               localPayload,
               imageAvailable = nativeFragmentImages,
+              fragmentBuffersAvailable = nativeFragmentBuffers,
               legacyGeometry = nativeBinnedGraphics.exists(_.nativeGeometry),
               tessellationImageAvailable = tessellationFragmentImages,
               evaluationPatchAvailable = jointTessellationNative || jointTessellationGeometryNative,
