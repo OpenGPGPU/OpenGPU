@@ -440,6 +440,43 @@ class SampleByteOracleTests(unittest.TestCase):
         self.assertEqual(oracle.resolved_pixel('rgba8-srgb-sample0', 4, 3), bytes((255, 0, 0, 13)))
 
 
+class VertexFeedbackTests(unittest.TestCase):
+    def test_two_triangles_and_guard_bytes(self):
+        from native_vertex_feedback import feedback_bytes
+        position = (-1., -1., 0., 1.)
+        captured = (-.5, 0., 2., 4.)
+        record = struct.pack('<9f', *position, *captured, 4.)
+        packed, separate = (feedback_bytes(split, 2) for split in (False, True))
+        self.assertEqual(packed[64:100], record)
+        self.assertEqual(packed[64:172], packed[172:280])
+        self.assertEqual(packed[280:], b'\x5a' * 232)
+        self.assertEqual(separate[64:80], record[:16])
+        self.assertEqual(separate[320:336], record[16:32])
+        self.assertEqual(separate[448:472], struct.pack('<6f', 4, 8, 4, 4, 8, 4))
+        self.assertEqual(separate[160:320], b'\x5a' * 160)
+        self.assertEqual(separate[416:448], b'\x5a' * 32)
+        self.assertEqual(separate[472:], b'\x5a' * 40)
+
+    def test_eviction_and_restore_reject_stale_counts_or_varyings(self):
+        from native_vertex_feedback import check_checkpoint
+        root = 0x80401234
+        control = [0] * 128
+        control[:14] = (0x47544601, 512, 1, 4, 1, 19, 31, 2, 2, 3, 4, 4, 1, 0)
+        control[28:42] = (48, 0, 48, 0, 12, 0, 0, 0, 1, 0, 3, 0, 0, root)
+        control[48:57] = (*range(8), 68)
+        final = control.copy()
+        final[3] = 5
+        final[28:44] = (96, 0, 96, 0, 24, 0, 0, 0, 2, 0, 6, 0, 0, root, 0, 6)
+        check_checkpoint(tuple(control), tuple(final), root, True, 1)
+        for words in (control, final):
+            for index in (3, 8, 28, 32, 36, 37, 38, 41, 56):
+                words[index] ^= 1
+                with self.subTest(record='restore' if words is control else 'evict', index=index):
+                    with self.assertRaises(ValueError):
+                        check_checkpoint(tuple(control), tuple(final), root, True, 1)
+                words[index] ^= 1
+
+
 class SampleControllerGuardTests(unittest.TestCase):
     def test_gles_dither_controller_selects_gss7_for_both_variants(self):
         args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
