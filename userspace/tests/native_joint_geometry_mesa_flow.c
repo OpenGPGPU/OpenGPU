@@ -2296,7 +2296,7 @@ static struct opengpu_native_joint_view make_texture_bindings(struct pipe_screen
  * this synthetic capability to a live owner or create an extra fence. */
 static int uniform_bounds_parameter(unsigned param, uint64_t *value)
 {
-    if (param != OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS)
+    if (param != OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS && param != OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS)
         return parameter(param, value);
     *value = 1;
     return 0;
@@ -2305,7 +2305,7 @@ static int reject_bounded_joint(unsigned long request, void *argument)
 {
     struct drm_opengpu_submit_tessellation_joint_geometry *job = argument;
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY);
-    assert(job->joint.flags == 1 && job->joint.range_count && !job->joint.fence_seqno);
+    assert(job->joint.flags == 5 && job->joint.range_count && !job->joint.fence_seqno);
     errno = EIO;
     return -1;
 }
@@ -2319,8 +2319,10 @@ static void check_joint_uniform_flags(struct pipe_context *pipe,
     native_parameter_query = uniform_bounds_parameter;
     resource_ioctl = reject_bounded_joint;
     assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe, 1));
+    assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe, 1));
     assert(opengpu_native_joint_build_source_submit(owner, 0, 1, &fence) < 0);
     assert(errno == EIO && fence == 0xabcd);
+    assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe, 0));
     assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe, 0));
     resource_ioctl = saved_ioctl;
     native_parameter_query = saved_parameter;

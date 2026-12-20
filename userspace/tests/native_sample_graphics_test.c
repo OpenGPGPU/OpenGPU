@@ -63,6 +63,11 @@ static void discovery(void)
             assert(!opengpu_native_sample_runtime_validate(&out));
             out.limits.uniform_bounds=false;
             assert(opengpu_native_sample_runtime_validate(&out)==-EPROTO);
+        } else if (observed[i].address==0x4f8 && bit==5) {
+            assert(!error && out.limits.vertex_bounds && !out.limits.fragment_buffers && out.observed[i].value==47);
+            assert(!opengpu_native_sample_runtime_validate(&out));
+            out.limits.vertex_bounds=false;
+            assert(opengpu_native_sample_runtime_validate(&out)==-EPROTO);
         } else if (observed[i].address==0x4f8 && bit==4) {
             assert(!error && out.limits.fragment_buffers && out.observed[i].value==31);
             assert(!opengpu_native_sample_runtime_validate(&out));

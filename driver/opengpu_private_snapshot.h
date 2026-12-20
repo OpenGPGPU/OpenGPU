@@ -33,6 +33,12 @@ struct opengpu_private_snapshot *opengpu_private_snapshot_create(
 /* Select only on a fresh owner when all intended graphics providers support
  * bounded uniform blocks. This private choice never enables compute bounds. */
 int opengpu_private_snapshot_enable_uniform_bounds(struct opengpu_private_snapshot *owner);
+/* The input builder validates the original layout before selecting the
+ * private version. Other descriptor fields and source bytes stay intact. */
+int opengpu_private_snapshot_enable_vertex_bounds(struct opengpu_private_snapshot *owner);
+bool opengpu_private_snapshot_vertex_bounds(const struct opengpu_private_snapshot *owner);
+int opengpu_private_snapshot_bound_vertex_draw(struct opengpu_private_snapshot *owner,
+    u32 segment, size_t draw_offset);
 void opengpu_private_snapshot_uniform_root(const struct opengpu_private_snapshot *owner,
     unsigned char *root, u32 active_mask);
 /* Typed builders may only append for their accepted context in BUILD. */

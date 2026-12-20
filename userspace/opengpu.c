@@ -233,6 +233,12 @@ int opengpu_has_native_fragment_buffers(int fd)
     return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
 }
 
+int opengpu_has_vertex_attribute_bounds(int fd)
+{
+    struct drm_opengpu_param param = {.param = OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS};
+    return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
+}
+
 int opengpu_has_graphics_uniform_bounds(int fd)
 {
     struct drm_opengpu_param param = {.param = OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS};

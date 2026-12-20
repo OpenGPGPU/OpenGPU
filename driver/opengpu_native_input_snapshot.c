@@ -88,6 +88,7 @@ static int native_input_patch(struct opengpu_private_snapshot *owner,
 {
     struct input_view *views;
     u32 used=0,count=0,index_format,mode,version,attributes,varyings,vs_version;
+    const bool bounded=opengpu_private_snapshot_vertex_bounds(owner);
     bool work;
     int ret=-EINVAL;
     if(!owner || !raw || !plan || !resolve || !capacity || capacity>255 || (offset&63u) ||
@@ -157,7 +158,9 @@ static int native_input_patch(struct opengpu_private_snapshot *owner,
         if(i==18 && (((source->offset|source->bytes)&63u) ||
             (u64)(7u+4u*attributes+4u*varyings+(vs_version==2))*capacity*4u>source->bytes))goto done;
     }
-    for(u32 a=0;a<16;a++)if(input_word(raw,attribute_words[a].enabled) && !mode && work) {
+    /* In bounded mode only the per-component logical range moves to the
+     * fetcher. Physical spans, alignment and all non-attribute views stay strict. */
+    for(u32 a=0;!bounded && a<16;a++)if(input_word(raw,attribute_words[a].enabled) && !mode && work) {
         const struct attribute_words *w=&attribute_words[a];u32 b=input_word(raw,w->binding),format=input_word(raw,w->format);
         u32 divisor=input_word(raw,binding_words[b].divisor),stride=input_word(raw,binding_words[b].stride);
         u64 index;
@@ -180,7 +183,7 @@ static int native_input_patch(struct opengpu_private_snapshot *owner,
         if(!ret)ret=input_relocate(owner,segment,offset,w->allocation_limit,v,v->line_end-v->page,true);
         if(ret)goto done;
     }
-    ret=0;
+    ret=bounded?opengpu_private_snapshot_bound_vertex_draw(owner,segment,(size_t)offset):0;
 done:
     kvfree(views);return ret;
 }

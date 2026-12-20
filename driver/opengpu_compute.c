@@ -462,6 +462,10 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
         args->value = opengpu_native_fragment_buffers_supported(&gpu->hw.native_sources,
             gpu->hw.native_descriptor_preflight, gpu->mmu.enabled);
         break;
+    case OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS:
+        args->value = opengpu_vertex_attribute_bounds_supported(&gpu->hw.native_sources,
+            gpu->hw.native_descriptor_preflight, gpu->mmu.enabled);
+        break;
     case OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS:
         args->value = opengpu_graphics_uniform_bounds_supported(&gpu->hw.native_sources,
             gpu->hw.native_descriptor_preflight, gpu->mmu.enabled);

@@ -10,6 +10,7 @@
 #include "opengpu_uniform_abi.h"
 #include "opengpu_geometry_uniform_abi.h"
 #include "opengpu_native_binned_abi.h"
+#include "opengpu_native_preflight_abi.h"
 #include "opengpu_native_layered_abi.h"
 #include "opengpu_protected_feedback.h"
 #include "opengpu_protected_tessellation_joint_abi.h"
@@ -76,7 +77,7 @@ struct opengpu_private_snapshot {
     struct snapshot_resource *resources;
     struct snapshot_feedback *feedback;
     enum snapshot_phase phase;
-    bool uniform_bounds;
+    bool uniform_bounds, vertex_bounds;
     u32 count, resource_count;
     const struct snapshot_segment *joint_root;
     struct opengpu_private_snapshot_joint_request joint_request;
@@ -187,12 +188,52 @@ struct opengpu_private_snapshot *opengpu_private_snapshot_create(
     return owner;
 }
 
+static bool snapshot_policy_mutable(const struct opengpu_private_snapshot *owner)
+{
+    return owner && owner->phase == SNAPSHOT_BUILD && !owner->segments &&
+        !owner->resources && !owner->feedback;
+}
+
 int opengpu_private_snapshot_enable_uniform_bounds(struct opengpu_private_snapshot *owner)
 {
-    if (!owner || owner->phase != SNAPSHOT_BUILD || owner->segments ||
-        owner->resources || owner->feedback)
+    if (!snapshot_policy_mutable(owner))
         return -EINVAL;
     owner->uniform_bounds = true;
+    return 0;
+}
+
+int opengpu_private_snapshot_enable_vertex_bounds(struct opengpu_private_snapshot *owner)
+{
+    if (!snapshot_policy_mutable(owner))
+        return -EINVAL;
+    owner->vertex_bounds = true;
+    return 0;
+}
+
+bool opengpu_private_snapshot_vertex_bounds(const struct opengpu_private_snapshot *owner)
+{
+    return owner && owner->vertex_bounds;
+}
+
+int opengpu_private_snapshot_bound_vertex_draw(struct opengpu_private_snapshot *owner,
+    u32 id, size_t draw_offset)
+{
+    const size_t version = OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_INPUT_VERSION_WORD * 4u;
+    struct snapshot_segment *segment;
+    u32 layout;
+
+    if (!opengpu_private_snapshot_vertex_bounds(owner) || owner->phase != SNAPSHOT_BUILD ||
+        (draw_offset & 63u))
+        return -EINVAL;
+    segment = snapshot_segment_find(owner, id);
+    if (!segment || !segment->staging || segment->executable || segment->feedback ||
+        segment->bytes < OPENGPU_NATIVE_BINNED_DRAW_BYTES ||
+        draw_offset > segment->bytes - OPENGPU_NATIVE_BINNED_DRAW_BYTES ||
+        opengpu_private_snapshot_read32(owner, id, draw_offset + version, &layout) ||
+        (layout != 1 && layout != 2))
+        return -EINVAL;
+    snapshot_put32((unsigned char *)segment->staging + draw_offset + version,
+        layout | OPENGPU_NATIVE_PREFLIGHT_INPUT_BOUNDS_FLAG);
     return 0;
 }
 

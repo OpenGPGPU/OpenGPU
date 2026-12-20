@@ -45,6 +45,7 @@ int opengpu_native_draw_encode_v2(const struct opengpu_native_draw_request_v2 *r
     const struct opengpu_native_draw_request_v2 captured=*request,*r=&captured;
     if(!r->context || !r->source || !r->state_count || r->state_handle>=r->state_count ||
         !r->width || !r->height || r->sample_mode>2 || r->topology>6 || !r->instances ||
+        (uint64_t)r->first_vertex+r->count>(UINT64_C(1)<<32) ||
         opengpu_native_graphics_source_matches_v2(r->source,r->context) ||
         opengpu_native_graphics_source_describe_v2(r->source,&storage)){errno=EINVAL;return -1;}
     const struct opengpu_native_graphics_source_description_v2 *s=&storage;
@@ -100,7 +101,7 @@ int opengpu_native_draw_encode_v2(const struct opengpu_native_draw_request_v2 *r
             if (((binding->view.offset+a->offset)&mask) || (binding->stride&mask)) {
                 errno=EINVAL;return -1;
             }
-            if (r->count) {
+            if (r->count && !opengpu_pipe_vertex_attribute_bounds(r->context)) {
                 uint64_t index=binding->divisor ? (uint64_t)r->base_instance+(r->instances-1)/binding->divisor :
                     (uint64_t)r->first_vertex+r->count-1;
                 unsigned element=(a->format>=20 && a->format<=23) ? 4 : a->components*bytes;

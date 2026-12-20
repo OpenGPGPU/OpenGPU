@@ -762,6 +762,38 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
         assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
         assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence));
         assert(graphics_bounds_queries==queries+6 && native_transport_calls==calls+6);
+
+        struct opengpu_native_draw_encoding short_draw;
+        assert(opengpu_pipe_set_vertex_attribute_bounds(NULL,1)<0 && errno==EINVAL);
+        assert(opengpu_pipe_set_vertex_attribute_bounds(pipe,1)<0 && errno==EOPNOTSUPP);
+        vertex_bounds_reply=UINT64_C(0x100000001);
+        assert(opengpu_pipe_set_vertex_attribute_bounds(pipe,1)<0 && errno==EOPNOTSUPP);
+        request.bindings[0].view.bytes=43;
+        assert(opengpu_native_draw_encode(&request,&short_draw)<0 && errno==EINVAL);
+        vertex_bounds_reply=1;
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe,1));
+        request.bindings[0].stride=15;
+        assert(opengpu_native_draw_encode(&request,&short_draw)<0 && errno==EINVAL);
+        request.bindings[0].stride=16;
+        request.first_vertex=UINT32_MAX;
+        assert(opengpu_native_draw_encode(&request,&short_draw)<0 && errno==EINVAL);
+        request.first_vertex=0;
+        assert(!opengpu_native_draw_encode(&request,&short_draw));
+        assert(short_draw.plan.bindings[0].bytes==43 && short_draw.draw.words[327]==2);
+        request.bindings[0].view.bytes=48;
+        submission.plans=&short_draw.plan;
+        vertex_bounds_reply=0;
+        sequence=0x1234;
+        assert(opengpu_native_graphics_submit(pipe,&submission,&sequence)<0 && errno==EOPNOTSUPP);
+        assert(sequence==0x1234 && native_transport_calls==calls+6);
+        vertex_bounds_reply=1;
+        native_transport_flags=4;
+        assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence));
+        assert(native_transport_calls==calls+7 && sequence==0xf00d12345678ull);
+        submission.plans=&encoded.plan;
+        native_transport_flags=0;
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe,0));
+        vertex_bounds_reply=0;
     }
 #ifdef OPENGPU_CS_NATIVE_KERNEL
     assert(observation && native_session);
@@ -771,6 +803,8 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
 #if !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
     if(!native_kernel_records){
         graphics_native_test_uniform_capability(native_session);
+        vertex_bounds_reply=1;
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe,1));
         graphics_bounds_reply=1;
         assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
     }
@@ -779,6 +813,8 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
     assert(!opengpu_native_graphics_submit(pipe,&submission,&sequence)&&sequence);
 #if !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
     if(native_kernel_records==1){
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe,0));
+        vertex_bounds_reply=0;
         assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
         graphics_bounds_reply=0;
     } else {

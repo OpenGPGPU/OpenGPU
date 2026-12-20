@@ -37,8 +37,9 @@ int main(void)
     for(u32 features=0;features<256;features++){
         valid();registers[0x4f8/4]=features;memset(&out,0x5a,sizeof(out));before=out;
         bool ok=probe(2,0x1fffff,caps,0x540,&out,&layered,&sample);
-        assert(ok==(features==15 || features==31));
-        if(ok)assert(out.available && layered && sample && out.fragment_buffers==(features==31));
+        assert(ok==(features==15 || features==31 || features==47 || features==63));
+        if(ok)assert(out.available && layered && sample && out.fragment_buffers==!!(features&16) &&
+            out.vertex_bounds==!!(features&32));
         else assert(!memcmp(&before,&out,sizeof(out)));
     }
     for(u32 mask=0;mask<512;mask++){

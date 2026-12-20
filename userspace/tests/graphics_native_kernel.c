@@ -45,11 +45,12 @@ void graphics_native_test_uniform_capability(struct native_kernel_session *s)
 {
     assert(s && !s->profile && !s->head);
     s->gpu.hw.native_sources.uniform_bounds=true;
+    s->gpu.hw.native_sources.vertex_bounds=true;
 }
 void graphics_native_check_uniform_policies(struct native_kernel_session *s)
 {
     assert(s && !s->profile);
-    check_queued_uniform_policies(s,0xfff);
+    check_queued_uniform_policies(s,0xfff,48);
 }
 #endif
 
