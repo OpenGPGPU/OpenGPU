@@ -157,13 +157,17 @@ python3 -B scripts/test_native_sample_owner_oracle.py
 
 ## Joint geometry draws
 
-The five-stage path accepts late-test version 3 only with both GJP6
-sample inputs and GSS7 ordered dither. It accepts version 1 for ordinary
-writes. Alpha to coverage remains unsupported on this joint route. The
-Linux ASan/UBSan snapshot test exercised all three domains, rejection of
-missing permissions and unsupported versions, mutation after capture and
-retirement. The sanitized Mesa producer passed both GSS7 settings and the
-GSS6 floating-point control.
+The five-stage path accepts ordinary writes with late-test version 1.
+The other versions require GJP6 sample inputs and the corresponding
+features of the sample host. Version 2 enables alpha to coverage, version
+3 enables ordered dither and version 4 combines them. A GSS6 host without
+dither accepts version 2 and rejects versions 3 and 4.
+
+The Linux ASan/UBSan snapshot test exercised all three domains, rejection
+of missing permissions and unsupported versions, mutation after capture
+and retirement. The sanitized Mesa producer passed the GSS6 floating-point
+control with alpha to coverage enabled and disabled. With alpha to coverage
+enabled, it also passed both GSS7 dither settings.
 
 Two original Gallium isoline patch draws on the same model blended
 per-sample shader outputs into linear RGBA8 using Multiply. The checker
