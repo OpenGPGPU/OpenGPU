@@ -8,28 +8,41 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-/** Two independent native stage endpoints on opposite pairs of one four-CU pool. */
-private[graphics] class NativeTextureDualClusterHarness extends Module {
+/** One active native stage endpoint per physical cluster. Keep the other pool clients idle. */
+private[graphics] class NativeTextureRateHarness(cus: Int) extends Module {
+  require(cus == 2 || cus == 4)
+  private val clusters = cus / 2
+  private val checked = cus == 2
+  // The two-CU joint host combines its renderer and tessellation clients.
+  private val clients = if (checked) 14 else 3
   private val config = GpuConfig()
   val io = IO(new Bundle {
-    val native = Vec(2, new NativeShaderTextureIO(config))
-    val dataRequest = Vec(2, Decoupled(new ComputeMemoryRequest(config, 64, 16)))
-    val dataResponse = Vec(2, Flipped(Decoupled(new ComputeMemoryResponse(64, 16))))
-    val pageWalk = Vec(2, Decoupled(new ComputeMemoryRequest(config, 64, 4)))
-    val pageWalkResponse = Vec(2, Flipped(Decoupled(new ComputeMemoryResponse(64, 4))))
-    val groupFire = Output(Vec(2, Bool()))
-    val groupTag = Output(Vec(2, UInt(32.W)))
-    val replyFire = Output(Vec(2, Bool()))
-    val replyTag = Output(Vec(2, UInt(32.W)))
-    val replyTaps = Output(Vec(2, UInt(3.W)))
-    val replyReads = Output(Vec(2, UInt(3.W)))
+    val native = Vec(clusters, new NativeShaderTextureIO(config, uniformAvailable = checked, sixStageTexture = checked))
+    val dataRequest = Vec(clusters, Decoupled(new ComputeMemoryRequest(config, 64, 16)))
+    val dataResponse = Vec(clusters, Flipped(Decoupled(new ComputeMemoryResponse(64, 16))))
+    val pageWalk = Vec(clusters, Decoupled(new ComputeMemoryRequest(config, 64, 4)))
+    val pageWalkResponse = Vec(clusters, Flipped(Decoupled(new ComputeMemoryResponse(64, 4))))
+    val groupFire = Output(Vec(clusters, Bool()))
+    val groupTag = Output(Vec(clusters, UInt(32.W)))
+    val replyFire = Output(Vec(clusters, Bool()))
+    val replyTag = Output(Vec(clusters, UInt(32.W)))
+    val replyTaps = Output(Vec(clusters, UInt(3.W)))
+    val replyReads = Output(Vec(clusters, UInt(3.W)))
     val busy = Output(Bool())
   })
   private val pool = Module(
-    new NativeRgba8TexturePool(config, numComputeUnits = 4, clients = 3, sharedOutstandingRows = 128)
+    new NativeRgba8TexturePool(config, numComputeUnits = cus, clients = clients, sharedOutstandingRows = 128)
   )
-  for (c <- 0 until 2) {
-    val endpoint = Module(new NativeShaderTextureUnit(config, stage = c, groupedTexture = true))
+  for (c <- 0 until clusters) {
+    val endpoint = Module(
+      new NativeShaderTextureUnit(
+        config,
+        stage = c,
+        groupedTexture = true,
+        uniformAvailable = checked,
+        sixStageTexture = checked
+      )
+    )
     // The public native interface omits only the internal grouped service port.
     for ((name, field) <- io.native(c).elements) { field <> endpoint.io.elements(name) }
     pool.io.client(c) <> endpoint.io.grouped.get
@@ -43,11 +56,13 @@ private[graphics] class NativeTextureDualClusterHarness extends Module {
     io.pageWalk(c) <> pool.io.pageWalk(c)
     pool.io.pageWalkResponse(c) <> io.pageWalkResponse(c)
   }
-  private val idle = pool.io.client(2)
-  idle.request.valid := false.B; idle.request.bits := 0.U.asTypeOf(idle.request.bits)
-  idle.response.ready := true.B; idle.cancelGroup.valid := false.B
-  idle.cancelGroup.bits := 0.U.asTypeOf(idle.cancelGroup.bits); idle.invalidate := false.B
-  pool.io.cuMask(2) := 0.U
+  for (c <- clusters until clients) {
+    val idle = pool.io.client(c)
+    idle.request.valid := false.B; idle.request.bits := 0.U.asTypeOf(idle.request.bits)
+    idle.response.ready := true.B; idle.cancelGroup.valid := false.B
+    idle.cancelGroup.bits := 0.U.asTypeOf(idle.cancelGroup.bits); idle.invalidate := false.B
+    pool.io.cuMask(c) := 0.U
+  }
   pool.io.satp := 0.U; pool.io.flush.valid := false.B
   pool.io.flush.bits := 0.U.asTypeOf(pool.io.flush.bits)
   pool.io.invalidate := false.B; pool.io.cancel := false.B; io.busy := pool.io.busy
@@ -63,7 +78,7 @@ class NativeTextureDualClusterRateSpec extends AnyFlatSpec {
       (if (parameter) BigInt(0) else BigInt(10) << 7) | 0x2b
 
   it should "sustain two four-tap native samples per cycle across both physical clusters" in {
-    simulate(new NativeTextureDualClusterHarness) { d =>
+    simulate(new NativeTextureRateHarness(4)) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       val sharedBytes = mutable.Map.empty[BigInt, Int]
       val metadata = (0 until 2).map { c =>

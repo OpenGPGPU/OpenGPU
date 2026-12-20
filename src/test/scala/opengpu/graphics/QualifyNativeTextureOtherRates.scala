@@ -8,16 +8,21 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
 private[graphics] object NativeTextureRateFixtures {
-  val profiles = Vector("trilinear", "misses", "bank-conflicts", "dependent")
+  val cus = sys.props.getOrElse("opengpu.textureRateCUs", "4").toInt
+  require(cus == 2 || cus == 4, "expected two or four CUs")
+  val clusters = 0 until (cus / 2)
+  private val otherRates = Vector("trilinear", "misses", "bank-conflicts", "dependent")
+  val profiles = if (cus == 2) "bilinear" +: otherRates else otherRates
   def fp(f: Float): BigInt = BigInt(java.lang.Float.floatToRawIntBits(f).toLong & 0xffffffffL)
   def width(p: String): Int =
     if (p == "misses") 128 else if (p == "bank-conflicts") 3 else if (p == "trilinear") 4 else 2
   def height(p: String): Int = width(p)
-  def pitch(p: String): Int = if (p == "misses") 512 else 64
+  def pitch(p: String): Int = if (p == "misses") 512 else if (p == "bilinear") 8 else 64
   def base(c: Int): BigInt = BigInt(0x20000 + c * 0x40000)
   def limit(p: String, c: Int): BigInt = base(c) + (if (p == "misses") 65536 else 4096)
   def raw(p: String, c: Int, level: Int, x: Int, y: Int): BigInt = {
     val rgb = p match {
+      case "bilinear"  => return Vector[BigInt](0x11233444L, 0x55667788L, 0x9aaabbcdL, 0xddeeff01L)(2 * y + x)
       case "dependent" =>
         Vector(if ((x == 0) == (c == 0)) 255 else 0, if (y == 0) 0 else 255, if ((x ^ y) == 0) 0 else 255)
       case "trilinear"      => Vector(32, 64, 96).map(_ + level * 128 + c * 8)
@@ -74,6 +79,12 @@ private[graphics] object NativeTextureRateFixtures {
       stage = c,
       offset = offset
     )
+    if (cus == 2) {
+      // GXR2 and GXB2, using the checked map for private slot zero and API unit zero.
+      put(root + offset, BigInt("47585202", 16))
+      put(root + offset + 18 * 4, 1)
+      put(bindings + offset, BigInt("47584202", 16))
+    }
     put(images + offset + 10 * 4, if (p == "trilinear") 1 else 0)
     put(images + offset + 11 * 4, width(p)); put(images + offset + 12 * 4, height(p))
     put(images + offset + 15 * 4, base(c)); put(images + offset + 16 * 4, limit(p, c))
@@ -119,7 +130,7 @@ private[graphics] object NativeTextureRateFixtures {
       for (y <- 0 until h; x <- 0 until w) put(data + y * pitch(p) + x * 4, raw(p, c, level, x, y))
     }
   }
-  def validate(): Unit = for (p <- profiles; c <- 0 until 2) {
+  def validate(): Unit = for (p <- profiles; c <- clusters) {
     val bytes = mutable.Map.empty[BigInt, Int]
     def put(a: BigInt, v: BigInt): Unit = for (b <- 0 until 4) bytes(a + b) = ((v >> (8 * b)) & 255).toInt
     install(p, c, put, (a, v) => bytes(a) = v)
@@ -135,7 +146,7 @@ private[graphics] object NativeTextureRateFixtures {
   }
 }
 
-/** Explicit local characterization, separate from the resident II1 gate. */
+/** Explicit local characterization, including a checked two-CU resident throughput gate. */
 @DoNotDiscover
 class NativeTextureOtherRatesQualification extends AnyFlatSpec {
   import WindowRecordTest._
@@ -151,12 +162,12 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
       (BigInt(field) << 12) | (if (parameter) BigInt(0) else BigInt(10) << 7) | 0x2b
 
   for (profile <- selected)
-    it should s"measure native texture characteristics with exact results profile=$profile" in {
+    it should s"measure native texture characteristics with exact results CUs=$cus profile=$profile" in {
       require(!GraphicsTestResolution.productQualification, "bounded local characterization only")
-      simulate(new NativeTextureDualClusterHarness) { d =>
+      simulate(new NativeTextureRateHarness(cus)) { d =>
         zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
         val shared = mutable.Map.empty[BigInt, Int]
-        val metadata = (0 until 2).map { c =>
+        val metadata = clusters.map { c =>
           val n = d.io.native(c)
           new Memory(
             n.memoryRequest.bits,
@@ -167,7 +178,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
             n.memoryResponse.ready
           ) { override val bytes = shared }
         }
-        val data = (0 until 2).map { c =>
+        val data = clusters.map { c =>
           new Memory(
             d.io.dataRequest(c).bits,
             d.io.dataResponse(c).bits,
@@ -177,7 +188,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
             d.io.dataResponse(c).ready
           ) { override val bytes = shared }
         }
-        val walks = (0 until 2).map { c =>
+        val walks = clusters.map { c =>
           new Memory(
             d.io.pageWalk(c).bits,
             d.io.pageWalkResponse(c).bits,
@@ -188,15 +199,17 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
           ) { override val bytes = shared }
         }
         val memories = metadata ++ data ++ walks
-        val acks = Array(0, 0); val currentU = Array(0.375f, 0.375f)
-        val retired = Seq.fill(2)(mutable.ArrayBuffer.empty[(Int, Int, Vector[BigInt])])
-        val offered = Seq.fill(2)(mutable.ArrayBuffer.empty[Int])
-        val admitted = Seq.fill(2)(mutable.ArrayBuffer.empty[(Int, BigInt)])
-        val replied = Seq.fill(2)(mutable.ArrayBuffer.empty[(Int, BigInt, Int, Int)])
+        val acks = Array.fill(clusters.size)(0); val currentU = Array.fill(clusters.size)(0.375f)
+        val retired = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[(Int, Int, Vector[BigInt])])
+        val offered = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[Int])
+        val admitted = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[(Int, BigInt)])
+        val replied = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[(Int, BigInt, Int, Int)])
         var cycle = 0; var measuring = false; var parameterOffer = false
-        for (c <- 0 until 2) {
+        for (c <- clusters) {
           install(profile, c, metadata(c).putWord, (a, b) => metadata(c).bytes(a) = b)
-          val n = d.io.native(c); n.resources.version.poke(1.U)
+          val n = d.io.native(c)
+          n.resources.version.poke((if (cus == 2) 2 else 1).U)
+          n.bindingMap.foreach(_.activeMask.poke(1.U))
           n.resources.address.poke((NativeTextureFetchTestData.root + c * 0x40000).U)
           identity(n.identity); n.vectorCommit.ready.poke(true.B); n.commit.ready.poke(true.B)
           data(c).delay = if (profile == "misses") 17 else 4
@@ -210,7 +223,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         def drained: Boolean = memories.forall(m => m.pending.isEmpty && m.reply.isEmpty && m.held.isEmpty)
         def tick(): Unit = {
           memories.foreach(_.drive())
-          for (c <- 0 until 2) {
+          for (c <- clusters) {
             val n = d.io.native(c)
             if (
               measuring && n.vectorIn.valid.peek().litToBoolean && n.vectorIn.ready
@@ -229,6 +242,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
             if (n.vectorCommit.valid.peek().litToBoolean && n.vectorCommit.ready.peek().litToBoolean) {
               val q = n.vectorCommit.bits; val warp = q.writeback.warpId.peek().litValue.toInt
               assert(warp >= 0 && warp < 8); n.responseFault.expect(false.B)
+              n.hardFault.foreach(_.expect(false.B))
               if (q.writesVd.peek().litToBoolean) {
                 q.writeback.vd.expect(10.U)
                 val values = q.writeback.data.map(_.peek().litValue).toVector
@@ -249,7 +263,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         }
         def issue(warp: Int, parameter: Boolean, field: Int, left: Seq[Seq[BigInt]], right: Seq[Seq[BigInt]]): Unit = {
           parameterOffer = parameter
-          for (c <- 0 until 2) {
+          for (c <- clusters) {
             val n = d.io.native(c); val q = n.vectorIn.bits; zero(q)
             q.issued.decode.instruction.poke(instruction(parameter, field).U); q.issued.decode.warpId.poke(warp.U)
             q.issued.decode.pc.poke(0x200.U); q.issued.decode.activeMask.poke(65535.U); q.executionMask.poke(65535.U)
@@ -257,7 +271,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
             q.issued.vs2Data.zip(right(c)).foreach { case (a, b) => a.poke(b.U) }
             n.vectorIn.valid.poke(true.B)
           }
-          val pending = mutable.Set(0, 1); var n = 0
+          val pending = mutable.Set.from(clusters); var n = 0
           while (pending.nonEmpty && n < 500000) {
             memories.foreach(_.drive())
             val fires = pending.filter(c => d.io.native(c).vectorIn.ready.peek().litToBoolean).toVector
@@ -277,18 +291,18 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
             warp,
             true,
             pair,
-            (0 until 2).map(c => Vector.tabulate(16)(l => value(c, l, pair * 2))),
-            (0 until 2).map(c => Vector.tabulate(16)(l => value(c, l, pair * 2 + 1)))
+            clusters.map(c => Vector.tabulate(16)(l => value(c, l, pair * 2))),
+            clusters.map(c => Vector.tabulate(16)(l => value(c, l, pair * 2 + 1)))
           )
-          until((0 until 2).forall(c => acks(c) == before(c) + 1))
+          until(clusters.forall(c => acks(c) == before(c) + 1))
           assert(metadata.map(_.seen.size) == reads, "parameter update issued memory traffic")
         }
         def sample(warp: Int): Unit = issue(
           warp,
           false,
           if (profile == "dependent") 0 else warp % 4,
-          Seq.fill(2)(Vector.fill(16)(BigInt(0))),
-          Seq.fill(2)(Vector.fill(16)(BigInt(1)))
+          Seq.fill(clusters.size)(Vector.fill(16)(BigInt(0))),
+          Seq.fill(clusters.size)(Vector.fill(16)(BigInt(1)))
         )
         d.io.native.foreach(_.clearParameters.poke(true.B)); tick();
         d.io.native.foreach(_.clearParameters.poke(false.B))
@@ -298,12 +312,12 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         retired.foreach(_.clear())
         val metadataBefore = metadata.map(_.seen.size); val dataBefore = data.map(_.seen.size)
         measuring = true
-        val instructions = if (profile == "dependent") 16 else 32
+        val instructions = if (profile == "dependent") 16 else if (profile == "bilinear") 128 else 32
         if (profile == "dependent") {
           for (i <- 0 until instructions) {
             sample(0); until(retired.forall(_.size == i + 1))
             if (i + 1 < instructions) {
-              for (c <- 0 until 2) currentU(c) = java.lang.Float.intBitsToFloat(retired(c).last._3.head.toInt)
+              for (c <- clusters) currentU(c) = java.lang.Float.intBitsToFloat(retired(c).last._3.head.toInt)
               // Pair zero begins a fresh tuple; republish every captured pair.
               for (pair <- 0 until 8) parameters(0, pair)
             }
@@ -312,7 +326,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         until(retired.forall(_.size == instructions))
         until(d.io.native.forall(n => !n.busy.peek().litToBoolean) && !d.io.busy.peek().litToBoolean && drained)
         measuring = false
-        for (c <- 0 until 2) {
+        for (c <- clusters) {
           assert(offered(c).size == instructions)
           val samples = instructions * 16; val span = retired(c).last._1 - offered(c).head + 1
           val nativeReads = metadata(c).seen.drop(metadataBefore(c))
@@ -335,10 +349,23 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
           assert(genericData == 0, "RGBA8 bilinear groups unexpectedly bypassed the banked data service")
           if (profile == "dependent")
             assert(retired(c).map(_._3.head).distinct.size >= 3, "dependent chain never changed coordinates")
-          val middle = if (replied(c).size >= 480) replied(c).slice(32, 480) else replied(c).toSeq
+          val middle =
+            if (profile == "bilinear") replied(c).slice(32, samples - 32)
+            else if (replied(c).size >= 480) replied(c).slice(32, 480)
+            else replied(c).toSeq
           val steadyCycles = if (middle.nonEmpty) middle.last._1 - middle.head._1 + 1 else 0
+          if (profile == "bilinear") {
+            val requests = admitted(c).slice(32, samples - 32)
+            val latencies = admitted(c).zip(replied(c)).map { case (a, r) => r._1 - a._1 }
+            assert(descriptorReads == 0, "warm bilinear measurement reread metadata")
+            assert(requests.last._1 - requests.head._1 + 1 == samples - 64, "admission bubble")
+            assert(steadyCycles == samples - 64, "reply bubble")
+            assert(latencies.min > 0 && latencies.min == latencies.max, "variable resident group latency")
+            assert((0 until 8).forall(w => retired(c).count(_._2 == w) == instructions / 8))
+            info(s"Resident latency=${latencies.head} clocks, ${requests.size} consecutive requests and replies")
+          }
           info(
-            s"NATIVE_TEXTURE_CHARACTERISTIC profile=$profile cluster=$c lanes=16 warps=8 instructions=$instructions samples=$samples nativeCycles=$span groupSamples=${replied(c).size} steadyGroupSamples=${middle.size} steadyGroupCycles=$steadyCycles descriptorReadLines=$descriptorReads genericDataReadLines=$genericData cacheDataReadLines=$readLines readReplyDelay=${data(c).delay} dependentParameterUpdates=${profile == "dependent"} exactVectorWords=true bareTranslation=true clockQualified=false fpsQualified=false"
+            s"NATIVE_TEXTURE_CHARACTERISTIC profile=$profile CUs=$cus cluster=$c lanes=16 warps=8 instructions=$instructions samples=$samples nativeCycles=$span groupSamples=${replied(c).size} steadyGroupSamples=${middle.size} steadyGroupCycles=$steadyCycles descriptorReadLines=$descriptorReads genericDataReadLines=$genericData cacheDataReadLines=$readLines readReplyDelay=${data(c).delay} dependentParameterUpdates=${profile == "dependent"} exactVectorWords=true bareTranslation=true clockQualified=false fpsQualified=false"
           )
         }
       }
@@ -350,11 +377,14 @@ object QualifyNativeTextureOtherRates {
     require(!GraphicsTestResolution.productQualification)
     if (args.sameElements(Array("--inputs-only"))) {
       NativeTextureRateFixtures.validate()
-      println("NATIVE_TEXTURE_CHARACTERISTIC_INPUTS PASS profiles=4 hardwareExecuted=false"); return
+      println(
+        s"NATIVE_TEXTURE_CHARACTERISTIC_INPUTS PASS profiles=${NativeTextureRateFixtures.profiles.size} hardwareExecuted=false"
+      )
+      return
     }
     require(args.length == 2 && args(0) == "--reports", "usage: --reports DIR | --inputs-only")
     val suite = new NativeTextureOtherRatesQualification
-    val count = if (sys.props.contains("opengpu.textureRateProfile")) 1 else 4
+    val count = if (sys.props.contains("opengpu.textureRateProfile")) 1 else NativeTextureRateFixtures.profiles.size
     require(suite.testNames.size == count)
     require(
       org.scalatest.tools.Runner
