@@ -22,10 +22,10 @@ class NativeRgba8TextureSharedPool(
     clients: Int = 3,
     p: TextureImageAddressConfig = TextureImageAddressConfig(),
     useBlackBoxes: Boolean = false,
-    rowsPerCluster: Int = 128
+    rowsPerCluster: Int = 128,
+    cusPerCluster: Int = 2
 ) extends Module {
-  require(numComputeUnits >= 1 && numComputeUnits <= 16)
-  val clusters: Int = (numComputeUnits + 1) / 2
+  val clusters: Int = NativeRgba8TexturePool.clusterCount(numComputeUnits, cusPerCluster)
   val io = IO(new Bundle {
     val client = Vec(clients, Flipped(new NativeRgba8TextureClientIO))
     val cuMask = Input(Vec(clients, UInt(numComputeUnits.W)))
@@ -74,7 +74,7 @@ class NativeRgba8TextureSharedPool(
   when(invalidateEvent && !idle) { pendingInvalidate := true.B }
   when(io.flush.valid && !idle) { pendingFlush := true.B }
   for (c <- 0 until clients) {
-    window.io.target(c) := (if (clusters == 1) 0.U else PriorityEncoder(io.cuMask(c)) >> 1)
+    window.io.target(c) := (if (clusters == 1) 0.U else PriorityEncoder(io.cuMask(c)) >> log2Ceil(cusPerCluster))
     when(io.client(c).request.valid && !window.io.offered(c)) {
       assert(PopCount(io.cuMask(c)) === 1.U, "shared-window texture request needs one owned CU")
     }

@@ -119,6 +119,37 @@ class NativeRgba8TextureSharedPoolSpec extends AnyFlatSpec {
     }
   }
 
+  it should "fit per-CU and paired placements into the eight physical memory and walk channels" in {
+    for (n <- 1 to 16) assert(NativeRgba8TexturePool.clusterCount(n, 2) == (n + 1) / 2)
+    for (n <- 1 to 8) assert(NativeRgba8TexturePool.clusterCount(n, 1) == n)
+    for ((cus, group) <- Seq((0, 1), (9, 1), (17, 2), (2, 0), (2, 3)))
+      assertThrows[IllegalArgumentException](NativeRgba8TexturePool.clusterCount(cus, group))
+    assertThrows[IllegalArgumentException](NativeBinnedGraphicsConfig(cusPerTextureCluster = 1))
+  }
+
+  it should "isolate two per-CU translations and retain accepted reply destinations across reassignment" in {
+    simulate(
+      new NativeRgba8TexturePool(numComputeUnits = 2, clients = 3, sharedOutstandingRows = 32, cusPerCluster = 1)
+    ) { d =>
+      val t = new Driver(d, cuCount = 2)
+      val left = Query(base = 0x401000)
+      val right = Query(base = 0x402000)
+      t.mapping(0x80, left.base, 0x101000); t.mapping(0x80, right.base, 0x202000)
+      t.backing(0x101000); t.backing(0x202000, 0x313131)
+      t.vm(0x80); t.memories(0).holdResponses = true
+      t.submit(0, left); t.until(t.memories(0).seen.nonEmpty)
+      d.io.cuMask(0).poke(2.U)
+      t.submit(1, right); t.until(t.statuses(1).nonEmpty)
+      assert(t.statuses(0).isEmpty && t.walkers.forall(_.seen.nonEmpty))
+      assert(t.memories(0).seen.map(_.address).toVector == Vector(BigInt(0x101000)))
+      assert(t.memories(1).seen.map(_.address).toVector == Vector(BigInt(0x202000)))
+      t.memories(0).holdResponses = false; t.drain()
+      t.submit(0, right); t.drain()
+      assert(t.memories.forall(_.seen.size == 1), "the reassigned client must hit CU 1's resident line")
+      assert(t.statuses(0).toVector == Vector(0, 0) && t.statuses(1).toVector == Vector(0))
+    }
+  }
+
   it should "keep cross-pair collection independent while borrowing more than four real numeric leases" in {
     simulate(new NativeRgba8TexturePool(clients = 3, sharedOutstandingRows = 32)) { d =>
       val t = new Driver(d); t.memories(0).holdResponses = true

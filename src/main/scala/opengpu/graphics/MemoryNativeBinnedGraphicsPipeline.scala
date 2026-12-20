@@ -32,8 +32,10 @@ case class NativeBinnedGraphicsConfig(
     fragmentInterpolation: Boolean = false,
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    cusPerTextureCluster: Int = 2
 ) {
+  require(cusPerTextureCluster == 2 || (groupedTexture && cusPerTextureCluster == 1))
   renderTargetExtent.foreach { case (width, height) =>
     require(
       width > 0 && width < 65536 && height > 0 && height < 65536,
