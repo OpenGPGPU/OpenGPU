@@ -120,7 +120,15 @@ class StorageResourceAccess(config: GpuConfig = GpuConfig()) extends Module {
       when(word.io.out.fire) {
         val response = word.io.out.bits
         assert(response.tag === request.tag)
-        result.status := Mux(cancelled || io.cancel, StorageWordStatus.cancelled.U, response.status)
+        // Descriptor failures, including a table bounds error with the same
+        // numeric status, have already retired through the descriptor path.
+        val suppressed = request.table.robustOffsets && request.offset(1, 0) === 0.U &&
+          response.status === StorageWordStatus.outOfBounds.U
+        result.status := Mux(
+          cancelled || io.cancel,
+          StorageWordStatus.cancelled.U,
+          Mux(suppressed, StorageWordStatus.ok.U, response.status)
+        )
         result.source := 2.U
         result.faultAddressValid := response.faultAddressValid; result.faultAddress := response.faultAddress
         when(!cancelled && !io.cancel && response.status === StorageWordStatus.ok.U) { result.data := response.data }

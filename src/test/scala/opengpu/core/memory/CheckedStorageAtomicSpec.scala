@@ -135,6 +135,26 @@ class CheckedStorageAtomicSpec extends AnyFlatSpec {
         )
       );
       result(StorageAtomicStatus.bounds, 51)
+
+      q.table.version.poke(2.U)
+      for (op <- 0 to 9) {
+        submit(0, if (op % 2 == 0) BigInt(64) else BigInt("fffffffc", 16), op, 60 + op)
+        descriptor(0, record(0))
+        until("suppressed atomic") {
+          d.io.atomicRequest.valid.expect(false.B)
+          d.io.out.valid.peek().litToBoolean
+        }
+        d.io.out.bits.faultAddressValid.expect(false.B)
+        d.io.out.bits.pageFault.expect(false.B)
+        result(StorageAtomicStatus.ok, 60 + op, Some(0))
+      }
+      submit(0, 65, 1, 70); descriptor(0, record(0)); result(StorageAtomicStatus.bounds, 70)
+      submit(0, 64, 1, 71); descriptor(0, record(0, write = 0)); result(StorageAtomicStatus.invalid, 71)
+      submit(0, 64, 1, 72); descriptor(0, record(0), fault = true); result(StorageAtomicStatus.memoryFault, 72)
+      submit(0, 60, 1, 73); descriptor(0, record(0)); atomic(0x203c, 1, 9, fault = true)
+      result(StorageAtomicStatus.memoryFault, 73)
+      submit(0, 60, 1, 74); descriptor(0, record(0)); atomic(0x203c, 1, 13)
+      result(StorageAtomicStatus.ok, 74, Some(13))
     }
   }
 }

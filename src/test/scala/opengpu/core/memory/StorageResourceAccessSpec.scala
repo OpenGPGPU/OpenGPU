@@ -223,13 +223,13 @@ class StorageResourceAccessSpec extends AnyFlatSpec {
         d.clock.step(); d.io.memoryResponse.valid.poke(false.B)
       }
       def descriptor(contents: BigInt): Unit = reply(0, 0x10c0, contents, write = false)
-      def finish(tag: Int, status: Int, data: Option[BigInt] = None): Unit = {
+      def finish(tag: Int, status: Int, data: Option[BigInt] = None, source: Int = 2): Unit = {
         until("result") {
           assert(!d.io.memoryRequest.valid.peek().litToBoolean, "unexpected data request")
           d.io.out.valid.peek().litToBoolean
         }
         d.io.out.bits.tag.expect(tag.U); d.io.out.bits.bindingIndex.expect(3.U)
-        d.io.out.bits.source.expect(2.U); d.io.out.bits.status.expect(status.U)
+        d.io.out.bits.source.expect(source.U); d.io.out.bits.status.expect(status.U)
         d.io.out.bits.faultAddressValid.expect(false.B)
         data.foreach(value => d.io.out.bits.data.expect(value.U))
         val held = d.io.out.bits.peek().litValue; d.clock.step(2)
@@ -254,6 +254,30 @@ class StorageResourceAccessSpec extends AnyFlatSpec {
       submit(last, write = false, tag = 6); descriptor(full)
       reply(1, top - 64, BigInt("cafebabe", 16) << 480, write = false)
       finish(6, StorageWordStatus.ok, Some(BigInt("cafebabe", 16)))
+
+      // The policy and byte offset belong to the accepted request. Neither a
+      // later publication nor wrap at 4 GiB may redirect a data request.
+      for ((offset, tag) <- Seq(blockBytes, top - 4).zipWithIndex; write <- Seq(false, true)) {
+        q.table.version.poke(2.U)
+        submit(offset, write, tag + 7)
+        q.table.version.poke(1.U); q.offset.poke(0.U)
+        descriptor(full); finish(tag + 7, StorageWordStatus.ok, Some(0))
+      }
+      q.table.version.poke(2.U)
+      submit(blockBytes + 1, write = false, tag = 9); descriptor(full)
+      finish(9, StorageWordStatus.outOfBounds)
+      submit(blockBytes, write = true, tag = 10); descriptor(record(highBase, top, writable = false))
+      finish(10, StorageWordStatus.invalidView)
+      q.table.limit.poke(0x10c0.U)
+      submit(blockBytes, write = false, tag = 11)
+      finish(11, StorageDescriptorStatus.bounds, source = 1)
+      q.table.limit.poke(0x1100.U)
+      submit(last, write = false, tag = 12); descriptor(full)
+      reply(1, top - 64, BigInt("89abcdef", 16) << 480, write = false)
+      finish(12, StorageWordStatus.ok, Some(BigInt("89abcdef", 16)))
+      q.table.version.poke(3.U)
+      submit(blockBytes, write = false, tag = 13)
+      finish(13, StorageDescriptorStatus.invalid, source = 1)
     }
   }
 

@@ -13,6 +13,11 @@ class StorageDescriptorTable extends Bundle {
   val base = UInt(32.W)
   val limit = UInt(33.W)
   val identity = new GraphicsWorkIdentity
+
+  // Version 2 changes only how shaders retire aligned words outside a
+  // validated view. Both versions use the original GSB1 descriptor bytes.
+  def robustOffsets: Bool = version === 2.U
+  def supported: Bool = version === 1.U || robustOffsets
 }
 
 class StorageDescriptorRecord extends Bundle {
@@ -141,7 +146,7 @@ class StorageDescriptorReader(config: GpuConfig = GpuConfig()) extends Module {
     is(State.check) {
       when(io.cancel || cancelled) {
         result.status := StorageDescriptorStatus.cancelled.U; state := State.complete
-      }.elsewhen(table.version =/= 1.U || request.bindingIndex >= 4.U) {
+      }.elsewhen(!table.supported || request.bindingIndex >= 4.U) {
         result.status := StorageDescriptorStatus.invalid.U; state := State.complete
       }.elsewhen(!tableLegal) {
         result.status := StorageDescriptorStatus.bounds.U; state := State.complete
