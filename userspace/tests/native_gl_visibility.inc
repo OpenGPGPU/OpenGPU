@@ -1044,6 +1044,13 @@ static void public_pending_sync(struct st_manager *manager, struct st_context_if
     assert(sample_expected.submits == before + 1 && held_waits == 1 && live_sync[handle]);
     GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     assert(sync && glIsSync(sync) && glGetError() == GL_NO_ERROR);
+    /* A new scope must not include work submitted before its begin. */
+    struct pipe_context *origin = issuer->pipe;
+    struct pipe_query *later = origin->create_query(origin, PIPE_QUERY_OCCLUSION_COUNTER, 0);
+    const unsigned begins = visibility_fixture.begins;
+    errno = 0;
+    assert(later && !origin->begin_query(origin, later) && errno == ETIME);
+    assert(visibility_fixture.begins == begins && !visibility_fixture.active && !sync_status[handle]);
     assert(st_api_make_current(peer, NULL, NULL) && glIsSync(sync));
     GLint value = -1;
     glGetSynciv(sync, GL_SYNC_STATUS, 1, NULL, &value);
@@ -1059,12 +1066,22 @@ static void public_pending_sync(struct st_manager *manager, struct st_context_if
     struct pipe_fence_handle *held = NULL;
     issuer->pipe->flush(issuer->pipe, &held, 0);
     assert(failed && held && held->syncobj == handle);
+    struct pipe_query *primitives = failed->create_query(failed, PIPE_QUERY_PRIMITIVES_EMITTED, 0);
+    assert(primitives && failed->begin_query(failed, primitives));
+    failed->set_active_query_state(failed, false);
     struct opengpu_native_joint_view bytes = view(screen, 64, 0);
     const struct pipe_box box = {.width = 1, .height = 1, .depth = 1};
     struct pipe_transfer *transfer = NULL;
     fail_wait = true;
     failed->fence_server_sync(failed, held);
     fail_wait = false;
+    failed->set_active_query_state(failed, true);
+    union pipe_query_result result = {.u64 = 51};
+    assert(!failed->end_query(failed, primitives));
+    assert(!failed->get_query_result(failed, primitives, true, &result) && result.u64 == 51);
+    errno = 0;
+    assert(!failed->begin_query(failed, primitives) && errno == EIO);
+    failed->destroy_query(failed, primitives);
     errno = 0;
     assert(!failed->buffer_map(failed, bytes.resource, 0, PIPE_MAP_READ, &box, &transfer) &&
            !transfer && errno == EIO && !sync_status[handle]);
@@ -1085,6 +1102,10 @@ static void public_pending_sync(struct st_manager *manager, struct st_context_if
     assert(!glIsSync(sync) && live_sync[handle] && glGetError() == GL_NO_ERROR);
     assert(st_api_make_current(issuer, NULL, NULL));
     peer->destroy(peer);
+    assert(origin->begin_query(origin, later) && origin->end_query(origin, later));
+    assert(origin->get_query_result(origin, later, true, &result) && !result.u64);
+    assert(visibility_fixture.begins == begins + 1 && !visibility_fixture.active);
+    origin->destroy_query(origin, later);
     native_sync_wait = sample_fixture_wait;
     puts("Shared GL sync passed pending polls, interrupted server wait and failed-wait isolation.");
 }

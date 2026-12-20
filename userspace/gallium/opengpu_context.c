@@ -381,6 +381,16 @@ static void feedback_query_failed(struct opengpu_context *ctx)
         ctx->active_feedback_query->failed = true;
 }
 
+/* A lost ordering dependency invalidates the logical scope even while
+ * recording is paused for internal draws. Leave hardware teardown to END. */
+static void fail_active_queries(struct opengpu_context *ctx)
+{
+    if (ctx->active_visibility_query)
+        ctx->active_visibility_query->failed = true;
+    if (ctx->active_feedback_query)
+        ctx->active_feedback_query->failed = true;
+}
+
 static void draw_queries_failed(struct opengpu_context *ctx)
 {
     if (ctx->active_visibility_query && ctx->active_visibility_query->recording)
@@ -7569,7 +7579,7 @@ static bool begin_query(struct pipe_context *pipe, struct pipe_query *query)
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_query **active = active_query_slot(ctx, query);
 
-    if (*active)
+    if (*active || wait_joint_draw(ctx))
         return false;
     if (query->type != PIPE_QUERY_PRIMITIVES_EMITTED && !ctx->queries_paused &&
         visibility_query_control(ctx, query, OPENGPU_VISIBILITY_QUERY_BEGIN))
@@ -7701,6 +7711,8 @@ static void set_active_query_state(struct pipe_context *pipe, bool enable)
     if (ctx->queries_paused == !enable)
         return;
     ctx->queries_paused = !enable;
+    if (enable && (query || ctx->active_feedback_query) && wait_joint_draw(ctx))
+        fail_active_queries(ctx);
     if (ctx->active_feedback_query)
         ctx->active_feedback_query->recording = enable && !ctx->active_feedback_query->failed;
     if (!query)
@@ -8397,6 +8409,7 @@ static void fence_server_sync(struct pipe_context *pipe, struct pipe_fence_handl
         /* The callback has no error return. Never issue dependent commands
          * on a context that lost its ordering guarantee. */
         octx(pipe)->server_wait_error = errno ? errno : EIO;
+        fail_active_queries(octx(pipe));
         gpu_failed("server fence wait");
         return;
     }
