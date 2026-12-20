@@ -2911,6 +2911,41 @@ static void check_graphics_storage_limits(struct st_manager *manager)
     check_stage_output_program(&cs, 1, NULL);
 }
 
+static void check_default_es31_version(struct st_manager *manager)
+{
+    assert(!getenv("OPENGPU_ES32_VERSION"));
+    const struct st_context_attribs request = {
+        .profile = ST_PROFILE_OPENGL_ES2, .major = 3, .minor = 2,
+    };
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    assert(!st_api_create_context(manager, &request, &error, NULL));
+    assert(error == ST_CONTEXT_ERROR_BAD_VERSION);
+
+    /* The rejected request must leave the original context current. */
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    unsigned major, minor;
+    assert(sscanf((const char *)glGetString(GL_VERSION), "OpenGL ES %u.%u", &major, &minor) == 2 &&
+           major == 3 && minor == 1);
+    assert(sscanf((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "OpenGL ES GLSL ES %u.%u",
+                  &major, &minor) == 2 && major == 3 && minor == 10);
+    const PFNGLGETSTRINGIPROC get_string = (PFNGLGETSTRINGIPROC)_glapi_get_proc_address("glGetStringi");
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    assert(get_string && count > 0 && glGetError() == GL_NO_ERROR);
+    bool geometry = false, tessellation = false;
+    for (GLint i = 0; i < count; ++i) {
+        const char *name = (const char *)get_string(GL_EXTENSIONS, i);
+        assert(name && glGetError() == GL_NO_ERROR);
+        geometry |= !strcmp(name, "GL_OES_geometry_shader");
+        tessellation |= !strcmp(name, "GL_OES_tessellation_shader");
+        assert(strcmp(name, "GL_ANDROID_extension_pack_es31a") &&
+               strcmp(name, "GL_KHR_robust_buffer_access_behavior"));
+    }
+    assert(geometry && tessellation);
+    assert(!get_string(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE);
+}
+
 /* Public resource-limit queries on the combined ES 3.1 profile. */
 static int public_es31_resource_limits(const char *graphics_profile, const char *compute_profile)
 {
@@ -2919,8 +2954,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
                                                              submit_public_es31_sampler_array, false);
-    gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    check_default_es31_version(&manager);
     struct {
         GLenum name;
         GLint expected;
