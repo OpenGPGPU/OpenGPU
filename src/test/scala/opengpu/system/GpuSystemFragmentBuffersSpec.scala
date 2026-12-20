@@ -88,7 +88,7 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
           base + size,
           0,
           base,
-          base + math.max(64, size),
+          base + ((size + 63) & ~63),
           0
         )
         words.zipWithIndex.foreach { case (v, i) => put(address + i * 4, v) }
@@ -109,6 +109,9 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
       )
       var cycle, writes, traps = 0
       var both, allowTrap = false
+      val dataRequests = Array(0, 0)
+      def shortData(client: Int): Int = dataBase(client) + 0x800
+      def shortCounter(client: Int): Int = counterBase(client) + 0x800
       def tick(): Unit = {
         both ||= gpu.busyComputeUnits.peek().litValue == 3
         gpu.trap.foreach(_.valid.expect(false.B))
@@ -145,6 +148,13 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
           val q = gpu.memoryRequest.bits
           val a = q.address.peek().litValue
           val write = q.isWrite.peek().litToBoolean
+          for (client <- 0 until 2) {
+            if (
+              (a >= shortData(client) && a < shortData(client) + 128) ||
+              (a >= shortCounter(client) && a < shortCounter(client) + 64)
+            )
+              dataRequests(client) += 1
+          }
           if (write) writes += 1
           pending.enqueue(
             Reply(
@@ -179,7 +189,9 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
           mismatchedImage: Boolean = false,
           helpers: Int = 0,
           linked: Boolean = false,
-          forged: Boolean = false
+          forged: Boolean = false,
+          shortViews: Boolean = false,
+          bounded: Boolean = false
       ): Unit = {
         val port = d.io.clients(client)
         port.imageTask.get.stage.poke(stage.U)
@@ -193,8 +205,14 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
         image.table.identity.generation.poke(19.U)
         val tasks = port.fragmentBuffers.get
         def bind(t: StorageDescriptorTable, offset: Int, bytes: Int, generation: Int): Unit = {
-          val address = tableBase(client) + offset + (if (forged) 0x800 else if (linked) 0x400 else 0)
-          t.version.poke(1.U)
+          val location =
+            if (shortViews && linked) 0xa00
+            else if (shortViews) 0xc00
+            else if (forged) 0x800
+            else if (linked) 0x400
+            else 0
+          val address = tableBase(client) + offset + location
+          t.version.poke((if (bounded) 2 else 1).U)
           t.base.poke(address.U)
           t.limit.poke((address + bytes).U)
           t.identity.context.poke(7.U)
@@ -203,7 +221,13 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
         }
         tasks.storage.enabled.poke((!counterOnly && !disable).B)
         tasks.counter.enabled.poke((!disable).B)
-        val generation = if (stale) 17 else if (forged) 33 else if (linked) 23 + client else 13 + client
+        val generation =
+          if (stale) 17
+          else if (shortViews && linked) 53 + client
+          else if (shortViews) 43 + client
+          else if (forged) 33
+          else if (linked) 23 + client
+          else 13 + client
         bind(tasks.storage.table, 0, 256, generation)
         bind(tasks.counter.table, 256, 64, if (mismatch) 19 else generation)
         port.launch.bits.commandId.poke(3.U)
@@ -307,6 +331,44 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
         assert(get(counterBase(0) + 12, 4) == 160)
         if (mask == 15) assert(writes == previous)
       }
+      // Keep one client's last legal operations concurrent with the other
+      // client's first out-of-range store, load, atomic add and increment.
+      for (i <- 0 until 2) {
+        val base = tableBase(i) + 0xc00
+        descriptor(base, shortData(i), if (i == 0) 4 else 76, 43 + i)
+        descriptor(base + 256, shortCounter(i), if (i == 0) 12 else 16, 43 + i)
+      }
+      put(shortData(1) + 72, 400)
+      put(shortCounter(1) + 12, 500)
+      results.values.foreach(_.clear())
+      both = false
+      d.io.blockLaunch.poke(true.B)
+      submit(0, shortViews = true, bounded = true)
+      submit(1, shortViews = true)
+      d.io.blockLaunch.poke(false.B)
+      val firstShort = retire(success = true)
+      assert(retire(success = true) != firstShort)
+      drain()
+      assert(both && dataRequests(0) == 0 && dataRequests(1) > 0)
+      for ((rd, legal) <- Seq(10 -> Seq.fill(4)(3), 11 -> Seq(400, 403, 406, 409), 12 -> Seq(500, 501, 502, 503)))
+        assert(results(rd).sorted == Seq.fill(4)(0) ++ legal)
+      assert(get(shortData(0), 128) == BigInt("a5" * 128, 16))
+      assert(get(shortCounter(0), 64) == BigInt("a5" * 64, 16))
+      assert(get(shortData(1) + 4, 4) == 3 && get(shortData(1) + 72, 4) == 412)
+      assert(get(shortCounter(1) + 12, 4) == 504)
+      // Reuse the same descriptors under strict policy. A bounded table
+      // doesn't authorize a stale generation or change later strict tasks.
+      allowTrap = true
+      denied(submit(0, shortViews = true))
+      denied(submit(0, shortViews = true, counterOnly = true))
+      denied(submit(0, shortViews = true, bounded = true, stale = true))
+      allowTrap = false
+      submit(0, shortViews = true, bounded = true)
+      assert(retire(success = true) == 0)
+      drain()
+      assert(dataRequests(0) == 0)
+      info("Concurrent bounded and strict fragment storage and counters passed with no out-of-range data requests")
+
       // Optional Mesa-linked ABI4 shader. Keep its original instructions,
       // including all four color channels and the epilogue control array.
       linkedWords.foreach { path =>
@@ -365,7 +427,35 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
           for (array <- Seq(72, 73, 74, 75, 89))
             assert(get(payload(i) + array * 512 + 16, 496) == BigInt("a5" * 496, 16))
         }
-        info(s"Linked fragment buffer execution passed on both CUs with ${words.size} words")
+        // Keep only two old-value slots visible. The other two invocations
+        // still perform both legal atomics and publish their fragment colors.
+        val shortTable = tableBase(0) + 0xa00
+        val input = src(0) + 0x400
+        val output = dst(0) + 0x400
+        val count = counter(0) + 0x400
+        descriptor(shortTable, input, 4, 53, writable = false)
+        descriptor(shortTable + 64, output, 12, 53, binding = 1)
+        descriptor(shortTable + 256, count, 16, 53)
+        put(input, 7)
+        put(output, 1000)
+        put(count + 12, 0)
+        submit(0, linked = true, shortViews = true, bounded = true)
+        assert(retire(success = true) == 0)
+        drain()
+        assert(get(output, 4) == 1028 && get(count + 12, 4) == 4)
+        assert(get(output + 12, 52) == BigInt("a5" * 52, 16))
+        def color(array: Int, lane: Int): BigInt = get(payload(0) + 4 * (array * 128 + lane), 4)
+        val lanes = 0 until 4
+        assert(lanes.map(color(73, _)).sorted == lanes.map(l => 1000 + l * 7))
+        assert(lanes.map(color(74, _)).sorted == lanes)
+        for (lane <- lanes) {
+          val index = color(74, lane).toInt
+          assert(color(72, lane) == 7 && color(75, lane) == 1 && color(89, lane) == 5)
+          if (index < 2) assert(get(output + 4 + index * 4, 4) == color(73, lane))
+        }
+        info(
+          s"Linked fragment buffer execution passed on both CUs with ${words.size} words and a truncated output view"
+        )
       }
     }
   }
