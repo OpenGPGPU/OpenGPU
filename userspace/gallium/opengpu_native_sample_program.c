@@ -261,7 +261,11 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     const struct drm_opengpu_native_layered_feedback feedback = {
         .textures = (uintptr_t)s->textures, .feedback_id = s->feedback_id, .flags = s->feedback_flags,
     };
+    uint32_t flags=0;
+    if(s->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
+    if(flags && !r.limits.uniform_bounds){errno=EOPNOTSUPP;return -1;}
     const struct drm_opengpu_submit_native_binned command={
+        .flags=flags,
         .version=s->feedback_id ? OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION :
             s->textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION,
         .context_id=id,

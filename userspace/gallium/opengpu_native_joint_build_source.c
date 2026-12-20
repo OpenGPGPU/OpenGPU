@@ -737,7 +737,10 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
             .fragment_uniforms=d->state_plans[i].fragment_uniforms,
         };
     }
+    uint32_t flags=0;
+    if(d->range_count && opengpu_native_graphics_uniform_flags(s->context,&flags))goto done;
     const struct drm_opengpu_submit_tessellation_joint submit={
+        .flags=flags,
         .version=1,.context_id=d->context,.in_syncobj=in_syncobj,.out_syncobj=out_syncobj,
         .draw_count=d->draw_count,.invocation_count=d->invocation_count,
         .range_count=d->range_count,.state_count=d->state_count,.resource_count=d->frame->resource_count,
