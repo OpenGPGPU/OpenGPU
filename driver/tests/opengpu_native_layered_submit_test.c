@@ -383,6 +383,8 @@ static void layered_image_submit(struct native_kernel_session *s,struct native_t
     v->buffer_texels--;
     assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
     v->buffer_texels++;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EOPNOTSUPP);
+    s->gpu.hw.compute_resource_flags=OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1;
     word(original_handle(s,data)->gem.vaddr,128,21);
     word(original_handle(s,data)->gem.vaddr,256,34);
     word(original_handle(s,data)->gem.vaddr,8188,55);
@@ -404,6 +406,7 @@ static void layered_image_submit(struct native_kernel_session *s,struct native_t
     assert(test_read_va(s,test_read_va(s,table+512+25*4)+4092)==55);
     assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
     assert(!native_kernel_original_refcount(s,data));
+    s->gpu.hw.compute_resource_flags=0;
     s->gpu.hw.native_sources.fragment_buffers=false;
 }
 

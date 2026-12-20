@@ -27,6 +27,7 @@ struct opengpu_native_program_profile {
     u32 fragment_readable, fragment_writable;
     bool fragment_counter;
     u32 fragment_image_readable, fragment_image_writable;
+    u32 fragment_image_atomics, fragment_float_exchange, fragment_buffer_images;
 };
 struct opengpu_native_program_snapshot {
     u32 segment, entry_offset;

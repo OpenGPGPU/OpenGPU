@@ -1041,7 +1041,7 @@ static void linked_fragment_buffers(const char *directory)
     assert(u.counter_reads == 8 && u.counter_writes == 8);
     assert(graphics_fragment_storage_binding(p, 0) == 3);
     assert(graphics_fragment_storage_binding(p, 1) == 1);
-    const struct opengpu_shader_fragment_buffers grants = {u.reads, u.writes, true, 0, 0};
+    const struct opengpu_shader_fragment_buffers grants = {.readable=u.reads, .writable=u.writes, .counter=true};
     assert(opengpu_native_shader_validate_words_resources_checked(
         f.program.code, f.program.words, f.program.metadata.prefix_bytes, 128, 1, 4, 0, 16, 4, true,
         false, false, false, false, false, NULL, false, &grants));
@@ -1107,7 +1107,8 @@ static void native_fragment_buffer_programs(void)
             assert(u.atomics == (test >= 2 ? 8u : 0u));
             assert(u.counter_reads == (test == 1 ? 129u : 0u));
             assert(u.counter_writes == (test == 1 ? 128u : 0u));
-            const struct opengpu_shader_fragment_buffers grants = {u.reads, u.writes, !!u.counter_reads, 0, 0};
+            const struct opengpu_shader_fragment_buffers grants = {
+                .readable=u.reads, .writable=u.writes, .counter=!!u.counter_reads};
             assert(opengpu_native_shader_validate_words_resources_checked(
                 f.program.code, f.program.words, f.program.metadata.prefix_bytes, 128, 1, v, 0, 16, 4, true,
                 false, false, v == 6, v == 8, false, NULL, false, &grants));

@@ -41,6 +41,8 @@ struct opengpu_native_job_source {
     const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
     const struct drm_opengpu_native_fragment_resources *fragment_resources;
     u32 fragment_buffer_count;
+    /* GCR1 optional image operations come only from kernel discovery. */
+    u32 fragment_image_features;
     bool fragment_buffer_bounds;
 };
 static inline const struct drm_opengpu_native_fragment_buffers *

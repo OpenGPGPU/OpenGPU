@@ -798,7 +798,8 @@ static void test_native_fragment_buffers(void)
             assert(!opengpu_native_shader_validate_words_interpolation_checked(
                 code,words,16384,128,1,v,0,0,1,true,false,gs,sample,primitive,v==10,NULL,false));
             for(unsigned mask=0;mask<512;mask++){
-                struct opengpu_shader_fragment_buffers b={mask&15,(mask>>4)&15,(mask&256)!=0,0,0};
+                struct opengpu_shader_fragment_buffers b={
+                    .readable=mask&15,.writable=(mask>>4)&15,.counter=(mask&256)!=0};
                 bool expected=op==0?b.readable:op==1?b.writable:op==2?(b.readable&b.writable):b.counter;
                 assert(opengpu_native_shader_validate_words_resources_checked(
                     code,words,16384,128,1,v,0,0,1,true,false,gs,sample,primitive,v==10,
@@ -806,7 +807,7 @@ static void test_native_fragment_buffers(void)
             }
         }
     }
-    struct opengpu_shader_fragment_buffers b={15,15,true,0,0};
+    struct opengpu_shader_fragment_buffers b={.readable=15,.writable=15,.counter=true};
     assert(!opengpu_native_shader_validate_words_resources_checked(
         programs[0],4,16384,128,0,1,0,0,0,true,false,false,false,false,false,NULL,false,&b));
     b.readable=16;
@@ -829,7 +830,8 @@ static void test_native_fragment_images(void)
     for(unsigned op=0;op<4;op++){
         for(unsigned mask=0;mask<256;mask++){
             const struct opengpu_shader_fragment_buffers b={
-                .readable=15,.writable=15,.counter=true,.image_readable=mask&15,.image_writable=mask>>4};
+                .readable=15,.writable=15,.counter=true,.image_readable=mask&15,.image_writable=mask>>4,
+                .image_atomics=(mask&15)&(mask>>4),.buffer_images=(mask&15)|(mask>>4)};
             bool expected=op==0?b.image_readable:op==1?b.image_writable:
                 op==2?(b.image_readable&b.image_writable):mask;
             assert(opengpu_native_shader_validate_words_resources_checked(
@@ -837,6 +839,21 @@ static void test_native_fragment_images(void)
                 NULL,false,&b)==expected);
         }
         struct opengpu_shader_fragment_buffers b={.image_readable=15,.image_writable=15};
+        if(op==2 || op==3){
+            /* Read/write alone grants neither atomics nor buffer sizes. */
+            assert(!opengpu_native_shader_validate_words_resources_checked(
+                programs[op],lengths[op],16384,128,1,1,0,0,1,true,false,false,false,false,false,NULL,false,&b));
+            b.image_float_exchange=2;
+            assert(opengpu_native_shader_validate_words_resources_checked(
+                programs[op],lengths[op],16384,128,1,1,0,0,1,true,false,false,false,false,false,NULL,false,&b)==(op==2));
+            if(op==2){
+                uint32_t add[8];
+                memcpy(add,programs[op],sizeof(add));
+                add[5]=resource_texture(true,23,1,3,2,2);
+                assert(!opengpu_native_shader_validate_words_resources_checked(
+                    add,lengths[op],16384,128,1,1,0,0,1,true,false,false,false,false,false,NULL,false,&b));
+            }
+        }
         assert(!opengpu_native_shader_validate_words_resources_checked(
             programs[op],lengths[op],16384,128,0,1,0,0,0,true,false,false,false,false,false,NULL,false,&b));
         b.image_writable=16;

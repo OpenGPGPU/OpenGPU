@@ -70,7 +70,7 @@ struct opengpu_vm {
 struct opengpu_device {
     struct opengpu_hw {
         struct mutex submit_lock;
-        u32 capabilities;
+        u32 capabilities, compute_resource_flags;
         bool wedged;
         /* Extra hardware primitives used by the native admission composition.
          * No scheduler/MMIO behavior is modeled by the MMU regression. */

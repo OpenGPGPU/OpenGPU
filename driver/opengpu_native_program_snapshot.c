@@ -26,7 +26,9 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     const struct opengpu_shader_fragment_buffers buffers={
         .readable=profile->fragment_readable, .writable=profile->fragment_writable,
         .counter=profile->fragment_counter,
-        .image_readable=profile->fragment_image_readable, .image_writable=profile->fragment_image_writable
+        .image_readable=profile->fragment_image_readable, .image_writable=profile->fragment_image_writable,
+        .image_atomics=profile->fragment_image_atomics, .image_float_exchange=profile->fragment_float_exchange,
+        .buffer_images=profile->fragment_buffer_images
     };
     bool has_buffers=buffers.readable || buffers.writable || buffers.counter ||
         buffers.image_readable || buffers.image_writable;
