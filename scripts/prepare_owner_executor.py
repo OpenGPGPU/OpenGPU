@@ -199,6 +199,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-es-sample-interpolation.patch',
     'scripts/patches/mesa-22.3.6-occlusion-query-capability.patch',
     'scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch',
+    'scripts/patches/mesa-22.3.6-reset-status-poll.patch',
     'scripts/patches/mesa-22.3.6-texture-bind-target.patch',
     'scripts/patches/mesa-22.3.6-es-texture-formats.patch',
     'scripts/patches/mesa-22.3.6-depth-cube-capability.patch',
