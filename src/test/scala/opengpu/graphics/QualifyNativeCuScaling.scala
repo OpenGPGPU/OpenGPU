@@ -24,8 +24,8 @@ private[graphics] final class NativeAxiServiceWindow {
   }
 }
 
-/** The two hosts run identical draws with two tile engines and one texture cluster per CU. Keep the physical
-  * 256-bit master, L2, payload capacity and response delays fixed. Run each host in a fresh JVM.
+/** The two hosts run identical draws with two tile engines and one texture cluster per CU. Keep the physical 256-bit
+  * master, L2, payload capacity and response delays fixed. Run each host in a fresh JVM.
   */
 @DoNotDiscover
 class NativeCuScalingQualification extends NativeFourEngineDefaultHostAxiSpec {

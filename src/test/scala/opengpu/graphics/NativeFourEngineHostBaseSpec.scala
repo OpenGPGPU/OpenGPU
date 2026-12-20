@@ -69,7 +69,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
       pagedCapacity = 8,
       payload =
         if (!local) None
-        else if (nativeEngines == 4 || defaultExecutionProfile) native.payload
+        else if (nativeEngines == 4 || defaultExecutionProfile) native.payload.map(_.copy(owners = nativeEngines + 1))
         else
           Some(
             ShaderPayloadConfig(
@@ -1157,7 +1157,9 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
                 axiWrite(d, RenderHostRegs.IRQ, 3); axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
                 image.queryProbe.foreach(_.aborted())
                 info(
-                  s"NATIVE_SHARED_BINNED_RESET_CUT local=$local CUs=$nativeComputeUnits mode=$mode stage=${if (mode == 0) "vertex"
+                  s"NATIVE_SHARED_BINNED_RESET_CUT local=$local CUs=$nativeComputeUnits mode=$mode stage=${if (
+                      mode == 0
+                    ) "vertex"
                     else "fragment"} payloadBytes=$live actualSharedDataWalks=true outstandingPhysicalRead=true queuedDMAAborted=true VMWriteRejectedUntilDrain=true abortedCompletionDiscarded=true"
                 )
               }
