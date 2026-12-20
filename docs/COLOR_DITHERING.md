@@ -169,12 +169,23 @@ and retirement. The sanitized Mesa producer passed the GSS6 floating-point
 control with alpha to coverage enabled and disabled. With alpha to coverage
 enabled, it also passed both GSS7 dither settings.
 
-Two original Gallium isoline patch draws on the same model blended
+Two original Gallium isoline patch draws on GSS7/GJP6 blended
 per-sample shader outputs into linear RGBA8 using Multiply. The checker
 compared the protected state, all six shaded samples at three window
 coordinates, the other 58 clear samples and allocation padding. All six
 shaded samples differed between the settings. The draws used the same
 GJP6 sample-qualified shader and retained the original four-sample view.
+
+A separate two-CU GSS6/GJP6 draw used version 2 with Multiply and a
+4×4 RGBA32F target. The fragment shader selected samples 0 and 2.
+At alpha 0.5, coverage selected samples 0 and 1. Only sample 0 changed at
+(1,1), (2,1) and (1,2). The checker compared RGB within eight FP32 ULPs
+and alpha exactly. It also checked the other 61 samples, allocation
+guards and context cleanup. The draw retired in 100,949 service cycles.
+Five-stage version 4 passed protected admission. The prepared replay and
+public GLES tests above exercised version 4 on the device.
+
+Use the GSS7 model above for both dither settings.
 
 ```sh
 python3 -B scripts/test_protected_tessellation_joint.py --sanitize
@@ -185,4 +196,14 @@ for mode in off on; do
     --ordinary-advanced-blend isoline --advanced-blend-equation multiply \
     --joint-sample-inputs qualifiers --joint-dither "$mode" --timeout 10800
 done
+```
+
+Use the [shared GSS6/GJP6 model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+for the independent alpha coverage case.
+
+```sh
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+  --ordinary-advanced-blend isoline --advanced-blend-equation multiply \
+  --joint-sample-inputs qualifiers --joint-alpha-to-coverage --timeout 10800
 ```
