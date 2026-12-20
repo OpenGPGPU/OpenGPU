@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from extract_emitted_rtl import extract
+from joint_emitted_components import joint_components, ports, sha
 
 
 class ExtractEmittedRtlTest(unittest.TestCase):
@@ -13,6 +14,28 @@ class ExtractEmittedRtlTest(unittest.TestCase):
         for name, body in modules.items():
             (source / (name + '.sv')).write_text(body)
         return source
+
+    def test_joint_components_check_shared_files_and_expanded_macros_in_place(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.tree(Path(temporary),
+                Shader="`define ASSERT_VERBOSE(x) x\nmodule Shader(input [3:0] a, b);\n Child unit(.a(a));\nendmodule\n",
+                Pool="module Pool(input [3:0] a);\n Child unit(.a(a));\n Child other(.a(a));\nendmodule\n",
+                Child="module Child(input [3:0] a);\n srambank_64x4x64_6t122 mem(.clk(a[0]));\nendmodule\n",
+                Unrelated="unused emission")
+            hashes = {p.name: sha(p) for p in source.glob("*.sv")}
+            macro = "srambank_64x4x64_6t122"
+            roots = [("shader", "Shader", 2, {macro: 1}), ("pool", "Pool", 2, {macro: 2})]
+            components, files = joint_components(source, hashes, roots)
+            self.assertEqual([r["definitions"] for r in components], [2, 2])
+            self.assertEqual(files, {n: hashes[n] for n in ("Shader.sv", "Pool.sv", "Child.sv")})
+            self.assertEqual(ports(source / "Shader.sv"), {"a": ("input", 4), "b": ("input", 4)})
+            with self.assertRaises(AssertionError):
+                joint_components(source, hashes, [("pool", "Pool", 2, {macro: 1})])
+            with self.assertRaises(AssertionError):
+                joint_components(source, hashes, [("pool", "Pool", 1, {macro: 2})])
+            (source / "Child.sv").write_text((source / "Child.sv").read_text() + "\n")
+            with self.assertRaises(AssertionError):
+                joint_components(source, hashes, roots)
 
     def test_complete_repeated_hierarchy_preserves_bytes_and_external_macros(self):
         with tempfile.TemporaryDirectory() as temporary:
