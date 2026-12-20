@@ -601,6 +601,17 @@ resources until retirement. A second context, compute rebinding, an
 unaligned offset, an oversized range, a short counter view, missing write
 permission and loss of support were checked separately.
 
+For layered draws, use `opengpu_native_sample_program_create_buffers` and
+pass the per-state views to `opengpu_native_sample_graphics_submit`.
+Version 6 requires both the layered capability and the native query.
+It excludes texture tables and transform feedback. The fragment access
+masks stay with the compiled variant, while each capture reads the current
+bindings. In both sampled profiles a 4×4 RGBA32UI frame at 4× MSAA switched
+from pixel ABI4 to sample ABI6 and back to ABI4. The test checked the
+private code, the original view bytes and permissions, strict and bounded
+tables, and that reusing the pixel program captured the replacement buffer.
+The CPU fixture enables the optional capability in a separate context.
+
 Linux OS primitives and the hardware kick are modeled. RTL execution of
 the same shader ran separately. This private call does not advertise
 public fragment storage or robust contexts. Reproduce in the Linux Mesa
@@ -609,6 +620,19 @@ environment with the following commands.
 ```sh
 python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
   --native-kernel-root "$PWD" --build "$PWD/.artifacts/fs-submit"
+for sample in SAMPLE_WORDS SAMPLE_INTERPOLATION_WORDS; do
+  profile="$PWD/.artifacts/$sample.ognp"
+  PYTHONPATH=scripts python3 -B - "$sample" "$profile" <<'PY'
+import sys
+from pathlib import Path
+import owner_resource_contract as records
+from test_gallium_sample_graphics_bridge import profile
+Path(sys.argv[2]).write_bytes(profile(getattr(records, sys.argv[1])))
+PY
+  python3 -B scripts/test_gallium_sample_graphics_uniforms.py --sanitize \
+    --native-kernel-root "$PWD" --build "$PWD/.artifacts/fs-$sample" \
+    --cpu-capture-only --profile-wire "$profile"
+done
 python3 -B scripts/test_gallium_compute.py
 python3 -B scripts/test_gallium_compute.py --fixture framebuffer-blit
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
