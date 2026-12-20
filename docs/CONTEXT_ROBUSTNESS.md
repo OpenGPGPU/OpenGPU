@@ -51,7 +51,8 @@ checks aligned compute shader storage words and storage atomics.
 [GAM1 version 2](COMPUTE_ATOMIC_COUNTER_SUBMISSION.md#shader-counter-bounds)
 independently checks counter indices and view bounds.
 [GUM1 bit 10](COMPUTE_UNIFORM_COMMANDS.md#shader-block-bounds) controls
-compute uniform block reads. Linux defaults to strict bounds for all three.
+compute uniform block reads. [Linux direct and indirect compute](COMPUTE_RESOURCES.md#compute-buffer-bounds)
+default to strict bounds and select the policy per launch on supported hosts.
 
 The protected bounds and reset tests do not guarantee zero reads and
 discarded writes for all out-of-range shader accesses. Public reset

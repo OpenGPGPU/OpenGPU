@@ -41,11 +41,10 @@ Offsets are checked as received from the shader, including carry out of the
 Descriptor, identity, binding, permission and alignment errors still fail.
 Translation failures, device errors and cancellation retain their original
 status. The version change applies to shader storage words and storage
-atomics only. The Linux encoder continues to select version 1. The existing
-GSM1 discovery word alone cannot establish version 2 support on older devices.
-This qualification uses explicit MMIO with matching RTL. Public robust
-contexts, compiler index arithmetic and other resources require separate
-acceptance.
+atomics only. Linux defaults to version 1. The [per-launch flag](COMPUTE_RESOURCES.md#compute-buffer-bounds)
+requires explicit GCR1 discovery. GSM1 alone cannot establish version 2
+support on older devices. Public robust contexts, compiler index arithmetic
+and other resources require separate acceptance.
 
 The two-CU AXI test executes the same four-lane kernel twice against
 four-byte views. It attempts to write and read the next word and exports
