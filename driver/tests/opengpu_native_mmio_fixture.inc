@@ -1035,6 +1035,12 @@ static int native_mmio_reset_trace(struct native_mmio_state *m,const char *path,
 int native_kernel_cancel_joint(struct native_kernel_session *s,
     const struct native_kernel_reset_receipt *held,const char *request_trace)
 {
+    return native_kernel_abort_joint(s,held,request_trace,-ECANCELED);
+}
+int native_kernel_abort_joint(struct native_kernel_session *s,
+    const struct native_kernel_reset_receipt *held,const char *request_trace,int reason)
+{
+    if(reason!=-ECANCELED && reason!=-ETIMEDOUT)return -EINVAL;
     struct native_kernel_record *r=native_mmio_reset_record(s,held);
     struct opengpu_device *gpu=r?&s->gpu:NULL;
     if(!r || !request_trace || r->drained || gpu->hw.reset_pending || gpu->hw.aborting ||
@@ -1050,26 +1056,36 @@ int native_kernel_cancel_joint(struct native_kernel_session *s,
     if(!m->native_waiting || m->receipt_loaded || m->issued_reset || m->cleanup_active)return -EBUSY;
     if(r->companion_owner && !native_mmio_companion_pending(s,r))return -EBUSY;
 
+    r->joint_timeout=reason==-ETIMEDOUT;
     native_mmio_load_reset_receipt(m,held);
     running=s;copy_gpu=gpu;
     size_t start=m->count;
     unsigned pops=m->pops;
     m->recording_reset=true;
-    native_mmio_abort_actual(gpu,-ECANCELED);
+    native_mmio_abort_actual(gpu,reason);
     m->recording_reset=false;
     const struct opengpu_fault_snapshot *fault=&gpu->hw.last_fault;
+    const u32 flags=OPENGPU_FAULT_VALID|OPENGPU_FAULT_ABORTED|OPENGPU_FAULT_RESET_ISSUED|
+        (reason==-ETIMEDOUT?OPENGPU_FAULT_TIMEOUT:0);
     if(!m->issued_reset || !gpu->hw.reset_pending || m->pops!=pops || gpu->hw.aborting ||
         gpu->hw.unified_fence || gpu->hw.joint_pending_completion || gpu->hw.joint_geometry_pending_completion ||
-        gpu->hw.native_pending_owner || !dma_fence_is_signaled(r->hardware) || r->hardware->error!=-ECANCELED ||
-        !fault->sequence || fault->error!=-ECANCELED ||
+        gpu->hw.native_pending_owner || !dma_fence_is_signaled(r->hardware) || r->hardware->error!=reason ||
+        !fault->sequence || fault->error!=reason ||
         fault->owner_cookie!=r->job->context->vm.owner_cookie || gpu->hw.reset_owner_cookie!=fault->owner_cookie ||
-        fault->flags!=(OPENGPU_FAULT_VALID|OPENGPU_FAULT_ABORTED|OPENGPU_FAULT_RESET_ISSUED) ||
+        fault->flags!=flags ||
         fault->command_id!=held->command_id || fault->expected_command_id!=held->command_id ||
         fault->opcode!=OPENGPU_TESS_JOINT_HOST_OPCODE || fault->expected_opcode!=OPENGPU_TESS_JOINT_HOST_OPCODE ||
         fault->status || fault->bytes_processed)return -EIO;
     if(r->companion_owner && (gpu->hw.companion_fence || !dma_fence_is_signaled(r->companion_hardware) ||
-        r->companion_hardware->error!=-ECANCELED))return -EIO;
+        r->companion_hardware->error!=reason))return -EIO;
     return native_mmio_reset_trace(m,request_trace,"OGJCQ001",held->command_id,start);
+}
+static bool native_mmio_aborted_fence(struct native_kernel_session *s,struct native_kernel_record *r)
+{
+    const int reason=r->hardware->error;
+    return dma_fence_is_signaled(r->hardware) && reason==native_kernel_expected_error(r) &&
+        reason==s->gpu.hw.last_fault.error &&
+        s->gpu.hw.last_fault.owner_cookie==r->job->context->vm.owner_cookie;
 }
 static bool native_mmio_reset_ack(const struct native_kernel_reset_receipt *receipt,bool retired)
 {
@@ -1082,7 +1098,7 @@ int native_kernel_drain_joint_reset(struct native_kernel_session *s,
 {
     struct native_kernel_record *r=native_mmio_reset_record(s,ack);
     if(!r || !irq_trace || r->drained || !s->gpu.hw.reset_pending || s->gpu.hw.unified_fence ||
-        !dma_fence_is_signaled(r->hardware) || r->hardware->error!=-ECANCELED ||
+        !native_mmio_aborted_fence(s,r) ||
         !native_mmio_reset_ack(ack,false))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
     if(!m->native_waiting || !m->issued_reset)return -EBUSY;
@@ -1108,18 +1124,18 @@ int native_kernel_observe_joint_reset_retired(struct native_kernel_session *s,
 {
     struct native_kernel_record *r=native_mmio_reset_record(s,retired);
     if(!r || !r->drained || s->gpu.hw.reset_pending ||
-        !dma_fence_is_signaled(r->hardware) || r->hardware->error!=-ECANCELED ||
+        !native_mmio_aborted_fence(s,r) ||
         !native_mmio_reset_ack(retired,true))return -EINVAL;
     struct native_mmio_state *m=native_mmio_state(&s->gpu);
     if(m->native_waiting || m->issued_reset)return -EBUSY;
     native_mmio_load_reset_receipt(m,retired);
     if(r->companion_owner) {
         if(m->compute_waiting || s->gpu.hw.companion_fence || !dma_fence_is_signaled(r->companion_hardware) ||
-            r->companion_hardware->error!=-ECANCELED)return -EIO;
-        r->companion_error=-ECANCELED;
+            r->companion_hardware->error!=r->hardware->error)return -EIO;
+        r->companion_error=r->hardware->error;
         r->companion_drained=true;
     }
-    dma_fence_set_error(&r->job->base.s_fence->finished,-ECANCELED);
+    dma_fence_set_error(&r->job->base.s_fence->finished,r->hardware->error);
     dma_fence_signal(&r->job->base.s_fence->finished);
     r->verified=true;
     return 0;

@@ -841,8 +841,10 @@ static void test_joint_geometry_context_switch(const char *directory)
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
     puts("joint geometry context switch: separate SATP, fault, fence and ASID cleanup PASS (CPU peer)");
 }
-static void test_joint_geometry_cancel(const char *directory)
+static void test_joint_geometry_cancel(const char *directory,int reason)
 {
+    const u32 owner=reason==-ETIMEDOUT?OPENGPU_CONTEXT_RESET_GUILTY:OPENGPU_CONTEXT_RESET_UNKNOWN;
+    const u32 peer=reason==-ETIMEDOUT?OPENGPU_CONTEXT_RESET_INNOCENT:OPENGPU_CONTEXT_RESET_UNKNOWN;
     struct native_kernel_session *s=test_joint_geometry_session();
     assert(s->gpu.hw.capabilities&GPU_CAP_UNIFIED_RESET);
     assert(!native_kernel_session_add_context(s,s->context.id+1));
@@ -869,32 +871,36 @@ static void test_joint_geometry_cancel(const char *directory)
     assert(native_kernel_cancel_joint(s,&held,request)==-EINVAL);
     assert(!record->hardware->signaled && !s->gpu.hw.reset_pending);
     s->gpu.hw.unified_owner_cookie=s->context.vm.owner_cookie;
-    assert(!native_kernel_cancel_joint(s,&held,request));
+    assert(native_kernel_abort_joint(s,&held,request,-EIO)==-EINVAL);
+    assert(!native_kernel_abort_joint(s,&held,request,reason));
     assert(s->gpu.hw.reset_pending && dma_fence_is_signaled(record->hardware) &&
-        record->hardware->error==-ECANCELED && !s->gpu.hw.joint_geometry_pending_completion);
-    /* Cancellation records the command owner, but administrative abort
-     * cannot assign guilt. Each context consumes its own notification. */
+        record->hardware->error==reason && !s->gpu.hw.joint_geometry_pending_completion);
+    /* Only a timeout assigns guilt. The owner can poll while reset is
+     * draining without consuming the peer's notification. */
     assert(s->gpu.hw.last_fault.owner_cookie==s->context.vm.owner_cookie);
     struct drm_opengpu_context_reset query={.context_id=s->alternate_context.id+1};
     assert(native_mmio_context_reset_ioctl(&s->drm,&query,&s->file)==-ENOENT);
     query.context_id=s->context.id;
     assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file));
-    assert(query.status==OPENGPU_CONTEXT_RESET_UNKNOWN && s->gpu.hw.reset_pending);
+    assert(query.status==owner && s->gpu.hw.reset_pending);
     assert(native_mmio_context_reset_ioctl(&s->drm,&query,&s->file)==-EINVAL);
     query.status=0;
     assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file) && !query.status);
-    assert(s->context.vm.reset_lost && s->alternate_context.vm.reset_status==OPENGPU_CONTEXT_RESET_UNKNOWN);
+    assert(s->context.vm.reset_lost && s->alternate_context.vm.reset_status==peer);
     struct native_kernel_reset_receipt ack=held;
     ack.status=GPU_UCMD_STATUS_READY;
     ack.irq=GPU_IRQ_ENABLE|GPU_IRQ_PENDING;ack.irq_asserted=1;ack.external_drained=1;
+    s->gpu.hw.last_fault.error=reason==-ETIMEDOUT?-ECANCELED:-ETIMEDOUT;
+    assert(native_kernel_drain_joint_reset(s,&ack,retire)==-EINVAL);
+    s->gpu.hw.last_fault.error=reason;
     assert(!native_kernel_drain_joint_reset(s,&ack,retire));
     struct native_kernel_reset_receipt retired=ack;
     retired.irq=GPU_IRQ_ENABLE;retired.irq_asserted=0;
     assert(!native_kernel_observe_joint_reset_retired(s,&retired));
-    assert(record->job->base.s_fence->finished.signaled && record->job->base.s_fence->finished.error==-ECANCELED);
+    assert(record->job->base.s_fence->finished.signaled && record->job->base.s_fence->finished.error==reason);
     query.context_id=s->alternate_context.id;
     assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file));
-    assert(query.status==OPENGPU_CONTEXT_RESET_UNKNOWN && !s->gpu.hw.reset_pending);
+    assert(query.status==peer && !s->gpu.hw.reset_pending);
     query.status=0;
     assert(!native_mmio_context_reset_ioctl(&s->drm,&query,&s->file) && !query.status);
     assert(!native_kernel_begin_cleanup(s,cleanup));
@@ -1613,7 +1619,11 @@ int main(int argc,char **argv)
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-fragment-fault",NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
     test_joint_geometry_context_switch(argv[1]);
-    test_joint_geometry_cancel(argv[1]);
+    test_joint_geometry_cancel(argv[1],-ECANCELED);
+    char timeout_dir[4096];
+    test_path(timeout_dir,sizeof(timeout_dir),argv[1],"timeout");
+    assert(!mkdir(timeout_dir,0700));
+    test_joint_geometry_cancel(timeout_dir,-ETIMEDOUT);
     test_joint_geometry_pair(PAIR_COMPUTE_FIRST);
     test_joint_geometry_pair(PAIR_GEOMETRY_FIRST);
     test_joint_geometry_pair(PAIR_QUEUE_FULL);

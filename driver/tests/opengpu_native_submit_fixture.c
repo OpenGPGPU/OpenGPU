@@ -155,13 +155,14 @@ struct native_kernel_record {
     struct native_kernel_observed_receipt observed;
     u32 joint_sequence_count,joint_directory_count,joint_write_fault_address;
     u32 joint_patch_status;
-    bool captured,drained,verified,freed,joint_source_cancel;
+    bool captured,drained,verified,freed,joint_source_cancel,joint_timeout;
     enum native_joint_uniform_source joint_uniform_read_fault;
     void *mmio_state;
 };
 static int native_kernel_expected_error(const struct native_kernel_record *r)
 {
-    if(r->joint_source_cancel || r->joint_patch_status==4)return -ECANCELED;
+    if(r->joint_source_cancel)return r->joint_timeout?-ETIMEDOUT:-ECANCELED;
+    if(r->joint_patch_status==4)return -ECANCELED;
     return r->joint_write_fault_address || r->joint_uniform_read_fault || r->joint_patch_status ? -EIO : 0;
 }
 #ifndef OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS
