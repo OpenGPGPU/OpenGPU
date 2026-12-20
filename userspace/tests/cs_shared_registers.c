@@ -67,7 +67,7 @@ int main(void)
     struct tgsi_full_src_register original=T(2,0);original.Register.SwizzleY=1;
     alu(&b,TGSI_OPCODE_SHL,2,3,swapped,original); /* simultaneous alias/swizzle */
     alu(&b,TGSI_OPCODE_UARL,2,1,operand(TGSI_FILE_IMMEDIATE,1,0),I(0));
-    unsigned counter_slot=b.counter_address;assert(counter_slot>=2&&counter_slot<=21);
+    unsigned counter_slot=b.resource_address;assert(counter_slot>=2&&counter_slot<=21);
     /* Partial replacement releases only x; y and the captured counter address
      * must survive. The expression itself must never read a reused hint. */
     alu(&b,TGSI_OPCODE_UADD,2,1,LOCAL,I(3));
@@ -75,7 +75,7 @@ int main(void)
         alu(&b,TGSI_OPCODE_UADD,t,1,GROUP,I(1));
         alu(&b,TGSI_OPCODE_UADD,t,1,LOCAL,I(1));
     }
-    assert(b.counter_address==counter_slot);
+    assert(b.resource_address==counter_slot);
     alu(&b,TGSI_OPCODE_UADD,2,1,T(2,0),T(2,1)); /* expr -> resident, src == dst */
     counter_read(&b);
     output(&b,0,2,0);output(&b,1,2,1);output(&b,2,3,0);output(&b,3,42,0);
@@ -87,7 +87,7 @@ int main(void)
     for(unsigned i=0;i<8;i++)counters[i]=0xc0000000u+i;
     struct cs_vm_view views[4]={{bytes+16,2048,3}},counter={counters,32,3};
     const uint32_t grid[3]={4,1,1},group[3]={3,0,0},local[3]={128,1,1};
-    cs_vm_group_resources_counters_checked(b.p.code,b.p.words,grid,group,local,views,NULL,NULL,NULL,&counter);
+    cs_vm_group_resources_counters_checked(b.p.code,b.p.words,grid,group,local,views,NULL,NULL,NULL,&counter,0);
     for(unsigned id=0;id<128;id++) {
         assert(bytes[16+id]==163859u+id);assert(bytes[16+128+id]==163840u);
         assert(bytes[16+256+id]==0xc0000003u);assert(bytes[16+384+id]==id+7);
