@@ -2740,8 +2740,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.2 geometry draw completed with device readback." :
-                     "Default OpenGL ES 3.2 geometry draw passed protected submission.");
+    puts(directory ? "Opt-in OpenGL ES 3.2 geometry draw completed with device readback." :
+                     "Opt-in OpenGL ES 3.2 geometry draw passed protected submission.");
     return 0;
 }
 

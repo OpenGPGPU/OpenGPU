@@ -115,7 +115,8 @@ reset causes, the no-notification strategy and an older kernel that lacks
 the query. The preflight also checks that querying one context leaves the
 other context's pending cause available. A [device-backed abort](NATIVE_PROTECTED_SUBMISSION.md#cancellation-during-fragment-reads)
 also delivered one unknown cause through the Linux context ioctl during
-each of three held-read cancellations.
+each of three held-read cancellations. The [GLES replay](#reset-delivery-from-a-cancelled-patch)
+checks delivery to the application's original context.
 
 ```sh
 "$OUT/producer/native-gl-vertex" --reset-status-preflight "$OUT/joint-samples.bin"
@@ -172,4 +173,38 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --public-gles32-robust-api-preflight
 python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
   --out .artifacts/mesa-patch-test
+```
+
+## Reset delivery from a cancelled patch
+
+The two-CU GSS6/GJP6 replay held the first 64-byte read of a protected
+geometry job during a public GLES 3.2 `glDrawArrays(GL_PATCHES)`. The
+controller resolved the original Sv32 root and verified the command,
+patch range, viewport and scissor. Linux cancelled the live command.
+The executor held the read response through reset, then observed the
+external drain and interrupt retirement. The allocation map and every
+original byte matched before release. The cancelled fence returned
+`-ECANCELED`.
+
+The same Mesa context reported a synchronous driver error inside the
+application's debug group. The program label survived the failed draw.
+After the group closed, `glGetGraphicsResetStatus` read
+`GL_UNKNOWN_CONTEXT_RESET` from the submitting context's Linux ioctl.
+Its next poll returned `GL_NO_ERROR`, while an ordinary integer query
+raised `GL_CONTEXT_LOST` and left its destination untouched. The
+controller checked owner retirement and acknowledged context teardown.
+The uncancelled control preserved its four cleared multisample targets.
+
+The replay uses the opt-in GLES 3.2 context, the original Linux handler
+in the test harness and an administrative abort. The guilty and innocent
+causes use the Linux preflight above. The control checks device memory
+directly because the attachments are multisampled.
+
+```sh
+for mode in reset geometry; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles32-$mode-draw" || exit
+done
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```

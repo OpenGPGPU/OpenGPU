@@ -39,9 +39,13 @@ contract; API entry points and message linkage remain open.
 sbt 'testOnly opengpu.graphics.DebugLabelStoreSpec'
 ```
 
-## Remaining work
+## Public object lifetimes
 
-Severity/type/text filtering, label storage for unlimited API counts
-(eviction policy), linkage of labels and groups to debug-message records,
-timestamps and the `glObjectLabel`/`glPushDebugGroup` API entry points remain
-open.
+The [Mesa preflight](DEBUG_MESSAGE_LOG.md#public-debug-log) labelled a
+buffer, read its full and truncated names, cleared the label, and checked
+`GL_INVALID_VALUE` after deleting the buffer. The
+[cancelled patch](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch)
+retained the program label across a synchronous driver error. The callback
+observed the application group on both sides of that error. These API
+checks use Mesa's object namespace. The bounded RTL label store and
+message envelope are checked separately.

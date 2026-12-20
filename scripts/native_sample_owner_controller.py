@@ -916,7 +916,7 @@ def run_public_geometry_live(args, es32=False, cancel=False):
             atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
         confirmation = ('OpenGL ES 3.2 observed one administrative reset and lost its drawing context.'
-                        if cancel else f'Default OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.')
+                        if cancel else f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.')
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
         for name in ('probe.log', 'bridge.log', 'execution.log'):
@@ -1840,8 +1840,8 @@ def main(argv=None):
             parser.error(f'public textures require the shared Verilator model and their own {samples}x draw')
         if args.public_gles_textures == '3.1 geometry draw':
             run_public_geometry_live(args)
-            print('Public OpenGL ES 3.1 geometry draw matched the joint submission, cleared targets, '
-                  'API readback and observed cleanup: PASS')
+            print('Public OpenGL ES 3.1 geometry draw matched the joint submission, cleared targets '
+                  'and observed cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 reset draw':
             run_public_geometry_live(args, es32=True, cancel=True)
@@ -1849,8 +1849,8 @@ def main(argv=None):
             return
         if args.public_gles_textures == '3.2 geometry draw':
             run_public_geometry_live(args, es32=True)
-            print('Public OpenGL ES 3.2 geometry draw matched the joint submission, cleared targets, '
-                  'API readback and observed cleanup: PASS')
+            print('Opt-in OpenGL ES 3.2 geometry draw matched the joint submission, cleared targets '
+                  'and observed cleanup: PASS')
             return
         verify_case, inputs = {
             'border textures': (verify_public_gles_border_draw, 'protected GXS2 state'),

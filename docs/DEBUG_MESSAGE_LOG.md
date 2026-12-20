@@ -54,12 +54,23 @@ it to a stale object. Backpressure is forwarded unchanged. One directed case
 covers timestamp/label attachment, cleared labels, zero object type and held
 records (`DEBUG_ENVELOPE`).
 
-## Remaining work
+## Public debug log
 
-Object labels and debug groups with push/pop are implemented separately. Text
-filtering, message timestamps, message-to-label linkage, driver callbacks and
-the `glDebugMessage*`/`glObjectLabel`/`glPushDebugGroup` API entry points remain
-open. Payloads longer than 31 bytes are not representable in a single record.
+The default Mesa GLES preflight checked synchronous callbacks, filtering
+one ID inside a nested group, restoration on pop and driver errors with
+output enabled and disabled. Inserting two messages beyond the queried
+capacity preserved all earlier IDs in order. A short read left the oldest
+message queued. After draining the log, a new message was accepted.
+Reproduce with the [floating-point depth profile](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments).
+
+```sh
+"$OUT/producer/native-gl-vertex" --debug-object-preflight "$OUT/float-depth.bin"
+```
+
+The [cancelled patch](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch)
+checks the order of group push, driver error and group pop. Mesa manages
+this API log. The RTL envelope has a separate transport test and carries
+at most 31 payload bytes per record.
 
 ## Message-ID filter list
 
