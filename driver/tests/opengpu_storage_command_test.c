@@ -71,7 +71,7 @@ int main(void)
         case 3: bad.limit -= 1; break;
         case 4: bad.limit = bad.base; break;
         case 5: bad.limit += 64; break;
-        default: bad.limit -= 1; break;
+        default: bad.version = 2; break;
         }
         assert(!opengpu_encode_storage_command_context(words, &bad));
         assert(memcmp(words, saved, sizeof(words)) == 0);
