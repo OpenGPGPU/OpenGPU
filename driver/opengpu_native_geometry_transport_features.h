@@ -17,8 +17,6 @@ static inline bool opengpu_native_geometry_transport_limits_impl(u32 id,u32 flag
         OPENGPU_NATIVE_GEOMETRY_TRANSPORT_JOB_MAGIC,OPENGPU_NATIVE_GEOMETRY_TRANSPORT_FRAME_MAGIC,
         OPENGPU_NATIVE_GEOMETRY_TRANSPORT_COMPLETION_MAGIC,OPENGPU_NATIVE_GEOMETRY_TRANSPORT_LIMITS,
         OPENGPU_NATIVE_GEOMETRY_TRANSPORT_OUTPUT};
-    const u32 uniform[]={0x47554301,16,1,0x7f,3,12,24,16384,1024,1024,256,64,
-        0x0e00000b,0x1c00002b,0x1e00002b,31};
     const u32 execution[]={0x47534c01,8,31,32,1048576,0x04051918,0x320,0x138};
     const u32 required=GPU_CAP_UNIFIED_COMMANDS|GPU_CAP_PROTECTED_VM_STATE;
     const u32 prerequisites=OPENGPU_COMPUTE_RESOURCE_NATIVE_DESCRIPTOR_PREFLIGHT_V1|
@@ -53,7 +51,7 @@ static inline bool opengpu_native_geometry_transport_limits_impl(u32 id,u32 flag
         capacity!=read_reg(context,OPENGPU_COMPUTE_RESOURCE_REG_LOCAL_ITEMS) ||
         read_reg(context,OPENGPU_COMPUTE_RESOURCE_REG_LOCAL_AXIS)!=(capacity<65535u?(u32)capacity:65535u) ||
         read_reg(context,OPENGPU_COMPUTE_RESOURCE_REG_COMPUTE_UNITS)!=(value.frame.words[7]&255u))return false;
-    for(i=0;i<16;++i)if(read_reg(context,0x3a0+4*i)!=uniform[i])return false;
+    if(!opengpu_native_uniform_limits(context,read_reg,&value))return false;
     for(i=0;i<8;++i)if(read_reg(context,0x300+4*i)!=execution[i])return false;
     if(!read_reg(context,0x320))return false;
     value.lanes=lanes;value.warps=warps;value.capacity=(u32)capacity;

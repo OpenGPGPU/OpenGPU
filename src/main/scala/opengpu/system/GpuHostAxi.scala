@@ -107,7 +107,8 @@ class GpuHostAxi(
     nativeFragmentPixelMask: Boolean = false,
     nativeRasterCenterCoverage: Boolean = false,
     nativeOrderedDither: Boolean = false,
-    computeBufferBoundsAvailable: Boolean = false
+    computeBufferBoundsAvailable: Boolean = false,
+    graphicsUniformBoundsAvailable: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -182,6 +183,7 @@ class GpuHostAxi(
   require(!nativeCompletionInfo || externalBinnedRender)
   require(!nativeVertexInput || externalBinnedRender)
   require(!nativeUniformResources || nativeVertexInput)
+  require(!graphicsUniformBoundsAvailable || nativeUniformResources)
   require(nativeVertexInput || (nativeVertexReuseEntries == 0 && !nativeIndirectDraw))
   private val nativeVertexWords = NativeVertexInputCapabilities.wordsFor(nativeVertexReuseEntries, nativeIndirectDraw)
   require(!visibilityQueries || nativeVertexInput)
@@ -999,7 +1001,9 @@ class GpuHostAxi(
         }
       }
       if (nativeUniformResources) when(targetUniformResources) {
-        rdata := VecInit(opengpu.graphics.NativeUniformCapabilities.words.map(_.U(32.W)))(
+        rdata := VecInit(
+          opengpu.graphics.NativeUniformCapabilities.hostWords(graphicsUniformBoundsAvailable).map(_.U(32.W))
+        )(
           ((beatAddr - opengpu.graphics.NativeUniformCapabilities.base.U) >> 2)(3, 0)
         )
       }

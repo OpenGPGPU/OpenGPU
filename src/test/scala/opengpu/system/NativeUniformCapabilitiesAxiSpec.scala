@@ -17,15 +17,16 @@ class NativeUniformCapabilitiesAxiSpec extends AnyFlatSpec {
     case _                                                             => ()
   }
   for (
-    (native, uniform, external, lanes, warps, compute) <- Seq(
-      (true, true, true, 16, 8, true),
-      (true, true, true, 4, 2, false),
-      (true, false, true, 4, 2, false),
-      (false, false, true, 4, 2, false),
-      (false, false, false, 4, 2, false)
+    (native, uniform, external, lanes, warps, compute, bounded) <- Seq(
+      (true, true, true, 16, 8, true, false),
+      (true, true, true, 16, 8, true, true),
+      (true, true, true, 4, 2, false, false),
+      (true, false, true, 4, 2, false, false),
+      (false, false, true, 4, 2, false, false),
+      (false, false, false, 4, 2, false, false)
     )
   )
-    it should s"discover checked uniform loads through immutable AXI words native=$native uniform=$uniform external=$external lanes=$lanes warps=$warps compute=$compute" in {
+    it should s"discover checked uniform loads through immutable AXI words native=$native uniform=$uniform external=$external lanes=$lanes warps=$warps compute=$compute bounded=$bounded" in {
       val gpu = GpuConfig(lanes = lanes, warps = warps)
       simulate(
         new GpuHostAxi(
@@ -37,6 +38,7 @@ class NativeUniformCapabilitiesAxiSpec extends AnyFlatSpec {
           nativeVertexInput = native,
           nativeCompletionInfo = native,
           nativeUniformResources = uniform,
+          graphicsUniformBoundsAvailable = bounded,
           visibilityQueries = native,
           transformFeedback = native,
           primitiveQueries = native,
@@ -82,7 +84,7 @@ class NativeUniformCapabilitiesAxiSpec extends AnyFlatSpec {
           BigInt("47554301", 16),
           16,
           1,
-          127,
+          if (bounded) 255 else 127,
           3,
           12,
           24,

@@ -16,8 +16,36 @@ struct opengpu_native_source_limits {
     u32 geometry_words[8]; /* Zero for the legacy VS/FS-only source profile. */
     u32 sample_words[8]; /* Validated sample record, zero if absent. */
     u32 capacity, engines, lanes, warps;
-    bool available;
+    bool available, uniform_bounds;
 };
+
+/* Read each GUC1 word once. Only bit 7 of the complete feature word is
+ * optional. Keep all capacities, ISA encodings and required bits exact. */
+static inline bool opengpu_native_uniform_limits(void *context,u32 (*read_reg)(void *,u32),
+    struct opengpu_native_source_limits *value)
+{
+    const u32 uniform[]={0x47554301,16,1,0x7f,3,12,24,16384,1024,1024,256,64,
+        0x0e00000b,0x1c00002b,0x1e00002b,31};
+    u32 i;
+    bool bounded=false;
+    for(i=0;i<OPENGPU_UNIFORM_CAPABILITY_WORDS;++i) {
+        u32 actual=read_reg(context,OPENGPU_UNIFORM_CAPABILITIES+4*i);
+        if(i==OPENGPU_UNIFORM_CAPABILITY_FEATURES_WORD) {
+            bounded=!!(actual&OPENGPU_UNIFORM_CAP_GRAPHICS_BLOCK_BOUNDS);
+            actual&=~OPENGPU_UNIFORM_CAP_GRAPHICS_BLOCK_BOUNDS;
+        }
+        if(actual!=uniform[i])return false;
+    }
+    value->uniform_bounds=bounded;
+    return true;
+}
+
+static inline bool opengpu_graphics_uniform_bounds_supported(
+    const struct opengpu_native_source_limits *limits,bool preflight,bool mmu)
+{
+    return mmu && preflight && limits->available && limits->uniform_bounds;
+}
+
 #define OPENGPU_NATIVE_FIELD(c, name) (((c)->words[OPENGPU_NATIVE_BINNED_HOST_##name##_WORD] & \
     OPENGPU_NATIVE_BINNED_HOST_##name##_MASK) >> OPENGPU_NATIVE_BINNED_HOST_##name##_SHIFT)
 static inline bool opengpu_native_source_frame_valid_profile(const struct opengpu_native_binned_host_caps *c,
@@ -59,8 +87,6 @@ static inline bool opengpu_read_native_source_limits(u32 id,u32 flags,u32 caps,
     struct opengpu_native_source_limits *limits)
 {
     const u32 required=GPU_CAP_UNIFIED_COMMANDS|GPU_CAP_PROTECTED_VM_STATE;
-    const u32 uniform[]={0x47554301,16,1,0x7f,3,12,24,16384,1024,1024,256,64,
-        0x0e00000b,0x1c00002b,0x1e00002b,31};
     const u32 execution[]={0x47534c01,8,31,32,1048576,0x04051918,0x320,0x138};
     struct opengpu_native_source_limits value={0};
     unsigned long long capacity;
@@ -85,7 +111,7 @@ static inline bool opengpu_read_native_source_limits(u32 id,u32 flags,u32 caps,
         capacity!=read_reg(context,OPENGPU_COMPUTE_RESOURCE_REG_LOCAL_ITEMS) ||
         read_reg(context,OPENGPU_COMPUTE_RESOURCE_REG_LOCAL_AXIS)!=(capacity<65535u?(u32)capacity:65535u) ||
         read_reg(context,OPENGPU_COMPUTE_RESOURCE_REG_COMPUTE_UNITS)!=OPENGPU_NATIVE_FIELD(&value.frame,CUS))return false;
-    for(i=0;i<16;++i)if(read_reg(context,0x3a0+4*i)!=uniform[i])return false;
+    if(!opengpu_native_uniform_limits(context,read_reg,&value))return false;
     for(i=0;i<8;++i)if(read_reg(context,0x300+4*i)!=execution[i])return false;
     if(!read_reg(context,0x320))return false;
     value.lanes=lanes;value.warps=warps;

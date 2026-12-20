@@ -33,7 +33,7 @@ int main(void)
     const u32 flags=0xb000f,caps=GPU_CAP_UNIFIED_COMMANDS|GPU_CAP_PROTECTED_VM_STATE;
     struct opengpu_native_source_limits out,before;bool enabled;
     valid();enabled=false;assert(probe(0x47550002,flags,caps,0x520,&out,&enabled));
-    assert(enabled && out.available && out.capacity==128 && out.engines==4 && optional_reads==8);
+    assert(enabled && out.available && !out.uniform_bounds && out.capacity==128 && out.engines==4 && optional_reads==8);
     for(unsigned i=0;i<8;++i)assert(out.geometry_words[i]==registers[0x500/4+i]);
     before=out;memset(registers+0x500/4,0,32);assert(!memcmp(&before,&out,sizeof(out)));
     assert(!opengpu_read_native_source_limits(0x47550002,flags,caps,0x520,registers,read_word,&out));
@@ -42,6 +42,10 @@ int main(void)
         const u32 bases[]={0x500,0x4e0,0x3a0,0x300};const u32 counts[]={8,8,16,8};
         for(unsigned word=0;word<counts[block];++word)for(unsigned bit=0;bit<32;++bit){
             valid();registers[bases[block]/4+word]^=1u<<bit;
+            if(bases[block]==0x3a0 && word==3 && bit==7) {
+                assert(probe(0x47550002,flags,caps,0x520,&out,&enabled) && enabled && out.uniform_bounds);
+                continue;
+            }
             memset(&out,0x5a,sizeof(out));before=out;enabled=true;
             assert(!probe(0x47550002,flags,caps,0x520,&out,&enabled));
             assert(!memcmp(&out,&before,sizeof(out)) && enabled);
@@ -76,5 +80,5 @@ int main(void)
     assert(((out.frame.words[7]>>8)&15)==11 && ((out.frame.words[7]>>12)&7)==5);
     valid();assert(!probe(2,flags,caps,0x520,0,&enabled) && !reads);
     assert(!probe(2,flags,caps,0x520,&out,0) && !reads);
-    puts("GGS1: exact 8-word cache, 1280 bit corruptions, old-profile isolation, safe absent/truncated BAR and atomic failure outputs PASS");
+    puts("GGS1: exact 8-word cache, 1280 bit flips including optional uniform bounds, old-profile isolation, safe absent/truncated BAR and atomic failure outputs PASS");
 }
