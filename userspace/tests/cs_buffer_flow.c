@@ -341,7 +341,8 @@ static void execute_buffers(unsigned sync, int execute)
                 const uint32_t group[3] = {x, y, z};
                 cs_vm_group_resources_counters_checked(j->records.code, (unsigned)j->records.code_bytes / 4,
                     grid, group, j->input->command.launch.local, storage, uniforms, NULL, &resources,
-                    counters.data ? &counters : NULL);
+                    counters.data ? &counters : NULL,
+                    !!(j->input->command.launch.flags & OPENGPU_COMPUTE_BUFFER_BOUNDS));
                 if (j->input->with_indirect) indirect_groups++;
             }
         buffer_executions++;

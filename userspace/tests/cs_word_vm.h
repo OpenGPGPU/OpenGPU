@@ -19,7 +19,7 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
     const uint32_t grid[3], const uint32_t group[3], const uint32_t local[3],
     struct cs_vm_view memory[4], const struct cs_vm_view uniforms[13],
     struct cs_vm_uniform_trace *trace, const struct cs_vm_resources *resources,
-    const struct cs_vm_view *counters)
+    const struct cs_vm_view *counters, int counter_bounds)
 {
     unsigned total = local[0] * local[1] * local[2];
     for (unsigned base = 0; base < total; base += 16) {
@@ -158,7 +158,11 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
                 if (fn != 17) assert(counters->access & 2);
                 for (unsigned lane = 0; lane < active; lane++) if (control & (1u << lane)) {
                     uint32_t index = v[a][lane];
-                    assert(index < 8 && (uint64_t)index * 4 + 4 <= counters->bytes);
+                    if (index >= 8 || (uint64_t)index * 4 + 4 > counters->bytes) {
+                        assert(counter_bounds);
+                        v[rd][lane] = 0;
+                        continue;
+                    }
                     uint32_t old = counters->data[index], next = old;
                     if (fn == 18) next++; else if (fn == 19) next--;
                     if (fn != 17) counters->data[index] = next;
@@ -300,7 +304,7 @@ static void cs_vm_group_resources_checked(const uint32_t *code, unsigned words,
     struct cs_vm_uniform_trace *trace, const struct cs_vm_resources *resources)
 {
     cs_vm_group_resources_counters_checked(code, words, grid, group, local,
-        memory, uniforms, trace, resources, NULL);
+        memory, uniforms, trace, resources, NULL, 0);
 }
 
 static void cs_vm_group_uniforms_checked(const uint32_t *code, unsigned words,
