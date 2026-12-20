@@ -717,7 +717,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
       val data = NativeTextureFetchTestData; val firstSlot = 4; val lastSlot = 17
       val firstValue = BigInt("2468ace0", 16); val sentinel = BigInt("a5a5a5a5", 16)
       val pteRoot = BigInt(0x400000); val leafTable = pteRoot + 4096
-      val physicalOffset = BigInt(0x800000); val kernarg = BigInt(0x180000)
+      val physicalOffset = BigInt(0x800000); val kernarg = BigInt(0x3c0000)
       memory.putWord(pteRoot, (leafTable >> 12 << 10) | 1)
       def map(at: BigInt, writable: Boolean = false): BigInt = {
         val physical = at + physicalOffset
@@ -749,7 +749,9 @@ class SixStageTextureSpec extends AnyFlatSpec {
           arrayIndex: Option[Int] = None,
           vector: Boolean = false,
           rootFault: Boolean = false,
-          texelFault: Boolean = false
+          texelFault: Boolean = false,
+          bounded: Boolean = false,
+          outside: Boolean = false
       )
       val kernels = Seq(
         Kernel(version = 1),
@@ -761,6 +763,11 @@ class SixStageTextureSpec extends AnyFlatSpec {
         Kernel(arrayIndex = Some(0), rootFault = true),
         Kernel(arrayIndex = Some(15), texelFault = true),
         Kernel(arrayIndex = Some(0), vector = true),
+        Kernel(version = 1, bounded = true, outside = true),
+        Kernel(arrayIndex = Some(15), vector = true, bounded = true, outside = true),
+        Kernel(arrayIndex = Some(0), bounded = true, texelFault = true),
+        Kernel(arrayIndex = Some(0), vector = true, bounded = true),
+        Kernel(outside = true),
         Kernel(version = 1)
       )
       def addi(rd: Int, rs: Int, immediate: Int): BigInt =
@@ -774,7 +781,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
         val checked = job.version == 2
         val invalidIndex = job.arrayIndex.exists(_ >= 16)
         val unbound = job.arrayIndex.contains(7)
-        val failed = invalidIndex || unbound || job.rootFault || job.texelFault
+        val failed = invalidIndex || unbound || job.rootFault || job.texelFault || (job.outside && !job.bounded)
         val first = job.arrayIndex.contains(0)
         val unit = if (!checked) lastSlot else if (first) 80 else 95
         val pc = 0x1000 + index * 256
@@ -806,7 +813,9 @@ class SixStageTextureSpec extends AnyFlatSpec {
         assert((original.address >> 12) != (argument >> 12))
         val texelLine = (original.address + physicalOffset) & ~BigInt(63)
         val rootLine = address + physicalOffset
-        put(address, if (checked) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic)
+        val magic = if (checked) SixStageTextureResources.rootMagic else ShaderTextureRootLayout.magic
+        put(address, if (job.bounded) magic | 128 else magic)
+        put(address + 8, if (job.bounded) 129 else 1)
         if (checked) put(address + 18 * 4, (BigInt(1) << firstSlot) | (BigInt(1) << lastSlot))
         val setup = job.arrayIndex
           .map { i =>
@@ -818,7 +827,7 @@ class SixStageTextureSpec extends AnyFlatSpec {
             else operands :+ select
           }
           .getOrElse(Seq(addi(9, 0, unit)))
-        val coordinates = Seq(addi(10, 0, 1)) ++
+        val coordinates = Seq(addi(10, 0, if (job.outside) 2 else 1)) ++
           (if (job.vector) Seq(splat(10, 10), splat(7, 0)) else Seq.empty)
         val zeroOperand = if (job.vector) 7 else 0
         val parameters = (0 until 8).map { pair =>
@@ -869,13 +878,16 @@ class SixStageTextureSpec extends AnyFlatSpec {
             reads
               .forall(a => a < data.bindings + offset + physicalOffset || a >= data.samplers + offset + physicalOffset)
           )
-        assert(reads.contains(texelLine) == (!failed || job.texelFault))
+        assert(reads.contains(texelLine) == (!job.outside && (!failed || job.texelFault)))
+        if (job.outside) assert(!reads.exists(a => (a >> 12) == (texelLine >> 12)))
         if (checked) {
           val other = if (first) lastView else firstView.get
           assert(!reads.contains((other.address + physicalOffset) & ~BigInt(63)))
         }
         for (i <- 0 until localItems)
-          assert(memory.word(output + 4 * i) == (if (failed) sentinel else original.raw))
+          assert(
+            memory.word(output + 4 * i) == (if (failed) sentinel else if (job.outside) BigInt(0) else original.raw)
+          )
         d.io.gpuCompletion.ready.poke(true.B); tick(); d.io.gpuCompletion.ready.poke(false.B)
         until("texture and VM retirement")(d.io.vmContextIdle.peek().litToBoolean)
       }

@@ -9,6 +9,7 @@ class ShaderTextureFetchRequest(capturedCoordinates: Boolean = false, stageWidth
   val resources = new ShaderTextureResources; val identity = new GraphicsWorkIdentity; val stage = UInt(stageWidth.W)
   val unit = UInt(32.W); val packet = UInt(32.W); val component = UInt(2.W); val tag = UInt(32.W)
   val sample = UInt(3.W)
+  val sampleOverflow = if (capturedCoordinates) Some(Bool()) else None
   val multisample = if (capturedCoordinates) Some(Bool()) else None
   val coordinates = if (capturedCoordinates) Some(new ShaderTextureCoordinateRecord) else None
   val offsets = if (capturedCoordinates) Some(Vec(3, SInt(5.W))) else None
@@ -61,6 +62,8 @@ class ShaderTextureFetchUnit(
   private val memory = Reg(new ComputeMemoryRequest(config, 64, 16))
   private val admissionStarted = RegInit(false.B); private val fetchStarted = RegInit(false.B);
   private val noFill = RegInit(false.B)
+  private val boundedFetch = RegInit(false.B)
+  private val zeroResult = RegInit(false.B)
   private val active = phase =/= State.idle && phase =/= State.complete; private val stop = status =/= 0.U || io.cancel
   private val reading = phase === State.readRoot || phase === State.readBinding || phase === State.readPacket
   private val readSource = Mux(phase === State.readRoot, 1.U, Mux(phase === State.readBinding, 2.U, 3.U))
@@ -77,7 +80,9 @@ class ShaderTextureFetchUnit(
   admission.io.in.bits.samplers.version := 1.U; admission.io.in.bits.samplers.identity := request.identity
   admission.io.in.bits.samplers.base := root.samplersBase; admission.io.in.bits.samplers.limit := root.samplersLimit
   admission.io.in.bits.imageHandle := binding.imageHandle; admission.io.in.bits.samplerHandle := binding.samplerHandle
-  admission.io.in.bits.expectedType := binding.expectedType; admission.io.in.bits.level := packet.level;
+  admission.io.in.bits.expectedType := binding.expectedType
+  admission.io.in.bits.level := Mux(zeroResult, 0.U, packet.level)
+  admission.io.in.bits.selectBaseLevel := zeroResult
   admission.io.in.bits.tag := request.tag
   admission.io.in.bits.bufferTarget := binding.target === TextureImageTarget.buffer.U
   admission.io.out.ready := phase === State.waitAdmission
@@ -121,14 +126,12 @@ class ShaderTextureFetchUnit(
   NativeTypedGraphicsLayout.check(root, rootFields, 32); NativeTypedGraphicsLayout.check(binding, bindingFields, 16);
   NativeTypedGraphicsLayout.check(packet, packetFields, 16)
   private val receive = ownerFire && !io.memoryResponse.bits.fault && !stop
-  private val badRoot = namespace.receive(
+  private val badRoot = namespace.receiveRoot(
     rootFields,
-    32,
-    ShaderTextureRootLayout.magic,
-    SixStageTextureResources.rootMagic,
     readLine,
     io.memoryResponse.bits.readData,
-    receive && phase === State.readRoot
+    receive && phase === State.readRoot,
+    allowBounds = capturedCoordinates
   )
   private val badBinding = namespace.receive(
     bindingFields,
@@ -156,6 +159,11 @@ class ShaderTextureFetchUnit(
     pending := false.B
     when(io.memoryResponse.bits.fault) { fail(3.U, readSource, true.B, memory.address) }
     when(receive) {
+      if (capturedCoordinates) {
+        when(phase === State.readRoot && readLine === 0.U) {
+          boundedFetch := namespace.boundedRoot(io.memoryResponse.bits.readData)
+        }
+      }
       malformed := malformed || Mux(
         phase === State.readRoot,
         badRoot,
@@ -185,6 +193,7 @@ class ShaderTextureFetchUnit(
         if (capturedCoordinates) { packet := io.in.bits.coordinates.get }
         admitted := 0.U.asTypeOf(admitted); fetched := 0.U.asTypeOf(fetched); status := 0.U; source := 0.U;
         faultValid := false.B; faultAddress := 0.U
+        boundedFetch := false.B; zeroResult := false.B
         admissionStarted := false.B; fetchStarted := false.B; noFill := io.invalidate; phase := State.check
       }
     }
@@ -259,21 +268,29 @@ class ShaderTextureFetchUnit(
         .elsewhen(malformed || packet.identity.asUInt =/= request.identity.asUInt) {
           fail(7.U, 3.U); phase := State.finish
         }
-        .elsewhen(packet.face > 7.U) { fail(5.U, 3.U); phase := State.finish }
+        .elsewhen(!boundedFetch && packet.face > 7.U) { fail(5.U, 3.U); phase := State.finish }
         .otherwise { phase := State.offerAdmission }
     }
     is(State.offerAdmission) { when(admission.io.in.fire) { admissionStarted := true.B; phase := State.waitAdmission } }
     is(State.waitAdmission) {
       when(admission.io.out.fire) {
         admitted := admission.io.out.bits; admissionStarted := false.B; val code = admission.io.out.bits.status
-        when((code =/= 0.U && code =/= 4.U) || !stop) {
-          status := code
-          when(code =/= 0.U) {
-            source := MuxLookup(admission.io.out.bits.faultSource, 7.U)(Seq(1.U -> 4.U, 2.U -> 5.U, 3.U -> 7.U))
-            faultValid := admission.io.out.bits.faultAddressValid; faultAddress := admission.io.out.bits.faultAddress
+        // An invalid LOD stops image admission before the level table and sampler
+        // compatibility checks. Validate the base once, without fetching its data.
+        val outsideLevels = code === TextureImageResourceStatus.coordinate.U &&
+          admission.io.out.bits.faultSource === TextureImageSamplerFaultSource.image.U
+        when(!stop && boundedFetch && !zeroResult && outsideLevels) {
+          zeroResult := true.B; phase := State.offerAdmission
+        }.otherwise {
+          when((code =/= 0.U && code =/= 4.U) || !stop) {
+            status := code
+            when(code =/= 0.U) {
+              source := MuxLookup(admission.io.out.bits.faultSource, 7.U)(Seq(1.U -> 4.U, 2.U -> 5.U, 3.U -> 7.U))
+              faultValid := admission.io.out.bits.faultAddressValid; faultAddress := admission.io.out.bits.faultAddress
+            }
           }
+          phase := Mux(stop || code =/= 0.U, State.finish, State.checkTarget)
         }
-        phase := Mux(stop || code =/= 0.U, State.finish, State.checkTarget)
       }
     }
     is(State.checkTarget) {
@@ -284,10 +301,22 @@ class ShaderTextureFetchUnit(
           (binding.target === 2.U && offsets.map(_ =/= 0.S).reduce(_ || _)) ||
           (binding.target === TextureImageTarget.buffer.U && offsets.map(_ =/= 0.S).reduce(_ || _)) ||
           (binding.target =/= 3.U && offsets(2) =/= 0.S)
-        val badCoordinate = sums.map(v => v < 0.S || v >= (BigInt(1) << 32).S(35.W)).reduce(_ || _)
+        val cube = binding.target === TextureImageTarget.cube.U || binding.target === TextureImageTarget.cubeArray.U
+        val array =
+          binding.target === TextureImageTarget.array2D.U || binding.target === TextureImageTarget.cubeArray.U ||
+            binding.target === TextureImageTarget.array2DMS.U
+        val unused = (!cube && packet.face.orR) || (!array && packet.layer.orR) ||
+          (binding.target =/= TextureImageTarget.image3D.U && packet.z.orR) ||
+          (binding.target === TextureImageTarget.buffer.U && (packet.y.orR || packet.level.orR))
+        val badCoordinate = sums.map(v => v < 0.S || v >= (BigInt(1) << 32).S(35.W)).reduce(_ || _) ||
+          packet.face > 7.U || request.sampleOverflow.get
         when(stop) { phase := State.finish }
           .elsewhen(admitted.image.view.target =/= binding.target) { fail(6.U, 7.U); phase := State.finish }
-          .elsewhen(badOffset || badCoordinate) { fail(5.U, 3.U); phase := State.finish }
+          .elsewhen(badOffset || unused) { fail(5.U, 3.U); phase := State.finish }
+          .elsewhen(zeroResult || badCoordinate) {
+            when(boundedFetch) { zeroResult := true.B }.otherwise { fail(5.U, 3.U) }
+            phase := State.finish
+          }
           .otherwise {
             packet.x := sums(0).asUInt; packet.y := sums(1).asUInt; packet.z := sums(2).asUInt;
             phase := State.offerFetch
@@ -301,7 +330,9 @@ class ShaderTextureFetchUnit(
     is(State.waitFetch) {
       when(fetch.io.out.fire) {
         fetched := fetch.io.out.bits; fetchStarted := false.B; val code = fetch.io.out.bits.sample.status
-        when((code =/= 0.U && code =/= 4.U) || !stop) {
+        when(boundedFetch && code === TextureImageResourceStatus.coordinate.U) {
+          when(!stop) { zeroResult := true.B }
+        }.elsewhen((code =/= 0.U && code =/= 4.U) || !stop) {
           status := code
           when(code =/= 0.U) {
             source := 6.U; faultValid := fetch.io.out.bits.sample.faultAddressValid;
@@ -319,8 +350,14 @@ class ShaderTextureFetchUnit(
       result.faultAddressValid := faultValid
       result.faultAddress := Mux(faultValid, faultAddress, 0.U)
       when(!stop) {
-        result.value := TextureImageSwizzle(fetched.rgba, fetched.colorType, admitted.image.swizzle)(request.component);
-        result.colorType := fetched.colorType
+        result.colorType := binding.expectedType
+        // A logical miss returns zero even for a component swizzled to ONE.
+        when(!zeroResult) {
+          result.value := TextureImageSwizzle(fetched.rgba, fetched.colorType, admitted.image.swizzle)(
+            request.component
+          )
+          result.colorType := fetched.colorType
+        }
       }
       phase := State.complete
     }

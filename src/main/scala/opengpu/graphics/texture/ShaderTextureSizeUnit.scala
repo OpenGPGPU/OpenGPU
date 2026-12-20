@@ -89,11 +89,8 @@ class ShaderTextureSizeUnit(
   private val bindingFields = ShaderTextureBindingLayout.fields(binding)
   NativeTypedGraphicsLayout.check(root, rootFields, 32); NativeTypedGraphicsLayout.check(binding, bindingFields, 16)
   private val receive = ownerFire && !io.memoryResponse.bits.fault && !stop
-  private val badRoot = namespace.receive(
+  private val badRoot = namespace.receiveRoot(
     rootFields,
-    32,
-    ShaderTextureRootLayout.magic,
-    SixStageTextureResources.rootMagic,
     readLine,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot
