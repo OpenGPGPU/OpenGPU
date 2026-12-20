@@ -53,6 +53,9 @@ independently checks counter indices and view bounds.
 [GUM1 bit 10](COMPUTE_UNIFORM_COMMANDS.md#shader-block-bounds) controls
 compute uniform block reads. [Linux direct and indirect compute](COMPUTE_RESOURCES.md#compute-buffer-bounds)
 default to strict bounds and select the policy per launch on supported hosts.
+The [private Gallium control](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds)
+applies that policy to a context's subsequent compute submissions, including
+after replacement of its internal compute context.
 
 The protected bounds and reset tests do not guarantee zero reads and
 discarded writes for all out-of-range shader accesses. Public reset
