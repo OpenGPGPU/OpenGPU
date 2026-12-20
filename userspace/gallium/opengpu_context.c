@@ -199,6 +199,7 @@ struct opengpu_context {
     struct pipe_opengpu_context *cs_gpu;
     bool cs_buffer_bounds;
     bool graphics_uniform_bounds;
+    bool fragment_buffer_bounds;
     struct opengpu_compute_state *cs, *cs_states;
     struct pipe_shader_buffer cs_buffers[4], fs_buffers[4];
     unsigned fs_access[4], fs_binding_errors;
@@ -7942,6 +7943,34 @@ int opengpu_native_joint_cache_read(struct pipe_context *pipe,struct opengpu_nat
     *context=pipe_opengpu_context_id(ctx->gpu);
     return 0;
 }
+static int check_fragment_buffers(struct pipe_context *pipe)
+{
+    if (!opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return 0;
+}
+
+int opengpu_pipe_set_fragment_buffer_bounds(struct pipe_context *pipe, int enable)
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    if (enable && check_fragment_buffers(pipe)) return -1;
+    octx(pipe)->fragment_buffer_bounds = !!enable;
+    return 0;
+}
+
+/* Only version 5/6 submits call this. A one-shot request may strengthen
+ * the context policy without affecting subsequent draws. */
+int opengpu_native_fragment_buffer_flags(struct pipe_context *pipe, bool bounded, uint32_t *flags)
+{
+    if (!pipe || !flags) { errno = EINVAL; return -1; }
+    if (check_fragment_buffers(pipe)) return -1;
+    if (bounded || octx(pipe)->fragment_buffer_bounds)
+        *flags |= OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+    return 0;
+}
+
 static int check_graphics_uniform_bounds(struct pipe_context *pipe)
 {
     if (!opengpu_has_graphics_uniform_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
@@ -8690,10 +8719,7 @@ int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
     if ((!slots && !counters) || (slots & ~15u) || (counters & ~255u) ||
         (usage->atomics & ~(usage->reads & usage->writes)) ||
         (usage->counter_writes & ~usage->counter_reads)) { errno = EINVAL; return -1; }
-    if (!opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
-        errno = EOPNOTSUPP;
-        return -1;
-    }
+    if (check_fragment_buffers(pipe)) return -1;
     struct drm_opengpu_native_fragment_buffers result = {
         .readable = usage->reads, .writable = usage->writes,
     };

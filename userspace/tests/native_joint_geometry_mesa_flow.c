@@ -2740,7 +2740,8 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
     assert(request->version == version && request->plan_count == 1 && request->out_syncobj);
     if (sample_expected.counter) {
         const struct drm_opengpu_native_fragment_buffers *b = (const void *)(uintptr_t)request->reserved[1];
-        assert(!has_textures && !request->flags && b && b->readable == 3 && b->writable == 2);
+        const unsigned flags = sample_expected.submits == 1 ? OPENGPU_FRAGMENT_BUFFER_BOUNDS : 0;
+        assert(!has_textures && request->flags == flags && b && b->readable == 3 && b->writable == 2);
         assert(b->counter.handle == sample_expected.counter && b->counter.offset == 16 && b->counter.bytes == 32);
         for (unsigned i = 0; i < 2; ++i)
             assert(b->storage[i].handle == sample_expected.storage[i] &&
@@ -2750,6 +2751,8 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
             sample_expected.buffer_program = program;
         assert(program && program == sample_expected.buffer_program);
     }
+    if (sample_expected.buffer_program && !sample_expected.counter)
+        assert(!request->flags && !request->reserved[1]);
     if (sample_expected.arrays[0])
         verify_sample_array_views(request);
     if (sample_format_views[0].handle)
@@ -3886,6 +3889,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
         if (buffered) {
+            if (minimum == 2) assert(!opengpu_pipe_set_fragment_buffer_bounds(pipe, 1));
             struct opengpu_native_joint_view src = view(screen, 4, 256);
             const struct pipe_shader_buffer storage = {src.resource, src.offset, src.bytes};
             *(uint32_t *)map_view(&src) = minimum + 2;
