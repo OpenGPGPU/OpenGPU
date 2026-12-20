@@ -28,6 +28,51 @@ VM and coherence ownership until the software completion is popped. Reset
 clears staged storage permission and drains accepted traffic; earlier stores
 are not rolled back. Graphics commands cannot enable this compute resource.
 
+## Shader storage bounds
+
+GSM1 captures the two-bit table version with the command. Both supported
+versions use identical 64-byte GSB1 descriptors. Version 1 (`CONTROL=0x101`)
+traps on an out-of-view word. Version 2 (`CONTROL=0x201`) returns zero for an
+aligned out-of-view load or atomic and discards stores and atomic updates.
+The invalid lane issues no data request. Other active lanes continue in order.
+Offsets are checked as received from the shader, including carry out of the
+32-bit address space.
+
+Descriptor, identity, binding, permission and alignment errors still fail.
+Translation failures, device errors and cancellation retain their original
+status. The version change applies to shader storage words and storage
+atomics only. The Linux encoder continues to select version 1. The existing
+GSM1 discovery word alone cannot establish version 2 support on older devices.
+This qualification uses explicit MMIO with matching RTL. Public robust
+contexts, compiler index arithmetic and other resources require separate
+acceptance.
+
+The two-CU AXI test executes the same four-lane kernel twice against
+four-byte views. It attempts to write and read the next word and exports
+the loaded value through a second binding. Version 1 failed with no
+writes. Version 2 produced twelve valid zero exports in three workgroups.
+No read reached the first allocation, and every byte of the four 4 KiB
+allocations matched the expected final state. The test overwrote the
+staged control after submit to check command ownership.
+
+The service checks include the final aligned word in a 128 MiB view ending
+at 4 GiB, a one-past access, large offsets, mixed valid and invalid lanes,
+all ten storage atomic operations, descriptor faults and translated access.
+Reproduce the 23 focused cases with the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+
+```sh
+sbt -batch -J-Xmx5G -J-XX:ActiveProcessorCount=3 \
+  -Dopengpu.productQualification=0 -Dopengpu.simJobs=1 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.simHierarchy=GpuComputeUnit \
+  'Test / testOnly opengpu.core.memory.StorageResourceAccessSpec opengpu.core.memory.CheckedStorageAtomicSpec opengpu.core.memory.StorageDescriptorReaderSpec opengpu.core.memory.CheckedStorageWordAccessSpec' \
+  'Test / testOnly opengpu.core.memory.StorageVectorCuServiceSpec opengpu.core.memory.StorageAtomicVectorCuServiceSpec opengpu.graphics.StorageCommandAbiSpec opengpu.graphics.GpuCommandMmioStorageSpec' \
+  'Test / testOnly opengpu.system.GpuHostStorageCommandSpec'
+```
+
+## Discovery and publication
+
 `opengpu_storage_command.h` checks discovery and encodes the staging words;
 `opengpu_storage_descriptor.h` encodes one checked 64-byte GSB1 record. The
 caller still owns publication and ordering. This transport is not a Linux/API
