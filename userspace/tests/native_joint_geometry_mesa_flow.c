@@ -242,6 +242,9 @@ static int submit_geometry(unsigned long request, void *argument)
     }
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY);
     const struct drm_opengpu_submit_tessellation_joint_geometry *draw = argument;
+    if (getenv("OPENGPU_TEST_JOINT_BOUNDED_DRAW"))
+        assert(draw->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
+                                     OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
     if (feedback_peer) {
         assert(!feedback_peer->syncobj && live_sync[draw->joint.out_syncobj]);
         assert(draw->joint.version == OPENGPU_TESS_JOINT_GEOMETRY_FEEDBACK_VERSION &&
@@ -4722,6 +4725,12 @@ int main(int argc, char **argv)
     native_original_allocate = allocate;
     native_original_close = close_original;
     native_original_refcount = references;
+    if (getenv("OPENGPU_TEST_JOINT_BOUNDED_DRAW")) {
+        assert(ordinary_buffer >= 0);
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe, 1));
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe, 1));
+        assert(!opengpu_pipe_set_graphics_texel_fetch_bounds(pipe, 1));
+    }
     resource_ioctl = ordinary_followup_sample ? submit_joint_or_sample : submit_geometry;
     if (ordinary_domain >= 0 || feedback_link) {
         if (feedback_link)

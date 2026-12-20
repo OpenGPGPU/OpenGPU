@@ -198,6 +198,16 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     checked_texture_graph(memory, 0, identity, geometry, words, row)
                     self.assertEqual(walk.call_count, 96)
                     walk.assert_any_call(memory, 0, 0x300080, 8 if buffer else 64, 3)
+                    strict = metadata.copy()
+                    for address, record in strict.items():
+                        if record[0] == 0x47585202:
+                            metadata[address] = (0x47585282, 128, 0x81, *record[3:])
+                    checked_texture_graph(memory, 0, identity, geometry, words, row, bounded_draw=True)
+                    with self.assertRaisesRegex(ValueError, 'changed its root'):
+                        checked_texture_graph(memory, 0, identity, geometry, words, row)
+                    metadata.update(strict)
+                    with self.assertRaisesRegex(ValueError, 'changed its root'):
+                        checked_texture_graph(memory, 0, identity, geometry, words, row, bounded_draw=True)
                     payload = payloads[0x300080]
                     payloads[0x300080] = payload[:-1] + bytes((payload[-1] ^ 1,))
                     with self.assertRaisesRegex(ValueError, 'changed the original texels'):
@@ -1413,6 +1423,18 @@ class JointGeometryLiveOracle(unittest.TestCase):
             for stage, binding in ((0, 11), (4, 23), (5, 35), (3, 47), (1, 71))
         })
 
+        strict = {root: values[root] for root in roots}
+        for root, record in strict.items():
+            values[root] = (record[0] | 128, 64, record[2] | 128, *record[3:])
+        uniform_graph(read, roots, identity, bounded_draw=True)
+        with self.assertRaisesRegex(ValueError, 'changed its GUR'):
+            uniform_graph(read, roots, identity)
+        for root, record in strict.items():
+            values[root] = record
+            with self.assertRaisesRegex(ValueError, 'changed its GUR'):
+                uniform_graph(read, roots, identity, bounded_draw=True)
+            values[root] = (record[0] | 128, 64, record[2] | 128, *record[3:])
+        values.update(strict)
         control_table, eval_table = (values[root][10] for root in roots[1:3])
         shared_slot = slots[BINDINGS[1].index(23)]
         shared_address = control_table + shared_slot * 64
