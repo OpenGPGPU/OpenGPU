@@ -134,7 +134,10 @@ The winsys checks for an exact positive reply on enable and again when
 creating a replacement compute context. Losing support prevents submission.
 Direct and indirect commands select the flag after stale bindings have
 been removed. Texture and image bindings alone leave it clear.
-Graphics and public robust context support are unchanged.
+For an aligned, nonempty counter range, bounded mode publishes the
+actual word count even if the shader declares more counters. Strict
+mode still rejects a short range. The [fragment control](SHADER_IMAGE_EXECUTION.md#gallium-fragment-buffer-submission)
+is independent. Neither control enables a public robust context.
 
 Five original GLSL programs produced 20 accepted indirect submissions
 through Mesa, Gallium and the Linux ioctl handlers. Tests checked the
@@ -144,6 +147,15 @@ recheck caused no resource ioctl. Retrying on a supported context preserved
 the policy. A separate image producer wrote the same two words before
 and after removing the last SSBO. The second dispatch used strict controls.
 
+Six additional launches covered read, increment and decrement with a
+constant or dynamic index. Word seven fell just beyond a seven-word
+view. The dynamic case used indices 0–3 with two bound words. The
+source ioctl, private descriptor and GAM1 control retained the original
+range and version 2 after the context returned to strict mode.
+The CPU decoder checked 96 result words, the complete 8 KiB counter
+allocation and four output guards. Missing and misaligned views still
+failed before the resource ioctl.
+
 These Linux ASan/UBSan checks use simulated kernel services, MMIO and a
 CPU instruction oracle. They exercise driver selection and resource
 publication. The individual RTL suites above check shader results.
@@ -151,7 +163,8 @@ With the [pinned Mesa build](LOCAL_QUALIFICATION_ENVIRONMENT.md) and
 the [Linux environment](COMPUTE_INDIRECT_SUBMISSION.md), run
 
 ```sh
-for suite in compute_indirect image_ordering buffer_flow; do
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_shared_own_stripe.py
+for suite in compute_indirect image_ordering buffer_flow atomic_counter; do
   python3 -B "scripts/test_gallium_$suite.py" --sanitize --build ".artifacts/bounds-$suite" || exit 1
 done
 ```
