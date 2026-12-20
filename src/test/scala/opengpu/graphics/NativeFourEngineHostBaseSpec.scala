@@ -23,14 +23,16 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
   protected def groupedTexture: Boolean = false
   protected def sharedTextureReset: Boolean = false
   protected def nativeEngines: Int = 2
+  protected def nativeComputeUnits: Int = if (defaultExecutionProfile || groupedTexture) 4 else 2
+  protected def cusPerTextureCluster: Int = 2
   protected def repeatedFragmentSamples: Int = 1
-  protected def requireFourFragmentCUs: Boolean = false
+  protected def requireAllFragmentCUs: Boolean = false
   protected def defaultExecutionProfile: Boolean = false
   protected def frameWidth: Int = 17
   protected def frameHeight: Int = 9
   protected def tileLog2: Int = 3
   protected def complementaryDraws: Boolean = false
-  protected def requireFourFullFragmentCUs: Boolean = false
+  protected def requireAllFullFragmentCUs: Boolean = false
   protected def payloadModes: Seq[Boolean] = Seq(true, false)
   protected def binPageBytes: Int = 128
   protected def sparseFrameBacking: Boolean = false
@@ -54,7 +56,9 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
   require(repeatedFragmentSamples >= 1 && repeatedFragmentSamples <= 256)
   require(binPageBytes >= 64 && (binPageBytes & (binPageBytes - 1)) == 0)
   private def profile(local: Boolean) = {
-    val native = if (nativeEngines == 4) NativeBinnedGraphicsConfig.fourEngine else NativeBinnedGraphicsConfig()
+    val native =
+      if (nativeEngines == 4 || defaultExecutionProfile) NativeBinnedGraphicsConfig.fourEngine
+      else NativeBinnedGraphicsConfig()
     native.copy(
       vertex = p,
       fragment = f,
@@ -65,7 +69,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
       pagedCapacity = 8,
       payload =
         if (!local) None
-        else if (nativeEngines == 4) native.payload
+        else if (nativeEngines == 4 || defaultExecutionProfile) native.payload
         else
           Some(
             ShaderPayloadConfig(
@@ -77,6 +81,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
           ),
       translateImageViews = virtualImages,
       groupedTexture = groupedTexture,
+      cusPerTextureCluster = cusPerTextureCluster,
       transformFeedback = transformFeedback
     )
   }
@@ -84,7 +89,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
     new GpuHostSystemAxi(
       graphics,
       gpu,
-      numComputeUnits = 4,
+      numComputeUnits = nativeComputeUnits,
       fragCore = true,
       sharedGraphics = true,
       parallelGraphics = true,
@@ -98,7 +103,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
     new GpuHostSystemAxi(
       graphics,
       gpu,
-      numComputeUnits = if (groupedTexture) 4 else 2,
+      numComputeUnits = nativeComputeUnits,
       fragCore = true,
       sharedGraphics = true,
       parallelGraphics = true,
@@ -861,7 +866,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
         "lowerReadBytes",
         "lowerWriteBytes"
       )
-      val costCounters = if (requireFourFragmentCUs) {
+      val costCounters = if (requireAllFragmentCUs) {
         val perf = d.io.performance.get
         Vector(perf.system.cycles, perf.system.activeCuCycles) ++ perf.fragmentPhaseWorkerCycles.toVector ++
           Vector(
@@ -874,8 +879,12 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
           )
       } else Vector.empty[UInt]
       val costBefore = costCounters.map(_.peek().litValue)
-      val traffic = if (sparseFrameBacking) Some(new AxiTrafficCounters) else None
+      val scaling = cusPerTextureCluster == 1
+      def textureReads = d.io.performance.get.nativeTextureDataReads.map(_.peek().litValue)
+      val readsBefore = if (scaling) textureReads else Seq.empty
+      val traffic = if (sparseFrameBacking || scaling) Some(new AxiTrafficCounters) else None
       val trafficObserver = traffic.map(c => new AxiTrafficObserver(d.io, c))
+      val peaks = if (scaling) Some(new NativeAxiServiceWindow) else None
       serviceMemoryMaster(
         d,
         read,
@@ -884,19 +893,26 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
         readResponseDelay = 3,
         maxCycles = frameServiceCycleLimit,
         writeFault = writeFault,
-        onCycle = () => { if (requireFourFragmentCUs) serviceCycles += 1; trafficObserver.foreach(_.sample()) },
+        onCycle = () => {
+          if (requireAllFragmentCUs) serviceCycles += 1
+          trafficObserver.foreach(_.sample())
+          peaks.foreach { p =>
+            val counts = traffic.get.snapshot
+            p.observe(counts.readBeats, counts.writeBeats)
+          }
+        },
         onPausedCycle = publication.map(p => () => p.consumePublication())
       )(write) { publication.forall(_.publicationComplete) && d.io.m_irq.peek().litToBoolean }
       lastFrameServiceCycles = serviceCycles
-      if (requireFourFragmentCUs) {
+      if (requireAllFragmentCUs) {
         peakFragments = d.io.performance.get.peakNativeFragmentCUs.peek().litValue
         peakFullFragments = d.io.performance.get.peakNativeFullFragmentCUs.peek().litValue
       }
-      if (requireFourFragmentCUs && status == 0) {
-        assert(peakFragments == 4, s"four-engine frame reached only $peakFragments simultaneous fragment CUs")
-        if (requireFourFullFragmentCUs) {
+      if (requireAllFragmentCUs && status == 0) {
+        assert(peakFragments == nativeComputeUnits, s"frame reached only $peakFragments simultaneous fragment CUs")
+        if (requireAllFullFragmentCUs) {
           assert(
-            peakFullFragments == 4,
+            peakFullFragments == nativeComputeUnits,
             s"default frame reached only $peakFullFragments simultaneous full-capacity fragment CUs"
           )
           d.io.performance.get.maxGraphicsLocalX.expect(capacity.U)
@@ -916,6 +932,16 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
       traffic.foreach { counts =>
         counts.assertDrained()
         val t = counts.snapshot
+        if (status == 0) peaks.foreach { p =>
+          val byCluster = textureReads.zip(readsBefore).map { case (a, b) => a - b }
+          assert(byCluster.take(nativeComputeUnits).forall(_ > 0) && byCluster.drop(nativeComputeUnits).forall(_ == 0))
+          assert(p.cycles == serviceCycles && p.cycles >= p.width)
+          assert(t.readBeats > 0 && t.writeBeats > 0)
+          assert(t.readBusBytes == 32 * t.readBeats && t.writeBusBytes == 32 * t.writeBeats)
+          info(
+            s"NATIVE_CU_SCALING CUs=$nativeComputeUnits engines=$nativeEngines sampleMode=$mode serviceCycles=$serviceCycles readLinesByCluster=${byCluster.take(nativeComputeUnits).mkString(",")} axiBytes=32 readBeats=${t.readBeats} writeBeats=${t.writeBeats} window=${p.width} peakReads=${p.peakReads} peakWrites=${p.peakWrites}"
+          )
+        }
         info(
           s"NATIVE_FRAME_AXI_TRAFFIC frame=${frameWidth}x$frameHeight sampleMode=$mode status=$status readBursts=${t.readBursts} readBeats=${t.readBeats} readBusBytes=${t.readBusBytes} writeBursts=${t.writeBursts} writeBeats=${t.writeBeats} writeBusBytes=${t.writeBusBytes} enabledWriteBytes=${t.enabledWriteBytes} writeReplies=${t.writeReplies} allAcceptedTrafficDrained=true"
         )
@@ -1131,7 +1157,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
                 axiWrite(d, RenderHostRegs.IRQ, 3); axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
                 image.queryProbe.foreach(_.aborted())
                 info(
-                  s"NATIVE_SHARED_BINNED_RESET_CUT local=$local CUs=4 mode=$mode stage=${if (mode == 0) "vertex"
+                  s"NATIVE_SHARED_BINNED_RESET_CUT local=$local CUs=$nativeComputeUnits mode=$mode stage=${if (mode == 0) "vertex"
                     else "fragment"} payloadBytes=$live actualSharedDataWalks=true outstandingPhysicalRead=true queuedDMAAborted=true VMWriteRejectedUntilDrain=true abortedCompletionDiscarded=true"
                 )
               }
@@ -1174,7 +1200,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
               assert(perf.nativeTexturePageWalks.map(_.peek().litValue).sum > 0)
               axiWrite(d, GpuCommandMmioRegs.VECTOR_SATP, 0, expectedResponse = 2)
               image.pop(); frames += 1
-              if (requireFourFullFragmentCUs) {
+              if (requireAllFullFragmentCUs) {
                 perf.payloadReservedBytes.expect(0.U); perf.payloadPinsActive.expect(0.U)
                 perf.payloadSpills.expect(0.U)
                 assert(
@@ -1185,7 +1211,7 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
               }
             }
             assert(frames == 2)
-            if (requireFourFullFragmentCUs) {
+            if (requireAllFullFragmentCUs) {
               // A newly admitted command must not inherit the previous frame's peak,
               // including a header failure that never launches any shader work.
               image.setup(); image.word(image.pa(image.region + 0x10000 + 508), 1)
@@ -1206,11 +1232,11 @@ abstract class NativeFourEngineHostBaseSpec extends AnyFlatSpec with GpuHostTest
             )
             if (sharedTextureReset)
               info(
-                s"NATIVE_SHARED_BINNED_RESET_AXI local=$local CUs=4 frames=$frames resets=$frames engines=2 exactMRTDepthResolve=true vertexAndFragmentResetCuts=true actualSharedDataWalks=true sameAddressNewPatternAfterReset=true modes1x4x=true queuedDMAAborted=true payloadAndPhysicalDrain=true"
+                s"NATIVE_SHARED_BINNED_RESET_AXI local=$local CUs=$nativeComputeUnits frames=$frames resets=$frames engines=2 exactMRTDepthResolve=true vertexAndFragmentResetCuts=true actualSharedDataWalks=true sameAddressNewPatternAfterReset=true modes1x4x=true queuedDMAAborted=true payloadAndPhysicalDrain=true"
               )
             else
               info(
-                s"NATIVE_SHARED_BINNED_AXI local=$local CUs=4 frames=$frames engines=$nativeEngines exactMRTDepthResolve=true bothStages=true realSv32=true actualSharedDataWalks=true sameAddressDMAPublication=true modes1x4x=true heldCompletionPinsVM=true"
+                s"NATIVE_SHARED_BINNED_AXI local=$local CUs=$nativeComputeUnits frames=$frames engines=$nativeEngines exactMRTDepthResolve=true bothStages=true realSv32=true actualSharedDataWalks=true sameAddressDMAPublication=true modes1x4x=true heldCompletionPinsVM=true"
               )
           }
         }

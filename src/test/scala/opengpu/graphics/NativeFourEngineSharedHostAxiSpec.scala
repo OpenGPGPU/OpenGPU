@@ -8,5 +8,5 @@ abstract class NativeFourEngineSharedHostAxiSpec extends NativeFourEngineHostBas
   override protected def groupedTexture: Boolean = true
   override protected def nativeEngines: Int = 4
   override protected def repeatedFragmentSamples: Int = 32
-  override protected def requireFourFragmentCUs: Boolean = true
+  override protected def requireAllFragmentCUs: Boolean = true
 }
