@@ -350,6 +350,10 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     case PIPE_CAP_COMPUTE:
         return screen_has_compute_runtime(oscreen(screen)->gpu);
+    case PIPE_CAP_MAX_COMBINED_SHADER_OUTPUT_RESOURCES:
+        /* Compute and graphics are separate commands. A draw can have
+         * four color attachments, four SSBOs and four image uniforms. */
+        return 12;
     case PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS:
         return pipe_opengpu_screen_compute_counter_source(oscreen(screen)->gpu) ? 8 : 0;
     case PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTER_BUFFERS:
@@ -480,6 +484,12 @@ static int screen_get_shader_param(struct pipe_screen *screen,
             break;
         case PIPE_SHADER_CAP_INTEGERS: return 1;
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
+        case PIPE_SHADER_CAP_MAX_SHADER_IMAGES: {
+            struct pipe_opengpu_screen *gpu = oscreen(screen)->gpu;
+            return shader == PIPE_SHADER_FRAGMENT && sample && sample->limits.fragment_buffers &&
+                opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(gpu)) &&
+                opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(gpu)) ? 4 : 0;
+        }
         case PIPE_SHADER_CAP_MAX_SHADER_BUFFERS:
         case PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS:
         case PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS: {

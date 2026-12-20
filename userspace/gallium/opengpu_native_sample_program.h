@@ -34,6 +34,7 @@ struct opengpu_native_sample_submit_sources {
     unsigned draw_count,state_count,in_syncobj,out_syncobj;
     unsigned feedback_id, feedback_flags;
     const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
+    const struct drm_opengpu_native_fragment_resources *fragment_resources;
     bool fragment_buffer_bounds;
 };
 int opengpu_native_sample_graphics_submit(struct pipe_context *,const struct opengpu_native_sample_submit_sources *,uint64_t *);

@@ -18,7 +18,7 @@
 #include "opengpu_atomic_counter_command.h"
 #include "opengpu_compute_texture_command.h"
 #include "opengpu_storage_command.h"
-#include "opengpu_compute_image_descriptor.h"
+#include "opengpu_image_view_descriptor.h"
 #include "opengpu_shader_image_command.h"
 #include "opengpu_storage_descriptor.h"
 #include "opengpu_shader_validator.h"

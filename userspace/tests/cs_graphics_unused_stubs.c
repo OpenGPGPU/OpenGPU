@@ -4,6 +4,15 @@
 #include "util/u_surface.h"
 
 #ifndef OPENGPU_CS_REAL_MESA_FORMATS
+#include "util/u_debug.h"
+
+void _util_debug_message(struct util_debug_callback *cb, unsigned *id,
+                         enum util_debug_type type, const char *fmt, ...)
+{
+    (void)cb; (void)id; (void)type; (void)fmt;
+    assert(!"unexpected graphics debug callback");
+}
+
 const struct util_format_description *util_format_description(enum pipe_format format)
 {
     (void)format;

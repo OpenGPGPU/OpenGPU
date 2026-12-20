@@ -6,6 +6,7 @@
 #include "opengpu_native_fragment_emit_internal.h"
 #include "opengpu_native_texture_tgsi.h"
 #include "opengpu_buffer_tgsi.h"
+#include "opengpu_image_tgsi.h"
 #include "opengpu_native_advanced_blend_abi.h"
 #include "opengpu_native_sample_transport_features.h"
 #include "opengpu_typed_fragment_state_abi.h"
@@ -302,9 +303,10 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
             const bool sampler_view = checked_texture && d.File == TGSI_FILE_SAMPLER_VIEW;
             const bool sampler = checked_texture && d.File == TGSI_FILE_SAMPLER;
             const bool address = d.File == TGSI_FILE_ADDRESS;
+            const bool image = buffers && d.File == TGSI_FILE_IMAGE;
             if ((v2&&d.Local) || d.Array || d.Atomic || d.Padding || d.MemType ||
-                n != 2u + d.Dimension + d.Semantic + d.Interpolate + sampler_view) return -1;
-            if (buffers && (d.File == TGSI_FILE_BUFFER || d.File == TGSI_FILE_HW_ATOMIC)) {
+                n != 2u + d.Dimension + d.Semantic + d.Interpolate + sampler_view + image) return -1;
+            if (image || (buffers && (d.File == TGSI_FILE_BUFFER || d.File == TGSI_FILE_HW_ATOMIC))) {
                 if (d.Semantic || d.Interpolate || d.Dimension != (d.File == TGSI_FILE_HW_ATOMIC) ||
                     n > end - pos) return -1;
                 if (d.Dimension) {
@@ -353,9 +355,9 @@ static int packets_mode(const struct tgsi_token *t, unsigned stage, bool v2,
                 (exact_fragment_operation(i.Opcode) || i.Opcode == TGSI_OPCODE_MAX);
             const int atomic = opengpu_storage_atomic_operation(i.Opcode);
             const bool memory = buffers && (atomic >= 0 || i.Opcode == TGSI_OPCODE_LOAD ||
-                i.Opcode == TGSI_OPCODE_STORE);
+                i.Opcode == TGSI_OPCODE_STORE || i.Opcode == TGSI_OPCODE_RESQ);
             if (memory && (i.Texture || (atomic >= 0 && !i.Memory))) return -1;
-            int count = memory ? (atomic < 0 ? 2 : atomic == 9 ? 4 : 3) :
+            int count = memory ? (i.Opcode == TGSI_OPCODE_RESQ ? 1 : atomic < 0 ? 2 : atomic == 9 ? 4 : 3) :
                 texture ? (gradients ? 4 : i.Opcode == TGSI_OPCODE_TXB2 ? 3 :
                 (int)opengpu_checked_texture_sources(i.Opcode)) :
                 i.Opcode == TGSI_OPCODE_UARL || (checked_texture && i.Opcode == TGSI_OPCODE_RCP) ? 1 :
@@ -500,6 +502,9 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
     unsigned first = d->Range.First, last = d->Range.Last, mask = d->Declaration.UsageMask;
     if (!mask || first > last) return -1;
     switch (d->Declaration.File) {
+    case TGSI_FILE_IMAGE:
+        if (!b->fragment_buffers || mask != 15u) return -1;
+        return opengpu_declare_image(&b->usage.images, d);
     case TGSI_FILE_BUFFER:
     case TGSI_FILE_HW_ATOMIC: {
         bool counter = d->Declaration.File == TGSI_FILE_HW_ATOMIC;
@@ -1121,6 +1126,24 @@ static int commit_result(struct build *b, const struct tgsi_full_instruction *in
 /* Direct GSB1 and GAM1 operations only. Hardware suppresses helper-lane
  * writes. The straight-line compiler cannot predicate a later instruction
  * on an earlier discard, so this entry rejects discard programs. */
+static int fragment_image_source(struct build *b, const struct tgsi_full_src_register *src,
+    unsigned channel, unsigned to)
+{
+    return source(b, src, channel, to, false);
+}
+
+static int fragment_image(struct build *b, const struct tgsi_full_instruction *in)
+{
+    static const struct opengpu_image_ops ops = {fragment_image_source, splat, custom1_vector, word};
+    const int atomic = opengpu_storage_atomic_operation(in->Instruction.Opcode);
+    const int ret = atomic >= 0 ? opengpu_emit_image_atomic(b, &ops, &b->usage.images, in, (unsigned)atomic) :
+        opengpu_emit_image(b, &ops, &b->usage.images, in);
+    if (ret || in->Instruction.Opcode == TGSI_OPCODE_STORE) return ret;
+    for (unsigned c=0; c<4; c++)
+        if (in->Dst[0].Register.WriteMask & (1u << c)) copy(b, 22+c, 26+c);
+    return 0;
+}
+
 static int fragment_counter(struct build *b, const struct tgsi_full_instruction *in)
 {
     const struct tgsi_src_register *reg = &in->Src[0].Register;
@@ -1163,7 +1186,9 @@ static int fragment_buffer(struct build *b, const struct tgsi_full_instruction *
     const struct tgsi_src_register *reg = &in->Src[0].Register;
     const unsigned binding = store_op ? dst->Index : reg->Index;
     const int atomic = opengpu_storage_atomic_operation(opcode);
-    if (!b->fragment_buffers || (in->Instruction.Memory && (in->Memory.Padding || in->Memory.Format))) return -1;
+    if (!b->fragment_buffers) return -1;
+    if ((store_op ? dst->File : reg->File) == TGSI_FILE_IMAGE) return fragment_image(b, in);
+    if (opcode == TGSI_OPCODE_RESQ || (in->Instruction.Memory && (in->Memory.Padding || in->Memory.Format))) return -1;
     if (!store_op && reg->File == TGSI_FILE_HW_ATOMIC) return fragment_counter(b, in);
     if ((store_op ? dst->File : reg->File) != TGSI_FILE_BUFFER ||
         binding >= 4 || !(b->storage_declared & (1u << binding)) ||
@@ -1246,7 +1271,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in, 
     unsigned declared = dst->File == TGSI_FILE_TEMPORARY ? b->temp_decl[i] :
         dst->File == TGSI_FILE_OUTPUT ? b->output_decl[i] : 0;
     if (mask & ~declared) return -1;
-    if (op == TGSI_OPCODE_LOAD || opengpu_storage_atomic_operation(op) >= 0) {
+    if (op == TGSI_OPCODE_LOAD || op == TGSI_OPCODE_RESQ || opengpu_storage_atomic_operation(op) >= 0) {
         if (dst->File != TGSI_FILE_TEMPORARY || fragment_buffer(b, in)) return -1;
         return commit_result(b, in, mask);
     }
@@ -1476,7 +1501,8 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         ordinary->advanced_blend_modes = observed_blend_modes;
     }
     if (usage) {
-        if (b.discards || !(b.usage.reads || b.usage.writes || b.usage.counter_reads)) return -1;
+        if (b.discards || !(b.usage.reads || b.usage.writes || b.usage.counter_reads ||
+            opengpu_image_units(&b.usage.images))) return -1;
         *usage = b.usage;
     }
     if(interpolation_version)*interpolation_version=b.interpolation_version;

@@ -3,7 +3,7 @@
 #include "opengpu_cs_emit.h"
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_parse.h"
-#include "opengpu_buffer_views.h"
+#include "opengpu_image_tgsi.h"
 #include "opengpu_buffer_tgsi.h"
 #include "opengpu_native_texture_tgsi.h"
 #include "opengpu_shared_own_proof.h"
@@ -40,7 +40,8 @@ struct build {
     int texture_coordinate_temp;
     unsigned texture_coordinate_component;
     unsigned recycle_temporaries;
-    unsigned images, image_writable, image_target[4], image_atomics, image_float_exchange, compact_image_atomics;
+    struct opengpu_image_usage images;
+    unsigned compact_image_atomics;
     unsigned cf, cf_depth, cf_count, loop_depth, scoped_barrier, planned[CS_TEMPS][4];
     uint32_t imm[CS_IMMS][4];
     unsigned nimm;
@@ -303,28 +304,8 @@ static int declaration(struct build *b, const struct tgsi_full_declaration *d)
             b->p.texture_kind[i] = kind;
         return 0;
     }
-    case TGSI_FILE_IMAGE: {
-        int format = opengpu_buffer_image_format(d->Image.Format);
-        unsigned target;
-        switch (d->Image.Resource) {
-        case TGSI_TEXTURE_2D: target = 0; break;
-        case TGSI_TEXTURE_2D_ARRAY: target = 1; break;
-        case TGSI_TEXTURE_CUBE: target = 2; break;
-        case TGSI_TEXTURE_3D: target = 3; break;
-        case TGSI_TEXTURE_BUFFER: target = 5; break;
-        default: return -1;
-        }
-        if (last >= 4 ||
-            d->Image.Raw || d->Image.Padding || format < 0) return -1;
-        for (i = first; i <= last; i++) {
-            if (b->images & (1u << i)) return -1;
-            b->images |= 1u << i;
-            if (d->Image.Writable) b->image_writable |= 1u << i;
-            b->p.image_format[i] = (unsigned)format;
-            b->image_target[i] = target;
-        }
-        return 0;
-    }
+    case TGSI_FILE_IMAGE:
+        return opengpu_declare_image(&b->images, d);
     case TGSI_FILE_ADDRESS:
         if (first || (last != 0 && last != 2) || !(mask & 1) ||
             d->Declaration.Semantic || b->address_declared ||
@@ -1007,102 +988,14 @@ static int texture(struct build *b, const struct tgsi_full_instruction *in)
     return used_destination.WriteMask ? destination(b, &used_destination) : 0;
 }
 
-static int image(struct build *b, const struct tgsi_full_instruction *in)
+static int image(struct build *b, const struct tgsi_full_instruction *in, int atomic)
 {
-    const struct tgsi_instruction *i = &in->Instruction;
-    const struct tgsi_dst_register *d = &in->Dst[0].Register;
-    unsigned op = i->Opcode, store = op == TGSI_OPCODE_STORE, query = op == TGSI_OPCODE_RESQ;
-    unsigned index = (unsigned)(store ? d->Index : in->Src[0].Register.Index);
-    if (b->cf || !i->Memory || i->Texture || i->NumDstRegs != 1 ||
-        i->NumSrcRegs != (query ? 1u : 2u) || index >= 4 || !(b->images & (1u << index)) ||
-        /* Coherent buffer images use the same uncached, acknowledged typed
-         * access and shared-L2 invalidation path. Other qualifier contracts
-         * remain unsupported; do not erase them during lowering. */
-        (in->Memory.Qualifier & ~TGSI_MEMORY_COHERENT) || in->Memory.Padding ||
-        in->Memory.Texture != (b->image_target[index] == 0 ? TGSI_TEXTURE_2D :
-            b->image_target[index] == 1 ? TGSI_TEXTURE_2D_ARRAY :
-            b->image_target[index] == 2 ? TGSI_TEXTURE_CUBE :
-            b->image_target[index] == 3 ? TGSI_TEXTURE_3D : TGSI_TEXTURE_BUFFER) ||
-        opengpu_buffer_image_format(in->Memory.Format) != (int)b->p.image_format[index] ||
-        (store && (!(b->image_writable & (1u << index)) || d->WriteMask != 15))) return -1;
-    unsigned format = b->p.image_format[index];
-    unsigned target = b->image_target[index];
-    unsigned controls = target | opengpu_buffer_native_kind(format) << 3 | 1u << 5 | format << 6;
-    if (query) {
-        if (target != 5 || d->WriteMask != 1) return -1; /* function27 is the versioned buffer query */
-        splat(b, 24, index); splat(b, 23, controls);
-        resource_word(b, 27, 0, 26, 24, 23);
-        b->p.image_queries |= 1u << index;
-        return destination(b, d);
-    }
-    /* Capture the coordinate before loading other sources; source() may use
-     * scratch v22..25/v31 but cannot overwrite this reserved staged v26. */
-    if (source(b, &in->Src[store ? 0 : 1], 0, 26)) return -1;
-    if (target != 5 && source(b, &in->Src[store ? 0 : 1], 1, 27)) return -1;
-    if (target != 0 && target != 5 && source(b, &in->Src[store ? 0 : 1], 2, 28)) return -1;
-    splat(b, 24, index); splat(b, 23, controls);
-    resource_word(b, 8, 0, 0, 24, 23);
-    splat(b, 24, 0); resource_word(b, 8, 1, 0, target != 0 && target != 5 ? 28 : 24, 24);
-    if (store) {
-        /* Capture each pair immediately. No output-register copy can clobber
-         * an aliased TGSI source before all source components are consumed. */
-        for (unsigned pair = 0; pair < 2; pair++) {
-            if (source(b, &in->Src[1], pair * 2, 22) ||
-                source(b, &in->Src[1], pair * 2 + 1, 23)) return -1;
-            resource_word(b, 8, pair + 2, 0, 22, 23);
-        }
-        splat(b, 24, 0); resource_word(b, 10, 0, 0, 26, target == 5 ? 24 : 27);
-        b->p.image_writes |= 1u << index;
-        word(b, 0x0330000fu);
-        return 0;
-    }
-    resource_word(b, 9, 0, 26, 26, target == 5 ? 24 : 27);
-    for (unsigned c = 1; c < 4; c++) if (d->WriteMask & (1u << c))
-        resource_word(b, 11, c, 26 + c, 0, 0);
-    b->p.image_reads |= 1u << index;
-    return destination(b, d);
-}
-
-static int image_atomic(struct build *b, const struct tgsi_full_instruction *in, unsigned operation)
-{
-    const struct tgsi_instruction *i = &in->Instruction;
-    const struct tgsi_dst_register *d = &in->Dst[0].Register;
-    const struct tgsi_src_register *resource = &in->Src[0].Register;
-    unsigned index = (unsigned)resource->Index;
-    if (b->cf || i->NumDstRegs != 1 || i->NumSrcRegs != (operation == 9 ? 4u : 3u) ||
-        d->File != TGSI_FILE_TEMPORARY || d->WriteMask != 1 || !i->Memory || i->Texture || i->Label ||
-        resource->File != TGSI_FILE_IMAGE || resource->Index < 0 || index >= 4 ||
-        !(b->images & b->image_writable & (1u << index)) ||
-        (in->Memory.Qualifier & ~TGSI_MEMORY_COHERENT) || in->Memory.Padding ||
-        opengpu_buffer_image_format(in->Memory.Format) != (int)b->p.image_format[index]) return -1;
-    unsigned format = b->p.image_format[index], target = b->image_target[index];
-    if ((format != OPENGPU_TEXTURE_FORMAT_R32I && format != OPENGPU_TEXTURE_FORMAT_R32UI &&
-            !(format == OPENGPU_TEXTURE_FORMAT_R32F && operation == 0)) ||
-        ((operation == 5 || operation == 6) && format != OPENGPU_TEXTURE_FORMAT_R32I) ||
-        ((operation == 7 || operation == 8) && format != OPENGPU_TEXTURE_FORMAT_R32UI) ||
-        in->Memory.Texture != (target == 0 ? TGSI_TEXTURE_2D : target == 1 ? TGSI_TEXTURE_2D_ARRAY :
-            target == 2 ? TGSI_TEXTURE_CUBE : target == 3 ? TGSI_TEXTURE_3D : TGSI_TEXTURE_BUFFER)) return -1;
-    /* Capture coordinates before staging parameters. v30 is persistent ADDR0;
-     * after pair1 captures Z, v28/v29 retain value/compare across uniform loads. */
-    if (source(b, &in->Src[1], 0, 26) ||
-        (target != 5 && source(b, &in->Src[1], 1, 27)) ||
-        (target != 0 && target != 5 && source(b, &in->Src[1], 2, 28))) return -1;
-    splat(b,24,index);
-    splat(b,23,target | opengpu_buffer_native_kind(format) << 3 | 1u << 5 | format << 6);
-    resource_word(b,8,0,0,24,23);
-    splat(b,24,0);resource_word(b,8,1,0,target != 0 && target != 5 ? 28 : 24,24);
-    /* TGSI CAS operands are compare,replacement. The native tuple is value,compare. */
-    if (source(b,&in->Src[operation == 9 ? 3 : 2],0,28)) return -1;
-    if (operation == 9) { if (source(b,&in->Src[2],0,29)) return -1; }
-    else splat(b,29,0);
-    resource_word(b,8,2,0,28,29);
-    splat(b,24,0);
-    unsigned native = operation == 9 ? 7 : operation >= 7 ? operation - 2 : operation;
-    resource_word(b,23,native,26,26,target == 5 ? 24 : 27);
-    b->image_atomics |= 1u << index;
-    if(format == OPENGPU_TEXTURE_FORMAT_R32F)b->image_float_exchange |= 1u << index;
-    b->p.image_reads |= 1u << index;b->p.image_writes |= 1u << index;
-    return destination(b,d);
+    static const struct opengpu_image_ops ops = {source, splat, resource_word, word};
+    if (b->cf) return -1;
+    int ret = atomic >= 0 ? opengpu_emit_image_atomic(b, &ops, &b->images, in, (unsigned)atomic) :
+        opengpu_emit_image(b, &ops, &b->images, in);
+    if (ret || in->Instruction.Opcode == TGSI_OPCODE_STORE) return ret;
+    return destination(b, &in->Dst[0].Register);
 }
 
 static int shared_atomic(struct build *b, const struct tgsi_full_instruction *in, unsigned operation)
@@ -1263,9 +1156,9 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         return atomic_counter(b, in);
     if ((mem || op == TGSI_OPCODE_RESQ) &&
         (op == TGSI_OPCODE_STORE ? d->File : in->Src[0].Register.File) == TGSI_FILE_IMAGE)
-        return image(b, in);
+        return image(b, in, -1);
     if(opengpu_storage_atomic_operation(op)>=0 && in->Src[0].Register.File == TGSI_FILE_IMAGE)
-        return image_atomic(b,in,(unsigned)opengpu_storage_atomic_operation(op));
+        return image(b, in, opengpu_storage_atomic_operation(op));
     if(opengpu_storage_atomic_operation(op)>=0 && in->Src[0].Register.File == TGSI_FILE_MEMORY)
         return shared_atomic(b,in,(unsigned)opengpu_storage_atomic_operation(op));
     if(opengpu_storage_atomic_operation(op)>=0)
@@ -1613,12 +1506,16 @@ static int span(struct build *b, const struct cf_instruction *ir, unsigned first
     return b->failed ? -1 : 0;
 }
 
-static void image_info(const struct build *b,struct opengpu_cs_image_info *images)
+static void image_info(struct build *b,struct opengpu_cs_image_info *images)
 {
+    b->p.image_reads=b->images.reads;
+    b->p.image_writes=b->images.writes;
+    b->p.image_queries=b->images.queries;
+    memcpy(b->p.image_format,b->images.formats,sizeof(b->images.formats));
     if(images){
-        memcpy(images->targets,b->image_target,sizeof(b->image_target));
-        images->atomics=b->image_atomics;
-        images->float_exchange=b->image_float_exchange;
+        memcpy(images->targets,b->images.targets,sizeof(b->images.targets));
+        images->atomics=b->images.atomics;
+        images->float_exchange=b->images.float_exchange;
     }
 }
 
@@ -1744,8 +1641,8 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
         (!shared || (b.shared_used && (b.p.shared_atomics || b.scoped_barrier) && b.p.fixed_block[0] &&
         b.p.fixed_block[0] <= 128 && b.p.fixed_block[1] == 1 && b.p.fixed_block[2] == 1 &&
         !(b.p.fixed_block[0] % shared->lanes)))) {
-        *out = b.p;
         image_info(&b, images);
+        *out = b.p;
         texture_usage(&b, texture_info);
         result = 0;
     }
@@ -1890,8 +1787,8 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
     if (!ended || b.failed || (shared && (!b.shared_used || !b.p.fixed_block[0] || b.p.fixed_block[0] > 128 ||
         b.p.fixed_block[1] != 1 || b.p.fixed_block[2] != 1 ||
         b.p.fixed_block[0] % shared->lanes))) return -1;
+    image_info(&b, images);
     *out = b.p;
-    image_info(&b,images);
     texture_usage(&b, texture_info);
     return 0;
 }
