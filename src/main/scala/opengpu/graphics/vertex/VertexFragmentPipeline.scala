@@ -49,8 +49,59 @@ class VertexFragmentPipeline(
     geometryMaskControl: Boolean = false,
     checkedFragmentTextures: Boolean = false,
     retainFragmentInterpolation: Boolean = false,
-    rasterSampleMask: Boolean = false
+    rasterSampleMask: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      preparedGeometry: Boolean,
+      depthFormatInput: Boolean,
+      groupedTexture: Boolean,
+      transformFeedback: Boolean,
+      earlyDepthInput: Boolean,
+      geometryInput: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      checkedFragmentTextures: Boolean,
+      retainFragmentInterpolation: Boolean,
+      rasterSampleMask: Boolean
+  ) = this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      viewport,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      preparedGeometry,
+      depthFormatInput,
+      groupedTexture,
+      transformFeedback,
+      earlyDepthInput,
+      geometryInput,
+      fragmentImageAvailable,
+      sampleShading,
+      primitiveIdInput,
+      geometryMaskControl,
+      checkedFragmentTextures,
+      retainFragmentInterpolation,
+      rasterSampleMask,
+      false
+    )
+
   def this(
       config: GpuConfig,
       p: VertexShaderStageConfig,
@@ -208,10 +259,12 @@ class VertexFragmentPipeline(
         shaderConfig.taskIdWidth,
         shaderConfig.numComputeUnits,
         imageAvailable = fragmentImageAvailable,
-        fragmentInterpolationAvailable = retainFragmentInterpolation
+        fragmentInterpolationAvailable = retainFragmentInterpolation,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
+    val fragmentBuffers = Option.when(fragmentBuffersAvailable)(Input(new opengpu.system.FragmentBufferTasks))
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
     val fragmentInterpolationVersion = Option.when(retainFragmentInterpolation)(Input(UInt(8.W)))
     val rasterMask = Option.when(rasterSampleMask)(Input(UInt(5.W)))
@@ -261,7 +314,8 @@ class VertexFragmentPipeline(
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
       checkedTextures = checkedFragmentTextures,
-      retainInterpolation = retainFragmentInterpolation
+      retainInterpolation = retainFragmentInterpolation,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
   io.fragmentInterpolationVersion.foreach { version =>
@@ -269,11 +323,16 @@ class VertexFragmentPipeline(
   }
   fragment.io.earlyDepth.foreach(_ := io.earlyDepth.get)
   io.fragmentTextures.foreach(stage => fragment.io.stageTextures.get := RegEnable(stage, io.draw.fire))
-  private val fragmentImage = if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
+  private val fragmentImage =
+    if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture(fragmentBuffersAvailable))) else None
   fragmentImage.foreach { c =>
     c.io.capture := io.draw.fire; c.io.task := io.fragmentImageTask.get
     c.io.identity := io.draw.bits.fragment.identity; c.io.sideEffectFree := io.draw.bits.fragment.earlyDepthSafe
     fragment.io.imageTask.get := c.io.captured
+    io.fragmentBuffers.foreach { buffers =>
+      c.io.fragmentBuffers.get := buffers
+      fragment.io.fragmentBuffers.get := c.io.capturedBuffers.get
+    }
   }
   private val router = Module(
     new SharedShaderTaskRouter(
@@ -283,7 +342,8 @@ class VertexFragmentPipeline(
       shared.taskIdWidth,
       shaderPayload = payload,
       imageAvailable = fragmentImageAvailable,
-      fragmentInterpolationAvailable = retainFragmentInterpolation
+      fragmentInterpolationAvailable = retainFragmentInterpolation,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
   router.io.clients(1) <> fragment.io.shared; io.shared <> router.io.pool
@@ -374,6 +434,7 @@ class VertexFragmentPipeline(
       val client = router.io.clients(0); val upstream = v.io.shared
       client.nativeResources := upstream.nativeResources; client.uniformResources := upstream.uniformResources
       client.imageTask.get := 0.U.asTypeOf(new ShaderImageTask)
+      client.fragmentBuffers.foreach(b => b := 0.U.asTypeOf(b))
       client.launch <> upstream.launch; client.completion <> upstream.completion; client.trap <> upstream.trap
       client.texture <> upstream.texture; upstream.owned := client.owned; upstream.taskIds := client.taskIds
       client.invalidate <> upstream.invalidate; client.invalidateDone <> upstream.invalidateDone

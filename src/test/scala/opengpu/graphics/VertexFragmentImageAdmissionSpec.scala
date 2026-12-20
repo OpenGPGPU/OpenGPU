@@ -25,7 +25,16 @@ class VertexFragmentImageAdmissionSpec extends AnyFlatSpec {
 
   it should "reject mismatched image identity and early-depth promises before starting a draw" in {
     simulate(
-      new VertexFragmentPipeline(config, p, f, shared, g, preparedGeometry = true, fragmentImageAvailable = true)
+      new VertexFragmentPipeline(
+        config,
+        p,
+        f,
+        shared,
+        g,
+        preparedGeometry = true,
+        fragmentImageAvailable = true,
+        fragmentBuffersAvailable = true
+      )
     ) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       val draw = d.io.draw.bits
@@ -54,7 +63,23 @@ class VertexFragmentImageAdmissionSpec extends AnyFlatSpec {
       task.table.identity.context.poke(0.U); rejected()
       draw.fragment.earlyDepthSafe.poke(true.B); offer()
       draw.fragment.earlyDepthSafe.poke(false.B); rejected()
+      val buffers = d.io.fragmentBuffers.get
+      task.enabled.poke(false.B)
+      buffers.storage.enabled.poke(true.B)
+      buffers.storage.table.version.poke(1.U)
+      buffers.storage.table.base.poke(0x20000.U)
+      buffers.storage.table.limit.poke(0x20100.U)
+      buffers.storage.table.identity.generation.poke(1.U)
       offer()
+      buffers.storage.table.identity.generation.poke(0.U)
+      rejected()
+      draw.fragment.earlyDepthSafe.poke(true.B)
+      offer()
+      draw.fragment.earlyDepthSafe.poke(false.B)
+      rejected()
+      task.enabled.poke(true.B)
+      offer()
+      buffers.storage.table.identity.generation.poke(1.U)
       task.table.identity.context.poke(9.U)
       d.clock.step(3); d.io.completion.valid.expect(false.B)
     }
