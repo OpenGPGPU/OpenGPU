@@ -543,6 +543,45 @@ def exchange_followup_sample(session, results, bridge, running, profile, identit
     return retired
 
 
+def exchange_read_cancel(session, bridge, running, timeout, identities, *, command, index, satp, read_line,
+                         previous, result, verify, pair=None):
+    """Drive the Linux reset request and authorize retirement only after checking physical memory."""
+    stem = f'record-{index}'
+    reset_stem = stem + '.reset.'
+    plan = session / (reset_stem + 'plan')
+    target = b'OGJCP002' + struct.pack('<Q', read_line)
+    atomic(plan, target)
+    identities[plan] = digest(plan)
+    held_path = session / (reset_stem + 'held.json')
+    wait_file(held_path, bridge, running, timeout)
+    reset_held = strict_json(held_path)
+    atomic(session / (reset_stem + 'held.response'),
+           reset_receipt(reset_held, 'held', command, index, read_line, satp, pair=pair))
+    request = session / (reset_stem + 'request')
+    wait_file(request, bridge, running, timeout)
+    request = regular(request)
+    identities[request] = digest(request)
+    ack_path = session / (reset_stem + 'ack.json')
+    wait_file(ack_path, bridge, running, timeout)
+    ack = strict_json(ack_path)
+    reply = reset_receipt(ack, 'ack', command, index, read_line, satp, reset_held, pair=pair)
+    wait_file(result, bridge, running, timeout)
+    identities[result] = digest(result)
+    with SparseMemory(previous) as before, SparseMemory(result) as after:
+        verify(before, after)
+    check_inputs(identities)
+    atomic(session / (reset_stem + 'ack.response'), reply)
+    irq = session / (reset_stem + 'irq')
+    wait_file(irq, bridge, running, timeout)
+    irq = regular(irq)
+    identities[irq] = digest(irq)
+    retired_path = session / (reset_stem + 'retired.json')
+    wait_file(retired_path, bridge, running, timeout)
+    retired = strict_json(retired_path)
+    atomic(session / (reset_stem + 'retired.response'),
+           reset_receipt(retired, 'retired', command, index, read_line, satp, ack, pair=pair))
+
+
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
              instance_divisor=False, pixel_mask=False, abi10_profile=False, ordinary_domain=None,
@@ -808,44 +847,14 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if not pair.geometry_first:
                         finish_companion(stem, pair)
                 if mode == 'cancel':
-                    reset_stem = stem + '.reset.'
-                    plan = session / (reset_stem + 'plan')
-                    target = b'OGJCP002' + struct.pack('<Q', read_line)
-                    atomic(plan, target)
-                    identities[plan] = digest(plan)
-                    held_path = session / (reset_stem + 'held.json')
-                    wait_file(held_path, bridge, running, timeout)
-                    reset_held = strict_json(held_path)
-                    atomic(session / (reset_stem + 'held.response'),
-                           reset_receipt(reset_held, 'held', command, index, read_line, regs[0x14c], pair=pair))
-                    request = session / (reset_stem + 'request')
-                    wait_file(request, bridge, running, timeout)
-                    request = regular(request)
-                    identities[request] = digest(request)
-                    ack_path = session / (reset_stem + 'ack.json')
-                    wait_file(ack_path, bridge, running, timeout)
-                    ack = strict_json(ack_path)
-                    reset_receipt(ack, 'ack', command, index, read_line, regs[0x14c], reset_held, pair=pair)
-                    wait_file(result, bridge, running, timeout)
-                    identities[result] = digest(result)
-                    with SparseMemory(previous) as before, SparseMemory(result) as after:
-                        if mesa:
-                            verify_mesa_images(before, after, rows, row, writable, mode=mode)
-                        else:
-                            verify_guards(before, after, rows, row, writable, mode=mode)
+                    def verify_cancel(before, after):
+                        verify = verify_mesa_images if mesa else verify_guards
+                        verify(before, after, rows, row, writable, mode=mode)
+
+                    exchange_read_cancel(session, bridge, running, timeout, identities, command=command, index=index,
+                                         satp=regs[0x14c], read_line=read_line, previous=previous,
+                                         result=result, verify=verify_cancel, pair=pair)
                     previous = result
-                    check_inputs(identities)
-                    atomic(session / (reset_stem + 'ack.response'),
-                           reset_receipt(ack, 'ack', command, index, read_line, regs[0x14c], reset_held, pair=pair))
-                    irq = session / (reset_stem + 'irq')
-                    wait_file(irq, bridge, running, timeout)
-                    irq = regular(irq)
-                    identities[irq] = digest(irq)
-                    retired_path = session / (reset_stem + 'retired.json')
-                    wait_file(retired_path, bridge, running, timeout)
-                    retired = strict_json(retired_path)
-                    atomic(session / (reset_stem + 'retired.response'),
-                           reset_receipt(retired, 'retired', command, index, read_line, regs[0x14c], ack, pair=pair))
                 else:
                     read_fault_line = read_line if mode in READ_FAULT_MODES else 0
                     if read_fault_line:

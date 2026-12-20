@@ -718,7 +718,14 @@ def finish_replay(directory, running, bridge, container, locks, previous):
             signal.signal(signal.SIGTERM, previous)
 
 
-def run_public_geometry_live(args, es32=False):
+def verify_cancelled_geometry(before, after):
+    require(before.ranges == after.ranges, 'cancelled geometry changed the allocation map')
+    for address, end, _ in before.ranges:
+        require(before.read(address, end - address) == after.read(address, end - address),
+                'cancelled geometry changed protected memory')
+
+
+def run_public_geometry_live(args, es32=False, cancel=False):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
@@ -733,7 +740,8 @@ def run_public_geometry_live(args, es32=False):
     from native_joint_geometry_mesa_oracle import expected_image, mesa_records
     from native_sample_graphics_controller import wait_cleanup
     from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest as joint_digest,
-                                                    observe_graphics_capabilities, verilator_qualification)
+                                                    exchange_read_cancel, observe_graphics_capabilities,
+                                                    verilator_qualification)
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -824,7 +832,7 @@ def run_public_geometry_live(args, es32=False):
                                        stdout=output, stderr=subprocess.STDOUT, env=env,
                                        start_new_session=True)
             command_id, regs, writable, fault = capture(first.read_bytes(), discovery.discovery,
-                                                        context, row, mode='normal')
+                                                        context, row, mode='cancel' if cancel else 'normal')
             require(not fault, 'geometry draw capture reported a fault')
             owned_writable(rows, row, writable)
             # Structure checks that are independent of the producer's
@@ -857,41 +865,49 @@ def run_public_geometry_live(args, es32=False):
                 require(source[0] == 0x47565301 and source[22] == 1 and
                         source[32:37] == (1, 0, 1, 0, 1),
                         'published GVS lost the patch slice')
-            held_path = session / 'record-0.held.json'
-            wait_file(held_path, bridge, running, args.timeout)
-            held_words = receipt_words(strict_json(held_path), 'held', command_id, context, row,
-                                       mode='normal', read_fault_line=0)
-            check_inputs(identities)
-            atomic(session / 'record-0.held.response', b'OGJH0001' + held_words)
-            retired_path = session / 'record-0.retired.json'
-            wait_file(retired_path, bridge, running, args.timeout)
-            response = retired_receipt(strict_json(retired_path), held_words, command_id, context,
-                                       row, mode='normal', read_fault_line=0, companion_pending=False)
-            result = results / 'record-0.memory'
-            wait_file(result, bridge, running, args.timeout)
-            identities[result] = joint_digest(result)
-            with SparseMemory(memory) as before, SparseMemory(result) as after:
-                for attachment, image in enumerate(row['images']):
-                    expected = expected_image(attachment, pixel_mask=True, ordinary=True,
-                                              rendered=False)
-                    require(after.read(image['allocation'] + image['imageOffset'], 4096) == expected,
-                            'geometry draw changed a cleared target')
-                spans = sorted((int(first), int(end)) for first, end in writable)
-                for start, end, _ in before.ranges:
-                    cursor = start
-                    for span_start, span_end in spans:
-                        if span_end <= cursor or span_start >= end:
-                            continue
-                        if cursor < span_start:
-                            require(after.read(cursor, span_start - cursor) ==
-                                    before.read(cursor, span_start - cursor),
+                root_line = physical(initial, satp, regs[0xf4], 64, 3)
+            if cancel:
+                require(es32 and satp == regs[0x150] and not root_line & 63,
+                        'reset requires the shared Sv32 root and original aligned GNQ')
+                exchange_read_cancel(session, bridge, running, args.timeout, identities, command=command_id,
+                                     index=0, satp=satp, read_line=root_line, previous=memory,
+                                     result=results / 'record-0.memory', verify=verify_cancelled_geometry)
+            else:
+                held_path = session / 'record-0.held.json'
+                wait_file(held_path, bridge, running, args.timeout)
+                held_words = receipt_words(strict_json(held_path), 'held', command_id, context, row,
+                                           mode='normal', read_fault_line=0)
+                check_inputs(identities)
+                atomic(session / 'record-0.held.response', b'OGJH0001' + held_words)
+                retired_path = session / 'record-0.retired.json'
+                wait_file(retired_path, bridge, running, args.timeout)
+                response = retired_receipt(strict_json(retired_path), held_words, command_id, context,
+                                           row, mode='normal', read_fault_line=0, companion_pending=False)
+                result = results / 'record-0.memory'
+                wait_file(result, bridge, running, args.timeout)
+                identities[result] = joint_digest(result)
+                with SparseMemory(memory) as before, SparseMemory(result) as after:
+                    for attachment, image in enumerate(row['images']):
+                        expected = expected_image(attachment, pixel_mask=True, ordinary=True,
+                                                  rendered=False)
+                        require(after.read(image['allocation'] + image['imageOffset'], 4096) == expected,
+                                'geometry draw changed a cleared target')
+                    spans = sorted((int(first), int(end)) for first, end in writable)
+                    for start, end, _ in before.ranges:
+                        cursor = start
+                        for span_start, span_end in spans:
+                            if span_end <= cursor or span_start >= end:
+                                continue
+                            if cursor < span_start:
+                                require(after.read(cursor, span_start - cursor) ==
+                                        before.read(cursor, span_start - cursor),
+                                        'geometry draw changed protected memory outside its targets')
+                            cursor = max(cursor, span_end)
+                        if cursor < end:
+                            require(after.read(cursor, end - cursor) == before.read(cursor, end - cursor),
                                     'geometry draw changed protected memory outside its targets')
-                        cursor = max(cursor, span_end)
-                    if cursor < end:
-                        require(after.read(cursor, end - cursor) == before.read(cursor, end - cursor),
-                                'geometry draw changed protected memory outside its targets')
-            check_inputs(identities)
-            atomic(session / 'record-0.retired.response', response)
+                check_inputs(identities)
+                atomic(session / 'record-0.retired.response', response)
             atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', 1))
             wait_cleanup(session / 'cleanup.json', bridge, running, args.timeout)
             cleanup_checked(strict_json(session / 'cleanup.json'), 1)
@@ -899,8 +915,9 @@ def run_public_geometry_live(args, es32=False):
             check_inputs(identities)
             atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
-        require(f'Default OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.' in
-                (directory / 'bridge.log').read_text(), 'producer did not confirm readback')
+        confirmation = ('OpenGL ES 3.2 observed one administrative reset and lost its drawing context.'
+                        if cancel else f'Default OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.')
+        require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
         for name in ('probe.log', 'bridge.log', 'execution.log'):
             path = directory / name
@@ -1671,6 +1688,9 @@ def main(argv=None):
     mode.add_argument('--public-gles31-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 geometry draw',
                       help='replay a public GLES 3.1 geometry draw through the joint route')
+    mode.add_argument('--public-gles32-reset-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 reset draw',
+                      help='cancel a live GLES 3.2 geometry draw and check reset delivery')
     mode.add_argument('--public-gles32-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 geometry draw',
                       help='replay a public GLES 3.2 geometry draw through the joint route')
@@ -1822,6 +1842,10 @@ def main(argv=None):
             run_public_geometry_live(args)
             print('Public OpenGL ES 3.1 geometry draw matched the joint submission, cleared targets, '
                   'API readback and observed cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 reset draw':
+            run_public_geometry_live(args, es32=True, cancel=True)
+            print('Public GLES 3.2 held read, cancellation drain, one reset notification and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 geometry draw':
             run_public_geometry_live(args, es32=True)
