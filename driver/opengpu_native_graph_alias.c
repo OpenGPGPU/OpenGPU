@@ -7,7 +7,8 @@
 #include "opengpu_protected_feedback.h"
 
 enum alias_role { ALIAS_INPUT,ALIAS_VERTEX_SCRATCH,ALIAS_FRONTEND,ALIAS_IMAGE,
-                  ALIAS_READ_IMAGE,ALIAS_FRAGMENT_SCRATCH,ALIAS_TEXTURE,ALIAS_COMPLETION,ALIAS_FEEDBACK,ALIAS_ROLES };
+                  ALIAS_READ_IMAGE,ALIAS_FRAGMENT_SCRATCH,ALIAS_TEXTURE,ALIAS_COMPLETION,ALIAS_FEEDBACK,
+                  ALIAS_FRAGMENT_READ,ALIAS_FRAGMENT_WRITE,ALIAS_ROLES };
 struct alias_span {u64 first,end;enum alias_role role;};
 static int alias_view(struct alias_span *spans,size_t *count,u32 handle,u64 offset,u64 bytes,
     enum alias_role role,opengpu_native_frame_resolve resolve,void *context)
@@ -43,6 +44,14 @@ static void alias_sort(struct alias_span *spans,size_t count)
 }
 static bool alias_conflict(enum alias_role a,enum alias_role b)
 {
+    /* A writable fragment cache line must have one owner through the
+     * entire pass. Shared read-only storage may alias immutable inputs. */
+    if(a==ALIAS_FRAGMENT_WRITE || b==ALIAS_FRAGMENT_WRITE)return true;
+    if(a==ALIAS_FRAGMENT_READ || b==ALIAS_FRAGMENT_READ){
+        enum alias_role other=a==ALIAS_FRAGMENT_READ?b:a;
+        return other!=ALIAS_FRAGMENT_READ && other!=ALIAS_INPUT &&
+            other!=ALIAS_READ_IMAGE && other!=ALIAS_TEXTURE;
+    }
     if(a==ALIAS_FEEDBACK || b==ALIAS_FEEDBACK)return a!=b;
     if(a==ALIAS_TEXTURE || b==ALIAS_TEXTURE){
         const enum alias_role other=a==ALIAS_TEXTURE?b:a;
@@ -70,6 +79,10 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     int ret=0;
     if(!s || !resolve || (s->plan_count && (s->layered ? !s->layered_plans : !s->plans)) ||
        (s->resource_count && !s->resources))return -EINVAL;
+    const bool buffers=s->fragment_buffers!=NULL;
+    if(buffers!=!!s->fragment_buffer_count ||
+       (buffers && (!s->plan_count || (u64)s->fragment_buffer_count*512u!=s->states_bytes)) ||
+       (!buffers && s->fragment_buffer_bounds))return -EINVAL;
     const struct opengpu_six_stage_texture_source *textures=s->direct_textures;
     const struct opengpu_feedback_layout *feedback=s->feedback?&s->feedback->layout:NULL;
     u32 texture_count=0;
@@ -84,8 +97,10 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     }
     if(feedback && !opengpu_feedback_layout_valid(feedback))return -EINVAL;
     maximum=(u64)s->plan_count*19u+s->resource_count+texture_count+
-        ((textures || feedback)?1u:0u);
-    if(feedback)maximum+=feedback->buffers+(u64)s->plan_count*2u*(OPENGPU_NATIVE_UNIFORM_BLOCKS+2u);
+        ((textures || feedback || buffers)?1u:0u)+(u64)s->fragment_buffer_count*5u;
+    const u32 stages=buffers && s->layered?3u:2u;
+    if(feedback)maximum+=feedback->buffers;
+    if(feedback || buffers)maximum+=(u64)s->plan_count*stages*(OPENGPU_NATIVE_UNIFORM_BLOCKS+2u);
     if(maximum>(u64)(~(size_t)0)/sizeof(*spans))return -ERANGE;
     if(!maximum)return 0;
     spans=kvzalloc((size_t)maximum*sizeof(*spans),GFP_KERNEL);if(!spans)return -ENOMEM;
@@ -98,10 +113,13 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
                 j==18?ALIAS_VERTEX_SCRATCH:ALIAS_INPUT,resolve,context);
             if(ret)goto done;
         }
-        if(feedback){
-            const struct drm_opengpu_native_program_view *programs[]={&p->vertex_program,&p->fragment_program};
-            const struct drm_opengpu_native_uniform_stage *uniforms[]={&p->vertex_uniforms,&p->fragment_uniforms};
-            for(unsigned stage=0;stage<2;stage++){
+        if(feedback || buffers){
+            const struct drm_opengpu_native_layered_draw_plan *g=stages==3?&s->layered_plans[i]:NULL;
+            const struct drm_opengpu_native_program_view *programs[]={&p->vertex_program,&p->fragment_program,
+                g?&g->geometry_program:NULL};
+            const struct drm_opengpu_native_uniform_stage *uniforms[]={&p->vertex_uniforms,&p->fragment_uniforms,
+                g?&g->geometry_uniforms:NULL};
+            for(unsigned stage=0;stage<stages;stage++){
                 const struct drm_opengpu_native_program_view *program=programs[stage];
                 ret=alias_view(spans,&count,program->handle,program->offset,program->bytes,
                     ALIAS_INPUT,resolve,context);
@@ -143,7 +161,18 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
             }
         }
     }
-    if(textures || feedback){
+    for(i=0;i<s->fragment_buffer_count;i++){
+        const struct opengpu_native_fragment_buffers *b=&s->fragment_buffers[i];
+        if((b->readable|b->writable)&~15u){ret=-EINVAL;goto done;}
+        for(j=0;j<5;j++){
+            const struct drm_opengpu_compute_uniform_view *v=j==4?&b->counter:&b->storage[j];
+            if(j<4 && !!v->handle!=!!((b->readable|b->writable)&(1u<<j))){ret=-EINVAL;goto done;}
+            ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,
+                (j==4 || (b->writable&(1u<<j)))?ALIAS_FRAGMENT_WRITE:ALIAS_FRAGMENT_READ,resolve,context);
+            if(ret)goto done;
+        }
+    }
+    if(textures || feedback || buffers){
         ret=alias_view(spans,&count,s->completion.handle,s->completion.offset,s->completion.bytes,
             ALIAS_COMPLETION,resolve,context);
         if(ret)goto done;

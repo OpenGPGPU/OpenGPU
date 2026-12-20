@@ -68,6 +68,31 @@ static void layered_init(struct graph_records *g,struct drm_opengpu_native_layer
     g->source.completion=(struct drm_opengpu_compute_uniform_view){.handle=output,.bytes=16384};
     graph_original_contents(0);layered_original_code(0);
 }
+static void layered_fragment_buffers(struct graph_records *g,struct opengpu_device *gpu,
+                                     struct opengpu_render_context *context)
+{
+    struct opengpu_native_fragment_buffers b[GRAPH_STATES]={0};
+    struct opengpu_native_job_source s=g->source;
+    s.fragment_buffers=b;s.fragment_buffer_count=GRAPH_STATES;
+    b[1].readable=b[1].writable=15;
+    u32 data=graph_alloc(gpu,4096);
+    for(u32 j=0;j<4;j++)b[1].storage[j]=(struct drm_opengpu_compute_uniform_view){
+        .handle=data,.offset=256*j,.bytes=256};
+    b[1].counter=(struct drm_opengpu_compute_uniform_view){.handle=data,.offset=1024,.bytes=4};
+    graph_original_contents(0);layered_original_code(0);
+    graph_buffer_publication(g,gpu,context,b,true);
+
+    /* The two GS draws use state 1. Neither code nor completion lines
+     * may share writable storage, including the last GS instruction. */
+    b[1].counter.handle=layered_code;b[1].counter.offset=140;
+    graph_reject(gpu,context,&s,-EINVAL);
+    b[1].counter.handle=g->source.completion.handle;b[1].counter.offset=16380;
+    graph_reject(gpu,context,&s,-EINVAL);
+    b[1].counter=(struct drm_opengpu_compute_uniform_view){0};
+    b[1].writable=14;b[1].storage[0].handle=g->source.completion.handle;
+    graph_reject(gpu,context,&s,-EINVAL);
+}
+
 static void layered_vertex_feedback(struct graph_records *g, struct opengpu_device *gpu,
     struct opengpu_render_context *context)
 {
@@ -321,6 +346,7 @@ int main(void)
     gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;
     assert(g && plans && !opengpu_mmu_init(&gpu) && !opengpu_mmu_vm_create(&gpu,&context.vm));
     copy_gpu=&gpu;layered_init(g,plans,&gpu);
+    layered_fragment_buffers(g,&gpu,&context);
     layered_vertex_feedback(g,&gpu,&context);
     struct opengpu_private_snapshot *first=opengpu_private_snapshot_create(&gpu,&context);u32 a;
     assert(!IS_ERR(first));int result=opengpu_native_job_snapshot_build(first,&g->source,&graph_callbacks,&a);

@@ -329,6 +329,142 @@ static void graph_alias_matrix(struct graph_records *g,struct opengpu_device *gp
     assert(opengpu_native_graph_alias_check(NULL,graph_resolve,graph_original)==-EINVAL);
     assert(opengpu_native_graph_alias_check(&g->source,NULL,graph_original)==-EINVAL);
 }
+static void graph_buffer_record(struct opengpu_vm *vm, u32 record, u32 binding,
+                                u32 read, u32 write, const struct drm_opengpu_compute_uniform_view *view)
+{
+    u32 base=graph_read(vm,record+40,3),limit=base+view->bytes;
+    u32 expected[]={0x47534201,64,1,7,8,9,binding,1,read,write,
+        base,limit,0,base&~63u,(limit+63u)&~63u,0};
+    for(u32 w=0;w<16;w++)assert(graph_read(vm,record+w*4,3)==expected[w]);
+    assert((base&4095)==(view->offset&4095));
+    u32 pa=graph_original[view->handle].dma+view->offset;
+    u32 permissions=write?7:3;
+    assert(graph_translate(vm,base,permissions)==pa);
+    assert(graph_translate(vm,limit-1,permissions)==pa+view->bytes-1);
+    /* Includes both halves of the counter view straddling a page. */
+    for(u32 i=0;i+4<=view->bytes;i+=4)
+        assert(graph_read(vm,base+i,permissions)==source_word(view->handle,view->offset+i,0));
+}
+
+static void graph_buffer_publication(struct graph_records *g,struct opengpu_device *gpu,
+    struct opengpu_render_context *context,const struct opengpu_native_fragment_buffers *expected,
+    bool bounds)
+{
+    struct opengpu_native_fragment_buffers staged[GRAPH_STATES];
+    memcpy(staged,expected,sizeof(staged));
+    struct opengpu_native_job_source s=g->source;
+    s.fragment_buffers=staged;s.fragment_buffer_count=GRAPH_STATES;s.fragment_buffer_bounds=bounds;
+    struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,context);
+    struct opengpu_vm *vm=&context->vm;
+    u32 segment,job;
+    assert(!IS_ERR(owner));
+    assert(!opengpu_native_job_snapshot_build(owner,&s,&graph_callbacks,&segment));
+    memset(staged,0,sizeof(staged));s.fragment_buffer_bounds=!bounds;
+    assert(!opengpu_private_snapshot_prepare(owner) && !opengpu_private_snapshot_publish(owner));
+    assert(!opengpu_private_snapshot_address(owner,segment,&job));
+    u32 frame=graph_read(vm,job+21*4,3),states=graph_read(vm,frame+292*4,3);
+    for(u32 i=0;i<GRAPH_STATES;i++){
+        const struct opengpu_native_fragment_buffers *b=&expected[i];
+        bool storage=b->readable || b->writable,counter=b->counter.handle!=0;
+        u32 f=states+i*512,version=bounds?2:1,root=graph_read(vm,f+14*4,3);
+        assert(graph_read(vm,f+13*4,3)==(storage||counter?2u:0u));
+        assert(!g->states[i*128+13] && !g->states[i*128+14]);
+        if(!storage && !counter){assert(!root);continue;}
+        assert(root && !(root&63));
+        u32 table=storage?root+64:0,counters=counter?root+(storage?320:64):0;
+        u32 words[]={0x47495202,64,2,7,8,9,1,0,0,0,0,
+            storage?version:0,table,counter?version:0,counters,0};
+        for(u32 w=0;w<16;w++)assert(graph_read(vm,root+4*w,3)==words[w]);
+        if(storage)for(u32 j=0;j<4;j++){
+            u32 record=table+64*j;
+            if(!b->storage[j].handle){
+                for(u32 w=0;w<16;w++)assert(!graph_read(vm,record+4*w,3));
+            }else graph_buffer_record(vm,record,j,(b->readable>>j)&1,(b->writable>>j)&1,&b->storage[j]);
+        }
+        if(counter)graph_buffer_record(vm,counters,0,1,1,&b->counter);
+    }
+    assert(!opengpu_private_snapshot_retire(owner));graph_retired(gpu,context);
+}
+
+static void graph_buffer_matrix(struct graph_records *g,struct opengpu_device *gpu,
+                                struct opengpu_render_context *context)
+{
+    u32 output=graph_alloc(gpu,12288),counter=graph_alloc(gpu,8192);
+    struct opengpu_native_fragment_buffers b[GRAPH_STATES]={
+        {.readable=1,.writable=8,
+         .storage={[0]={.handle=graph_ubo[0],.offset=256,.bytes=64},
+                   [3]={.handle=output,.offset=7936,.bytes=268}},
+         .counter={.handle=counter,.offset=4092,.bytes=32}},
+        {.readable=4,.storage={[2]={.handle=graph_ubo[0],.offset=256,.bytes=4}}},
+    };
+    graph_original_contents(0);
+    graph_buffer_publication(g,gpu,context,b,false);
+    graph_buffer_publication(g,gpu,context,b,true);
+
+    /* Alias a dead byte after the SSBO through a distinct GEM handle.
+     * The second line is disjoint, the first still belongs to the writer. */
+    struct opengpu_native_job_source s=g->source;
+    s.fragment_buffers=b;s.fragment_buffer_count=GRAPH_STATES;
+    u32 alias=++graph_handles;assert(alias<96);graph_original[alias]=graph_original[output];
+    b[1].counter=(struct drm_opengpu_compute_uniform_view){.handle=alias,.offset=8256,.bytes=4};
+    graph_alias_expect(&s,0);
+    b[1].counter.offset=8204;graph_reject(gpu,context,&s,-EINVAL);
+    b[1].counter=(struct drm_opengpu_compute_uniform_view){0};
+    memset(&graph_original[alias],0,sizeof(graph_original[alias]));graph_handles--;
+
+    for(u32 kind=0;kind<24;kind++){
+        struct opengpu_native_job_source bad=s;
+        struct opengpu_native_fragment_buffers views[GRAPH_STATES];
+        memcpy(views,b,sizeof(views));bad.fragment_buffers=views;
+        struct drm_opengpu_compute_uniform_view *w=&views[0].storage[3],*c=&views[0].counter;
+        u32 *changed=NULL;
+        graph_rejection_case=100+kind;
+        switch(kind){
+        case 0:bad.fragment_buffer_count--;break;
+        case 1:bad.fragment_buffers=NULL;break;
+        case 2:bad=g->source;bad.fragment_buffer_bounds=true;break;
+        case 3:memset(views,0,sizeof(views));break;
+        case 4:views[0].readable|=16;break;
+        case 5:views[0].writable=0;break;
+        case 6:views[1].writable|=1;break;
+        case 7:views[0].storage[2].offset=256;break;
+        case 8:views[1].counter.bytes=4;break;
+        case 9:c->offset++;break;
+        case 10:c->bytes=36;break;
+        case 11:c->bytes=30;break;
+        case 12:w->offset+=4;break;
+        case 13:w->bytes=0;break;
+        case 14:w->offset=12288;break;
+        case 15:w->offset=~(u64)0-1;break;
+        case 16:w->handle=graph_ubo[0];w->offset=256;break;
+        case 17:w->handle=graph_code[1];w->offset=0;break;
+        case 18:views[1].storage[2]=*w;break;
+        case 19:w->handle=g->request.attachments[0].image.gem.handle;w->offset=0;break;
+        case 20:changed=&g->states[12];break;
+        case 21:changed=&g->states[13];break;
+        case 22:changed=&g->states[14];break;
+        default:
+            /* State 1 no longer has a draw. */
+            bad.plans=&g->plans[1];bad.plan_count=2;g->job[17]=2;break;
+        }
+        if(changed){assert(!*changed);*changed=1;}
+        graph_reject(gpu,context,&bad,-EINVAL);
+        if(changed)*changed=0;
+        g->job[17]=GRAPH_DRAWS;
+    }
+    /* Fail the last lookup after earlier buffer mappings have been staged. */
+    graph_resolves=0;graph_alias_expect(&s,0);
+    u32 lookups=graph_resolves;
+    graph_resolves=0;graph_buffer_publication(g,gpu,context,b,false);
+    assert(graph_resolves>lookups);
+    graph_resolve_failure=graph_resolves;graph_reject(gpu,context,&s,-EIO);
+    graph_resolve_failure=0;
+
+    b[1]=(struct opengpu_native_fragment_buffers){0};
+    memset(b[0].storage,0,sizeof(b[0].storage));b[0].readable=b[0].writable=0;
+    graph_buffer_publication(g,gpu,context,b,false);
+}
+
 #ifndef OPENGPU_NATIVE_JOB_SNAPSHOT_TEST_MAIN
 #define OPENGPU_NATIVE_JOB_SNAPSHOT_TEST_MAIN main
 #endif
@@ -339,6 +475,7 @@ int OPENGPU_NATIVE_JOB_SNAPSHOT_TEST_MAIN(void)
     assert(!opengpu_mmu_init(&gpu));assert(!opengpu_mmu_vm_create(&gpu,&context.vm));copy_gpu=&gpu;
     graph_init(&g,&gpu);
     graph_alias_matrix(&g,&gpu,&context);
+    graph_buffer_matrix(&g,&gpu,&context);
     for(u32 kind=0;kind<35;kind++){
         struct opengpu_native_job_source s=g.source;u32 *changed=NULL,saved=0;
         switch(kind){
