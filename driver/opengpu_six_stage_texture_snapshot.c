@@ -249,7 +249,7 @@ static int texture_snapshot_append(struct opengpu_private_snapshot *owner,
             goto done;
         }
         if (!opengpu_build_texture_tables(data, bytes, 0, context, pass, generation,
-                description->entries, slots, stage, direct_draw ? NULL : &scope[stage]))
+                description->entries, slots, stage, direct_draw ? NULL : &scope[stage], false))
             ret = -EINVAL;
         else
             ret = opengpu_private_snapshot_append(owner, data, bytes, &result.segments[stage]);

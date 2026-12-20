@@ -451,6 +451,10 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
     case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:
         args->value = !!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET);
         break;
+    case OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS:
+        args->value = opengpu_hw_compute_texel_fetch_bounds_supported(
+            gpu->hw.compute_resource_flags, gpu->hw.capabilities, gpu->hw.compute_texture_transport);
+        break;
     case OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS:
         args->value = opengpu_hw_compute_buffer_bounds_supported(
             gpu->hw.compute_resource_flags, gpu->hw.capabilities,
@@ -4767,8 +4771,16 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
     bool counts_kernarg = indirect &&
         (indirect->flags & OPENGPU_COMPUTE_INDIRECT_KERNARG_COUNTS);
     bool buffer_bounds = args->flags & OPENGPU_COMPUTE_BUFFER_BOUNDS;
+    bool texel_fetch_bounds = args->flags & OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
     int ret;
 
+    if (texel_fetch_bounds) {
+        if (!textures || !texture_count)
+            return -EINVAL;
+        if (!opengpu_hw_compute_texel_fetch_bounds_supported(
+                gpu->hw.compute_resource_flags, gpu->hw.capabilities, gpu->hw.compute_texture_transport))
+            return -EOPNOTSUPP;
+    }
     if (buffer_bounds) {
         if (!storage && !counter && !uniforms)
             return -EINVAL;
@@ -4802,7 +4814,9 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
         return -EOPNOTSUPP;
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS))
         return -EOPNOTSUPP;
-    ret = opengpu_command_events_init(gpu, &events, args->flags & ~OPENGPU_COMPUTE_BUFFER_BOUNDS,
+    ret = opengpu_command_events_init(gpu, &events,
+                                      args->flags & ~(OPENGPU_COMPUTE_BUFFER_BOUNDS |
+                                                      OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS),
                                       args->wait_event,
                                       args->signal_event);
     if (ret)
@@ -4865,7 +4879,7 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
         ret = -EIO;
         goto out_file;
     }
-    if (checked_texture && !context->vm.enabled) {
+    if ((checked_texture || texel_fetch_bounds) && !context->vm.enabled) {
         ret = -EOPNOTSUPP;
         goto out_file;
     }
@@ -5080,7 +5094,7 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
         if (upper_32_bits(root) ||
             !opengpu_build_texture_tables(sched_job->texture_records.cpu,
                 bytes, (u32)root, args->context_id, 0, 0, textures->entries, texture_count,
-                OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE, checked_texture)) {
+                OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE, checked_texture, texel_fetch_bounds)) {
             ret = -EINVAL;
             goto out_job;
         }
@@ -5505,6 +5519,13 @@ static int opengpu_compute_uniform_resources_submit(struct drm_device *drm,
         return -EOPNOTSUPP;
     /* Reject unsupported publications before waiting for an input fence.
      * The shared launch path checks the actual set of prepared resources. */
+    if (resources->launch.flags & OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS) {
+        if (!resources->texture_count)
+            return -EINVAL;
+        if (!opengpu_hw_compute_texel_fetch_bounds_supported(
+                gpu->hw.compute_resource_flags, gpu->hw.capabilities, gpu->hw.compute_texture_transport))
+            return -EOPNOTSUPP;
+    }
     if (resources->launch.flags & OPENGPU_COMPUTE_BUFFER_BOUNDS) {
         if (!use_uniforms && !use_counter &&
             !(resources->resource_flags & OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE))

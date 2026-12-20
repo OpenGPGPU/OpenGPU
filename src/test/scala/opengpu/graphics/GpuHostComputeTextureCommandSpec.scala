@@ -28,11 +28,14 @@ class GpuHostComputeTextureCommandSpec extends AnyFlatSpec with GpuHostTestSuppo
         memoryAxiDataBytes = 32,
         enableIndirectCompute = true,
         computeUniformAvailable = true,
-        computeTextureAvailable = true
+        computeTextureAvailable = true,
+        computeTexelFetchBoundsAvailable = true
       )
     ) { d =>
       initialize(d); axiWrite(d, RenderHostRegs.IRQ, 1)
-      assert((axiRead(d, ComputeResourceCapabilities.base + 8) & 128) != 0)
+      val textureFlags =
+        ComputeResourceCapabilities.textureCommands | ComputeResourceCapabilities.computeTexelFetchBounds
+      assert((axiRead(d, ComputeResourceCapabilities.base + 8) & textureFlags) == textureFlags)
       assert(axiRead(d, T.MAGIC) == T.magic)
       axiWrite(d, T.CONTROL, 0x101); axiWrite(d, T.CONTROL, 0x103, expectedResponse = 2)
       axiWrite(d, T.MAGIC, 0, expectedResponse = 2)

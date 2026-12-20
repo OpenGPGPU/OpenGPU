@@ -44,6 +44,7 @@ object ComputeResourceCapabilities {
   // The three compute publishers share one bounds contract. Existing
   // profiles retain their original discovery words unless they opt in.
   val computeBufferBounds = 1 << 25
+  val computeTexelFetchBounds = 1 << 26
   val flags = 7 | wordAtomics
   val fields = Seq(
     "MAGIC",
@@ -83,11 +84,13 @@ object ComputeResourceCapabilities {
       jointTessellationAvailable: Boolean = false,
       jointTessellationGeometryAvailable: Boolean = false,
       checkedComputeTexturesAvailable: Boolean = false,
-      computeBufferBoundsAvailable: Boolean = false
+      computeBufferBoundsAvailable: Boolean = false,
+      computeTexelFetchBoundsAvailable: Boolean = false
   ): Seq[BigInt] = {
     require(!imageAtomicAvailable || imageAvailable, "image atomics require images")
     require(!imageFloatExchangeAvailable || imageAtomicAvailable, "float image exchange requires image atomics")
     require(!storageAtomicAvailable || storageAvailable, "storage atomics require storage")
+    require(!computeTexelFetchBoundsAvailable || computeTextureAvailable, "texel fetch bounds require texture commands")
     require(!checkedComputeTexturesAvailable || (computeTextureAvailable && nativeProtectedSourcesAvailable))
     require(
       !computeBufferBoundsAvailable || (storageAvailable && atomicCounterAvailable && computeUniformAvailable),
@@ -157,6 +160,11 @@ object ComputeResourceCapabilities {
       ) | (
         if (computeTextureAvailable)
           textureCommands | bufferTextures | (
+            if (computeTexelFetchBoundsAvailable)
+              computeTexelFetchBounds
+            else
+              0
+          ) | (
             if (checkedComputeTexturesAvailable)
               checkedComputeTextures
             else

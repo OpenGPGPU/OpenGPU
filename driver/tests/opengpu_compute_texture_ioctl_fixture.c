@@ -84,6 +84,7 @@ static int copy_from_user(void *dst, const void *src, size_t size)
 { if (fail_copy) return 1; memcpy(dst,src,size); return 0; }
 static const void *memchr_inv(const void *ptr, int value, size_t size)
 { const u8 *p=ptr; while (size--) { if (*p != (u8)value) return p; ++p; } return NULL; }
+static bool texel_bounds_expected;
 static unsigned submitted, dep_count_seen; static u32 root_seen, binding_seen, binding31_seen;
 static unsigned buffer_texture_expected, buffer_image_expected, buffer_mixed;
 static u32 buffer_format_expected, buffer_count_expected;
@@ -225,14 +226,19 @@ static int opengpu_sched_job_submit(struct opengpu_file *rf,struct drm_file *f,s
     if (n==33) binding31_seen=readword((const u8 *)j->texture_records.cpu+128+31*64);
     assert(j->kernel.texture.root==(j->vm ? OPENGPU_COMMAND_VA_BASE + 2 * OPENGPU_COMMAND_VA_STRIDE : j->texture_records.dma));
     assert(j->kernel.texture.context==1);
+    const u32 marker = texel_bounds_expected ? 0x80u : 0u;
+    assert(readword((const u8 *)j->texture_records.cpu + 8) == (1u | marker));
+    assert(!j->events.flags && !j->kernel.buffer_bounds);
     if (j->kernel.texture.version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) {
         const u8 *root = j->texture_records.cpu;
-        assert(j->vm && root_seen == OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC &&
+        assert(j->vm && root_seen == (OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC | marker) &&
             binding_seen == OPENGPU_SIX_STAGE_TEXTURE_BINDING_MAGIC);
         assert(readword(root + 6*4) == OPENGPU_SIX_STAGE_TEXTURE_STAGE_COMPUTE);
         assert(readword(root + 7*4) == 2 && readword(root + 18*4) == 3);
         assert(readword(root + 19*4) == (95u | (17u << 7)));
         assert(readword(root + 128 + 7*4) == 95 && readword(root + 192 + 7*4) == 17);
+    } else {
+        assert(root_seen == (0x47585201u | marker));
     }
     dep_count_seen=n; submitted++;
     opengpu_buffer_free(j->gpu,&j->shader); opengpu_buffer_free(j->gpu,&j->texture_records); free(j); return 0;
@@ -490,6 +496,34 @@ static void checked_texture_ioctl_checks(void)
     colored[1].border.color_float[0] = 0x3f800000;
     assert(opengpu_compute_textured_images_ioctl(&drm, &combined, &file) == -EINVAL);
     assert(submitted == before + 4 && !alloc_live);
+
+    /* Launch policy selects only the private root header. Reject a missing
+     * capability, absent table or unprotected context before publication. */
+    args.launch.flags = OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
+    gpu.hw.compute_resource_flags |= OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
+    assert(opengpu_compute_launch_common(&drm,&args.launch,&file,NULL,0,NULL,NULL)==-EINVAL);
+    assert(submitted == before + 4 && !alloc_live);
+    texel_bounds_expected = true;
+    assert(!opengpu_compute_textures_ioctl(&drm, &args, &file));
+    assert(root_seen == 0x47585282u && binding_seen == 0x47584202u);
+    args.launch.flags |= OPENGPU_COMPUTE_BUFFER_BOUNDS;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EINVAL);
+    args.launch.flags = OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
+    args.version = 0; args.view_count = 1; args.views = (uintptr_t)&views[0].view;
+    code[0] = (6u << 25) | (5u << 7) | 0x0bu;
+    code[1] = OPENGPU_SHADER_CEASE;
+    ctx.vm.enabled = false;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
+    ctx.vm.enabled = true;
+    assert(!opengpu_compute_textures_ioctl(&drm, &args, &file));
+    assert(root_seen == 0x47585281u && binding_seen == 0x47584201u);
+    gpu.hw.compute_resource_flags &= ~OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
+    assert(opengpu_compute_textures_ioctl(&drm, &args, &file) == -EOPNOTSUPP);
+    texel_bounds_expected = false;
+    args.launch.flags = 0;
+    assert(!opengpu_compute_textures_ioctl(&drm, &args, &file));
+    assert(root_seen == 0x47585201u && submitted == before + 7 && !alloc_live);
 }
 
 int main(void)

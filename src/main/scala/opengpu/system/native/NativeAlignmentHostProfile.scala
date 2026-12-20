@@ -27,7 +27,8 @@ final case class NativeAlignmentHostConfig(
     jointGeometryFeedback: Boolean = false,
     jointGeometryCheckedTextures: Boolean = false,
     nativeSampleAlphaToCoverage: Boolean = false,
-    computeBufferBoundsAvailable: Boolean = false
+    computeBufferBoundsAvailable: Boolean = false,
+    computeTexelFetchBoundsAvailable: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -147,7 +148,8 @@ final case class NativeAlignmentHostConfig(
         jointTessellationAvailable = jointTessellationNative,
         jointTessellationGeometryAvailable = jointTessellationGeometryNative,
         checkedComputeTexturesAvailable = jointGeometryCheckedTextures,
-        computeBufferBoundsAvailable = computeBufferBoundsAvailable
+        computeBufferBoundsAvailable = computeBufferBoundsAvailable,
+        computeTexelFetchBoundsAvailable = computeTexelFetchBoundsAvailable
       )
     ) ++
       block(0x160, NativeBinnedGraphicsCapabilities.words(native, computeUnits, graphics)) ++
@@ -296,5 +298,6 @@ class NativeAlignmentHostSystemAxi(
       jointGeometryFeedback = profile.jointGeometryFeedback,
       exposeJointPatchReplies = exposeJointPatchReplies,
       jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures,
-      computeBufferBoundsAvailable = profile.computeBufferBoundsAvailable
+      computeBufferBoundsAvailable = profile.computeBufferBoundsAvailable,
+      computeTexelFetchBoundsAvailable = profile.computeTexelFetchBoundsAvailable
     )

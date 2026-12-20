@@ -229,6 +229,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES 15u
 /* One when private vertex input views can zero out-of-range components. */
 #define OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS 16u
+/* Protected texture launches can request bounded captured texel fetches. */
+#define OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS 17u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -626,6 +628,8 @@ struct drm_opengpu_invalidate {
 /* In drm_opengpu_compute.flags only. Applies to aligned shader storage
  * words, atomic counters and uniform blocks in this launch. */
 #define OPENGPU_COMPUTE_BUFFER_BOUNDS (1u << 2)
+/* Applies to captured texel fetches only. Requires a private texture table. */
+#define OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS (1u << 3)
 
 /* Ordered general-compute launch. The program and kernarg addresses are
  * binding-relative offsets; the kernel validates and relocates both before
