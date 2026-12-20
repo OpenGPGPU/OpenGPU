@@ -57,7 +57,7 @@ case class NativeBinnedGraphicsConfig(
       display.copy(screenWidth = width, screenHeight = height)
   }
   def descriptorPreflight: Boolean =
-    preflightDescriptors || storage.nativeAdvancedDraws || nativeGeometry || fragmentBuffers
+    preflightDescriptors || storage.nativeAdvancedDraws || nativeGeometry || fragmentBuffers || vertex.input.attributeBounds
   require(
     !nativeGeometry || (translateImageViews && pagedCapacity == 65536 && vertex.varyings == 16 &&
       vertex.input.attributes == 16 && vertex.input.bindings == 16),

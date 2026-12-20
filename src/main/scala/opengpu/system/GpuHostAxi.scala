@@ -109,7 +109,8 @@ class GpuHostAxi(
     nativeOrderedDither: Boolean = false,
     computeBufferBoundsAvailable: Boolean = false,
     graphicsUniformBoundsAvailable: Boolean = false,
-    nativeFragmentBuffersAvailable: Boolean = false
+    nativeFragmentBuffersAvailable: Boolean = false,
+    nativeVertexBoundsAvailable: Boolean = false
 ) extends Module {
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -150,6 +151,7 @@ class GpuHostAxi(
       protectVmState && computeResources.nonEmpty && version >= 2),
     "native advanced discovery requires protected native routing and the guaranteed GCR1 block"
   )
+  require(!nativeVertexBoundsAvailable || nativeProtectedSources, "vertex bounds require protected native sources")
   require(
     !nativeFragmentBuffersAvailable || (nativeDescriptorPreflight && imageAvailable &&
       storageAvailable && storageAtomicAvailable && atomicCounterAvailable),
@@ -971,7 +973,7 @@ class GpuHostAxi(
       if (nativeDescriptorPreflight) when(targetNativePreflight) {
         rdata := VecInit(
           opengpu.graphics.NativeDescriptorPreflightCapabilities
-            .hostWords(nativeFragmentBuffersAvailable)
+            .hostWords(nativeFragmentBuffersAvailable, nativeVertexBoundsAvailable)
             .map(_.U(32.W))
         )(
           ((beatAddr - opengpu.graphics.NativeDescriptorPreflightCapabilities.base.U) >> 2)(2, 0)

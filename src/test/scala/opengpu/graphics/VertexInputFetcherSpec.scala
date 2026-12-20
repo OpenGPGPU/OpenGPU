@@ -611,7 +611,9 @@ class VertexInputFetcherSpec extends AnyFlatSpec {
         good.copy(buffers = Vector(Buffer(View(0x1001, 0x1100, 0x1004, 0x1100), 16))),
         good.copy(indexFormat = 2, indices = View(0x4000, 0x4100, 0x4001, 0x4100)),
         good.copy(version = 0),
-        good.copy(version = 3)
+        good.copy(version = 3),
+        good.copy(version = 0x81),
+        good.copy(version = 0x82)
       ) ++
         (25 to 31).map(f => good.copy(version = 2, attributes = Vector(Attribute(0, 1, f)))) ++
         Vector(20, 21, 22, 23).flatMap(f =>
@@ -740,6 +742,157 @@ class VertexInputFetcherSpec extends AnyFlatSpec {
         assert(t.outputs.toVector == expected.map(_.copy(generation = 12)))
         t.consume()
       }
+    }
+  }
+
+  it should "zero bounded vertex components without issuing or reusing a read past the logical view" in {
+    val p = VertexInputFetchConfig(3, 2, attributeBounds = true)
+    simulate(new VertexInputFetcher(p = p, drawSlices = true)) { d =>
+      val t = new Driver(d, p)
+      val base = BigInt(0x1000)
+      val zero = Vector.fill(4)(BigInt(0))
+      val disabled = Vector[BigInt](19, 27, 41, 59)
+      val v = View(base, base + 64, base, base + 64)
+      // Every byte, including the inaccessible tail, is nonzero.
+      for (i <- 0 until 64) t.put(base + i, i + 1, 1)
+      for (format <- 0 to 24) {
+        val bytes = size(format)
+        val packed = VertexInputReference.packed(format)
+        val prefix = if (packed) 0 else 2
+        val limit = base + 16 + (prefix + 1) * bytes - 1
+        val a = Draw(
+          version = if (format <= 6) 0x81 else 0x82,
+          buffers = Vector(Buffer(v.copy(limit = limit), 16)),
+          attributes = Vector(Attribute(0, 4, format), Attribute(enabled = false, constant = disabled))
+        )
+        t.start(a)
+        val result = t.summary(0)
+        val valid = t.expected(a)
+        assert(result.vertices == 3 && result.attributeLines == 1 && result.hits == 3 + prefix)
+        assert(t.requests.toVector == Vector(base))
+        for ((r, i) <- t.outputs.zipWithIndex) {
+          val n = if (i == 0) 4 else if (i == 1) prefix else 0
+          assert(r.values(0) == valid(i).values(0).take(n) ++ zero.drop(n), s"format=$format vertex=$i")
+          assert(r.values(1) == disabled)
+        }
+        t.consume()
+      }
+      val one = Draw(
+        count = 1,
+        version = 0x82,
+        buffers = Vector(Buffer(v.copy(limit = base + 3), 4)),
+        attributes = Vector(Attribute(0, 1, 0), Attribute(0, 1, 2))
+      )
+      t.start(one)
+      t.summary(0)
+      assert(
+        t.requests.isEmpty && t.outputs.head.values.take(2) ==
+          Vector(Vector[BigInt](0, 0, 0, 0x3f800000), Vector[BigInt](0, 0, 0, 1))
+      )
+      t.consume()
+      t.start(one.copy(version = 2))
+      assert(t.summary(VertexInputStatus.bounds).attributeValid && t.requests.isEmpty && t.outputs.isEmpty)
+      t.consume()
+
+      // A low-word wrap of the stride product, or either sign of base
+      // vertex overflow, must not alias the first element. Restart wins.
+      val indices = view(0x2000)
+      val other = view(0x3000)
+      t.put(other.base, 21)
+      val indexed = Draw(
+        version = 0x82,
+        count = 5,
+        indexFormat = 3,
+        restart = true,
+        indices = indices,
+        buffers = Vector(Buffer(v, 16), Buffer(other, 4, 1)),
+        attributes = Vector(Attribute(0, 4, 1), Attribute(1, 1, 1))
+      )
+      for ((bias, invalid) <- Vector((1, u32 - 1), (-1, BigInt(0)))) {
+        val a = indexed.copy(baseVertex = bias, restart = bias < 0)
+        val values = Vector(BigInt(1 - bias), BigInt(0x10000000 - bias), invalid, u32, BigInt(1 - bias))
+        values.zipWithIndex.foreach { case (x, i) => t.put(indices.base + i * 4, x) }
+        t.start(a)
+        val result = t.summary(0)
+        assert(result.indexLines == 1 && result.restarts == (if (bias < 0) 1 else 0))
+        assert(t.outputs.size == 5 && t.outputs.head.values == t.outputs.last.values)
+        assert(t.outputs.head.values.head == t.expected(a).head.values.head)
+        for (i <- 1 to 3) {
+          val r = t.outputs(i)
+          assert(r.values.head == zero)
+          if (i == 3 && bias < 0) assert(r.restart && r.values.forall(_ == zero))
+          else assert(!r.restart && r.vertex == ((values(i) + bias) & u32) && r.values(1).head == 21)
+        }
+        assert(t.requests.count(_ == base) == 2)
+        t.consume()
+      }
+      val sliced = indexed.copy(
+        count = 1,
+        instances = 4,
+        baseInstance = u32,
+        buffers = Vector(Buffer(v, 16), Buffer(other, 0, 2))
+      )
+      t.put(indices.base, 0)
+      t.start(sliced, Some(Slice(0, 1, 1, 3)))
+      t.summary(0)
+      assert(t.outputs.map(_.values(1).head).toVector == Vector[BigInt](21, 0, 0))
+      assert(t.requests.count(_ == other.base) == 1)
+      t.consume()
+
+      for (
+        bad <- Seq(
+          one.copy(version = 0x83),
+          one.copy(version = 0x80),
+          one.copy(version = 0x81, attributes = Vector(Attribute(0, 2, 7))),
+          one.copy(buffers = Vector(Buffer(v.copy(allocationBase = base + 1), 4))),
+          one.copy(attributes = Vector(Attribute(0, 1, 1, 1)))
+        )
+      ) {
+        t.start(bad)
+        t.summary(VertexInputStatus.invalidDescriptor)
+        assert(t.requests.isEmpty && t.outputs.isEmpty)
+        t.consume()
+      }
+      t.start(indexed.copy(indices = indices.copy(limit = indices.base + 19)))
+      t.summary(VertexInputStatus.bounds)
+      assert(t.requests.isEmpty && t.outputs.isEmpty)
+      t.consume()
+      // The final legal word and the first component past 4 GiB must
+      // remain distinct even though the physical request address is 32 bits.
+      val end = BigInt(1) << 32
+      val high = View(end - 64, end, end - 4, end)
+      val edge = one.copy(count = 2, buffers = Vector(Buffer(high, 16)), attributes = Vector(Attribute(0, 4, 1)))
+      t.put(end - 4, 91)
+      t.start(edge)
+      val last = t.summary(0)
+      assert(last.attributeLines == 1 && last.hits == 0 && t.requests.toVector == Vector(end - 64))
+      assert(t.outputs.map(_.values.head).toVector == Vector(Vector[BigInt](91, 0, 0, 0), zero))
+      t.consume()
+
+      // An offered result containing only substituted components still
+      // belongs to this draw until its consumer accepts it.
+      t.holdOutputs = true
+      t.start(one.copy(count = 2))
+      t.until(d.io.out.valid.peek().litToBoolean)
+      val held = d.io.out.bits.peek().litValue
+      d.io.cancel.poke(true.B); t.step(); d.io.cancel.poke(false.B)
+      for (_ <- 0 until 5) {
+        d.io.out.valid.expect(true.B); assert(d.io.out.bits.peek().litValue == held)
+        d.io.completion.valid.expect(false.B); t.step()
+      }
+      t.holdOutputs = false
+      t.summary(VertexInputStatus.cancelled)
+      assert(t.requests.isEmpty && t.outputs.size == 1)
+      t.consume()
+      val healthy = one.copy(buffers = Vector(Buffer(v, 16)))
+      t.start(healthy)
+      t.faultLine = Some(base)
+      assert(t.summary(VertexInputStatus.memoryFault).address == base && t.outputs.isEmpty)
+      t.consume()
+      t.start(healthy)
+      t.summary(0)
+      assert(t.outputs.toVector == t.expected(healthy))
+      t.consume()
     }
   }
 

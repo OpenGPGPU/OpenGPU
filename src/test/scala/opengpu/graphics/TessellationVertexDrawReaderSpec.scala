@@ -121,7 +121,7 @@ class TessellationVertexDrawReaderSpec extends AnyFlatSpec {
       in.count.expect(w(311).U); in.instances.expect(w(325).U); in.firstIndex.expect(w(312).U);
       in.firstVertex.expect(w(313).U)
       in.baseVertex.expect((-7).S); in.baseInstance.expect(17.U); in.indexFormat.expect(w(317).U);
-      in.version.expect(2.U)
+      in.version.expect(w(327).U)
       for (i <- 0 until 16) {
         val a = in.attributes(i); a.enabled.expect(true.B); a.bindingIndex.expect(i.U); a.components.expect(4.U);
         a.format.expect(0.U); a.offset.expect((i * 4).U)
@@ -158,6 +158,20 @@ class TessellationVertexDrawReaderSpec extends AnyFlatSpec {
       x.begin(); x.read(w); x.original(w); x.complete(0)
     }
   }
+  it should "retain private vertex bounds across sliced patch draws and reject unrelated version bits" in {
+    val stage = VertexShaderStageConfig(input = VertexInputFetchConfig(attributeBounds = true))
+    simulate(new TessellationVertexDrawReader(GpuConfig(), stage)) { d =>
+      val x = new Driver(d)
+      for (version <- Seq(0x81, 2, 0x83, 0x82, 0x42, 1)) {
+        val w = record()
+        w(327) = version
+        w(187) = w(185) + 3
+        x.request(w); x.begin(); x.read(w)
+        if (version == 0x83 || version == 0x42) x.complete(1)
+        else { x.original(w); x.complete(0) }
+      }
+    }
+  }
   it should "reject canonical, source, layout, complete capacity and metadata alias failures before exposing a draw" in {
     simulate(new TessellationVertexDrawReader(GpuConfig())) { d =>
       val x = new Driver(d)
@@ -167,6 +181,7 @@ class TessellationVertexDrawReaderSpec extends AnyFlatSpec {
         w => w(3) = 8,
         w => w(15) = 1,
         w => w(319) = 1,
+        w => w(327) = 0x82,
         w => w(338) = 2,
         w => w(37) = 12,
         w => w(329) = 32,

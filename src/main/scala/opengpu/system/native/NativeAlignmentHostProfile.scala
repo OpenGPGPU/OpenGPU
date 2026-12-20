@@ -41,6 +41,10 @@ final case class NativeAlignmentHostConfig(
   )
 
   require(
+    !native.vertex.input.attributeBounds || nativeProtectedSources,
+    "vertex bounds require protected native sources"
+  )
+  require(
     !nativeProtectedSources || native.descriptorPreflight,
     "protected native source discovery requires complete descriptor preflight"
   )
@@ -161,7 +165,7 @@ final case class NativeAlignmentHostConfig(
       (if (native.descriptorPreflight)
          block(
            NativeDescriptorPreflightCapabilities.base,
-           NativeDescriptorPreflightCapabilities.hostWords(native.fragmentBuffers)
+           NativeDescriptorPreflightCapabilities.hostWords(native.fragmentBuffers, native.vertex.input.attributeBounds)
          )
        else Vector.empty) ++
       (if (nativeProtectedSources)

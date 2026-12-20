@@ -15,12 +15,13 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
   private val p = VertexShaderStageConfig()
   private class Harness(
       preserveChildFaultAfterCancel: Boolean = false,
-      fragmentInterpolationAvailable: Boolean = false
+      fragmentInterpolationAvailable: Boolean = false,
+      attributeBounds: Boolean = false
   ) extends Module {
     val r = Module(
       new NativeBinnedGraphicsJobReader(
         GpuConfig(lanes = 2, warps = 2),
-        p = p,
+        p = p.copy(input = p.input.copy(attributeBounds = attributeBounds)),
         engines = 4,
         virtualImageViews = true,
         allowWideTileCount = true,
@@ -57,6 +58,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
     val sf = TypedFragmentStateLayout.fields(new TypedFragmentState(FragmentShaderConfig()))
     val memory = mutable.Map.empty[BigInt, BigInt]; val reads = mutable.ArrayBuffer.empty[BigInt]
     val linearMasks = mutable.ArrayBuffer.empty[BigInt]
+    val inputVersions = mutable.ArrayBuffer.empty[BigInt]
     val pending = mutable.ArrayBuffer.empty[(Int, Int, BigInt)]
     var response: Option[(Int, BigInt)] = None; var drawReply: Option[Int] = None
     var label = "initial"; var cycle = 0; var begins = 0; var draws = 0; var ends = 0; var holdBegin = false
@@ -78,7 +80,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
     def prepare(): Unit = {
       assert(pending.isEmpty && response.isEmpty && drawReply.isEmpty)
       zero(d.io); memory.clear(); reads.clear(); fault = Set.empty; begins = 0; draws = 0; ends = 0; held = None;
-      linearMasks.clear()
+      linearMasks.clear(); inputVersions.clear()
       holdBegin = false
       holdDrawReply = false; holdPass = false; drawStatus = 0; passStatus = 0
       val header = Map[String, BigInt](
@@ -285,6 +287,7 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
       if (d.io.draw.valid.peek().litToBoolean && d.io.draw.ready.peek().litToBoolean) {
         assert(drawReply.isEmpty)
         linearMasks += d.io.linearMask.peek().litValue
+        inputVersions += d.io.draw.bits.vertex.geometry.vertex.input.version.peek().litValue
         d.io.geometry.valid.expect((draws != 0).B); drawReply = Some(draws); draws += 1
       }
       if (d.io.end.valid.peek().litToBoolean && d.io.end.ready.peek().litToBoolean) ends += 1
@@ -333,6 +336,24 @@ class NativeLayeredGraphicsJobReaderSpec extends AnyFlatSpec {
       d.io.cancel.poke(true.B); t.tick(); d.io.cancel.poke(false.B)
       t.passStatus = 3; t.holdPass = false; t.complete(1, 1)
       t.prepare(); t.submit(); t.complete(0, 1)
+    }
+  }
+  it should "preflight mixed strict and bounded input versions before releasing any layered draw" in {
+    simulate(new Harness(attributeBounds = true)) { d =>
+      val t = new Driver(d)
+      for (last <- Seq(0x42, 0x83, 0x82, 1)) {
+        t.prepare()
+        t.set(0x4000, t.df, "draw.vertex.geometry.vertex.input.version", 0x81)
+        t.set(0x6000, t.df, "draw.vertex.geometry.vertex.input.version", last)
+        t.submit()
+        if (last == 0x42 || last == 0x83) {
+          t.complete(1)
+          assert(t.inputVersions.isEmpty && t.begins == 0)
+        } else {
+          t.complete(0, 1)
+          assert(t.inputVersions.toSeq == Seq(0x81, 1, last))
+        }
+      }
     }
   }
   it should "preflight mixed GND1 GND2 and all GFS before granting GNY2 ownership and preserve all layer metadata" in {
