@@ -43,6 +43,24 @@ int main(void)
 {
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
+    _Static_assert(OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 == (1u << 25), "GCR1 bounds");
+    p.param=OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS;
+    for (unsigned bits=0;bits<512;bits++) {
+        gpu.hw.compute_resource_flags =
+            (bits&1 ? OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 : 0) |
+            (bits&2 ? OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS : 0) |
+            (bits&4 ? OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS : 0) |
+            (bits&8 ? OPENGPU_COMPUTE_RESOURCE_UNIFORM_COMMANDS : 0);
+        gpu.hw.capabilities = (bits&16 ? GPU_CAP_PROTECTED_VM_STATE : 0) |
+            (bits&32 ? GPU_CAP_UNIFIED_COMMANDS : 0);
+        gpu.hw.compute_storage_transport = bits&64;
+        gpu.hw.compute_counter_transport = bits&128;
+        gpu.hw.compute_uniform_transport = bits&256;
+        assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file));
+        assert(p.value == (bits == 511));
+    }
+    gpu=(struct opengpu_device){0};
+    p.param=OPENGPU_PARAM_DRIVER_FEATURES;
     gpu.hw.native_interleaved_multisample = true;
     gpu.hw.native_packed_stencil = true;
     for (unsigned sample = 0; sample < 2; ++sample)

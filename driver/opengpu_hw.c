@@ -1397,6 +1397,24 @@ static int opengpu_hw_unified_submit_locked(
          !(gpu->hw.capabilities & GPU_CAP_PROTECTED_VM_STATE) ||
          !opengpu_encode_compute_uniform_command_context(uniform_words, &launch->uniform)))
         return -EINVAL;
+    if (launch && launch->buffer_bounds) {
+        if ((!storage_enabled && !counter_enabled && !uniform_enabled) ||
+            !opengpu_hw_compute_buffer_bounds_supported(
+                gpu->hw.compute_resource_flags, gpu->hw.capabilities,
+                gpu->hw.compute_storage_transport, gpu->hw.compute_counter_transport,
+                gpu->hw.compute_uniform_transport))
+            return -EINVAL;
+        /* Only change the local control words after strict encoding.
+         * Retained descriptor records and all future launches stay intact. */
+        if (storage_enabled)
+            storage_words[0] = OPENGPU_STORAGE_COMMAND_ENABLE |
+                (2u << OPENGPU_STORAGE_COMMAND_VERSION_SHIFT);
+        if (counter_enabled)
+            counter_words[0] = OPENGPU_ATOMIC_COUNTER_COMMAND_ENABLE |
+                (2u << OPENGPU_ATOMIC_COUNTER_COMMAND_VERSION_SHIFT);
+        if (uniform_enabled)
+            uniform_words[0] |= OPENGPU_COMPUTE_UNIFORM_COMMAND_ROBUST_BLOCKS;
+    }
     /* A previous timeout may already be running even after completion canceled
      * its timer. Wait for it before publishing another fence, but never cancel
      * recovery for an in-flight command. submit_lock excludes new submitters. */

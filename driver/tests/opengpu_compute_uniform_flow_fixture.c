@@ -103,7 +103,7 @@ struct opengpu_render_context { struct opengpu_vm vm; u32 id; struct opengpu_res
 struct opengpu_sched_dep { struct drm_gem_object *object; int wait_usage,signal_usage; };
 struct opengpu_command_events { u32 flags,wait_event,signal_event; };
 struct opengpu_buffer { void *cpu; u64 dma; size_t size; };
-struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset;
+struct opengpu_kernel_launch { bool buffer_bounds; u32 indirect_base,indirect_bytes,indirect_offset;
     u64 kernel_pc,kernarg; u32 grid[3],local[3];
     bool texture_enabled,storage_enabled,image_enabled,counter_enabled,uniform_enabled,indirect_enabled;
     struct opengpu_compute_texture_command_context texture;
@@ -529,6 +529,9 @@ static void independent_image_backings(struct drm_device *drm, struct drm_file *
     puts("independent image backings: 4x128MiB SSBO +4x128MiB images +32textures,41refs,RO/WO fences/fault/cancel/fresh retirement PASS (mock kernel/MMIO; no GPU execution)");
 }
 
+static const u32 bounds_features = OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 |
+    OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS | OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS |
+    OPENGPU_COMPUTE_RESOURCE_UNIFORM_COMMANDS;
 #include "compute_indirect_v2_test.h"
 
 static void indirect_cases(struct drm_device *drm,struct drm_file *file,
@@ -930,8 +933,19 @@ int main(void)
     }
     resv[2].producer=true;
     gpu.regs[GPU_REG_UCMD_STATUS/4]=GPU_UCMD_STATUS_READY;
+    request.resources.launch.flags=OPENGPU_COMPUTE_BUFFER_BOUNDS |
+        OPENGPU_COMMAND_WAIT_EVENT | OPENGPU_COMMAND_SIGNAL_EVENT;
+    request.resources.launch.wait_event=0x1234;
+    request.resources.launch.signal_event=0x4567;
+    assert(opengpu_compute_uniform_resources_ioctl(&drm,&request,&file)==-EOPNOTSUPP);
+    assert(!queued_count&&!buffers&&!gpu.kicks&&!gpu.uniform_writes&&context.refs==1);
+    assert(!input_gets&&!input_waits&&!input_puts);
+    gpu.hw.compute_storage_transport=gpu.hw.compute_counter_transport=true;
+    gpu.hw.compute_resource_flags=bounds_features;
     assert(opengpu_compute_uniform_resources_ioctl(&drm,&request,&file)==0&&queued_count==1);
     struct opengpu_sched_job *first=queued[0];
+    assert(first->kernel.buffer_bounds);
+    request.resources.launch.flags=request.resources.launch.wait_event=request.resources.launch.signal_event=0;
     assert(first->object_count==14&&context.refs==2&&input_gets==1&&input_waits==1&&input_puts==1);
     assert(first->uniform_snapshot.size==204800&&word(first->uniform_snapshot.cpu,0)==OPENGPU_UNIFORM_ROOT_MAGIC);
     assert(word(first->uniform_snapshot.cpu,3)==1&&first->kernel.uniform.context==1);
@@ -956,10 +970,17 @@ int main(void)
     assert(opengpu_compute_uniform_resources_ioctl(&drm,&request,&file)==0&&queued_count==2&&context.refs==2&&second_context.refs==2);
     assert(queued[1]->uniform_snapshot.cpu!=first->uniform_snapshot.cpu&&((u8 *)queued[1]->uniform_snapshot.cpu)[4096]==0x73);
     assert(word(queued[1]->uniform_snapshot.cpu,3)==2&&queued[1]->kernel.uniform.context==2);
+    assert(!queued[1]->kernel.buffer_bounds);
     finish(&gpu,first,0);
-    assert(gpu.kicks==1&&gpu.pops==1&&gpu.captured[0]==0x101&&gpu.captured[1]==0xb1800000&&context.refs==1);
+    assert(gpu.kicks==1&&gpu.pops==1&&gpu.captured[0]==0x501&&gpu.captured[1]==0xb1800000&&context.refs==1);
+    assert(gpu.regs[GPU_REG_UCMD_FLAGS/4]==(GPU_UCMD_FLAG_WAIT_EVENT|GPU_UCMD_FLAG_SIGNAL_EVENT));
+    assert(gpu.regs[GPU_REG_UCMD_WAIT_EVENT/4]==0x1234&&gpu.regs[GPU_REG_UCMD_SIGNAL_EVENT/4]==0x4567);
     finish(&gpu,queued[1],-EIO);
     assert(gpu.kicks==2&&gpu.pops==2&&context.refs==1&&second_context.refs==1&&!buffers&&unmaps==4);
+    assert(gpu.captured[0]==0x101&&!gpu.regs[GPU_REG_UCMD_FLAGS/4]&&
+           !gpu.regs[GPU_REG_UCMD_WAIT_EVENT/4]&&!gpu.regs[GPU_REG_UCMD_SIGNAL_EVENT/4]);
+    gpu.hw.compute_storage_transport=gpu.hw.compute_counter_transport=false;
+    gpu.hw.compute_resource_flags=0;
     request.resources.launch.context_id=1;rf.context=&context;
     for(unsigned i=2;i<15;i++)assert(objects[i].refs==1&&!resv[i].locked);
 
@@ -1093,7 +1114,7 @@ int main(void)
         case 6:request.blocks[0].offset=UINT64_MAX-3;break;case 7:request.blocks[0].offset=16384;break;
         case 8:request.blocks[0].offset=1;break;case 9:request.blocks[0].handle=63;break;
         case 10:request.defaults=(struct drm_opengpu_compute_uniform_view){.handle=2,.bytes=4100};break;
-        case 11:request.resources.resource_flags=8;break;case 12:request.resources.launch.flags=4;break;
+        case 11:request.resources.resource_flags=8;break;case 12:request.resources.launch.flags=8;break;
         case 13:request.resources.launch.in_syncobj=63;break;case 14:input.error=-EIO;break;
         case 15:wait_error=-ETIMEDOUT;break;case 16:gpu.hw.compute_uniform_transport=false;break;
         case 17:objects[2].import_attach=&objects[2];break;case 18:objects[2].resv=objects[1].resv;break;

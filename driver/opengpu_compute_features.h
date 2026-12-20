@@ -55,6 +55,21 @@ static inline bool opengpu_compute_buffer_images_supported(
              OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1);
 }
 
+/* GCR1 bit 25 covers all three compute publishers. A legacy transport or
+ * a partial probe cannot authorize a different CONTROL word. */
+static inline bool opengpu_hw_compute_buffer_bounds_supported(
+    u32 flags, u32 capabilities, bool storage, bool counter, bool uniform)
+{
+    const u32 required = OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 |
+        OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_UNIFORM_COMMANDS;
+    const u32 transport = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE;
+
+    return storage && counter && uniform && (flags & required) == required &&
+        (capabilities & transport) == transport;
+}
+
 static inline bool opengpu_compute_checked_textures_supported(
     u32 flags, u32 capabilities, bool texture_transport)
 {

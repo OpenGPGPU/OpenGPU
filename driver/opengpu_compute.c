@@ -451,6 +451,12 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
     case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:
         args->value = !!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET);
         break;
+    case OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS:
+        args->value = opengpu_hw_compute_buffer_bounds_supported(
+            gpu->hw.compute_resource_flags, gpu->hw.capabilities,
+            gpu->hw.compute_storage_transport, gpu->hw.compute_counter_transport,
+            gpu->hw.compute_uniform_transport);
+        break;
     case OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES:
         args->value = gpu->mmu.enabled && gpu->hw.native_sample_transport &&
             gpu->hw.native_layered_transport && gpu->hw.native_descriptor_preflight &&
@@ -4770,8 +4776,18 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
         textures && textures->api_map.active_mask ? &textures->api_map : NULL;
     bool counts_kernarg = indirect &&
         (indirect->flags & OPENGPU_COMPUTE_INDIRECT_KERNARG_COUNTS);
+    bool buffer_bounds = args->flags & OPENGPU_COMPUTE_BUFFER_BOUNDS;
     int ret;
 
+    if (buffer_bounds) {
+        if (!storage && !counter && !uniforms)
+            return -EINVAL;
+        if (!opengpu_hw_compute_buffer_bounds_supported(
+                gpu->hw.compute_resource_flags, gpu->hw.capabilities,
+                gpu->hw.compute_storage_transport, gpu->hw.compute_counter_transport,
+                gpu->hw.compute_uniform_transport))
+            return -EOPNOTSUPP;
+    }
     if (indirect) {
         if (!gpu->hw.compute_indirect_transport)
             return -EOPNOTSUPP;
@@ -4796,7 +4812,7 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
         return -EOPNOTSUPP;
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS))
         return -EOPNOTSUPP;
-    ret = opengpu_command_events_init(gpu, &events, args->flags,
+    ret = opengpu_command_events_init(gpu, &events, args->flags & ~OPENGPU_COMPUTE_BUFFER_BOUNDS,
                                       args->wait_event,
                                       args->signal_event);
     if (ret)
@@ -5037,6 +5053,7 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
         ret = -EINVAL;
         goto out_job;
     }
+    sched_job->kernel.buffer_bounds = buffer_bounds;
     sched_job->kernel.kernel_pc = sched_job->shader.dma +
                                   args->shader_offset;
     /* A privately-mapped kernarg is reached through the VM virtual address,
@@ -5496,6 +5513,18 @@ static int opengpu_compute_uniform_resources_submit(struct drm_device *drm,
         !(gpu->hw.capabilities & GPU_CAP_PROTECTED_VM_STATE) ||
         !(gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS))
         return -EOPNOTSUPP;
+    /* Reject unsupported publications before waiting for an input fence.
+     * The shared launch path checks the actual set of prepared resources. */
+    if (resources->launch.flags & OPENGPU_COMPUTE_BUFFER_BOUNDS) {
+        if (!use_uniforms && !use_counter &&
+            !(resources->resource_flags & OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE))
+            return -EINVAL;
+        if (!opengpu_hw_compute_buffer_bounds_supported(
+                gpu->hw.compute_resource_flags, gpu->hw.capabilities,
+                gpu->hw.compute_storage_transport, gpu->hw.compute_counter_transport,
+                gpu->hw.compute_uniform_transport))
+            return -EOPNOTSUPP;
+    }
     /* Capture the binary input fence once, before the CPU snapshot. Enqueue
      * does not re-read a syncobj that another thread may have replaced. */
     if (resources->launch.in_syncobj) {

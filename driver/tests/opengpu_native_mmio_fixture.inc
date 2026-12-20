@@ -28,6 +28,7 @@ static void native_mmio_progress(struct opengpu_device *);
 static void native_mmio_dma_wmb(void);
 #define OPENGPU_MMU_TEST_HW_EXTRA \
     void *native_mmio; \
+    u32 compute_resource_flags; \
     bool compute_texture_transport,compute_storage_transport,compute_image_transport; \
     bool compute_counter_transport,compute_uniform_transport,compute_indirect_transport; \
     bool reset_pending;unsigned int aborting; \
@@ -60,6 +61,7 @@ static void native_mmio_dma_wmb(void);
 #include "../opengpu_tlb_flush.h"
 #include "../opengpu_unified_completion.h"
 struct opengpu_kernel_launch {
+    bool buffer_bounds;
     u32 indirect_base,indirect_bytes,indirect_offset;
     u64 kernel_pc,kernarg;u32 grid[3],local[3];bool texture_enabled,indirect_enabled;
     struct opengpu_compute_texture_command_context texture;
