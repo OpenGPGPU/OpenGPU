@@ -2908,7 +2908,7 @@ static void check_es31_attachmentless_limits(void)
 
 /* The compute limits must not grant fragment programs access to the
  * compute-only storage, image and counter descriptors. */
-static void check_graphics_storage_limits(struct st_manager *manager)
+static void check_graphics_storage_limits(struct st_manager *manager, bool fragment_buffers)
 {
     static const struct {
         enum pipe_shader_type stage;
@@ -2930,11 +2930,13 @@ static void check_graphics_storage_limits(struct st_manager *manager)
     const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS, PIPE_SHADER_CAP_MAX_SHADER_IMAGES,
         PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS};
     const GLint compute[] = {4, 4, 8, 1};
+    const GLint fragment[] = {4, 0, 8, 1};
     struct pipe_screen *screen = manager->screen;
     for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
         const GLenum names[] = {limits[i].ssbo, limits[i].image, limits[i].counters, limits[i].buffers};
         for (unsigned j = 0; j < ARRAY_SIZE(caps); ++j) {
-            const GLint expected = limits[i].stage == PIPE_SHADER_COMPUTE ? compute[j] : 0;
+            const GLint expected = limits[i].stage == PIPE_SHADER_COMPUTE ? compute[j] :
+                limits[i].stage == PIPE_SHADER_FRAGMENT && fragment_buffers ? fragment[j] : 0;
             assert(screen->get_shader_param(screen, limits[i].stage, caps[j]) == expected);
             gl_require_integer(names[j], expected);
         }
@@ -2957,7 +2959,8 @@ static void check_graphics_storage_limits(struct st_manager *manager)
             compile_gl_shader(GL_VERTEX_SHADER, "#version 310 es\nvoid main(){gl_Position=vec4(0.0);}"),
             compile_gl_shader(GL_FRAGMENT_SHADER, text),
         };
-        check_stage_output_program(pair, ARRAY_SIZE(pair), cases[i].error);
+        check_stage_output_program(pair, ARRAY_SIZE(pair),
+            fragment_buffers && i != 1 ? NULL : cases[i].error);
     }
     const GLuint cs = compile_gl_shader(GL_COMPUTE_SHADER,
         "#version 310 es\nlayout(local_size_x=1) in;"
@@ -3110,7 +3113,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
     }
-    check_graphics_storage_limits(&manager);
+    check_graphics_storage_limits(&manager, false);
     check_stage_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();

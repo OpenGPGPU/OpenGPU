@@ -45,6 +45,32 @@ def joint_sample_profiles(*, joint_sample_inputs=False, ordered_dither=False, fr
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_fragment_buffer_readback_requires_two_independent_atomic_orders(self):
+        from itertools import permutations
+        from native_fragment_buffer_oracle import check_fragment_results
+
+        for sums in permutations((11, 18, 25, 32)):
+            for tickets in permutations(range(4)):
+                pixels = [(7, value, ticket, 1) for value, ticket in zip(sums, tickets)]
+                output = [39, *(sums[tickets.index(i)] for i in range(4))]
+                check_fragment_results(pixels, output, 4)
+        for index in range(4):
+            wrong = list(pixels)
+            value = list(wrong[0])
+            value[index] = wrong[1][index] if index in (1, 2) else 0
+            wrong[0] = tuple(value)
+            with self.subTest(channel=index), self.assertRaises(ValueError):
+                check_fragment_results(wrong, output, 4)
+        for index in range(5):
+            wrong = list(output)
+            wrong[index] ^= 1
+            with self.subTest(word=index), self.assertRaises(ValueError):
+                check_fragment_results(pixels, wrong, 4)
+        with self.assertRaises(ValueError):
+            check_fragment_results(pixels, output, 3)
+        with self.assertRaises(ValueError):
+            check_fragment_results(pixels, [39, *output[2:], output[1]], 4)
+
     def test_public_fragment_edge_helpers_and_fused_residuals(self):
         from native_sample_owner_oracle import gles32_fragment_pixel, gles32_stage_precision_pixel
 

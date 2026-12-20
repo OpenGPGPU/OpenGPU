@@ -480,6 +480,19 @@ static int screen_get_shader_param(struct pipe_screen *screen,
             break;
         case PIPE_SHADER_CAP_INTEGERS: return 1;
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
+        case PIPE_SHADER_CAP_MAX_SHADER_BUFFERS:
+        case PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS:
+        case PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS: {
+            /* Mesa reserves SSBO slots for emulated counters if advertised
+             * separately. The fragment ABI uses a dedicated counter view. */
+            struct pipe_opengpu_screen *gpu = oscreen(screen)->gpu;
+            if (shader != PIPE_SHADER_FRAGMENT || !sample || !sample->limits.fragment_buffers ||
+                !pipe_opengpu_screen_storage_alignment(gpu) || !pipe_opengpu_screen_compute_counter_source(gpu) ||
+                !opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(gpu)))
+                return 0;
+            if (param == PIPE_SHADER_CAP_MAX_SHADER_BUFFERS) return 4;
+            return param == PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS ? 8 : 1;
+        }
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS: return 13;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE: return 4096;
         case PIPE_SHADER_CAP_INDIRECT_CONST_ADDR: return raster_stage && sample;

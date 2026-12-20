@@ -19,6 +19,8 @@ void native_sample_gl_feedback_live(struct native_kernel_session *, unsigned, co
     const struct drm_opengpu_native_draw_plan *, unsigned, const struct drm_opengpu_compute_uniform_view *);
 void native_sample_gl_vertex_live(struct native_kernel_session *, const char *,
     const struct drm_opengpu_native_draw_plan *, unsigned, const unsigned *, unsigned, bool);
+void native_sample_gl_buffers_live(struct native_kernel_session *, const char *,
+    const struct drm_opengpu_native_draw_plan *, unsigned, const struct drm_opengpu_native_fragment_buffers *);
 void native_sample_gl_textures_live(struct native_kernel_session *, const char *,
     const struct drm_opengpu_compute_uniform_view *, unsigned);
 void native_sample_gl_continue_draw_live(struct native_kernel_session *, const char *,
