@@ -7,6 +7,7 @@ object NativeUniformCapabilities {
   val base = 0x3a0; val wordCount = 16; val end = base + 4 * wordCount
   val magic = BigInt("47554301", 16); val version = 1
   val features = BigInt(0x7f)
+  val graphicsUniformBounds = BigInt(0x80)
   val fields = Seq(
     "MAGIC",
     "WORDS",
@@ -48,6 +49,8 @@ object NativeUniformCapabilities {
   )
   require(base >= opengpu.system.ComputeResourceCapabilities.end && (base & 31) == 0 && end <= 0x400)
   require(words.size == wordCount && fields.size == wordCount && words.forall(v => v >= 0 && v < (BigInt(1) << 32)))
+  def hostWords(bounded: Boolean): Seq[BigInt] =
+    if (bounded) words.updated(3, features | graphicsUniformBounds) else words
   def header(prefix: String): String = {
     val constants = Seq(
       "CAPABILITIES" -> s"0x${base.toHexString}u",
@@ -61,6 +64,7 @@ object NativeUniformCapabilities {
       "CAP_READ_ONLY_VIEWS" -> "16u",
       "CAP_CANCELLATION_DRAIN" -> "32u",
       "CAP_NATIVE_DRAW_ROOTS" -> "64u",
+      "CAP_GRAPHICS_BLOCK_BOUNDS" -> s"${graphicsUniformBounds}u",
       "CAP_STAGE_VERTEX" -> "1u",
       "CAP_STAGE_FRAGMENT" -> "2u"
     ) ++

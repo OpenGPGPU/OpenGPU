@@ -22,6 +22,9 @@ static void discovery(void)
     assert(!opengpu_native_sample_runtime_decode(profile,117,&runtime));
     assert(runtime.limits.capacity==128 && runtime.limits.engines==4 && runtime.limits.lanes==16 && runtime.limits.warps==8);
     assert(runtime.limits.frame.words[0]==0x474e4305 && !opengpu_native_sample_runtime_validate(&runtime));
+    assert(!runtime.limits.uniform_bounds);
+    out=runtime;out.limits.uniform_bounds=true;
+    assert(opengpu_native_sample_runtime_validate(&out)==-EPROTO);
     for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i)
         assert(opengpu_native_sample_discovery_register(i) == profile[i].address);
     assert(!opengpu_native_sample_alpha_to_coverage(&runtime.limits));
@@ -55,7 +58,12 @@ static void discovery(void)
             OPENGPU_QUERY_CAPABILITIES + 4u * OPENGPU_QUERY_CAPABILITY_FEATURES_WORD &&
             (1u << bit) == OPENGPU_QUERY_COUNTED;
         const int error = opengpu_native_sample_runtime_decode(observed,117,&out);
-        if (legacy_query_features) {
+        if (observed[i].address==0x3ac && bit==7) {
+            assert(!error && out.limits.uniform_bounds && out.observed[i].value==255);
+            assert(!opengpu_native_sample_runtime_validate(&out));
+            out.limits.uniform_bounds=false;
+            assert(opengpu_native_sample_runtime_validate(&out)==-EPROTO);
+        } else if (legacy_query_features) {
             assert(!error && out.observed[i].value == observed[i].value);
             assert(!opengpu_native_sample_runtime_validate(&out));
         } else {

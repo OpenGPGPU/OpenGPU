@@ -155,7 +155,10 @@ int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word
         const bool joint_flags=address==OPENGPU_COMPUTE_RESOURCE_REG_FLAGS &&
             words[i].value==OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
         const bool query_features=address==OPENGPU_QUERY_CAPABILITIES+4u*OPENGPU_QUERY_CAPABILITY_FEATURES_WORD;
-        const uint32_t observed=words[i].value | (query_features ? OPENGPU_QUERY_COUNTED : 0u);
+        const bool uniform_features=address==OPENGPU_UNIFORM_CAPABILITIES+
+            4u*OPENGPU_UNIFORM_CAPABILITY_FEATURES_WORD;
+        const uint32_t observed=(words[i].value | (query_features ? OPENGPU_QUERY_COUNTED : 0u)) &
+            ~(uniform_features ? OPENGPU_UNIFORM_CAP_GRAPHICS_BLOCK_BOUNDS : 0u);
         /* The exact sample-bank version and features are checked by the shared probe. */
         if (words[i].address!=address || (!sample_bank && !joint_flags && observed!=expected[i].value))
             return -EPROTO;
@@ -179,7 +182,8 @@ int opengpu_native_sample_runtime_validate(const struct opengpu_native_sample_ru
     return runtime->id!=actual.id || runtime->capabilities!=actual.capabilities ||
         runtime->shader_config!=actual.shader_config || a->capacity!=b->capacity ||
         a->engines!=b->engines || a->lanes!=b->lanes || a->warps!=b->warps ||
-        a->available!=b->available || memcmp(a->frame.words,b->frame.words,sizeof(a->frame.words)) ||
+        a->available!=b->available || a->uniform_bounds!=b->uniform_bounds ||
+        memcmp(a->frame.words,b->frame.words,sizeof(a->frame.words)) ||
         memcmp(a->geometry_words,b->geometry_words,sizeof(a->geometry_words)) ||
         memcmp(a->sample_words,b->sample_words,sizeof(a->sample_words)) ? -EPROTO : 0;
 }

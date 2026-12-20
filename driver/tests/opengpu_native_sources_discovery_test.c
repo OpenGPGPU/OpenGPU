@@ -28,7 +28,7 @@ int main(void)
     struct opengpu_native_source_limits out,before;
     valid();assert(probe(0x47550002,flags,caps,0x500,&out));
     assert(out.available && out.capacity==128 && out.engines==4 && out.frame.words[7]==0x902);
-    assert(out.lanes==16 && out.warps==8);
+    assert(!out.uniform_bounds && out.lanes==16 && out.warps==8);
     assert(opengpu_native_source_shader_config_valid(&out,caps|GPU_CAP_SHADER_CONFIG_INFO,0x02020810));
     assert(!opengpu_native_source_shader_config_valid(&out,caps,0x02020810));
     assert(!opengpu_native_source_shader_config_valid(&out,caps|GPU_CAP_SHADER_CONFIG_INFO,0x02021008)); /* same product, swapped dimensions */
@@ -44,6 +44,10 @@ int main(void)
         u32 base=which==0?0x4e0:which==1?0x3a0:0x300,count=which==1?16:8;
         for(unsigned word=0;word<count;++word)for(unsigned bit=0;bit<32;++bit){
             valid();registers[base/4+word]^=1u<<bit;memset(&out,0x5a,sizeof(out));before=out;
+            if(base==0x3a0 && word==3 && bit==7) {
+                assert(probe(0x47550002,flags,caps,0x500,&out) && out.available && out.uniform_bounds);
+                continue;
+            }
             assert(!probe(0x47550002,flags,caps,0x500,&out));assert(!memcmp(&out,&before,sizeof(out)));
         }
     }
@@ -83,6 +87,6 @@ int main(void)
     valid();registers[0x17c/4]=0x8813d902;
     assert(probe(0x47550002,flags,caps,0x500,&out));
     assert(!opengpu_read_native_source_limits(2,flags,caps,0x500,registers,read_word,0));
-    puts("native source profile: safe no-probe fallback, 1024 exact-record bit corruptions, full/reduced GNC/GCR/GUC/GSL and unchanged failure outputs PASS");
+    puts("native source profile: safe no-probe fallback, 1024 record bit flips including optional uniform bounds, full/reduced GNC/GCR/GUC/GSL and unchanged failure outputs PASS");
     return 0;
 }
