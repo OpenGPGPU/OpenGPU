@@ -967,7 +967,7 @@ def exchange_feedback(directory, start, bridge, identities, timeout, domain, app
         stop_group(running)
 
 
-def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=False, uniform_stage='gs',
+def run(build, dut, timeout, recovery=False, *, mesa=False, resource_bounds=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
@@ -1168,10 +1168,11 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             model_advanced_blend = advanced_blend is not None
             model_sample_transport = False
-            use_gss7 = joint_dither is not None or indexed_blend == 'signed'
+            use_gss7 = resource_bounds or joint_dither is not None or indexed_blend == 'signed'
             if verilator:
                 executable, identities, model_advanced_blend, model_sample_transport = verilator_qualification(
-                    build, dut, require_advanced_blend=model_advanced_blend, ordered_dither=use_gss7)
+                    build, dut, require_advanced_blend=model_advanced_blend, ordered_dither=use_gss7,
+                    fragment_buffers=resource_bounds, resource_bounds=resource_bounds)
             else:
                 executable, identities = driver_qualification(build, dut)
             require(not joint_then_sample or model_sample_transport,
@@ -1195,7 +1196,8 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, uniform_recovery=Fal
                                       checked_textures=gjp5 or ordinary_gs_draw,
                                       advanced_blend=model_advanced_blend, sample_transport=model_sample_transport,
                                       joint_sample_inputs=True if joint_sample_inputs else None,
-                                      ordered_dither=use_gss7)
+                                      ordered_dither=use_gss7,
+                    fragment_buffers=resource_bounds, resource_bounds=resource_bounds)
             compressed_view = compressed_textures or (texture_extents and ordinary_domain != 1)
             formats = observe_graphics_capabilities(build, directory, identities) if compressed_view else b''
             atomic(directory / 'profile.bin', discovery.packet() + formats)
@@ -1510,7 +1512,11 @@ def main():
                         help='select the uniform recovery stage (default gs)')
     fixture.add_argument('--recovery', action='store_true',
                         help='run 15 normal/fault/cancel/healthy records instead of three Stage A records')
+    parser.add_argument('--resource-bounds', action='store_true',
+                        help='require the combined GSS7/GJP6 bounded resource model')
     args = parser.parse_args()
+    if args.resource_bounds and not args.verilator:
+        parser.error('--resource-bounds requires --verilator')
     attachmentless_sample_mode = None
     if args.attachmentless_patch_samples is not None:
         if not args.verilator:
@@ -1669,7 +1675,7 @@ def main():
                        args.link_flag, args.shared_model, reuse_shared_model=args.reuse_shared_model,
                        shard_cache=args.shard_cache)
         return
-    run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery,
+    run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery, resource_bounds=args.resource_bounds,
         mesa=mesa,
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
         vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe,
