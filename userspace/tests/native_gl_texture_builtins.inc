@@ -101,17 +101,30 @@ static int wait_public_mrt_textures(unsigned handle, int *status)
     return 0;
 }
 
+static int public_geometry_parameter(unsigned param, uint64_t *value)
+{
+    if (param != OPENGPU_PARAM_CONTEXT_RESET_SUPPORT)
+        return sample_preflight_parameter(param, value);
+    const int error = sample_preflight_parameter(OPENGPU_PARAM_CAPABILITIES, value);
+    if (!error)
+        *value = !!(*value & OPENGPU_CAP_UNIFIED_RESET);
+    return error;
+}
+
 static struct st_context_iface *public_texture_context_ex(struct st_manager *manager, const char *path,
-    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32)
+    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32, bool notify)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
+    if (notify)
+        native_parameter_query = public_geometry_parameter;
     sample_live_directory = directory;
     *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = desktop ? ST_PROFILE_DEFAULT : ST_PROFILE_OPENGL_ES2,
                                         .major = desktop ? 1 : (es32 ? 3 : 2),
-                                        .minor = desktop ? 0 : (es32 ? 2 : 0)};
+                                        .minor = desktop ? 0 : (es32 ? 2 : 0),
+                                        .flags = notify ? ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED : 0};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
@@ -129,7 +142,7 @@ static struct st_context_iface *public_texture_context_ex(struct st_manager *man
 static struct st_context_iface *public_texture_context(struct st_manager *manager, const char *path,
     const char *directory, int (*submit)(unsigned long, void *), bool desktop)
 {
-    return public_texture_context_ex(manager, path, directory, submit, desktop, false);
+    return public_texture_context_ex(manager, path, directory, submit, desktop, false, false);
 }
 
 static void close_public_texture_context(struct st_manager *manager, struct st_context_iface *context)
@@ -1835,7 +1848,7 @@ static int public_multisample_texture(const char *graphics_profile, const char *
     if (copy)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_multisample_texture, false, copy);
+                                                                submit_public_es31_multisample_texture, false, copy, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, copy ? 2 : 1);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
@@ -2155,22 +2168,35 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
 
 static unsigned public_geometry_context_id;
 static struct pipe_context *public_geometry_pipe;
+static bool public_geometry_cancel;
+static unsigned public_geometry_reset_queries;
 
 static int wait_public_geometry(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj);
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
-    joint_geometry_live_export(session, sample_live_directory);
-    joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
+    if (public_geometry_cancel) {
+        joint_geometry_live_continuation_draw(session, sample_live_directory, 0, JOINT_CONTINUE_GL_CANCEL);
+    } else {
+        joint_geometry_live_export(session, sample_live_directory);
+        joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
+    }
     *status = native_kernel_syncobj_status(session, handle);
-    assert(*status == 1);
+    assert(*status == (public_geometry_cancel ? -ECANCELED : 1));
     ++sample_expected.waits;
     return 0;
 }
 
 static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
 {
+    if (public_geometry_cancel && ioctl == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
+        struct drm_opengpu_context_reset *query = argument;
+        assert(query->context_id == public_geometry_context_id && !query->status);
+        assert(!joint_geometry_context_reset(session, query));
+        ++public_geometry_reset_queries;
+        return 0;
+    }
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY && !sample_expected.submits);
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
     if (sample_live_directory) {
@@ -2530,14 +2556,16 @@ static void check_multisample_line_queries(bool es32)
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
 static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
-                                     const char *directory)
+                                     const char *directory, bool cancel)
 {
+    assert(!cancel || directory);
+    public_geometry_cancel = cancel;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_geometry_draw, false, true);
+                                                                submit_public_es31_geometry_draw, false, true, cancel);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     if (directory)
@@ -2620,10 +2648,29 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(linked && glGetError() == GL_NO_ERROR);
     glUseProgram(program);
     assert(glGetError() == GL_NO_ERROR);
+    const PFNGLGETGRAPHICSRESETSTATUSPROC get_status =
+        (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
+    if (cancel) {
+        gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
+        assert(get_status && get_status() == GL_NO_ERROR && public_geometry_reset_queries == 1);
+    }
     /* Tessellation programs draw patches through the public API. */
     glDrawArrays(GL_PATCHES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (cancel) {
+        assert(get_status() == GL_UNKNOWN_CONTEXT_RESET && public_geometry_reset_queries == 2);
+        assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 3);
+        GLint count = -1;
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
+        assert(count == -1 && glGetError() == GL_CONTEXT_LOST);
+        joint_geometry_live_finish(session, 1);
+        /* Lost contexts release their object namespace at destruction. */
+        close_public_texture_context(&manager, context);
+        assert(!compute_host_destroy(rendered_compute.host));
+        puts("OpenGL ES 3.2 observed one administrative reset and lost its drawing context.");
+        return 0;
+    }
     /* Multisample targets cannot be read back directly; the controller
      * verifies the retired targets against the clear pattern. */
     glUseProgram(0);
@@ -5229,7 +5276,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_fragment_draw, false, es32);
+                                                                submit_public_fragment_draw, false, es32, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, es32 ? 2 : 1);
 
