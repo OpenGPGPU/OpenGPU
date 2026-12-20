@@ -2,6 +2,7 @@ package opengpu.system
 
 import chisel3._
 import opengpu.config.GpuConfig
+import opengpu.graphics.NativeBinnedGraphicsConfig
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -560,6 +561,98 @@ class ComputeMemoryAxiMasterSpec extends AnyFlatSpec {
         dut.io.response.bits.fault.expect(false.B)
         dut.clock.step()
       }
+    }
+  }
+
+  it should "locate the 256-bit read saturation point with fixed native refill traffic" in {
+    // Hold the two-CU master fixed and vary offered load at its private input, after the L2.
+    val native = NativeBinnedGraphicsConfig.fourEngine.copy(
+      writeCredits = 2,
+      tileSlots = 1,
+      pagedCapacity = 8,
+      cusPerTextureCluster = 1
+    )
+    val renderer = NativeBinnedGraphicsMemoryFabric.transactions(native)
+    val graphics = NativeRgba8TextureMemoryFabric.transactions(renderer, 2)
+    val credits = GpuSystem.totalMemoryTransactions(2, 4, graphics)
+    simulate(new ComputeMemoryAxiMaster(GpuConfig(), maxOutstanding = credits, axiDataBytes = 32)) { dut =>
+      initialize(dut)
+      val io = dut.io
+      io.response.ready.poke(true.B)
+      io.m_axi_arready.poke(true.B)
+      io.request.bits.sizeLog2.poke(6.U)
+      val lines = 256
+      def address(i: Int): Int = 0x10000 + 64 * i
+      def data(i: Int, half: Int): BigInt =
+        (0 until 8).foldLeft(BigInt(0))((v, w) => (v << 32) | BigInt(address(i) + half * 32 + w * 4))
+      def measure(streams: Int, period: Int, delay: Int): Int = {
+        def tag(i: Int): Int =
+          renderer + (i % streams) * NativeRgba8TextureMemoryFabric.clusterStride + (i / streams) % 16
+        val live = scala.collection.mutable.Map.empty[Int, Int]
+        val pending = scala.collection.mutable.Queue.empty[(Int, Int)]
+        val beats = scala.collection.mutable.ArrayBuffer.empty[Int]
+        var sent, issued, completed, cycle, stalls = 0
+        while (completed < lines && cycle < 4096) {
+          val offer = sent < lines && cycle >= sent / streams * period + sent % streams
+          io.request.valid.poke(offer.B)
+          if (offer) {
+            assert(!live.contains(tag(sent)))
+            io.request.bits.address.poke(address(sent).U)
+            io.request.bits.transactionId.poke(tag(sent).U)
+          }
+          val returning = pending.headOption.exists(_._2 <= cycle)
+          io.m_axi_rvalid.poke(returning.B)
+          if (returning) {
+            val i = pending.head._1
+            val half = beats.size % 2
+            io.m_axi_rid.poke(tag(i).U)
+            io.m_axi_rdata.poke(data(i, half).U)
+            io.m_axi_rlast.poke((half == 1).B)
+            if (io.m_axi_rready.peek().litToBoolean) {
+              beats += cycle
+              if (half == 1) pending.dequeue()
+            }
+          }
+          if (offer && io.request.ready.peek().litToBoolean) {
+            live(tag(sent)) = sent
+            sent += 1
+          } else if (offer) stalls += 1
+          if (io.m_axi_arvalid.peek().litToBoolean) {
+            assert(issued < sent)
+            io.m_axi_araddr.expect(address(issued).U)
+            io.m_axi_arid.expect(tag(issued).U)
+            io.m_axi_arlen.expect(1.U)
+            io.m_axi_arsize.expect(5.U)
+            io.m_axi_arburst.expect(1.U)
+            pending.enqueue((issued, cycle + delay))
+            issued += 1
+          }
+          if (io.response.valid.peek().litToBoolean) {
+            val i = live.remove(io.response.bits.transactionId.peek().litValue.toInt).get
+            io.response.bits.fault.expect(false.B)
+            io.response.bits.readData.expect(((data(i, 1) << 256) | data(i, 0)).U)
+            completed += 1
+          }
+          dut.clock.step()
+          cycle += 1
+        }
+        assert(sent == lines && issued == lines && completed == lines && pending.isEmpty && live.isEmpty)
+        assert(beats.size == 2 * lines)
+        io.response.valid.expect(false.B)
+        io.m_axi_arvalid.expect(false.B)
+        val middle = beats.slice(64, beats.size - 64)
+        val span = middle.last - middle.head + 1
+        println(
+          s"NATIVE_AXI_READ streams=$streams period=$period delay=$delay cycles=$cycle stalls=$stalls " +
+            s"beats=${middle.size} span=$span"
+        )
+        span
+      }
+      assert(measure(1, 4, 3) == 766)
+      assert(measure(2, 4, 3) == 384)
+      assert(measure(1, 2, 3) == 384)
+      assert(measure(2, 2, 3) == 384)
+      assert(measure(2, 2, 15) > 384)
     }
   }
 
