@@ -896,6 +896,13 @@ def gl_instanced_vertices():
 def public_gl_sample_job(initial, description, capture_data, observed_profile, draw_count, *,
                          owner_profile, samples, epoch=1, draw_height=4, draw_width=4, layers=1):
     command, registers, writable = capture(capture_data, observed_profile, owner_profile=owner_profile)
+    space, job, get = public_sample_frame(initial, description, registers, draw_count, samples=samples,
+                                         epoch=epoch, draw_height=draw_height, draw_width=draw_width, layers=layers)
+    return command, space, job, get, writable
+
+
+def public_sample_frame(initial, description, registers, draw_count, *, samples, epoch=1,
+                        draw_height=4, draw_width=4, layers=1):
     require(registers[0x14c] == registers[0x150], 'OpenGL multisample command changed its address space')
     space = AddressSpace(initial, description, registers[0x14c])
     job = space.read(registers[0xf4], 512)
@@ -914,7 +921,7 @@ def public_gl_sample_job(initial, description, capture_data, observed_profile, d
             get('FRAME_IMAGE_PIXELS_COLORS_SAMPLEMODE') == samples.bit_length() - 1 and
             (get('FRAME_BINS_PRODUCER_SCREENWIDTH'), get('FRAME_BINS_PRODUCER_SCREENHEIGHT')) ==
             (draw_width, draw_height if draw_count else 3), 'wrong OpenGL multisample frame extent or sample count')
-    return command, space, job, get, writable
+    return space, job, get
 
 
 def public_multisample_writable(space, writable, base, limit):

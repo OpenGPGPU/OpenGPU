@@ -513,6 +513,9 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             from native_sample_owner_controller import main as sample_replay
 
             container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
+            if mode == '--vertex-feedback-live':
+                from native_vertex_feedback import replay_vertex_feedback
+                return replay_vertex_feedback(dut / 'verilator', directory, container, timeout, identities)
             container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
             if mrt_groups or mode in ('--multisample-dither-gles', '--attachmentless-live'):
                 build = dut / 'verilator'
@@ -1187,6 +1190,8 @@ def main():
     parser.add_argument('--dut', type=Path, required=True, help='shared GSS6/GJP6 build, or GSS7/GJP6 for ordered dither')
     parser.add_argument('--compiler-image', default='gpu-gtk-ci-check-full')
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--public-gles-vertex-feedback', action='store_true',
+                       help='check interleaved and separate GLES vertex capture and primitives-written queries')
     cases.add_argument('--public-gl-visibility-sync', action='store_true',
                        help='check 1x/2x/4x attachmentless query counts and shared GL sync objects on two layers')
     cases.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)), action='append',
@@ -2258,7 +2263,7 @@ def main():
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     args = parser.parse_args()
-    cases = ([] if (args.public_gl_visibility_sync or args.public_gles_ordered_dither or
+    cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
                     args.public_gles_typed_mrt or args.gallium_typed_rgb) else
              ['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
@@ -2468,12 +2473,13 @@ def main():
             require(archive.wait() == 0, 'could not archive checked compute source')
         with regular(dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            if args.public_gles_typed_mrt or args.public_gl_visibility_sync:
+            if args.public_gles_typed_mrt or args.public_gl_visibility_sync or args.public_gles_vertex_feedback:
                 groups = args.public_gles_typed_mrt or ()
                 require(len(groups) == len(set(groups)), 'a typed MRT batch cannot repeat a group')
                 require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl')
-                mode = '--attachmentless-live' if args.public_gl_visibility_sync else '--gles-typed-mrt'
+                mode = ('--vertex-feedback-live' if args.public_gles_vertex_feedback else
+                        '--attachmentless-live' if args.public_gl_visibility_sync else '--gles-typed-mrt')
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
                                           mode, dut, None, mrt_groups=groups)
             if resolves or args.gallium_typed_rgb:
