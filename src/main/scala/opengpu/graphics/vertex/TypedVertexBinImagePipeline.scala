@@ -62,8 +62,50 @@ class TypedVertexBinImagePipeline(
     payloadOwner: Int = 0,
     groupedTexture: Boolean = false,
     transformFeedback: Boolean = false,
-    fragmentImageAvailable: Boolean = false
+    fragmentImageAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      engines: Int,
+      pageBytes: Int,
+      writeCredits: Int,
+      tileSlots: Int,
+      pagedCapacity: Int,
+      storage: TypedTileColorConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      transformFeedback: Boolean,
+      fragmentImageAvailable: Boolean
+  ) = this(
+    config,
+    p,
+    f,
+    shared,
+    g,
+    viewport,
+    engines,
+    pageBytes,
+    writeCredits,
+    tileSlots,
+    pagedCapacity,
+    storage,
+    useSramBlackBoxes,
+    payload,
+    payloadOwner,
+    groupedTexture,
+    transformFeedback,
+    fragmentImageAvailable,
+    false
+  )
+
   require(engines >= 1 && engines <= 4 && p.varyings == f.varyings && f.colors == 4)
   payload.foreach(q => require(payloadOwner >= 0 && payloadOwner + engines < q.owners))
   private val sharedConfig = shared; private val payloadConfig = payload
@@ -85,7 +127,8 @@ class TypedVertexBinImagePipeline(
         config,
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
-        imageAvailable = fragmentImageAvailable
+        imageAvailable = fragmentImageAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val payload = payloadConfig.map(q => Vec(engines + 1, new FragmentPayloadPort(config, q)))
@@ -143,7 +186,8 @@ class TypedVertexBinImagePipeline(
         payload = payload,
         payloadOwner = payloadOwner + e,
         groupedTexture = groupedTexture,
-        fragmentImageAvailable = fragmentImageAvailable
+        fragmentImageAvailable = fragmentImageAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
   )
@@ -168,7 +212,8 @@ class TypedVertexBinImagePipeline(
       engines + 1,
       shared.taskIdWidth,
       shaderPayload = payload,
-      imageAvailable = fragmentImageAvailable
+      imageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
   private val tileQueues = Seq.fill(engines)(Module(new Queue(new TypedVertexBinImageTileCompletion, 1)))
@@ -298,6 +343,7 @@ class TypedVertexBinImagePipeline(
     val client = router.io.clients(0); val upstream = source.io.shared
     client.nativeResources := upstream.nativeResources; client.uniformResources := upstream.uniformResources
     client.imageTask.get := 0.U.asTypeOf(new ShaderImageTask)
+    client.fragmentBuffers.foreach(b => b := 0.U.asTypeOf(b))
     client.launch <> upstream.launch; client.completion <> upstream.completion; client.trap <> upstream.trap
     client.texture <> upstream.texture; upstream.owned := client.owned; upstream.taskIds := client.taskIds
     client.invalidate <> upstream.invalidate; client.invalidateDone <> upstream.invalidateDone

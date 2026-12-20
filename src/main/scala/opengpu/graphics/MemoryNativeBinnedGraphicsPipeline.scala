@@ -33,7 +33,8 @@ case class NativeBinnedGraphicsConfig(
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
     rasterCenterCoverage: Boolean = false,
-    cusPerTextureCluster: Int = 2
+    cusPerTextureCluster: Int = 2,
+    fragmentBuffers: Boolean = false
 ) {
   require(cusPerTextureCluster == 2 || (groupedTexture && cusPerTextureCluster == 1))
   renderTargetExtent.foreach { case (width, height) =>
@@ -55,7 +56,8 @@ case class NativeBinnedGraphicsConfig(
       )
       display.copy(screenWidth = width, screenHeight = height)
   }
-  def descriptorPreflight: Boolean = preflightDescriptors || storage.nativeAdvancedDraws || nativeGeometry
+  def descriptorPreflight: Boolean =
+    preflightDescriptors || storage.nativeAdvancedDraws || nativeGeometry || fragmentBuffers
   require(
     !nativeGeometry || (translateImageViews && pagedCapacity == 65536 && vertex.varyings == 16 &&
       vertex.input.attributes == 16 && vertex.input.bindings == 16),
@@ -144,6 +146,7 @@ class NativeBinnedGraphicsPipelineIO(
       sharedConfig.numComputeUnits,
       geometryAvailable = native.nativeGeometry,
       imageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = native.fragmentBuffers,
       fragmentInterpolationAvailable = native.fragmentInterpolation
     )
   )
@@ -194,7 +197,8 @@ private[graphics] class MemoryLegacyNativeBinnedGraphicsPipeline(
       f = f,
       g = renderGraphics,
       nativeAdvanced = native.storage.nativeAdvancedDraws,
-      imageAvailable = fragmentImageAvailable
+      imageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = native.fragmentBuffers
     )
   )
   private val image = Module(
@@ -215,7 +219,8 @@ private[graphics] class MemoryLegacyNativeBinnedGraphicsPipeline(
       payload,
       groupedTexture = native.groupedTexture,
       transformFeedback = native.transformFeedback,
-      fragmentImageAvailable = fragmentImageAvailable
+      fragmentImageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = native.fragmentBuffers
     )
   )
   if (native.transformFeedback) {

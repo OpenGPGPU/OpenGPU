@@ -30,8 +30,32 @@ class GeometryFragmentShaderRouter(
     imageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      numComputeUnits: Int,
+      taskIdWidth: Int,
+      shaderPayload: Option[ShaderPayloadConfig],
+      tessellationAvailable: Boolean,
+      imageAvailable: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean,
+      fragmentInterpolationAvailable: Boolean
+  ) = this(
+    config,
+    numComputeUnits,
+    taskIdWidth,
+    shaderPayload,
+    tessellationAvailable,
+    imageAvailable,
+    evaluationPatchAvailable,
+    tessellationInfoAvailable,
+    fragmentInterpolationAvailable,
+    false
+  )
+
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
       config: GpuConfig,
@@ -61,6 +85,7 @@ class GeometryFragmentShaderRouter(
       geometryAvailable = true,
       tessellationAvailable = tessellationAvailable,
       imageAvailable = imageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
       tessellationInfoAvailable = tessellationInfoAvailable
     )
@@ -69,6 +94,7 @@ class GeometryFragmentShaderRouter(
       taskIdWidth,
       numComputeUnits,
       imageAvailable = imageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
     val pool = Flipped(
@@ -79,6 +105,7 @@ class GeometryFragmentShaderRouter(
         geometryAvailable = true,
         tessellationAvailable = tessellationAvailable,
         imageAvailable = imageAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
         tessellationInfoAvailable = tessellationInfoAvailable,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable
@@ -99,6 +126,7 @@ class GeometryFragmentShaderRouter(
       geometryAvailable = true,
       tessellationAvailable = tessellationAvailable,
       imageAvailable = imageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
       tessellationInfoAvailable = tessellationInfoAvailable,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable
@@ -112,6 +140,9 @@ class GeometryFragmentShaderRouter(
   fragment.nativeResources := io.fragment.nativeResources
   fragment.uniformResources := io.fragment.uniformResources
   if (imageAvailable) fragment.imageTask.get := io.fragment.imageTask.get
+  fragment.fragmentBuffers.foreach(_ := io.fragment.fragmentBuffers.get)
+  // No geometry launch may inherit a fragment publication.
+  router.io.clients(0).fragmentBuffers.foreach(b => b := 0.U.asTypeOf(b))
   if (fragmentInterpolationAvailable) {
     fragment.fragmentInterpolationVersion.get := io.fragment.fragmentInterpolationVersion.get
     io.fragment.fragmentInterpolation.get <> fragment.fragmentInterpolation.get

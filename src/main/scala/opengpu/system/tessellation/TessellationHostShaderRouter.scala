@@ -21,8 +21,38 @@ class TessellationHostShaderRouter(
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
-    tessellationFragmentInterpolationAvailable: Boolean = false
+    tessellationFragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      numComputeUnits: Int,
+      taskIdWidth: Int,
+      tasksPerClient: Int,
+      payload: Option[ShaderPayloadConfig],
+      imageAvailable: Boolean,
+      legacyGeometry: Boolean,
+      tessellationImageAvailable: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      tessellationFragmentInterpolationAvailable: Boolean
+  ) = this(
+    config,
+    numComputeUnits,
+    taskIdWidth,
+    tasksPerClient,
+    payload,
+    imageAvailable,
+    legacyGeometry,
+    tessellationImageAvailable,
+    evaluationPatchAvailable,
+    tessellationInfoAvailable,
+    fragmentInterpolationAvailable,
+    tessellationFragmentInterpolationAvailable,
+    false
+  )
+
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
       config: GpuConfig,
@@ -59,6 +89,7 @@ class TessellationHostShaderRouter(
       numComputeUnits,
       geometryAvailable = legacyGeometry,
       imageAvailable = imageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable
     )
     val tessellation = new SharedCuGraphicsPort(
@@ -80,6 +111,7 @@ class TessellationHostShaderRouter(
         geometryAvailable = true,
         tessellationAvailable = true,
         imageAvailable = imageAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable,
         evaluationPatchAvailable = evaluationPatchAvailable,
         tessellationInfoAvailable = tessellationInfoAvailable,
         fragmentInterpolationAvailable = fragmentInterpolationAvailable
@@ -101,6 +133,7 @@ class TessellationHostShaderRouter(
       geometryAvailable = true,
       tessellationAvailable = true,
       imageAvailable = imageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       evaluationPatchAvailable = evaluationPatchAvailable,
       tessellationInfoAvailable = tessellationInfoAvailable,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable
@@ -115,6 +148,7 @@ class TessellationHostShaderRouter(
   legacy.invalidate <> io.legacy.invalidate; io.legacy.invalidateDone <> legacy.invalidateDone
   legacy.nativeResources := io.legacy.nativeResources; legacy.uniformResources := io.legacy.uniformResources
   if (imageAvailable) legacy.imageTask.get := io.legacy.imageTask.get
+  legacy.fragmentBuffers.foreach(_ := io.legacy.fragmentBuffers.get)
   if (fragmentInterpolationAvailable) {
     legacy.fragmentInterpolationVersion.get := io.legacy.fragmentInterpolationVersion.get
     io.legacy.fragmentInterpolation.get <> legacy.fragmentInterpolation.get
@@ -156,6 +190,8 @@ class TessellationHostShaderRouter(
     tessellation.fragmentInterpolationVersion.get := io.tessellation.fragmentInterpolationVersion.get
     io.tessellation.fragmentInterpolation.get <> tessellation.fragmentInterpolation.get
   } else if (fragmentInterpolationAvailable) SharedCuGraphicsPort.disableFragmentInterpolation(tessellation)
+  // This owner has no GIR2 reader. Do not grant buffers to its patch or fragment programs.
+  tessellation.fragmentBuffers.foreach(b => b := 0.U.asTypeOf(b))
   tessellation.launch <> io.tessellation.launch
   io.tessellation.completion <> tessellation.completion
   io.tessellation.trap <> tessellation.trap

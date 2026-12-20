@@ -55,8 +55,58 @@ class NativeLayeredVertexBinImagePipeline(
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      engines: Int,
+      pageBytes: Int,
+      writeCredits: Int,
+      tileSlots: Int,
+      pagedCapacity: Int,
+      storage: TypedTileColorConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      transformFeedback: Boolean,
+      sampleShading: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      fragmentPixelMask: Boolean,
+      rasterCenterCoverage: Boolean
+  ) = this(
+    config,
+    p,
+    f,
+    shared,
+    g,
+    viewport,
+    engines,
+    pageBytes,
+    writeCredits,
+    tileSlots,
+    pagedCapacity,
+    storage,
+    useSramBlackBoxes,
+    payload,
+    groupedTexture,
+    fragmentImageAvailable,
+    transformFeedback,
+    sampleShading,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    fragmentPixelMask,
+    rasterCenterCoverage,
+    false
+  )
+
   require(g.subPixelBits == viewport.subPixelBits)
   private val sharedConfig = shared; private val payloadConfig = payload
   private val sourceBase = NativeLayeredVertexBinImagePipeline.sourceBase(engines, writeCredits, pagedCapacity)
@@ -78,7 +128,8 @@ class NativeLayeredVertexBinImagePipeline(
         sharedConfig.numComputeUnits,
         geometryAvailable = true,
         imageAvailable = fragmentImageAvailable,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val grouped =
@@ -125,6 +176,7 @@ class NativeLayeredVertexBinImagePipeline(
       fragmentImageAvailable,
       sampleShading = sampleShading,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       rasterSampleMask = rasterSampleMask,
       fragmentPixelMask = fragmentPixelMask,
       rasterCenterCoverage = rasterCenterCoverage
@@ -138,13 +190,15 @@ class NativeLayeredVertexBinImagePipeline(
       shared.taskIdWidth,
       payload,
       imageAvailable = fragmentImageAvailable,
-      fragmentInterpolationAvailable = fragmentInterpolationAvailable
+      fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
   if (fragmentImageAvailable) {
     val a = router.io.geometry; val b = source.io.shared
     a.nativeResources := b.nativeResources; a.uniformResources := b.uniformResources;
     a.imageTask.get := 0.U.asTypeOf(new ShaderImageTask)
+    a.fragmentBuffers.foreach(b => b := 0.U.asTypeOf(b))
     a.launch <> b.launch; b.completion <> a.completion; b.trap <> a.trap; b.texture <> a.texture; b.owned := a.owned;
     b.taskIds := a.taskIds
     a.invalidate <> b.invalidate; b.invalidateDone <> a.invalidateDone

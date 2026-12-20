@@ -51,8 +51,52 @@ class LayeredTypedReplayTileImagePipeline(
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
     fragmentPixelMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      storage: TypedTileColorConfig,
+      engine: Int,
+      pageBytes: Int,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      groupedTexture: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      geometryMaskControl: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      fragmentPixelMask: Boolean,
+      rasterCenterCoverage: Boolean
+  ) = this(
+    config,
+    p,
+    f,
+    shared,
+    g,
+    storage,
+    engine,
+    pageBytes,
+    useSramBlackBoxes,
+    payload,
+    payloadOwner,
+    groupedTexture,
+    fragmentImageAvailable,
+    sampleShading,
+    geometryMaskControl,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    fragmentPixelMask,
+    rasterCenterCoverage,
+    false
+  )
+
   def this(
       config: GpuConfig,
       p: VertexShaderStageConfig,
@@ -100,7 +144,8 @@ class LayeredTypedReplayTileImagePipeline(
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
         imageAvailable = fragmentImageAvailable,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val grouped =
@@ -134,6 +179,7 @@ class LayeredTypedReplayTileImagePipeline(
       primitiveIdInput = fragmentPixelMask,
       geometryMaskControl = geometryMaskControl,
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       rasterSampleMask = rasterSampleMask,
       rasterCenterCoverage = rasterCenterCoverage
     )
