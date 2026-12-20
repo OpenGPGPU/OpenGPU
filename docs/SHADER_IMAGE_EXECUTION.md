@@ -400,8 +400,8 @@ storage but only real lanes updated memory. An all-helper group issued no writes
 
 The option defaults off. These checks cover the supplied tasks and tile draw
 admission. The [native host](#native-fragment-buffer-submission) also checks
-the published tables before launch. Linux submission and public fragment
-limits require separate qualification.
+the published tables before launch. The [Linux snapshot builder](#private-linux-fragment-buffer-snapshots)
+sets up the private tables. Public fragment limits remain unchanged.
 
 ```sh
 sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
@@ -462,6 +462,63 @@ docker run --rm --network none -v "$PWD/driver:/src/driver:ro" -w /src \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
   driver/tests/opengpu_fragment_image_publication_abi_test.c -o /tmp/gir-test && /tmp/gir-test'
 ```
+
+## Private Linux fragment buffer snapshots
+
+The kernel job builder accepts an optional array of typed views indexed by
+GFS state. Each active state has up to four storage views and a single view
+of up to eight adjacent counters. The caller must retain the original GEMs,
+wait for producers and keep these references through drain. Raw GFS root
+addresses, injected versions, grants on unused states and early-depth
+promises on active states are rejected. Draws referencing the same state
+share one publication.
+
+The builder constructs a private, read-only GIR2 root and GSB1 tables.
+Descriptor views retain exact byte limits inside 64-byte allocation bounds,
+including when a counter view crosses a page boundary. Only the required
+pages of each original allocation are mapped, with execute disabled
+and write permission derived from the view.
+The storage base is 256-byte aligned and the counter base is word aligned.
+Table version 1 is strict. A private bounds request selects version 2 for
+the active tables. Neither choice relaxes physical ownership checks.
+Writable lines are exclusive across states, programs, inputs, attachment
+planes, scratch, textures, feedback and completion. Immutable reads may
+share storage.
+
+The validator derives access from the selected state. Atomic storage
+operations require at least one slot that is both readable and writable.
+Dynamic slot, offset and permission checks remain with the execution
+service. Vertex programs and earlier validation entry points receive no
+fragment grants.
+
+The ten fragment ABI versions passed 20,480 combinations of access masks
+and operation classes. Ordinary and layered Linux fixtures walked the
+published Sv32 mappings, verified the exact copied instructions, sparse
+and full tables, a cross-page counter view and both table versions. They
+rejected physical aliases through distinct handles, invalid masks and
+ranges, stale state references, unauthorized operations and lookup errors.
+These CPU tests use modeled kernel primitives. The DRM ioctl still has
+no user-supplied fragment buffer transport. The public limits are unchanged.
+
+```sh
+set -e
+export OPENGPU_TEST_SANITIZERS=1 UBSAN_OPTIONS=halt_on_error=1
+out=$(mktemp -d)
+cc -std=c11 -O1 -Wall -Wextra -Werror -Idriver -fsanitize=address,undefined \
+  -fno-omit-frame-pointer driver/tests/opengpu_shader_validator_test.c -o "$out/check"
+"$out/check"
+rm -f "$out/check"
+rmdir "$out"
+python3 -B scripts/test_native_program_snapshot.py
+python3 -B scripts/test_native_job_snapshot.py
+python3 -B scripts/test_native_layered_snapshot.py
+python3 -B scripts/test_native_submit.py
+python3 -B scripts/test_protected_tessellation_submit.py
+python3 -B scripts/test_native_sample_graphics.py
+```
+
+Run `python3 -B scripts/test_native_layered_submit.py` on macOS with
+Clang or Linux with a compiler supporting both native and `-m32` layouts.
 
 ## Cached image-store publication
 
@@ -559,8 +616,9 @@ Both ordinary and layered datapaths elaborated. The geometry router grants
 buffers only to its fragment client. The tessellation router passes the
 native client's grants and clears the separate patch owner's grants.
 The layered path has router and preflight coverage. The end-to-end buffer
-draw used the ordinary path. Linux publication, compiler lowering and public
-API limits remain separate work.
+draw used the ordinary path. The [Linux snapshot checks](#private-linux-fragment-buffer-snapshots)
+cover publication separately. Compiler lowering and public API limits
+remain open.
 
 ```sh
 sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
