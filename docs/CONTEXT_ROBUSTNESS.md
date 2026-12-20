@@ -1,9 +1,9 @@
 # Context robust-access and reset status
 
-Status: standalone integrated component with directed tests on local main. It
-publishes the context-flag and reset-notification state contract; per-resource
-robust memory behavior, API object lifetime and physical reset timing remain
-open.
+The context component publishes the flag and reset-notification contract.
+The Linux transport also tracks ownership through fault retirement.
+[Protected submissions](NATIVE_PROTECTED_SUBMISSION.md#resource-isolation-and-recovery-coverage)
+exercise resource isolation and recovery on the two-CU models.
 
 `GraphicsContextRobustness` owns the context-level state behind
 `glGetGraphicsResetStatus` and `GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT`.
@@ -46,10 +46,9 @@ sbt 'testOnly opengpu.graphics.GraphicsContextRobustnessSpec'
 
 ## Remaining work
 
-Robust memory access behavior at each resource owner (out-of-range reads
-returning zero, discarded writes, shader memory fault handling), API object
-lifetime and context-destroy semantics, delivery of reset events from all
-fault owners, and product/API qualification remain open.
+The protected bounds and reset tests do not guarantee zero reads and
+discarded writes for all out-of-range shader accesses. Public reset
+delivery from each fault source and product qualification remain open.
 
 ## Host status mapping
 
@@ -114,8 +113,9 @@ fixture injects the reset at the Linux notification function. The original
 `glGetGraphicsResetStatusARB` entry point checks a healthy context, all three
 reset causes, the no-notification strategy and an older kernel that lacks
 the query. The preflight also checks that querying one context leaves the
-other context's pending cause available. Device-backed notification and
-resource-level robust access remain pending.
+other context's pending cause available. A [device-backed abort](NATIVE_PROTECTED_SUBMISSION.md#cancellation-during-fragment-reads)
+also delivered one unknown cause through the Linux context ioctl during
+each of three held-read cancellations.
 
 ```sh
 "$OUT/producer/native-gl-vertex" --reset-status-preflight "$OUT/joint-samples.bin"

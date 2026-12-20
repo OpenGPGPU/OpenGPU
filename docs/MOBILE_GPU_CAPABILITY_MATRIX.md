@@ -117,7 +117,7 @@ assessments are engineering conclusions from the linked RTL, not Khronos claims.
 | Q02 | Primitive queries | [Eight-context primitive queries](PRIMITIVE_QUERIES.md) provide saturating 64-bit acknowledged counts and GPU-memory completed objects. Opcode 13/GQP1 and translated records connect actual pre-fanout capture events. Native AXI qualification covers typed/binned capture, record faults, capture recovery, continuous scopes and two tile engines. Full product capacity/runtime and composed budgets remain open. | Partial | H5/H6 |
 | M01 | Ordered visibility | TILE/HOST implement explicit stores, publication and VM protection. Concurrent dependencies and general resource-domain fences remain open. | Partial | H1/H2/H6 |
 | M02 | Fences and completion | HOST has command completion/reset drain. Audit a general fence contract across all resource owners and contexts before mapping API synchronization. | Partial | H0/H6 |
-| M03 | Resource bounds | TILE/HOST check bounded descriptors and faults. Extend allocation, permission, context and generation checks to every new geometry/texture/payload interface. | Partial | H0/H4/H5/H6 |
+| M03 | Resource bounds | [Protected owner tests](NATIVE_PROTECTED_SUBMISSION.md#resource-isolation-and-recovery-coverage) cover address, permission and context isolation, reset drain, quarantine, original GEM retention after handle reuse and acknowledged cleanup. Shader-level robust-access semantics and final product qualification remain open. | Partial | H0/H4/H5/H6 |
 
 ## Selected capacity blockers
 
