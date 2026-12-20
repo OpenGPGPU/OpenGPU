@@ -51,4 +51,45 @@ class KernelShaderStageImageRoutingSpec extends AnyFlatSpec {
       d.io.launch.ready.expect(true.B); shared.launch.valid.expect(true.B)
     }
   }
+
+  it should "stamp the fragment stage on a buffer-only launch through backpressure" in {
+    simulate(
+      new KernelShaderStage(
+        GpuConfig(lanes = 4, warps = 2),
+        sharedShader = Some(SharedCuShaderConfig(2)),
+        imageStage = Some(GraphicsStage.fragment),
+        fragmentBuffersAvailable = true
+      )
+    ) { d =>
+      zero(d.io)
+      d.reset.poke(true.B)
+      d.clock.step()
+      d.reset.poke(false.B)
+      val shared = d.io.shared.get
+      val buffers = d.io.fragmentBuffers.get
+      d.io.imageTask.get.stage.poke(GraphicsStage.vertex.U)
+      buffers.storage.enabled.poke(true.B)
+      buffers.counter.enabled.poke(true.B)
+      for ((t, base) <- Seq(buffers.storage.table -> 0x8000, buffers.counter.table -> 0x8100)) {
+        t.version.poke(1.U)
+        t.base.poke(base.U)
+        t.limit.poke((base + (if (base == 0x8000) 256 else 64)).U)
+        t.identity.context.poke(11.U)
+        t.identity.pass.poke(12.U)
+        t.identity.generation.poke(13.U)
+      }
+      d.io.launch.valid.poke(true.B)
+      d.io.launch.kernelPc.poke(0x40.U)
+      for (i <- 0 until 4) {
+        shared.launch.ready.poke((i == 3).B)
+        shared.launch.valid.expect(true.B)
+        d.io.launch.ready.expect((i == 3).B)
+        shared.imageTask.get.stage.expect(GraphicsStage.fragment.U)
+        shared.imageTask.get.enabled.expect(false.B)
+        assert(shared.fragmentBuffers.get.peek().litValue == buffers.peek().litValue)
+        d.clock.step()
+      }
+      shared.launch.valid.expect(false.B)
+    }
+  }
 }

@@ -99,6 +99,12 @@ class SharedCuEvaluationPatchPort(config: GpuConfig) extends Bundle {
   val cancel = Input(Bool())
 }
 
+/** The accompanying image task supplies the trusted shader stage even for a buffer-only launch. */
+class FragmentBufferTasks extends Bundle {
+  val storage = new opengpu.core.memory.StorageTask
+  val counter = new opengpu.core.memory.AtomicCounterTask
+}
+
 /** Graphics tasks execute on the very same CUs as host compute kernels. The producer must use the pool's lane/warp ABI
   * and retain task metadata and staging storage until its tagged completion is accepted. SATP and TLB controls are
   * currently shared with the system; concurrent address spaces require a separate context scheduling contract.
@@ -112,8 +118,34 @@ class SharedCuGraphicsPort(
     imageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Bundle {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      commandIdWidth: Int,
+      numComputeUnits: Int,
+      geometryAvailable: Boolean,
+      tessellationAvailable: Boolean,
+      imageAvailable: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean,
+      fragmentInterpolationAvailable: Boolean
+  ) = this(
+      config,
+      commandIdWidth,
+      numComputeUnits,
+      geometryAvailable,
+      tessellationAvailable,
+      imageAvailable,
+      evaluationPatchAvailable,
+      tessellationInfoAvailable,
+      fragmentInterpolationAvailable,
+      false
+    )
+
+  require(!fragmentBuffersAvailable || imageAvailable, "fragment buffers require a trusted stage tag")
   def this(
       config: GpuConfig,
       commandIdWidth: Int,
@@ -176,6 +208,7 @@ class SharedCuGraphicsPort(
 
   /** Validated image publication and shader stage, sampled with the launch. */
   val imageTask = if (imageAvailable) Some(Input(new opengpu.graphics.ShaderImageTask)) else None
+  val fragmentBuffers = Option.when(fragmentBuffersAvailable)(Input(new FragmentBufferTasks))
 
   /** Sampled only when the corresponding graphics launch is accepted. */
   val geometryTask = if (geometryAvailable) Some(Input(Valid(new opengpu.graphics.GeometryInvocationLaunch))) else None

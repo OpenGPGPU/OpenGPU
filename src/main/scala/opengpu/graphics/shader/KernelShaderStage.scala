@@ -39,8 +39,31 @@ class KernelShaderStage(
     nativeResources: Boolean = false,
     nativeUniforms: Boolean = false,
     imageStage: Option[Int] = None,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      enableScalarFpu: Boolean,
+      sharedShader: Option[SharedCuShaderConfig],
+      helperInvocations: Boolean,
+      nativeResources: Boolean,
+      nativeUniforms: Boolean,
+      imageStage: Option[Int],
+      fragmentInterpolationAvailable: Boolean
+  ) = this(
+      config,
+      enableScalarFpu,
+      sharedShader,
+      helperInvocations,
+      nativeResources,
+      nativeUniforms,
+      imageStage,
+      fragmentInterpolationAvailable,
+      false
+    )
+
   def this(
       config: GpuConfig,
       enableScalarFpu: Boolean,
@@ -53,6 +76,10 @@ class KernelShaderStage(
     this(config, enableScalarFpu, sharedShader, helperInvocations, nativeResources, nativeUniforms, imageStage, false)
 
   require(!fragmentInterpolationAvailable || sharedShader.nonEmpty)
+  require(
+    !fragmentBuffersAvailable || imageStage.contains(GraphicsStage.fragment),
+    "only the shared fragment stage can publish buffers"
+  )
   require(imageStage.isEmpty || sharedShader.nonEmpty, "graphics image tasks require a shared CU")
   require(
     imageStage.forall(stage =>
@@ -74,13 +101,15 @@ class KernelShaderStage(
           pool.taskIdWidth,
           pool.numComputeUnits,
           imageAvailable = imageStage.nonEmpty,
-          fragmentInterpolationAvailable = fragmentInterpolationAvailable
+          fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+          fragmentBuffersAvailable = fragmentBuffersAvailable
         )
       )
     }
 
     /** Validated publication held stable with the offered graphics launch. */
     val imageTask = imageStage.map(_ => Input(new ShaderImageTask))
+    val fragmentBuffers = Option.when(fragmentBuffersAvailable)(Input(new opengpu.system.FragmentBufferTasks))
     val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
     val fragmentInterpolation = Option.when(fragmentInterpolationAvailable)(
       Vec(sharedShader.get.numComputeUnits, Flipped(new FragmentInterpolationCuPort(config)))
@@ -194,6 +223,7 @@ class KernelShaderStage(
     io.fragmentInterpolationVersion.foreach(shared.fragmentInterpolationVersion.get := _)
     io.fragmentInterpolation.foreach(shared.fragmentInterpolation.get <> _)
     shared.uniformResources := nativeUniforms.B
+    io.fragmentBuffers.foreach(shared.fragmentBuffers.get := _)
     imageStage.foreach { stage =>
       shared.imageTask.get := io.imageTask.get
       shared.imageTask.get.stage := stage.U
