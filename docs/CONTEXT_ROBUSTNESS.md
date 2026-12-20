@@ -189,7 +189,8 @@ and sync status then returned ready and signalled with `GL_CONTEXT_LOST`.
 The no-notification context skipped the ioctl and remained usable.
 
 The screen supports reset queries independently of robust buffer
-access. It rejects a robust pipe context with `EOPNOTSUPP`. The pinned
+access. Missing bounds capabilities cause pipe creation to fail with
+`EOPNOTSUPP`. The pinned
 state tracker rejects the corresponding flag with
 `ST_CONTEXT_ERROR_BAD_FLAG`. The explicit GLES 3.2 context exposes
 `GL_KHR_robustness`, leaves the robust-access bit clear, reports false
@@ -257,4 +258,23 @@ python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
 python3 -B scripts/test_unified_completion_race.py
+```
+
+## Gallium robust context admission
+
+A direct `PIPE_CONTEXT_ROBUST_BUFFER_ACCESS` request enables compute buffer
+and texel fetch bounds, graphics uniform and texel fetch bounds, vertex
+attribute bounds and fragment buffer bounds before allocating the device
+context. Private setters cannot disable those policies. Ordinary contexts
+retain independent defaults.
+
+The Mesa 22.3.6 Linux ASan/UBSan fixture passed with each of the six
+capabilities withheld in turn, then with all present. It checked all six
+downgrade attempts, graphics and fragment flags and isolation from an
+ordinary context. This CPU test uses modeled capability replies. It does
+not verify device execution or advertise public robust access.
+
+```sh
+python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
+  --build "$(mktemp -d)/graphics" --native-kernel-root "$PWD"
 ```

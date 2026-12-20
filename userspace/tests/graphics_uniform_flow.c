@@ -894,6 +894,34 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     assert(screen);
     struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
     assert(pipe);
+    uint64_t *caps[] = { &compute_bounds_reply, &texel_fetch_bounds_reply,
+        &graphics_bounds_reply, &vertex_bounds_reply, &graphics_texel_bounds_reply,
+        &native_fragment_buffer_reply };
+    for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) *caps[i] = 1;
+    for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) {
+        *caps[i] = 0;
+        assert(!screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS));
+        assert(errno == EOPNOTSUPP);
+        *caps[i] = 1;
+    }
+    struct pipe_context *robust = screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS);
+    assert(robust);
+    assert(opengpu_pipe_set_compute_buffer_bounds(robust, 0) < 0 && errno == EPERM);
+    assert(opengpu_pipe_set_compute_texel_fetch_bounds(robust, 0) < 0 && errno == EPERM);
+    assert(opengpu_pipe_set_graphics_uniform_bounds(robust, 0) < 0 && errno == EPERM);
+    assert(opengpu_pipe_set_vertex_attribute_bounds(robust, 0) < 0 && errno == EPERM);
+    assert(opengpu_pipe_set_graphics_texel_fetch_bounds(robust, 0) < 0 && errno == EPERM);
+    assert(opengpu_pipe_set_fragment_buffer_bounds(robust, 0) < 0 && errno == EPERM);
+    uint32_t selected = 0;
+    assert(!opengpu_native_graphics_flags(robust, &selected));
+    assert(selected == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
+                        OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
+    selected = 0;
+    assert(!opengpu_native_fragment_buffer_flags(robust, false, &selected));
+    assert(selected == OPENGPU_FRAGMENT_BUFFER_BOUNDS);
+    assert(!opengpu_native_graphics_flags(pipe, &selected) && !selected);
+    robust->destroy(robust);
+    for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) *caps[i] = 0;
     unsigned id = opengpu_native_graphics_context_id(pipe);
     native_session = native_kernel_session_create(id);
     assert(native_session);

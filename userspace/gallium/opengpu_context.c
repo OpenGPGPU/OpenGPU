@@ -197,6 +197,7 @@ struct opengpu_context {
     struct pipe_opengpu_context *gpu;
     /* A separate kernel context avoids shader/texture slot aliasing with draws. */
     struct pipe_opengpu_context *cs_gpu;
+    bool robust_access;
     bool cs_buffer_bounds;
     bool cs_texel_fetch_bounds;
     bool graphics_uniform_bounds;
@@ -7961,6 +7962,7 @@ static int check_fragment_buffers(struct pipe_context *pipe)
 int opengpu_pipe_set_fragment_buffer_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
+    if (!enable && octx(pipe)->robust_access) { errno = EPERM; return -1; }
     if (enable && check_fragment_buffers(pipe)) return -1;
     octx(pipe)->fragment_buffer_bounds = !!enable;
     return 0;
@@ -7989,6 +7991,7 @@ static int check_graphics_uniform_bounds(struct pipe_context *pipe)
 int opengpu_pipe_set_graphics_uniform_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
+    if (!enable && octx(pipe)->robust_access) { errno = EPERM; return -1; }
     if (enable && check_graphics_uniform_bounds(pipe)) return -1;
     octx(pipe)->graphics_uniform_bounds = !!enable;
     return 0;
@@ -8006,6 +8009,7 @@ static int check_vertex_attribute_bounds(struct pipe_context *pipe)
 int opengpu_pipe_set_vertex_attribute_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
+    if (!enable && octx(pipe)->robust_access) { errno = EPERM; return -1; }
     if (enable && check_vertex_attribute_bounds(pipe)) return -1;
     octx(pipe)->vertex_attribute_bounds = !!enable;
     return 0;
@@ -8028,6 +8032,7 @@ static int check_graphics_texel_fetch_bounds(struct pipe_context *pipe)
 int opengpu_pipe_set_graphics_texel_fetch_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
+    if (!enable && octx(pipe)->robust_access) { errno = EPERM; return -1; }
     if (enable && check_graphics_texel_fetch_bounds(pipe)) return -1;
     octx(pipe)->graphics_texel_fetch_bounds = !!enable;
     return 0;
@@ -8918,6 +8923,7 @@ invalid:
 int opengpu_pipe_set_compute_texel_fetch_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
+    if (!enable && octx(pipe)->robust_access) { errno = EPERM; return -1; }
     struct opengpu_context *ctx = octx(pipe);
     if (ctx->cs_gpu) {
         if (pipe_opengpu_set_compute_texel_fetch_bounds(ctx->cs_gpu, enable)) return -1;
@@ -8932,6 +8938,7 @@ int opengpu_pipe_set_compute_texel_fetch_bounds(struct pipe_context *pipe, int e
 int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable)
 {
     if (!pipe) { errno = EINVAL; return -1; }
+    if (!enable && octx(pipe)->robust_access) { errno = EPERM; return -1; }
     struct opengpu_context *ctx = octx(pipe);
     if (ctx->cs_gpu) {
         if (pipe_opengpu_set_compute_buffer_bounds(ctx->cs_gpu, enable)) return -1;
@@ -9209,14 +9216,22 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
 {
     struct opengpu_context *ctx;
 
-    /* Reset status reporting does not implement robust buffer accesses. */
-    if (flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) {
-        errno = EOPNOTSUPP;
-        return NULL;
-    }
     ctx = CALLOC_STRUCT(opengpu_context);
     if (!ctx)
         return NULL;
+    ctx->base.screen = screen;
+    if (flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) {
+        if (opengpu_pipe_set_compute_buffer_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_compute_texel_fetch_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_graphics_uniform_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_vertex_attribute_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_graphics_texel_fetch_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_fragment_buffer_bounds(&ctx->base, 1)) {
+            FREE(ctx);
+            return NULL;
+        }
+        ctx->robust_access = true;
+    }
     ctx->gpu = pipe_opengpu_context_create(opengpu_screen_gpu(screen));
     if (!ctx->gpu) {
         FREE(ctx);
@@ -9226,7 +9241,6 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     ctx->fence_timeout_ms = opengpu_fence_timeout_ms();
     ctx->trace_draws = getenv("OPENGPU_TRACE_DRAWS") != NULL &&
                        !strcmp(getenv("OPENGPU_TRACE_DRAWS"), "1");
-    ctx->base.screen = screen;
     {
         struct pipe_opengpu_screen *gpu = opengpu_screen_gpu(screen);
         int saved = errno;
