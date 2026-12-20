@@ -212,7 +212,7 @@ static void dma_free_coherent(void *device,size_t size,void *cpu,dma_addr_t phys
 {(void)device;struct opengpu_buffer backing={.cpu=cpu,.dma=physical,.size=size};compute_mmu_buffer_free(NULL,&backing);}
 #include "compute_host_memory_under_test.inc"
 struct opengpu_command_events {u32 flags,wait_event,signal_event;};
-struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset;
+struct opengpu_kernel_launch { bool buffer_bounds; u32 indirect_base,indirect_bytes,indirect_offset;
     u64 kernel_pc,kernarg; u32 grid[3],local[3];
     bool texture_enabled,storage_enabled,image_enabled,counter_enabled,uniform_enabled,indirect_enabled;
     struct opengpu_compute_texture_command_context texture;

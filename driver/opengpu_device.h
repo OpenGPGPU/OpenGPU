@@ -367,6 +367,7 @@ struct opengpu_job {
 };
 
 struct opengpu_kernel_launch {
+    bool buffer_bounds;
     dma_addr_t kernel_pc;
     dma_addr_t kernarg;
     u32 grid[3];

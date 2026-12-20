@@ -18,7 +18,7 @@ typedef uint64_t u64;
 struct dma_fence { int unused; };
 struct opengpu_fence { struct dma_fence base; };
 struct opengpu_vm { bool enabled; u64 owner_cookie; };
-struct opengpu_kernel_launch { u32 indirect_base,indirect_bytes,indirect_offset;
+struct opengpu_kernel_launch { bool buffer_bounds; u32 indirect_base,indirect_bytes,indirect_offset;
     u64 kernel_pc, kernarg; u32 grid[3], local[3]; bool texture_enabled, indirect_enabled;
     struct opengpu_compute_texture_command_context texture;
     bool storage_enabled; struct opengpu_storage_command_context storage;
@@ -30,7 +30,7 @@ struct opengpu_command_events { u32 flags, wait_event, signal_event; };
 #include "opengpu_tessellation_joint_host.h"
 struct opengpu_device {
     struct { bool compute_texture_transport, compute_storage_transport, compute_image_transport, compute_counter_transport, compute_uniform_transport, compute_indirect_transport, wedged, reset_pending;
-        u32 capabilities;
+        u32 capabilities, compute_resource_flags;
         bool tessellation_transport, tessellation_feedback_transport;
         u32 tessellation_engines;
         struct dma_fence *unified_fence, *companion_fence, *active_fence;
@@ -203,5 +203,29 @@ int main(void)
     assert(submit(&g,NULL,GPU_UCMD_OP_INVALIDATE)==0&&g.uniform_writes==9&&g.captured_uniform[0]==0);
     g.hw.compute_uniform_transport=false;
     assert(submit(&g,NULL,GPU_UCMD_OP_KERNEL)==0&&g.uniform_writes==9);
+
+    /* Every publisher, then the same descriptors in strict mode. */
+    l.uniform.private_limit=0x7000;
+    l.buffer_bounds=l.storage_enabled=l.counter_enabled=true;
+    g.hw.compute_storage_transport=g.hw.compute_counter_transport=g.hw.compute_uniform_transport=true;
+    g.hw.capabilities|=GPU_CAP_UNIFIED_COMMANDS;
+    g.hw.compute_resource_flags=OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS | OPENGPU_COMPUTE_RESOURCE_UNIFORM_COMMANDS;
+    unsigned kicks=g.kicks, sw=g.storage_writes, cw=g.counter_writes, uw=g.uniform_writes;
+    assert(submit(&g,&l,GPU_UCMD_OP_KERNEL)==-EINVAL);
+    g.hw.compute_resource_flags|=OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1;
+    l.storage.version=2;
+    assert(submit(&g,&l,GPU_UCMD_OP_KERNEL)==-EINVAL);
+    l.storage.version=1;
+    assert(g.kicks==kicks&&g.storage_writes==sw&&g.counter_writes==cw&&g.uniform_writes==uw);
+    assert(!submit(&g,&l,GPU_UCMD_OP_KERNEL));
+    assert(g.captured_storage[0]==0x201&&g.captured_counter[0]==0x201&&g.captured_uniform[0]==0x501);
+    assert(l.storage.version==1&&l.counter.version==1&&l.uniform.version==1);
+    l.buffer_bounds=false;
+    assert(!submit(&g,&l,GPU_UCMD_OP_KERNEL));
+    assert(g.captured_storage[0]==0x101&&g.captured_counter[0]==0x101&&g.captured_uniform[0]==0x101);
+    l.storage_enabled=l.counter_enabled=l.uniform_enabled=false;
+    l.buffer_bounds=true;
+    assert(submit(&g,&l,GPU_UCMD_OP_KERNEL)==-EINVAL&&g.kicks==kicks+2);
     return 0;
 }

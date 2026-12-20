@@ -102,9 +102,15 @@ static void indirect_v2_cases(struct drm_device *drm,struct drm_file *file,
         }
         g->hw.compute_counter_transport=has_counter;
         g->hw.compute_uniform_transport=has_uniforms;
+        const u32 saved_flags=g->hw.compute_resource_flags;
+        if(mode==6) {
+            g->hw.compute_resource_flags|=bounds_features;
+            request.resources.resources.resources.launch.flags|=OPENGPU_COMPUTE_BUFFER_BOUNDS;
+        }
         memcpy(data+1023,counts,12);copies=indirect_copies;
         assert(!opengpu_compute_indirect_resources_ioctl(drm,&request,file));
         struct opengpu_sched_job *job=queued[queued_count-1];
+        assert(job->kernel.buffer_bounds==(mode==6));
         indirect_v2_snapshot(job,counts,true);
         assert(indirect_copies==copies+1&&source.refs==2);
         assert(job->kernel.counter_enabled==has_counter&&job->kernel.uniform_enabled==has_uniforms);
@@ -114,6 +120,12 @@ static void indirect_v2_cases(struct drm_device *drm,struct drm_file *file,
         for(unsigned i=0;i<job->object_count;i++)for(unsigned j=0;j<i;j++)assert(job->objects[i]!=job->objects[j]);
         if(mode>=5)assert(job->object_count==(has_uniforms?51u:38u)+(has_counter?1u:0u));
         finish(g,job,0);assert(!buffers&&source.refs==1&&context->refs==1);
+        if(mode==6) {
+            assert(g->regs[OPENGPU_STORAGE_COMMAND_REG_CONTROL/4]==0x201);
+            assert(g->regs[OPENGPU_ATOMIC_COUNTER_COMMAND_REG_CONTROL/4]==0x201);
+            assert(g->captured[0]==0x501);
+        }
+        g->hw.compute_resource_flags=saved_flags;
     }
     g->hw.compute_counter_transport=g->hw.compute_uniform_transport=false;
 

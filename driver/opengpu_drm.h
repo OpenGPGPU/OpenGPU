@@ -219,6 +219,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_CONTEXT_RESET_SUPPORT 10u
 /* One when layered draw submissions accept direct vertex texture bindings. */
 #define OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES 11u
+/* One when COMPUTE_BUFFER_BOUNDS is available for compute launches. */
+#define OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS 12u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -612,6 +614,10 @@ struct drm_opengpu_invalidate {
     __u32 signal_event;
     __u32 pad;
 };
+
+/* In drm_opengpu_compute.flags only. Applies to aligned shader storage
+ * words, atomic counters and uniform blocks in this launch. */
+#define OPENGPU_COMPUTE_BUFFER_BOUNDS (1u << 2)
 
 /* Ordered general-compute launch. The program and kernarg addresses are
  * binding-relative offsets; the kernel validates and relocates both before
