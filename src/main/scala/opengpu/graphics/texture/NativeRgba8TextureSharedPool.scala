@@ -5,6 +5,14 @@ import chisel3.util._
 import opengpu.config.GpuConfig
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse, VectorTlbFlush}
 
+private[graphics] object NativeTextureWindowReservations {
+  // A resident response takes 93 clocks and its row becomes free on the next clock.
+  // Leave at least 96 rows available to one stream in a full-size window. Even
+  // with 16 clients every peer can still issue twice while that stream stalls.
+  def perClient(rows: Int, clients: Int): Int =
+    if (rows == 128 && clients > 1) math.min(4, (rows - 96) / (clients - 1)) else 4
+}
+
 /** One shared logical response window directly above the physical numeric services. Avoid duplicating a large
   * public-result bank in a second router.
   */
@@ -29,7 +37,13 @@ class NativeRgba8TextureSharedPool(
     val invalidate = Input(Bool()); val cancel = Input(Bool()); val busy = Output(Bool())
   })
   private val window = Module(
-    new NativeRgba8TextureSharedWindow(clients, clusters, rowsPerCluster, useBlackBoxes = useBlackBoxes)
+    new NativeRgba8TextureSharedWindow(
+      clients,
+      clusters,
+      rowsPerCluster,
+      reservedPerClient = NativeTextureWindowReservations.perClient(rowsPerCluster, clients),
+      useBlackBoxes = useBlackBoxes
+    )
   )
   private val service = Seq.fill(clusters)(
     Module(new NativeRgba8TextureService(config, p, useBlackBoxes = useBlackBoxes, admissionCancelInput = true))
