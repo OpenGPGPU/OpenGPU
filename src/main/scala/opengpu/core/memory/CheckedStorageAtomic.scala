@@ -127,7 +127,13 @@ class CheckedStorageAtomic(config: GpuConfig = GpuConfig()) extends Module {
     is(State.checkView) {
       when(io.cancel || cancelled) { result.status := StorageAtomicStatus.cancelled.U; state := State.complete }
         .elsewhen(!legalView) { result.status := StorageAtomicStatus.invalid.U; state := State.complete }
-        .elsewhen(!legalAddress) { result.status := StorageAtomicStatus.bounds.U; state := State.complete }
+        .elsewhen(!legalAddress) {
+          // No L2 request is issued. Only a valid, permitted view can reach
+          // this case, and malformed unaligned operands still fail.
+          val suppressed = request.table.robustOffsets && request.offset(1, 0) === 0.U
+          result.status := Mux(suppressed, StorageAtomicStatus.ok.U, StorageAtomicStatus.bounds.U)
+          state := State.complete
+        }
         .otherwise { state := State.atomicOffer }
     }
     is(State.atomicOffer) { when(io.atomicRequest.fire) { state := State.atomicWait } }
