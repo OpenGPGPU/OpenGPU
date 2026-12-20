@@ -610,6 +610,7 @@ class GpuHostSystemAxi(
         jointTessellationGeometryProfile = jointTessellationGeometryProfile,
         jointGeometryFeedback = jointGeometryFeedback,
         nativeDescriptorPreflight = nativeBinnedGraphics.exists(_.descriptorPreflight),
+        nativeFragmentBuffersAvailable = nativeFragmentBuffers && storageAtomicAvailable,
         nativeProtectedSources = nativeProtectedSources,
         nativeGeometryTransport = nativeGeometryTransport,
         nativeSampleTransport = nativeSampleTransport,

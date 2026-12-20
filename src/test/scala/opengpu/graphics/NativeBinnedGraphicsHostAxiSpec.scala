@@ -754,7 +754,9 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
   if (getClass == classOf[NativeBinnedGraphicsHostAxiSpec])
     it should "preflight GIR2 and execute per-draw fragment buffers through Sv32" in {
       simulate(host(local = false, fragmentImages = true, fragmentBuffers = true)) { d =>
-        initialize(d); val image = new Image(d); vm(d)
+        initialize(d)
+        assert(axiRead(d, 0x4f8) == 31)
+        val image = new Image(d); vm(d)
         val fields = TypedFragmentStateLayout.fields(new TypedFragmentState(f))
         def op(fn: Int, rd: Int, vs1: Int, vs2: Int = 0, form: Int = 0, opcode: Int = 0x2b): BigInt =
           (BigInt(fn) << 26) | (BigInt(1) << 25) | (BigInt(vs2) << 20) | (BigInt(vs1) << 15) |
@@ -763,7 +765,7 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
         // Load an addend from each draw's storage, accumulate it at byte 72 and
         // increment counter 3. A helper lane can read but cannot contribute.
         val effects = Vector(
-          BigInt("0104f057", 16),
+          BigInt("010072d7", 16), // Native FS vsetvli x5, x0, e32, m1.
           splat(2, 0),
           splat(3, 3),
           splat(4, 4),

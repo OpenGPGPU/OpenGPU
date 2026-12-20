@@ -15,9 +15,9 @@
  * no unadvertised optional MMIO address is probed. Every GNP1 field is exact:
  * unknown record sizes, features and reserved values fail
  * device initialization. This is metadata preflight; physical/CPU immutability is separate. */
-static inline bool opengpu_read_native_preflight_support(
+static inline bool opengpu_read_native_preflight_features(
     u32 id, u32 resource_flags, u32 capabilities, unsigned long long mmio_bytes,
-    void *context, u32 (*read_reg)(void *, u32), bool *transport)
+    void *context, u32 (*read_reg)(void *, u32), bool *transport, bool *fragment_buffers)
 {
     const u32 expected[] = {
         OPENGPU_NATIVE_PREFLIGHT_MAGIC,
@@ -32,6 +32,13 @@ static inline bool opengpu_read_native_preflight_support(
     const u32 required = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE;
     unsigned int i;
 
+    const u32 buffer_flags = OPENGPU_COMPUTE_RESOURCE_IMAGE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS | OPENGPU_COMPUTE_RESOURCE_STORAGE_ATOMICS |
+        OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS;
+    bool buffers = false;
+
+    if (fragment_buffers)
+        *fragment_buffers = false;
     if (!transport)
         return false;
     *transport = false;
@@ -41,11 +48,31 @@ static inline bool opengpu_read_native_preflight_support(
         (capabilities & required) != required || !read_reg ||
         mmio_bytes < OPENGPU_NATIVE_PREFLIGHT_REG_RESERVED + 4u)
         return false;
-    for (i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
-        if (read_reg(context, OPENGPU_NATIVE_PREFLIGHT_CAPABILITIES + 4u * i) != expected[i])
+    for (i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        u32 address = OPENGPU_NATIVE_PREFLIGHT_CAPABILITIES + 4u * i;
+        u32 actual = read_reg(context, address);
+        if (address == OPENGPU_NATIVE_PREFLIGHT_REG_FEATURES &&
+            (actual & OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS)) {
+            if ((resource_flags & buffer_flags) != buffer_flags)
+                return false;
+            buffers = true;
+            actual &= ~OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS;
+        }
+        if (actual != expected[i])
             return false;
+    }
     *transport = true;
+    if (fragment_buffers)
+        *fragment_buffers = buffers;
     return true;
+}
+
+static inline bool opengpu_read_native_preflight_support(
+    u32 id, u32 resource_flags, u32 capabilities, unsigned long long mmio_bytes,
+    void *context, u32 (*read_reg)(void *, u32), bool *transport)
+{
+    return opengpu_read_native_preflight_features(id, resource_flags, capabilities,
+        mmio_bytes, context, read_reg, transport, NULL);
 }
 
 /* Verified GNP1 implies native input discovery and the GTF1 aperture.
