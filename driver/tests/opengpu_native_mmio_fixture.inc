@@ -14,6 +14,7 @@
 #include "native_mmio_joint_scope_under_test.inc"
 struct opengpu_vm;
 struct opengpu_buffer;
+struct work_struct {unsigned long delay;};
 static int native_mmio_wait_idle(struct opengpu_device *);
 static int native_mmio_flush_tlbs(struct opengpu_device *);
 static int native_mmio_set_satp(struct opengpu_device *,u64,u32);
@@ -40,7 +41,7 @@ static void native_mmio_dma_wmb(void);
     u32 unified_command_id,unified_opcode,unified_completion_delay_ms,active_completion_delay_ms; \
     u64 unified_expected_bytes,fence_context,fence_seqno,regs_size; \
     u32 job_seqno; \
-    int timeout_work,poll_work,completion_work,reset_work; \
+    struct work_struct timeout_work,poll_work,completion_work,reset_work; \
     struct opengpu_fault_snapshot last_fault;
 #define OPENGPU_MMU_TEST_WAIT_IDLE(g) native_mmio_wait_idle(g)
 #define OPENGPU_MMU_TEST_SET_SATP(g,r,a) native_mmio_set_satp(g,r,a)
@@ -157,6 +158,7 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
         }else{
             assert(!m->native_waiting);
             if(opcode==OPENGPU_TESS_JOINT_HOST_OPCODE){
+                assert(gpu->hw.timeout_work.delay==msecs_to_jiffies(OPENGPU_DRAW_WAIT_MS));
                 assert((gpu->hw.joint_pending_completion &&
                     (m->regs[GPU_REG_UCMD_PATTERN/4]&~7u)==OPENGPU_TESS_JOINT_HOST_COMMAND_TAG) ||
                     (gpu->hw.joint_geometry_pending_completion &&
@@ -210,9 +212,10 @@ static void opengpu_mmio_write_callback(void *gpu,u32 address,u32 value){opengpu
 #define dma_fence_set_error(f,e) ((f)->error=(e))
 #define OPENGPU_HW_POLL_INTERVAL_MS 5
 #define system_dfl_wq 0
-#define mod_delayed_work(q,w,t) ((void)(q),(void)(w),(void)(t),0)
-#define cancel_delayed_work(w) ((void)(w),0)
-#define cancel_delayed_work_sync(w) ((void)(w),0)
+#define to_delayed_work(w) (w)
+#define mod_delayed_work(q,w,t) ((void)(q),(w)->delay=(t),0)
+#define cancel_delayed_work(w) ((w)->delay=0,0)
+#define cancel_delayed_work_sync(w) cancel_delayed_work(w)
 #define dma_fence_signal_locked(f) dma_fence_signal(f)
 #define dev_info(...) ((void)0)
 #define cond_resched() (++jiffies)
@@ -236,6 +239,7 @@ typedef int irqreturn_t;
 #include "native_mmio_context_reset_under_test.inc"
 #undef opengpu_compute_context_reset_ioctl
 #include "native_mmio_abort_under_test.inc"
+#include "native_mmio_timeout_under_test.inc"
 #undef opengpu_hw_abort
 #undef opengpu_hw_complete
 #include "native_mmio_reset_pending_under_test.inc"
@@ -1056,13 +1060,20 @@ int native_kernel_abort_joint(struct native_kernel_session *s,
     if(!m->native_waiting || m->receipt_loaded || m->issued_reset || m->cleanup_active)return -EBUSY;
     if(r->companion_owner && !native_mmio_companion_pending(s,r))return -EBUSY;
 
+    if(reason==-ETIMEDOUT && gpu->hw.timeout_work.delay!=msecs_to_jiffies(OPENGPU_DRAW_WAIT_MS))
+        return -EINVAL;
     r->joint_timeout=reason==-ETIMEDOUT;
     native_mmio_load_reset_receipt(m,held);
     running=s;copy_gpu=gpu;
     size_t start=m->count;
     unsigned pops=m->pops;
     m->recording_reset=true;
-    native_mmio_abort_actual(gpu,reason);
+    if(r->joint_timeout){
+        /* Model expiry of the work armed by the production kick. The original
+         * watchdog chooses the failing fences, error, owner and reset flags. */
+        gpu->hw.timeout_work.delay=0;
+        opengpu_timeout_work(&gpu->hw.timeout_work);
+    }else native_mmio_abort_actual(gpu,reason);
     m->recording_reset=false;
     const struct opengpu_fault_snapshot *fault=&gpu->hw.last_fault;
     const u32 flags=OPENGPU_FAULT_VALID|OPENGPU_FAULT_ABORTED|OPENGPU_FAULT_RESET_ISSUED|

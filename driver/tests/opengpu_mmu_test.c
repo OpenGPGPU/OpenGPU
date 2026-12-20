@@ -68,7 +68,7 @@ struct opengpu_vm {
     u32 l1_count;
 };
 struct opengpu_device {
-    struct {
+    struct opengpu_hw {
         struct mutex submit_lock;
         u32 capabilities;
         bool wedged;

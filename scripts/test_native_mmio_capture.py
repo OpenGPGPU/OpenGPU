@@ -22,6 +22,7 @@ def write_bodies(out):
         'reset_request':'static void opengpu_hw_unified_reset_request(',
         'reset_notify': 'static void opengpu_hw_notify_context_reset_locked(',
         'abort':'void opengpu_hw_abort(',
+        'timeout':'static void opengpu_timeout_work(',
         'reset_pending':'static bool opengpu_hw_unified_reset_pending(',
         'result_error':'static int opengpu_hw_unified_result_error(',
         'drain':'static bool opengpu_hw_unified_drain(',
