@@ -2,6 +2,7 @@
 /* Actual Mesa -> Gallium/pipe/lib -> production ioctl/records/MMIO/retirement.
  * The instruction oracle and OS/device replies are CPU models, not a GPU. */
 static unsigned indirect_source_handle, indirect_observations;
+static unsigned indirect_block_bytes;
 static uint64_t indirect_source_offset;
 static uint32_t indirect_expected[3], indirect_limits[3];
 static const struct opengpu_cs_program *indirect_program;
@@ -30,6 +31,17 @@ static void indirect_observe(const struct cs_buffer_kernel_input *in,
     if (!in->with_counter_source) {
         static const struct drm_opengpu_compute_counter_source empty;
         assert(!memcmp(&q->resources.source, &empty, sizeof(empty)) && !r->counter_bytes);
+    }
+    if (indirect_block_bytes) {
+        assert(in->uniforms && in->uniforms->active_mask == 1);
+        const struct drm_opengpu_compute_uniform_view *v = &in->uniforms->blocks[0];
+        assert(v->offset == 16 && v->bytes == indirect_block_bytes);
+        struct buffer_job job = {.records = *r};
+        struct cs_vm_view views[13] = {0};
+        uniform_views(&job, views);
+        assert(views[0].bytes == 16 && views[1].bytes == indirect_block_bytes);
+        assert(views[1].data[0] == 0x12345678);
+        if (indirect_block_bytes == 16) assert(views[1].data[3] == 0x726491ab);
     }
     indirect_observations++;
 }
@@ -152,8 +164,10 @@ static void indirect_compute_flow(const char *directory)
             struct pipe_resource *blocks[36] = {0}; unsigned offsets[36] = {0}, sizes[36] = {0};
             blocks[35] = ubo; offsets[35] = 16; sizes[35] = 16;
             uint32_t *values = pipe_opengpu_resource_map(opengpu_resource(ubo)->gpu);
-            memset(values, 0, 512); values[4] = 0x12345678;
-            seed = defaults[0] ^ values[4]; cs_frontend_ubos(front, p, blocks, offsets, sizes);
+            memset(values, 0, 512); values[4] = 0x12345678; values[7] = 0x726491ab;
+            indirect_block_bytes = 16;
+            seed = defaults[0] ^ values[4] ^ values[7];
+            cs_frontend_ubos(front, p, blocks, offsets, sizes);
         }
         if (counter) {
             memset(pipe_opengpu_resource_map(opengpu_resource(counter)->gpu), 0x5a, 8192);
@@ -192,6 +206,23 @@ static void indirect_compute_flow(const char *directory)
             assert(indirect_submissions == before + 1 && indirect_groups == groups + 8);
             indirect_result(outputs, two, seed);
             if (original_kernarg) assert(!memcmp(bos[original_kernarg].data, one, 12));
+        }
+        if (test == 1) {
+            /* The fourth component still exists in the backing allocation. */
+            const struct pipe_constant_buffer short_block = {
+                .buffer = ubo, .buffer_offset = 16, .buffer_size = 4,
+            };
+            p->set_constant_buffer(p, PIPE_SHADER_COMPUTE, 1, false, &short_block);
+            indirect_block_bytes = 4;
+            indirect_clear(outputs);
+            unsigned before = indirect_submissions;
+            indirect_launch(p, &grid);
+            assert(indirect_submissions == before + 1);
+            indirect_result(outputs, two, 0x9317d509u ^ 0x12345678u);
+            assert(!opengpu_pipe_set_compute_buffer_bounds(p, 0));
+            expected_compute_flags = 0;
+            reject_launch(p, &grid);
+            indirect_block_bytes = 0;
         }
         if (test == 3) {
             const uint32_t narrow[3] = {1, 2, 2};

@@ -19,7 +19,7 @@ void main() {
     (out / "indirect-loop.comp").write_text(LOOP_CONSUMER)
     uniform = consumer.replace("void main()", "uniform uint defaultSeed;\n"
         "layout(std140,binding=35) uniform Block { uvec4 value; } block;\nvoid main()")
-    uniform = uniform.replace("uint seed=0u;", "uint seed=defaultSeed^block.value.x;")
+    uniform = uniform.replace("uint seed=0u;", "uint seed=defaultSeed^block.value.x^block.value.w;")
     (out / "indirect-uniform.comp").write_text(uniform)
     counter = consumer.replace("void main()", "layout(binding=0,offset=0) uniform highp atomic_uint counter;\nvoid main()")
     counter = counter.replace("uint seed=0u;", "uint seed=0u; atomicCounterIncrement(counter);")
