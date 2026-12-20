@@ -19,7 +19,7 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
     const uint32_t grid[3], const uint32_t group[3], const uint32_t local[3],
     struct cs_vm_view memory[4], const struct cs_vm_view uniforms[13],
     struct cs_vm_uniform_trace *trace, const struct cs_vm_resources *resources,
-    const struct cs_vm_view *counters, int counter_bounds)
+    const struct cs_vm_view *counters, int buffer_bounds)
 {
     unsigned total = local[0] * local[1] * local[2];
     for (unsigned base = 0; base < total; base += 16) {
@@ -159,7 +159,7 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
                 for (unsigned lane = 0; lane < active; lane++) if (control & (1u << lane)) {
                     uint32_t index = v[a][lane];
                     if (index >= 8 || (uint64_t)index * 4 + 4 > counters->bytes) {
-                        assert(counter_bounds);
+                        assert(buffer_bounds);
                         v[rd][lane] = 0;
                         continue;
                     }
@@ -256,14 +256,17 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
             }
             if (fn == 7) {
                 assert(uniforms && rd);
-                uint32_t fault_mask = 0;
+                uint32_t fault_mask = 0, zero_mask = 0;
                 for (unsigned lane = 0; lane < active; lane++) if (control & (1u << lane)) {
                     unsigned selector = v[a][lane], slot = selector == 31 ? 0 : selector + 1;
                     uint32_t offset = v[z][lane];
                     if ((selector >= 12 && selector != 31) || slot >= 13 ||
-                        (offset & 3) || !uniforms[slot].data ||
-                        offset > uniforms[slot].bytes || 4 > uniforms[slot].bytes - offset)
+                        (offset & 3) || !uniforms[slot].data) {
                         fault_mask |= 1u << lane;
+                    } else if (offset > uniforms[slot].bytes || 4 > uniforms[slot].bytes - offset) {
+                        if (buffer_bounds && slot) zero_mask |= 1u << lane;
+                        else fault_mask |= 1u << lane;
+                    }
                 }
                 if (fault_mask) {
                     assert(trace); trace->fault_warps++; trace->fault_mask[base/16] |= fault_mask;
@@ -276,6 +279,10 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
                     unsigned selector = v[a][lane], slot = selector == 31 ? 0 : selector + 1;
                     uint32_t offset = v[z][lane];
                     assert((selector < 12 || selector == 31) && slot < 13 && !(offset & 3));
+                    if (zero_mask & (1u << lane)) {
+                        v[rd][lane] = 0;
+                        continue;
+                    }
                     assert(uniforms[slot].data && offset <= uniforms[slot].bytes &&
                         4 <= uniforms[slot].bytes - offset);
                     v[rd][lane] = uniforms[slot].data[offset / 4];

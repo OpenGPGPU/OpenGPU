@@ -9028,7 +9028,10 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     }
     for (i = 0; i < 13; i++) if (ctx->cs->program.constant_bytes[i]) {
         const struct pipe_constant_buffer *cb = &ctx->cs_constants[i];
-        if (!cb->buffer || cb->buffer_size < ctx->cs->program.constant_bytes[i] ||
+        /* Only block loads have a bounded GUM1 encoding. Keep defaults
+         * complete and submit the actual nonempty block view unchanged. */
+        if (!cb->buffer ||
+            ((!i || !ctx->cs_buffer_bounds) && cb->buffer_size < ctx->cs->program.constant_bytes[i]) ||
             (ctx->cs_constant_errors & ((1u << i) | (1u << 13)))) goto invalid;
         uniforms[i].resource = opengpu_resource(cb->buffer)->gpu;
         uniforms[i].offset = cb->buffer_offset; uniforms[i].bytes = cb->buffer_size;
