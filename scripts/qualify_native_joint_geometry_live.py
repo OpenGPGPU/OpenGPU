@@ -43,7 +43,7 @@ from native_sample_owner_oracle import capture as sample_capture, verify_gallium
 from native_sample_owner_protocol import held_bytes as sample_held_bytes, profile_bytes, retired_bytes as sample_retired_bytes
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from owner_resource_contract import (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE,
-                                     SAMPLE_JOINT_BUFFER_PROFILE)
+                                     SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE)
 from prepare_joint_geometry_verilator import (
     DRIVER as VERILATOR_DRIVER, EXECUTOR as VERILATOR_EXECUTOR, GENERATION as VERILATOR_GENERATION,
     INCLUDES as VERILATOR_INCLUDES, LOCK as VERILATOR_LOCK, PREFIX, TOP, bounded, check_source,
@@ -348,7 +348,7 @@ def check_inputs(identities):
 
 
 def verilator_qualification(build, rtl, *, require_advanced_blend=False, ordered_dither=False,
-                            fragment_buffers=False):
+                            fragment_buffers=False, resource_bounds=False):
     receipt_path = regular(build / 'executor.json')
     generation_path = regular(build / 'generation.json')
     profile_path = regular(build / 'profile.json')
@@ -361,6 +361,8 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False, ordered
     joint_sample_inputs = generation.get('joint_sample_inputs', False)
     require(type(ordered_dither) is bool and generation.get('ordered_dither', False) is ordered_dither and
             (not ordered_dither or joint_sample_inputs is True), 'wrong ordered dither model selection')
+    require(type(resource_bounds) is bool and generation.get('resource_bounds', False) is resource_bounds and
+            (not resource_bounds or fragment_buffers), 'wrong resource bounds model selection')
     require(type(fragment_buffers) is bool and generation.get('fragment_buffers', False) is fragment_buffers and
             (not fragment_buffers or ordered_dither), 'wrong fragment buffer model selection')
     require(receipt.get('schema') == VERILATOR_EXECUTOR and
@@ -408,10 +410,11 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False, ordered
     check_inputs(inputs)
     checked = profile_words(strict_json(profile_path), checked_textures=True, advanced_blend=advanced_blend,
                             sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs,
-                            ordered_dither=ordered_dither, fragment_buffers=fragment_buffers)
+                            ordered_dither=ordered_dither, fragment_buffers=fragment_buffers, resource_bounds=resource_bounds)
     if sample_transport:
         sample = strict_json(sample_path)
-        owner = (SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else
+        owner = (SAMPLE_JOINT_RESOURCE_PROFILE if resource_bounds else
+                     SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else
                  SAMPLE_JOINT_DITHER_PROFILE if ordered_dither else SAMPLE_JOINT_GEOMETRY_PROFILE)
         profile_bytes(sample, owner_profile=owner)
         require(tuple((row['address'], row['value']) for row in sample['registers']) == checked.registers,

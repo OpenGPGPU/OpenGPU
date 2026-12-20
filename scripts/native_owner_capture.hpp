@@ -428,7 +428,7 @@ struct JointGeometryCompanion {
 struct JointGeometryCapture : Capture {
   static constexpr bool joint_completion=true;
   static constexpr bool geometry_completion=true;
-  static constexpr uint32_t sample_joint_resource_flags=0x1bfe7ffu;
+
 #if defined(OPENGPU_OWNER_ORDERED_DITHER_STAGE)
 #if OPENGPU_OWNER_ORDERED_DITHER_STAGE != 1 || !defined(OPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE)
 #error ordered dither requires the shared sample and joint geometry driver
@@ -444,6 +444,14 @@ struct JointGeometryCapture : Capture {
 #else
   static constexpr bool fragment_buffers = false;
 #endif
+#ifdef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
+  static_assert(OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE==1 && fragment_buffers,
+    "resource bounds require the shared fragment buffer owner");
+  static constexpr bool resource_bounds = true;
+#else
+  static constexpr bool resource_bounds = false;
+#endif
+  static constexpr uint32_t sample_joint_resource_flags=resource_bounds?0x7bfe7ffu:0x1bfe7ffu;
   static constexpr std::array<uint32_t,8> sample_discovery{
     ordered_dither ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC :
                      OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC,
@@ -482,7 +490,8 @@ struct JointGeometryCapture : Capture {
       }),words.end());
     for(auto &word:words) {
       if(word.address==0x368)word.value=sample_transport?sample_joint_resource_flags:resource_flags(magic,advanced_blend);
-      if(sample_transport && fragment_buffers && word.address==0x4f8)word.value|=16u;
+      if(sample_transport && fragment_buffers && word.address==0x4f8)word.value|=resource_bounds?112u:16u;
+      if(sample_transport && resource_bounds && word.address==0x3ac)word.value=255u;
       if(word.address==0x160)word.value=0x474e4305;
       if(word.address==0x168)word.value=0x474e4a02;
       if(word.address==0x17c)word.value=0x8813db02;
