@@ -9,10 +9,12 @@ import scala.collection.mutable
 
 private[graphics] object NativeTextureRateFixtures {
   val cus = sys.props.getOrElse("opengpu.textureRateCUs", "4").toInt
-  require(cus == 2 || cus == 4, "expected two or four CUs")
-  val clusters = 0 until (cus / 2)
+  val cusPerCluster = sys.props.getOrElse("opengpu.textureRateCUsPerCluster", "2").toInt
+  require(cus == 1 || cus == 2 || (cus == 4 && cusPerCluster == 2))
+  val clusters = 0 until NativeRgba8TexturePool.clusterCount(cus, cusPerCluster)
   private val otherRates = Vector("trilinear", "misses", "bank-conflicts", "dependent")
-  val profiles = if (cus == 2) "bilinear" +: otherRates else otherRates
+  val profiles = if (cusPerCluster == 1 || cus == 1) Vector("bilinear")
+  else if (cus == 2) "bilinear" +: otherRates else otherRates
   def fp(f: Float): BigInt = BigInt(java.lang.Float.floatToRawIntBits(f).toLong & 0xffffffffL)
   def width(p: String): Int =
     if (p == "misses") 128 else if (p == "bank-conflicts") 3 else if (p == "trilinear") 4 else 2
@@ -79,7 +81,7 @@ private[graphics] object NativeTextureRateFixtures {
       stage = c,
       offset = offset
     )
-    if (cus == 2) {
+    if (cus <= 2) {
       // GXR2 and GXB2, using the checked map for private slot zero and API unit zero.
       put(root + offset, BigInt("47585202", 16))
       put(root + offset + 18 * 4, 1)
@@ -164,7 +166,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
   for (profile <- selected)
     it should s"measure native texture characteristics with exact results CUs=$cus profile=$profile" in {
       require(!GraphicsTestResolution.productQualification, "bounded local characterization only")
-      simulate(new NativeTextureRateHarness(cus)) { d =>
+      simulate(new NativeTextureRateHarness(cus, cusPerCluster)) { d =>
         zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
         val shared = mutable.Map.empty[BigInt, Int]
         val metadata = clusters.map { c =>
@@ -208,7 +210,7 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         for (c <- clusters) {
           install(profile, c, metadata(c).putWord, (a, b) => metadata(c).bytes(a) = b)
           val n = d.io.native(c)
-          n.resources.version.poke((if (cus == 2) 2 else 1).U)
+          n.resources.version.poke((if (cus <= 2) 2 else 1).U)
           n.bindingMap.foreach(_.activeMask.poke(1.U))
           n.resources.address.poke((NativeTextureFetchTestData.root + c * 0x40000).U)
           identity(n.identity); n.vectorCommit.ready.poke(true.B); n.commit.ready.poke(true.B)
@@ -312,7 +314,8 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         retired.foreach(_.clear())
         val metadataBefore = metadata.map(_.seen.size); val dataBefore = data.map(_.seen.size)
         measuring = true
-        val instructions = if (profile == "dependent") 16 else if (profile == "bilinear") 128 else 32
+        // Keep 2,048 identical four-tap samples across the whole pool as clusters scale.
+        val instructions = if (profile == "dependent") 16 else if (profile == "bilinear") 128 / clusters.size else 32
         if (profile == "dependent") {
           for (i <- 0 until instructions) {
             sample(0); until(retired.forall(_.size == i + 1))
@@ -326,6 +329,14 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
         until(retired.forall(_.size == instructions))
         until(d.io.native.forall(n => !n.busy.peek().litToBoolean) && !d.io.busy.peek().litToBoolean && drained)
         measuring = false
+        if (profile == "bilinear") {
+          assert(retired.map(_.size).sum * 16 == 2048)
+          val samples = instructions * 16
+          val overlap = replied.map(_(samples - 33)._1).min - replied.map(_(32)._1).max + 1
+          assert(overlap == samples - 64, "cluster service windows did not overlap")
+          val elapsed = retired.map(_.last._1).max - offered.map(_.head).min + 1
+          info(s"NATIVE_TEXTURE_SCALING CUs=$cus clusters=${clusters.size} samples=2048 cycles=$elapsed concurrentCycles=$overlap")
+        }
         for (c <- clusters) {
           assert(offered(c).size == instructions)
           val samples = instructions * 16; val span = retired(c).last._1 - offered(c).head + 1

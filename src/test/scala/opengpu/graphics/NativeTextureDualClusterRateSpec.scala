@@ -9,10 +9,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
 /** One active native stage endpoint per physical cluster. Keep the other pool clients idle. */
-private[graphics] class NativeTextureRateHarness(cus: Int) extends Module {
-  require(cus == 2 || cus == 4)
-  private val clusters = cus / 2
-  private val checked = cus == 2
+private[graphics] class NativeTextureRateHarness(cus: Int, cusPerCluster: Int = 2) extends Module {
+  require(cus == 1 || cus == 2 || (cus == 4 && cusPerCluster == 2))
+  private val clusters = NativeRgba8TexturePool.clusterCount(cus, cusPerCluster)
+  private val checked = cus <= 2
   // The two-CU joint host combines its renderer and tessellation clients.
   private val clients = if (checked) 14 else 3
   private val config = GpuConfig()
@@ -31,7 +31,7 @@ private[graphics] class NativeTextureRateHarness(cus: Int) extends Module {
     val busy = Output(Bool())
   })
   private val pool = Module(
-    new NativeRgba8TexturePool(config, numComputeUnits = cus, clients = clients, sharedOutstandingRows = 128)
+    new NativeRgba8TexturePool(config, numComputeUnits = cus, clients = clients, sharedOutstandingRows = 128, cusPerCluster = cusPerCluster)
   )
   for (c <- 0 until clusters) {
     val endpoint = Module(
@@ -46,7 +46,7 @@ private[graphics] class NativeTextureRateHarness(cus: Int) extends Module {
     // The public native interface omits only the internal grouped service port.
     for ((name, field) <- io.native(c).elements) { field <> endpoint.io.elements(name) }
     pool.io.client(c) <> endpoint.io.grouped.get
-    pool.io.cuMask(c) := (1 << (2 * c)).U
+    pool.io.cuMask(c) := (1 << (cusPerCluster * c)).U
     val p = endpoint.io.grouped.get
     io.groupFire(c) := p.request.fire; io.groupTag(c) := p.request.bits.tag
     io.replyFire(c) := p.response.fire; io.replyTag(c) := p.response.bits.tag
