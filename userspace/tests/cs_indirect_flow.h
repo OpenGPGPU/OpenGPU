@@ -123,6 +123,14 @@ static void indirect_compute_flow(const char *directory)
         assert(s->get_compute_param(s, PIPE_SHADER_IR_TGSI, PIPE_COMPUTE_CAP_MAX_GRID_SIZE, max_grid) == sizeof(max_grid));
         for (unsigned i = 0; i < 3; i++) assert(max_grid[i] == UINT32_MAX);
         struct pipe_context *p = s->context_create(s, NULL, 0); assert(p);
+        assert(!pipe_opengpu_screen_compute_buffer_bounds(NULL));
+        const unsigned initial_queries = compute_bounds_queries;
+        for (unsigned reply = 0; reply <= 2; reply += 2) {
+            compute_bounds_reply = reply;
+            assert(opengpu_pipe_set_compute_buffer_bounds(p, 1) < 0 && errno == EOPNOTSUPP);
+        }
+        assert(compute_bounds_queries == initial_queries + 2);
+        compute_bounds_reply = 1;
         struct pipe_resource *outputs[4], *source = new_buffer(s, 8192);
         for (unsigned i = 0; i < 4; i++) outputs[i] = new_buffer(s, 8192);
         struct pipe_resource *ubo = test == 1 ? new_buffer(s, 512) : NULL;
@@ -164,8 +172,19 @@ static void indirect_compute_flow(const char *directory)
             indirect_reject_views(s, source, outputs[2], &program);
         }
         if (test == 3) seed = 64; /* Two iterations: (7 * 3) * 3 + 1. */
+        assert(!opengpu_pipe_set_compute_buffer_bounds(p, 1));
+        expected_compute_flags = OPENGPU_COMPUTE_BUFFER_BOUNDS;
         const unsigned offsets[] = {0, 52, 4084, 4092, 8180};
         for (unsigned n = 0; n < (test ? 1u : 5u); n++) {
+            if (!test && n == 1) {
+                unsigned queries = compute_bounds_queries;
+                assert(!opengpu_pipe_set_compute_buffer_bounds(p, 0) && compute_bounds_queries == queries);
+                expected_compute_flags = 0;
+            }
+            if (!test && n == 2) {
+                assert(!opengpu_pipe_set_compute_buffer_bounds(p, 1));
+                expected_compute_flags = OPENGPU_COMPUTE_BUFFER_BOUNDS;
+            }
             grid.indirect_offset = test ? 4092 : offsets[n];
             indirect_counts(source, grid.indirect_offset, two); indirect_clear(outputs);
             unsigned before = indirect_submissions, groups = indirect_groups;
@@ -232,6 +251,15 @@ static void indirect_compute_flow(const char *directory)
             fail_request = DRM_IOCTL_OPENGPU_COMPUTE_INDIRECT_RESOURCES; fail_nth = 1; fail_seen = 0;
             admitted = kernel_admissions; indirect_launch(p, &grid); fail_request = 0;
             assert(kernel_admissions == admitted && fail_seen == 1);
+            /* A replacement private context must recheck support. Losing
+             * the bit cannot silently switch the queued work to strict mode. */
+            compute_bounds_reply = 0;
+            attempts = resource_request_attempts;
+            unsigned queries = compute_bounds_queries;
+            indirect_launch(p, &grid);
+            assert(compute_bounds_queries == queries + 1 && live_contexts() == 1);
+            assert(resource_request_attempts == attempts && kernel_admissions == admitted);
+            compute_bounds_reply = 1;
             indirect_launch(p, &grid); indirect_result(outputs, two, 0);
             /* A failed accepted wait retains the original source and private
              * counts. Mutating the source before retirement cannot change it. */
@@ -275,6 +303,7 @@ static void indirect_compute_flow(const char *directory)
         for (unsigned i = 0; i < 4; i++) pipe_resource_reference(&outputs[i], NULL);
         pipe_resource_reference(&source, NULL); pipe_resource_reference(&ubo, NULL);
         pipe_resource_reference(&counter, NULL); s->destroy(s); no_leaks();
+        expected_compute_flags = 0;
     }
     assert(indirect_observations == indirect_submissions);
     indirect_observer = NULL; indirect_program = NULL;
