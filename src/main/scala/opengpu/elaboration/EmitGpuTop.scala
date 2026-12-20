@@ -19,6 +19,11 @@ object EmitGpuTop {
     val atomicCounters = rest.contains("--atomic-counters")
     val computeResources = rest.contains("--compute-resources")
     val computeUniforms = rest.contains("--compute-uniforms")
+    val computeBufferBounds = rest.contains("--compute-buffer-bounds")
+    require(
+      !computeBufferBounds || (computeResources && computeUniforms && atomicCounters),
+      "--compute-buffer-bounds requires --compute-resources, --compute-uniforms and --atomic-counters"
+    )
     val imageAtomics = rest.contains("--image-atomics")
     val storageAtomics = rest.contains("--storage-atomics")
     require(!imageAtomics || computeResources, "--image-atomics requires --compute-resources")
@@ -107,6 +112,7 @@ object EmitGpuTop {
         storageAvailable = computeResources,
         imageAvailable = computeResources,
         computeUniformAvailable = computeUniforms,
+        computeBufferBoundsAvailable = computeBufferBounds,
         computeTextureAvailable = computeResources,
         imageAtomicAvailable = imageAtomics,
         storageAtomicAvailable = storageAtomics,

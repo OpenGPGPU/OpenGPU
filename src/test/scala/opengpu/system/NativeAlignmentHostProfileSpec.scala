@@ -6,6 +6,26 @@ import opengpu.testutil.GraphicsTestResolution
 import org.scalatest.flatspec.AnyFlatSpec
 
 class NativeAlignmentHostProfileSpec extends AnyFlatSpec {
+  it should "advertise compute bounds only on request and only with all three transports" in {
+    val p = NativeAlignmentHostProfile.target
+    val original = p.requiredDiscovery.toMap
+    val bounded = p.copy(computeBufferBoundsAvailable = true).requiredDiscovery.toMap
+    assert(ComputeResourceCapabilities.computeBufferBounds == (1 << 25))
+    assert((original(0x368) & (1 << 25)) == 0)
+    assert(bounded == original.updated(0x368, original(0x368) | (1 << 25)))
+    for (missing <- 0 to 2) {
+      assertThrows[IllegalArgumentException] {
+        ComputeResourceCapabilities.words(
+          opengpu.config.ComputeResourceProfile(p.execution, p.computeUnits, p.axiDataBytes),
+          storageAvailable = missing != 0,
+          computeUniformAvailable = missing != 1,
+          atomicCounterAvailable = missing != 2,
+          computeBufferBoundsAvailable = true
+        )
+      }
+    }
+  }
+
   it should "bind the product dimensions, full capacities and all integrated discovery blocks" in {
     val p = NativeAlignmentHostProfile.target
     assert(NativeAlignmentHostProfile.id == "two-cu-vga60-v2")

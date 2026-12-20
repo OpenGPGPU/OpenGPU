@@ -41,6 +41,9 @@ object ComputeResourceCapabilities {
   val jointTessellation = 1 << 22
   val jointTessellationGeometry = 1 << 23
   val checkedComputeTextures = 1 << 24
+  // The three compute publishers share one bounds contract. Existing
+  // profiles retain their original discovery words unless they opt in.
+  val computeBufferBounds = 1 << 25
   val flags = 7 | wordAtomics
   val fields = Seq(
     "MAGIC",
@@ -79,12 +82,17 @@ object ComputeResourceCapabilities {
       imageFloatExchangeAvailable: Boolean = false,
       jointTessellationAvailable: Boolean = false,
       jointTessellationGeometryAvailable: Boolean = false,
-      checkedComputeTexturesAvailable: Boolean = false
+      checkedComputeTexturesAvailable: Boolean = false,
+      computeBufferBoundsAvailable: Boolean = false
   ): Seq[BigInt] = {
     require(!imageAtomicAvailable || imageAvailable, "image atomics require images")
     require(!imageFloatExchangeAvailable || imageAtomicAvailable, "float image exchange requires image atomics")
     require(!storageAtomicAvailable || storageAvailable, "storage atomics require storage")
     require(!checkedComputeTexturesAvailable || (computeTextureAvailable && nativeProtectedSourcesAvailable))
+    require(
+      !computeBufferBoundsAvailable || (storageAvailable && atomicCounterAvailable && computeUniformAvailable),
+      "compute buffer bounds require storage, atomic counter and uniform transports"
+    )
     require(!tessellationFeedbackAvailable || tessellationAvailable, "tessellation feedback requires tessellation")
     require(
       !nativeProtectedSourcesAvailable || nativeDescriptorPreflightAvailable,
@@ -122,6 +130,11 @@ object ComputeResourceCapabilities {
       magic,
       wordCount,
       flags | jointFlags | (
+        if (computeBufferBoundsAvailable)
+          computeBufferBounds
+        else
+          0
+      ) | (
         if (p.gpu.enableSharedVectorAtomics)
           sharedVectorAtomics
         else
