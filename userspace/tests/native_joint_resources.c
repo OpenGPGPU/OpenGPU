@@ -337,6 +337,16 @@ void native_joint_test(struct opengpu_native_joint_link *link,const char *output
         /* Short original view fails atomically without leaking any staged refs. */
         cb.buffer_size=16380;sink->set_constant_buffer(sink,PIPE_SHADER_VERTEX,1,false,&cb);
         unsigned refs=original->reference.count;assert(!opengpu_native_joint_source_create(p,cache));assert(original->reference.count==refs);
+        graphics_bounds_reply=1;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+        second=opengpu_native_joint_source_create(p,cache);
+        assert(second && !opengpu_native_joint_source_describe(second,&changed));
+        assert(changed.uniforms[0].blocks[0].offset==offsets[b]+64);
+        assert(changed.uniforms[0].blocks[0].bytes==16380);
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+        graphics_bounds_reply=0;
+        opengpu_native_joint_source_destroy(second);
+        assert(!opengpu_native_joint_source_create(p,cache) && original->reference.count==refs);
     }
     struct opengpu_native_joint_description sentinel,untouched;memset(&sentinel,0xa5,sizeof(sentinel));untouched=sentinel;
     assert(opengpu_native_joint_source_describe(NULL,&sentinel)&&!memcmp(&sentinel,&untouched,sizeof(sentinel)));

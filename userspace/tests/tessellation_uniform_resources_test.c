@@ -73,6 +73,20 @@ void tessellation_resource_test(void *frontend)
     assert(!opengpu_native_tess_constant_set(cache,4,1,0,&cb));
     assert(!opengpu_native_tess_program_sources(program,cache,&source));
     assert(source.uniforms[0].blocks[0].offset==68&&source.uniforms[1].blocks[0].offset==offsets[opengpu_tess_frontend_binding(frontend,5,0)]);
+    if (blocks[0]==12) {
+        cb.buffer_size=4;
+        assert(!opengpu_native_tess_constant_set(cache,4,1,0,&cb));
+        assert(opengpu_native_tess_program_sources(program,cache,&source)<0);
+        graphics_bounds_reply=1;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+        assert(!opengpu_native_tess_program_sources(program,cache,&source));
+        assert(source.uniforms[0].blocks[0].bytes==4 && source.uniforms[0].blocks[0].offset==68);
+        assert(source.uniforms[1].blocks[0].bytes==16384);
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+        graphics_bounds_reply=0;
+        cb.buffer_size=16384;
+        assert(!opengpu_native_tess_constant_set(cache,4,1,0,&cb));
+    }
     for(unsigned i=0;i<72;i++)pipe_resource_reference(&resources[i],NULL);
     assert(bos[handle].handle);assert(!opengpu_native_tess_program_sources(program,cache,&source));
     /* Each invalid callback poisons only its own private adapter. Neither

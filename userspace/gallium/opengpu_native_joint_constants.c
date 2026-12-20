@@ -64,7 +64,7 @@ struct opengpu_native_joint_bindings *opengpu_native_joint_capture(struct opengp
                 v->refs++;b->slots[s][k]=v;views[i][k]=v->view;
             }
         }
-        if(pipe_opengpu_native_uniform_stages_checked(b->screen,views,needs,stages))goto fail;
+        if (opengpu_native_uniform_stages(source, views, needs, false, stages)) goto fail;
         for(unsigned i=0;i<2;i++)result[pairs[p][i]]=stages[i];
     }
     memcpy(out,result,sizeof(result));return b;

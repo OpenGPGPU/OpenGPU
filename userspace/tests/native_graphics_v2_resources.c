@@ -173,6 +173,15 @@ void native_graphics_v2_test(void *frontend,unsigned full,const char *output)
         struct pipe_constant_buffer cb={.buffer=resources[slot],.buffer_offset=offsets[slot],.buffer_size=16380};
         pipe->set_constant_buffer(pipe,PIPE_SHADER_VERTEX,1,false,&cb);
         assert(!opengpu_native_graphics_source_create_v2(pipe,p));assert(resources[slot]->reference.count==refs);
+        graphics_bounds_reply=1;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+        lease=opengpu_native_graphics_source_create_v2(pipe,p);
+        assert(lease && !opengpu_native_graphics_source_describe_v2(lease,&d));
+        assert(d.uniforms[0].blocks[0].bytes==16380 && d.uniforms[0].blocks[0].offset==offsets[slot]);
+        opengpu_native_graphics_source_destroy_v2(lease);
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+        graphics_bounds_reply=0;
+        assert(!opengpu_native_graphics_source_create_v2(pipe,p) && resources[slot]->reference.count==refs);
         for(unsigned i=0;i<36;i++)pipe_resource_reference(&resources[i],NULL);
         pipe_resource_reference(&original,NULL);
     }

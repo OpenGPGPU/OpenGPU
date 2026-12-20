@@ -168,6 +168,35 @@ void native_five_test(struct opengpu_native_five_link *link,const char *output,u
     opengpu_native_five_source_destroy(second);
     cb.buffer_size=16380;sink->set_constant_buffer(sink,PIPE_SHADER_GEOMETRY,1,false,&cb);
     unsigned refs=original->reference.count;assert(!opengpu_native_five_source_create(p,cache)&&original->reference.count==refs);
+    /* The link API uses TGSI processors. The sink uses Gallium stages. */
+    const enum pipe_shader_type stages[5] = {PIPE_SHADER_VERTEX, PIPE_SHADER_TESS_CTRL,
+        PIPE_SHADER_TESS_EVAL, PIPE_SHADER_GEOMETRY, PIPE_SHADER_FRAGMENT};
+    for (unsigned s=0; s<5; s++) {
+        unsigned b=opengpu_native_five_binding(link,five_stages[s],0);
+        cb.buffer_offset=offsets[b]+64;
+        cb.buffer_size=4*(s+1);
+        sink->set_constant_buffer(sink,stages[s],1,false,&cb);
+    }
+    /* The earlier lease retains four replaced views. GS had already
+     * been rebound before counting the original references. */
+    assert(original->reference.count==refs+4);
+    graphics_bounds_reply=1;
+    assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+    second=opengpu_native_five_source_create(p,cache);
+    assert(second && !opengpu_native_five_source_describe(second,&changed));
+    assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+    graphics_bounds_reply=0;
+    assert(!opengpu_native_five_source_create(p,cache));
+    for (unsigned s=0; s<5; s++) {
+        unsigned b=opengpu_native_five_binding(link,five_stages[s],0);
+        assert(changed.uniforms[s].blocks[0].handle==handle);
+        assert(changed.uniforms[s].blocks[0].offset==offsets[b]+64);
+        assert(changed.uniforms[s].blocks[0].bytes==4*(s+1));
+        assert(changed.uniforms[s].blocks[1].bytes==16384);
+    }
+    assert(!opengpu_native_five_source_describe(lease,&d) && !memcmp(&d,&saved,sizeof(d)));
+    opengpu_native_five_source_destroy(second);
+    assert(original->reference.count==refs+4);
     struct pipe_context *other=screen->context_create(screen,NULL,0);assert(other);
     struct opengpu_native_five_constants *foreign=opengpu_native_five_constants_create(other);assert(foreign);
     assert(!opengpu_native_five_source_create(p,foreign));opengpu_native_five_constants_destroy(foreign);other->destroy(other);

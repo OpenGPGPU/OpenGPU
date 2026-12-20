@@ -1271,9 +1271,9 @@ static int native_source_view(struct pipe_opengpu_screen *screen,
     *output=result;return 0;
 }
 
-int pipe_opengpu_native_uniform_plan(struct pipe_opengpu_screen *screen,
-    const struct pipe_opengpu_uniform_view views[2][13],
-    const unsigned required_bytes[2][13], struct pipe_opengpu_native_uniform_plan *out)
+static int native_uniform_plan(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view views[2][13], const unsigned required_bytes[2][13],
+    bool bounded, struct pipe_opengpu_native_uniform_plan *out)
 {
     struct pipe_opengpu_native_uniform_plan plan = {0};
     if (!screen || !views || !required_bytes || !out) goto invalid;
@@ -1291,7 +1291,8 @@ int pipe_opengpu_native_uniform_plan(struct pipe_opengpu_screen *screen,
         /* GUC's 256-byte alignment applies to the copied private target.
          * The original source view remains a four-byte GEM window. */
         if ((view->offset & 3) || (view->bytes & 3) ||
-            view->bytes < need || view->bytes > maximum || view->offset > size || view->bytes > size - view->offset)
+            !view->bytes || ((!bounded || !slot) && view->bytes < need) ||
+            view->bytes > maximum || view->offset > size || view->bytes > size - view->offset)
             goto invalid;
         if (!slot) { plan.defaults[stage] = *view; continue; }
         unsigned index;
@@ -1313,14 +1314,23 @@ invalid:
     errno = EINVAL; return -1;
 }
 
-int pipe_opengpu_native_uniform_stages_checked(struct pipe_opengpu_screen *screen,
+int pipe_opengpu_native_uniform_plan(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view views[2][13],
+    const unsigned required_bytes[2][13], struct pipe_opengpu_native_uniform_plan *out)
+{
+    return native_uniform_plan(screen, views, required_bytes, false, out);
+}
+
+int pipe_opengpu_native_uniform_stages_for_draw(struct pipe_opengpu_screen *screen,
     const struct pipe_opengpu_uniform_view views[2][13], const unsigned required_bytes[2][13],
-    struct drm_opengpu_native_uniform_stage stages[2])
+    int bounded, int query_layout, struct drm_opengpu_native_uniform_stage stages[2])
 {
     struct pipe_opengpu_native_uniform_plan plan;
+    struct opengpu_native_shader_layout layout;
     struct drm_opengpu_native_uniform_stage prepared[2] = {0};
     if (!stages) { errno = EINVAL; return -1; }
-    if (pipe_opengpu_native_uniform_plan(screen,views,required_bytes,&plan)) return -1;
+    if (native_uniform_plan(screen, views, required_bytes, bounded, &plan) ||
+        (query_layout && pipe_opengpu_screen_native_layout(screen, &layout))) return -1;
     for (unsigned stage = 0; stage < 2; stage++) {
         prepared[stage].active_mask = plan.active_mask[stage];
         for (unsigned slot = 0; slot < 13; slot++) if (required_bytes[stage][slot]) {
@@ -1333,16 +1343,18 @@ int pipe_opengpu_native_uniform_stages_checked(struct pipe_opengpu_screen *scree
     memcpy(stages,prepared,sizeof(prepared)); return 0;
 }
 
+int pipe_opengpu_native_uniform_stages_checked(struct pipe_opengpu_screen *screen,
+    const struct pipe_opengpu_uniform_view views[2][13], const unsigned required[2][13],
+    struct drm_opengpu_native_uniform_stage stages[2])
+{
+    return pipe_opengpu_native_uniform_stages_for_draw(screen, views, required, false, false, stages);
+}
+
 int pipe_opengpu_native_uniform_stages(struct pipe_opengpu_screen *screen,
     const struct pipe_opengpu_uniform_view views[2][13],const unsigned required[2][13],
     struct drm_opengpu_native_uniform_stage stages[2])
 {
-    struct opengpu_native_shader_layout layout;
-    struct pipe_opengpu_native_uniform_plan plan;
-    if(!stages){errno=EINVAL;return -1;}
-    if(pipe_opengpu_native_uniform_plan(screen,views,required,&plan) ||
-        pipe_opengpu_screen_native_layout(screen,&layout))return -1;
-    return pipe_opengpu_native_uniform_stages_checked(screen,views,required,stages);
+    return pipe_opengpu_native_uniform_stages_for_draw(screen, views, required, false, true, stages);
 }
 
 int pipe_opengpu_uniform_view_validate(const struct pipe_opengpu_screen *screen,

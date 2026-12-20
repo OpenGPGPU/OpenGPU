@@ -122,5 +122,5 @@ int opengpu_native_tess_constant_sources(struct opengpu_native_tess_constants *c
     return -1;
     }
     for(unsigned s=0;s<2;s++)for(unsigned i=0;i<13;i++)views[s][i]=c->buffers[s][i].view;
-    return pipe_opengpu_native_uniform_stages_checked(opengpu_screen_gpu(c->source->screen),views,required,out);
+    return opengpu_native_uniform_stages(c->source, views, required, false, out);
 }
