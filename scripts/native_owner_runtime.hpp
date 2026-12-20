@@ -1187,7 +1187,7 @@ template<class Sim>
 void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const std::filesystem::path &session,const PtePages &pte,uint64_t count,
     std::chrono::milliseconds timeout=std::chrono::minutes(5),uint64_t completed_read_faults=0,
-    uint64_t completed_write_faults=0) {
+    uint64_t completed_write_faults=0,uint32_t required_idle_asid=0) {
   require(agent.traffic.read_faults==completed_read_faults && agent.traffic.write_faults==completed_write_faults,
     "cleanup began with unexpected physical fault history");
   wait_input(session/"cleanup.begin",session,timeout);
@@ -1197,6 +1197,7 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
   }
   Memory expected=memory;const auto traffic=agent.traffic;
   unsigned sequence=0;uint64_t clears=0,shootdowns=0;bool context_closed=false;
+  bool idle_flushed=false;
   for(;;) {
     const auto stem="cleanup-"+std::to_string(sequence);
     const auto trace=session/(stem+".trace"),done=session/"cleanup.done";
@@ -1222,6 +1223,12 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
       else {
         bus.action(a);
         shootdowns+=a.kind==Kind::write && a.address==GPU_REG_UCMD_TLB_FLUSH;
+        if(required_idle_asid && a.kind==Kind::write && a.address==GPU_REG_UCMD_TLB_FLUSH &&
+           a.value!=GPU_TLB_FLUSH_FULL &&
+           ((a.value>>GPU_TLB_FLUSH_ASID_SHIFT)&GPU_TLB_FLUSH_ASID_MASK)==required_idle_asid) {
+          require(!idle_flushed && pte.empty_roots.count(required_idle_asid),"invalid idle peer shootdown");
+          idle_flushed=true;
+        }
       }
     }
     for(unsigned n=0;n<8;n++)bus.step();
@@ -1242,6 +1249,7 @@ void cleanup_records(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     require(sequence<65535,"cleanup exceeded its batch bound");++sequence;
   }
   require(clears && shootdowns && context_closed,"cleanup lacks real owner revocation or final context shutdown");
+  require(!required_idle_asid || idle_flushed,"cleanup omitted the original idle peer ASID");
   pte.revoked(memory);verify_readonly(expected,memory,{});
   atomic_json(session/"cleanup.json",[&](auto &out) {
     out<<"{\"phase\":\"cleanup\",\"ownerCleanupObserved\":true,\"contextCleanupObserved\":true,\"records\":"<<count
