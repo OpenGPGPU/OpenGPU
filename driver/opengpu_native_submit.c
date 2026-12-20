@@ -625,6 +625,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         .layered=layered,.layered_plans=layered?records[4]:NULL,
         .fragment_buffers=buffered && !images?records[7]:NULL,.fragment_resources=images?records[7]:NULL,
         .fragment_buffer_count=buffer_count,
+        .fragment_image_features=images?gpu->hw.compute_resource_flags:0,
         .fragment_buffer_bounds=!!(flags&OPENGPU_FRAGMENT_BUFFER_BOUNDS),
         .resources=records[5],.resource_count=args->resource_count,.context=args->context_id,
         .capacity=gpu->hw.native_sources.capacity,.engines=gpu->hw.native_sources.engines,

@@ -122,6 +122,7 @@ struct native_kernel_session *native_sample_preflight_session(unsigned context,
         session->profile->word_count = OPENGPU_NATIVE_SAMPLE_OBSERVATIONS;
         session->profile->capabilities = runtime->capabilities;
         session->gpu.hw.capabilities = runtime->capabilities;
+        session->gpu.hw.compute_resource_flags = native_profile_read(session->profile, OPENGPU_COMPUTE_RESOURCE_REG_FLAGS);
         session->gpu.hw.native_sources = runtime->limits;
         session->gpu.hw.native_layered_transport = true;
         session->gpu.hw.native_sample_transport = true;

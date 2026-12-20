@@ -78,6 +78,31 @@ static int reloc(struct opengpu_private_snapshot *o,u32 from,u64 offset,u32 word
 
 #include "opengpu_native_fragment_buffers.inc"
 
+static int fragment_image_permissions(const struct opengpu_native_job_source *s, u32 state,
+    struct opengpu_native_program_profile *profile)
+{
+    const u32 features=s->fragment_image_features;
+    if(!s->fragment_resources)return 0;
+    profile->fragment_image_readable=opengpu_native_job_image_mask(s,state,OPENGPU_COMPUTE_IMAGE_READ);
+    profile->fragment_image_writable=opengpu_native_job_image_mask(s,state,OPENGPU_COMPUTE_IMAGE_WRITE);
+    for(unsigned i=0;i<OPENGPU_COMPUTE_IMAGE_UNITS;i++){
+        const struct drm_opengpu_compute_image_view *v=&s->fragment_resources[state].images[i];
+        const u32 bit=1u<<i;
+        if(!v->slot)continue;
+        if(v->target==OPENGPU_TEXTURE_BUFFER_TARGET){
+            if(!(features&OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1))return -EOPNOTSUPP;
+            profile->fragment_buffer_images|=bit;
+        }
+        if(!(features&OPENGPU_COMPUTE_RESOURCE_IMAGE_ATOMICS) ||
+           !(profile->fragment_image_readable & profile->fragment_image_writable & bit))continue;
+        if(v->image_format==OPENGPU_TEXTURE_FORMAT_R32UI || v->image_format==OPENGPU_TEXTURE_FORMAT_R32I)
+            profile->fragment_image_atomics|=bit;
+        if(v->image_format==OPENGPU_TEXTURE_FORMAT_R32F && (features&OPENGPU_COMPUTE_RESOURCE_IMAGE_FLOAT_EXCHANGE))
+            profile->fragment_float_exchange|=bit;
+    }
+    return 0;
+}
+
 static int validate_draw_feedback(const struct opengpu_native_feedback_source *feedback,
     const struct drm_opengpu_native_program_view *program, const void *draw,
     const struct opengpu_native_job_copy *copy)
@@ -329,8 +354,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
         if(s->fragment_buffer_count){
             const struct drm_opengpu_native_fragment_buffers *b=opengpu_native_job_fragment_buffers(s,p->state_handle);
-            profile.fragment_image_readable=opengpu_native_job_image_mask(s,p->state_handle,OPENGPU_COMPUTE_IMAGE_READ);
-            profile.fragment_image_writable=opengpu_native_job_image_mask(s,p->state_handle,OPENGPU_COMPUTE_IMAGE_WRITE);
+            ret=fragment_image_permissions(s,p->state_handle,&profile);
+            if(ret)goto done;
             profile.fragment_readable=b->readable;
             profile.fragment_writable=b->writable;
             profile.fragment_counter=b->counter.handle!=0;

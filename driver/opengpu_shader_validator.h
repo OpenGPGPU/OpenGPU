@@ -1361,6 +1361,7 @@ struct opengpu_shader_fragment_buffers {
     opengpu_shader_u32 readable, writable;
     bool counter;
     opengpu_shader_u32 image_readable, image_writable;
+    opengpu_shader_u32 image_atomics, image_float_exchange, buffer_images;
 };
 
 static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer_images_proofs(
@@ -1426,6 +1427,9 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     const bool fragment_images = buffers && (buffers->image_readable || buffers->image_writable);
     if (buffers && (((buffers->readable | buffers->writable |
                       buffers->image_readable | buffers->image_writable) & ~15u) ||
+        ((buffers->image_atomics | buffers->image_float_exchange) &
+            ~(buffers->image_readable & buffers->image_writable)) ||
+        (buffers->buffer_images & ~(buffers->image_readable | buffers->image_writable)) ||
         !(buffers->readable || buffers->writable || buffers->counter || fragment_images)))
         return false;
     if (checked_texture && !native_graphics_profile &&
@@ -2381,7 +2385,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 /* Atomic operands and compare value are captured in pair 2;
                  * the image service checks format, bounds and permissions. */
                 if (!((image_enabled && image_atomics_enabled) ||
-                      (buffers && (buffers->image_readable & buffers->image_writable))) || !unmasked ||
+                      (buffers && (buffers->image_atomics || (!funct3 && buffers->image_float_exchange)))) ||
+                    !unmasked ||
                     !state.vector_length || !vector_defined[rs1] ||
                     !vector_defined[rs2] || (state.image_parameter_pairs & 7u) != 7u)
                     return false;
@@ -2395,7 +2400,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (function == 27u) {
                 /* A metadata-only buffer size query takes direct operands;
                  * it neither consumes parameter nor grants load-result credit. */
-                if (!((image_enabled && buffer_image_size_enabled) || fragment_images) ||
+                if (!((image_enabled && buffer_image_size_enabled) || (buffers && buffers->buffer_images)) ||
                     !unmasked || funct3 || !state.vector_length ||
                     !vector_defined[rs1] || !vector_defined[rs2]) return false;
                 vector_defined[rd] = true;

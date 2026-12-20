@@ -28,7 +28,6 @@ static void native_mmio_progress(struct opengpu_device *);
 static void native_mmio_dma_wmb(void);
 #define OPENGPU_MMU_TEST_HW_EXTRA \
     void *native_mmio; \
-    u32 compute_resource_flags; \
     bool compute_texture_transport,compute_storage_transport,compute_image_transport; \
     bool compute_counter_transport,compute_uniform_transport,compute_indirect_transport; \
     bool reset_pending;unsigned int aborting; \

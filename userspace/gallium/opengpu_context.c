@@ -8740,7 +8740,10 @@ int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
     struct drm_opengpu_native_fragment_buffers *result = &resources.buffers;
     result->readable = usage->reads;
     result->writable = usage->writes;
-    if (units && !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+    struct pipe_opengpu_screen *screen = opengpu_screen_gpu(pipe->screen);
+    if ((units && !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(screen))) ||
+        (images->atomics && !pipe_opengpu_screen_compute_image_atomics(screen)) ||
+        (images->float_exchange && !pipe_opengpu_screen_compute_image_float_exchange(screen))) {
         errno = EOPNOTSUPP; return -1;
     }
     if (ctx->fs_image_errors & units) { errno = EINVAL; return -1; }
@@ -8749,6 +8752,8 @@ int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
         if (!(units & bit)) continue;
         const struct pipe_image_view *v = &ctx->fs_image_views[i];
         struct drm_opengpu_compute_image_view *view = &resources.images[i];
+        if (images->targets[i] == OPENGPU_TEXTURE_BUFFER_TARGET &&
+            !pipe_opengpu_screen_compute_buffer_images(screen)) { errno = EOPNOTSUPP; return -1; }
         if (!v->resource || !opengpu_gallium_image_for_shader(view, i+1, v, images->targets[i]) ||
             view->image_format != images->formats[i] ||
             ((images->reads & bit) && !(v->access & PIPE_IMAGE_ACCESS_READ)) ||

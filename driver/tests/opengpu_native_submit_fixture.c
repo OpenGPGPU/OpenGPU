@@ -758,6 +758,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     s=native_kernel_session_create(id);if(!s)return NULL;
     s->profile=malloc(sizeof(*p));if(!s->profile){native_kernel_session_destroy(s);return NULL;}
     *s->profile=*p;s->gpu.hw.capabilities=p->capabilities;
+    s->gpu.hw.compute_resource_flags=native_profile_read(s->profile,OPENGPU_COMPUTE_RESOURCE_REG_FLAGS);
     s->gpu.hw.native_sources.available=p->limits.available;
     s->gpu.hw.native_sources.uniform_bounds=p->limits.uniform_bounds;
     s->gpu.hw.native_sources.fragment_buffers=p->limits.fragment_buffers;
@@ -1535,6 +1536,20 @@ static void test_native_fragment_images(void)
     BAD_IMAGE(flags,OPENGPU_COMPUTE_IMAGE_READ|16);
     BAD_IMAGE(pad,1);
 #undef BAD_IMAGE
+    /* Dynamic image operations still require a compatible per-state grant.
+     * All typed load/store validation survives loss of the atomic service. */
+    *v=valid;
+    v->flags|=OPENGPU_COMPUTE_IMAGE_WRITE;
+    word(original_handle(s,code)->gem.vaddr,64+4*4,0x2221202b);
+    word(original_handle(s,code)->gem.vaddr,64+4*5,0x5e2111ab);
+    const u32 features=s->gpu.hw.compute_resource_flags;
+    s->gpu.hw.compute_resource_flags &= ~OPENGPU_COMPUTE_RESOURCE_IMAGE_ATOMICS;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    s->gpu.hw.compute_resource_flags = features;
+    v->image_format=v->storage_format=OPENGPU_TEXTURE_FORMAT_RGBA32UI;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    word(original_handle(s,code)->gem.vaddr,64+4*4,fs[4]);
+    word(original_handle(s,code)->gem.vaddr,64+4*5,fs[5]);
     *v=valid;
     res.images[1]=valid;
     res.images[1].flags=OPENGPU_COMPUTE_IMAGE_WRITE;
