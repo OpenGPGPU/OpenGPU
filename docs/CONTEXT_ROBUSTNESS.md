@@ -271,10 +271,18 @@ retain independent defaults.
 The Mesa 22.3.6 Linux ASan/UBSan fixture passed with each of the six
 capabilities withheld in turn, then with all present. It checked all six
 downgrade attempts, graphics and fragment flags and isolation from an
-ordinary context. This CPU test uses modeled capability replies. It does
-not verify device execution or advertise public robust access.
+ordinary context. A second test submitted an ESSL compute shader with
+textures, storage, an image, a uniform block and a counter. Direct and
+indirect launches carried both compute flags and marked texture roots
+without private overrides. Losing buffer support on a reused compute
+context or fetch support on recreation stopped submission before resource
+binding. Restoring support allowed the indirect retry. These CPU tests
+use modeled capability replies. Device execution and public robust access
+remain open.
 
 ```sh
 python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
   --build "$(mktemp -d)/graphics" --native-kernel-root "$PWD"
+python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize \
+  --build "$(mktemp -d)/textures"
 ```

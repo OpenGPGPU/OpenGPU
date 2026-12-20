@@ -9104,6 +9104,12 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         counter_view.bytes = ctx->cs_counter.buffer_size;
         counter_view.count = MIN2(ctx->cs_counter.buffer_size / 4u, 8u);
     }
+    /* Reusing a compute context skips the policy setters below. Reject a
+     * lost buffer capability before changing any resource bindings. */
+    if (ctx->cs_gpu && ctx->robust_access && !pipe_opengpu_screen_compute_buffer_bounds(screen)) {
+        errno = EOPNOTSUPP;
+        goto reset;
+    }
     if (!ctx->cs_gpu) {
         ctx->cs_gpu = pipe_opengpu_context_create(screen);
         if (!ctx->cs_gpu) goto fail;
