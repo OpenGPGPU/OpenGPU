@@ -55,8 +55,59 @@ class TypedTileRenderPipeline(
     checkedFragmentTextures: Boolean = false,
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
-    rasterCenterCoverage: Boolean = false
+    rasterCenterCoverage: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      p: VertexShaderStageConfig,
+      f: FragmentShaderConfig,
+      shared: SharedCuShaderConfig,
+      g: GraphicsConfig,
+      viewport: Fp32ViewportConfig,
+      storage: TypedTileColorConfig,
+      useSramBlackBoxes: Boolean,
+      payload: Option[ShaderPayloadConfig],
+      payloadOwner: Int,
+      preparedGeometry: Boolean,
+      groupedTexture: Boolean,
+      transformFeedback: Boolean,
+      geometryInput: Boolean,
+      fragmentImageAvailable: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      checkedFragmentTextures: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      rasterCenterCoverage: Boolean
+  ) = this(
+      config,
+      p,
+      f,
+      shared,
+      g,
+      viewport,
+      storage,
+      useSramBlackBoxes,
+      payload,
+      payloadOwner,
+      preparedGeometry,
+      groupedTexture,
+      transformFeedback,
+      geometryInput,
+      fragmentImageAvailable,
+      sampleShading,
+      primitiveIdInput,
+      geometryMaskControl,
+      checkedFragmentTextures,
+      fragmentInterpolationAvailable,
+      rasterSampleMask,
+      rasterCenterCoverage,
+      false
+    )
+
   def this(
       config: GpuConfig,
       p: VertexShaderStageConfig,
@@ -164,10 +215,12 @@ class TypedTileRenderPipeline(
         sharedConfig.taskIdWidth,
         sharedConfig.numComputeUnits,
         imageAvailable = fragmentImageAvailable,
-        fragmentInterpolationAvailable = fragmentInterpolationAvailable
+        fragmentInterpolationAvailable = fragmentInterpolationAvailable,
+        fragmentBuffersAvailable = fragmentBuffersAvailable
       )
     )
     val fragmentImageTask = if (fragmentImageAvailable) Some(Input(new ShaderImageTask)) else None
+    val fragmentBuffers = Option.when(fragmentBuffersAvailable)(Input(new opengpu.system.FragmentBufferTasks))
     val fragmentTextures = Option.when(checkedFragmentTextures)(Input(new SixStageTextureStageResources))
     val fragmentInterpolationVersion = Option.when(fragmentInterpolationAvailable)(Input(UInt(8.W)))
     val payload = payloadConfig.map(q => Vec(2, new FragmentPayloadPort(config, q)))
@@ -200,6 +253,7 @@ class TypedTileRenderPipeline(
       earlyDepthInput = true,
       geometryInput = geometryInput,
       fragmentImageAvailable = fragmentImageAvailable,
+      fragmentBuffersAvailable = fragmentBuffersAvailable,
       sampleShading = sampleShading,
       primitiveIdInput = primitiveIdInput,
       geometryMaskControl = geometryMaskControl,
@@ -212,12 +266,17 @@ class TypedTileRenderPipeline(
   io.fragmentInterpolationVersion.foreach { version =>
     source.io.fragmentInterpolationVersion.get := RegEnable(version, io.draw.fire)
   }
-  private val fragmentImage = if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture)) else None
+  private val fragmentImage =
+    if (fragmentImageAvailable) Some(Module(new GraphicsImageDrawCapture(fragmentBuffersAvailable))) else None
   fragmentImage.foreach { c =>
     c.io.capture := io.draw.fire; c.io.task := io.fragmentImageTask.get
     c.io.identity := io.draw.bits.shaders.fragment.identity
     c.io.sideEffectFree := io.draw.bits.shaders.fragment.earlyDepthSafe
     source.io.fragmentImageTask.get := c.io.captured
+    io.fragmentBuffers.foreach { buffers =>
+      c.io.fragmentBuffers.get := buffers
+      source.io.fragmentBuffers.get := c.io.capturedBuffers.get
+    }
   }
   if (transformFeedback) {
     val scope = Reg(new TransformFeedbackScope)

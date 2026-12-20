@@ -23,15 +23,35 @@ class TypedTileFragmentImageElaborationSpec extends AnyFlatSpec {
     val f = FragmentShaderConfig(1, 4)
     val shared = SharedCuShaderConfig(1)
     val g = GraphicsConfig(screenWidth = 8, screenHeight = 8)
-    for (prepared <- Seq(false, true)) {
+    for (prepared <- Seq(false, true); buffers <- Seq(false, true)) {
       val tile = ChiselStage.emitCHIRRTL(
-        new TypedTileRenderPipeline(config, p, f, shared, g, preparedGeometry = prepared, fragmentImageAvailable = true)
+        new TypedTileRenderPipeline(
+          config,
+          p,
+          f,
+          shared,
+          g,
+          preparedGeometry = prepared,
+          fragmentImageAvailable = true,
+          fragmentBuffersAvailable = buffers
+        )
       )
       assert(tile.contains("fragmentImageTask"))
       val image = ChiselStage.emitCHIRRTL(
-        new TypedTileImagePipeline(config, p, f, shared, g, preparedGeometry = prepared, fragmentImageAvailable = true)
+        new TypedTileImagePipeline(
+          config,
+          p,
+          f,
+          shared,
+          g,
+          preparedGeometry = prepared,
+          fragmentImageAvailable = true,
+          fragmentBuffersAvailable = buffers
+        )
       )
       assert(image.contains("fragmentImageTask"))
+      assert(tile.contains("fragmentBuffers") == buffers)
+      assert(image.contains("fragmentBuffers") == buffers)
     }
   }
 
@@ -44,10 +64,12 @@ class TypedTileFragmentImageElaborationSpec extends AnyFlatSpec {
         SharedCuShaderConfig(1),
         GraphicsConfig(screenWidth = 8, screenHeight = 8),
         preparedGeometry = true,
-        fragmentImageAvailable = true
+        fragmentImageAvailable = true,
+        fragmentBuffersAvailable = true
       )
     )
     assert(rtl.contains("fragmentImageTask"))
+    assert(rtl.contains("fragmentBuffers"))
   }
 
   it should "reject an image identity mismatch at tile draw admission" in {
@@ -63,7 +85,8 @@ class TypedTileFragmentImageElaborationSpec extends AnyFlatSpec {
         SharedCuShaderConfig(1),
         g,
         preparedGeometry = true,
-        fragmentImageAvailable = true
+        fragmentImageAvailable = true,
+        fragmentBuffersAvailable = true
       )
     ) { d =>
       def bind(): Unit = {
@@ -80,19 +103,40 @@ class TypedTileFragmentImageElaborationSpec extends AnyFlatSpec {
         d.io.draw.bits.version.poke(1.U); d.io.draw.bits.tests.version.poke(1.U)
         d.io.fragmentImageTask.get.enabled.poke(true.B)
       }
+      def submit(): Unit = {
+        d.io.draw.valid.poke(true.B)
+        d.clock.step()
+        d.io.draw.valid.poke(false.B)
+      }
+      def rejected(): Unit = {
+        var n = 0
+        while (!d.io.drawCompletion.valid.peek().litToBoolean && n < 200) {
+          d.io.shared.launch.valid.expect(false.B)
+          d.clock.step()
+          n += 1
+        }
+        assert(n < 200, "invalid draw did not retire")
+        d.io.drawCompletion.bits.status.expect(1.U)
+        d.io.drawCompletion.bits.faultStage.expect(1.U)
+      }
       bind()
-      d.io.draw.valid.poke(true.B); d.clock.step(); d.io.draw.valid.poke(false.B)
+      submit()
       d.clock.step(2); d.io.drawCompletion.valid.expect(false.B)
       bind()
       d.io.fragmentImageTask.get.table.identity.context.poke(9.U)
-      d.io.draw.valid.poke(true.B); d.clock.step(); d.io.draw.valid.poke(false.B)
+      submit()
       d.io.fragmentImageTask.get.table.identity.context.poke(0.U)
-      var n = 0
-      while (!d.io.drawCompletion.valid.peek().litToBoolean && n < 200) {
-        d.io.shared.launch.valid.expect(false.B); d.clock.step(); n += 1
-      }
-      assert(n < 200, "invalid draw did not retire")
-      d.io.drawCompletion.bits.status.expect(1.U); d.io.drawCompletion.bits.faultStage.expect(1.U)
+      rejected()
+      bind()
+      val counter = d.io.fragmentBuffers.get.counter
+      counter.enabled.poke(true.B)
+      counter.table.version.poke(1.U)
+      counter.table.base.poke(0x8000.U)
+      counter.table.limit.poke(0x8040.U)
+      counter.table.identity.pass.poke(9.U)
+      submit()
+      counter.table.identity.pass.poke(0.U)
+      rejected()
     }
   }
 }
