@@ -29,7 +29,8 @@ final case class NativeAlignmentHostConfig(
     nativeSampleAlphaToCoverage: Boolean = false,
     computeBufferBoundsAvailable: Boolean = false,
     computeTexelFetchBoundsAvailable: Boolean = false,
-    graphicsTexelFetchBoundsAvailable: Boolean = false
+    graphicsTexelFetchBoundsAvailable: Boolean = false,
+    graphicsUniformBoundsAvailable: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -42,6 +43,10 @@ final case class NativeAlignmentHostConfig(
     "native and tessellation renderers require the complete shared payload owner set"
   )
 
+  require(
+    !graphicsUniformBoundsAvailable || nativeProtectedSources,
+    "graphics uniform bounds require protected native sources"
+  )
   require(
     !graphicsTexelFetchBoundsAvailable || nativeProtectedSources,
     "graphics texel fetch bounds require protected native sources"
@@ -165,7 +170,7 @@ final case class NativeAlignmentHostConfig(
         NativeTransformFeedbackCapabilities.words(5 + 4 * native.vertex.varyings)
       ) ++
       block(NativePrimitiveQueryCapabilities.base, NativePrimitiveQueryCapabilities.words) ++
-      block(NativeUniformCapabilities.base, NativeUniformCapabilities.words) ++
+      block(NativeUniformCapabilities.base, NativeUniformCapabilities.hostWords(graphicsUniformBoundsAvailable)) ++
       (if (native.storage.nativeAdvancedDraws)
          block(NativeAdvancedBlendCapabilities.base, NativeAdvancedBlendCapabilities.words)
        else Vector.empty) ++
@@ -306,5 +311,6 @@ class NativeAlignmentHostSystemAxi(
       jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures,
       computeBufferBoundsAvailable = profile.computeBufferBoundsAvailable,
       computeTexelFetchBoundsAvailable = profile.computeTexelFetchBoundsAvailable,
-      graphicsTexelFetchBoundsAvailable = profile.graphicsTexelFetchBoundsAvailable
+      graphicsTexelFetchBoundsAvailable = profile.graphicsTexelFetchBoundsAvailable,
+      graphicsUniformBoundsAvailable = profile.graphicsUniformBoundsAvailable
     )

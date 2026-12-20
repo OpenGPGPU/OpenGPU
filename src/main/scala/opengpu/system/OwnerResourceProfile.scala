@@ -125,6 +125,14 @@ object OwnerResourceProfile {
   val boundedTexelJointGeometryStage: NativeAlignmentHostConfig =
     boundedVertexJointGeometryStage.copy(graphicsTexelFetchBoundsAvailable = true)
 
+  // Keep discovery opt-in. Submission owners still choose each policy separately.
+  val boundedResourceJointGeometryStage: NativeAlignmentHostConfig =
+    boundedTexelJointGeometryStage.copy(
+      computeBufferBoundsAvailable = true,
+      computeTexelFetchBoundsAvailable = true,
+      graphicsUniformBoundsAvailable = true
+    )
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.
