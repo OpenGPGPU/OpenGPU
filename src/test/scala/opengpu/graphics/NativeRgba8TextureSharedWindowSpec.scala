@@ -11,16 +11,18 @@ class NativeRgba8TextureSharedWindowSpec extends AnyFlatSpec {
   private case class Issued(pair: Int, row: BigInt, token: Int, generation: Int, poisoned: Boolean)
   private class Driver(val d: NativeRgba8TextureSharedWindow) {
     zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B); d.io.allow.poke(true.B)
-    val offers = Array.fill[Option[Query]](3)(None)
-    val targets = Array.fill(3)(0); val responseReady = Array.fill(3)(false)
-    val expected = Vector.fill(3)(mutable.Queue.empty[(Query, Int)])
-    val retired = Vector.fill(3)(mutable.ArrayBuffer.empty[(Int, Int)])
-    val accepted = Vector.fill(3)(mutable.ArrayBuffer.empty[Query])
+    private val clients = d.io.client.length
+    private val pairs = d.io.child.length
+    val offers = Array.fill[Option[Query]](clients)(None)
+    val targets = Array.fill(clients)(0); val responseReady = Array.fill(clients)(false)
+    val expected = Vector.fill(clients)(mutable.Queue.empty[(Query, Int)])
+    val retired = Vector.fill(clients)(mutable.ArrayBuffer.empty[(Int, Int)])
+    val accepted = Vector.fill(clients)(mutable.ArrayBuffer.empty[Query])
     val issued = mutable.ArrayBuffer.empty[Issued]
-    val childrenReady = Array.fill(2)(true)
-    val replyOffers = Array.fill[Option[(Issued, Int)]](2)(None)
+    val childrenReady = Array.fill(pairs)(true)
+    val replyOffers = Array.fill[Option[(Issued, Int)]](pairs)(None)
     var replyStalls = 0
-    val held = Array.fill[Option[BigInt]](3)(None)
+    val held = Array.fill[Option[BigInt]](clients)(None)
     var cycle = 0
     def offer(c: Int, q: Query, pair: Int = 0, status: Int = 0): Unit = {
       assert(offers(c).isEmpty); offers(c) = Some(q); targets(c) = pair; expected(c).enqueue((q, status))
@@ -31,7 +33,7 @@ class NativeRgba8TextureSharedWindowSpec extends AnyFlatSpec {
       replies.foreach { case (r, status) =>
         assert(replyOffers(r.pair).isEmpty); replyOffers(r.pair) = Some((r, status))
       }
-      for (c <- 0 until 3) {
+      for (c <- 0 until clients) {
         val p = d.io.client(c); p.request.valid.poke(offers(c).nonEmpty.B)
         offers(c).foreach { q =>
           zero(p.request.bits); identity(p.request.bits.lookup.table.identity)
@@ -40,7 +42,7 @@ class NativeRgba8TextureSharedWindowSpec extends AnyFlatSpec {
         }
         d.io.target(c).poke(targets(c).U); p.response.ready.poke(responseReady(c).B)
       }
-      for (n <- 0 until 2) {
+      for (n <- 0 until pairs) {
         val p = d.io.child(n); p.request.ready.poke(childrenReady(n).B); p.response.valid.poke(false.B)
         replyOffers(n).foreach { case (r, status) =>
           zero(p.response.bits); identity(p.response.bits.identity)
@@ -51,7 +53,7 @@ class NativeRgba8TextureSharedWindowSpec extends AnyFlatSpec {
           p.response.valid.poke(true.B)
         }
       }
-      for (c <- 0 until 3) {
+      for (c <- 0 until clients) {
         val p = d.io.client(c)
         held(c).foreach(v => { p.response.valid.expect(true.B); assert(p.response.bits.peek().litValue == v) })
         held(c) =
@@ -71,7 +73,7 @@ class NativeRgba8TextureSharedWindowSpec extends AnyFlatSpec {
           retired(c) += ((q.token, status))
         }
       }
-      for (n <- 0 until 2) {
+      for (n <- 0 until pairs) {
         val p = d.io.child(n)
         if (replyOffers(n).nonEmpty) {
           if (p.response.ready.peek().litToBoolean) replyOffers(n) = None
@@ -203,6 +205,37 @@ class NativeRgba8TextureSharedWindowSpec extends AnyFlatSpec {
       info(
         "NATIVE_SHARED_RESERVATIONS rows8=true clients3=true minimum2=true hotBorrower4=true otherClientsProgress=true borrowedRowReuse=true"
       )
+    }
+  }
+
+  it should "preserve every idle peer reservation behind a stalled joint texture client" in {
+    for (n <- 1 to 16) {
+      val minimum = NativeTextureWindowReservations.perClient(128, n)
+      assert(minimum >= 2 && minimum <= 4 && 128 - (n - 1) * minimum >= 96)
+      if (n <= 9) assert(minimum == 4)
+    }
+    val minimum = NativeTextureWindowReservations.perClient(128, 14)
+    simulate(new NativeRgba8TextureSharedWindow(14, 1, 128, minimum)) { d =>
+      val t = new Driver(d)
+      for (i <- 0 until 102) t.submit(0, Query(i, i))
+      t.offer(0, Query(128, 128))
+      t.result(0)
+      for (c <- 1 until 14; j <- 0 until 2) {
+        val i = 102 + (c - 1) * 2 + j
+        t.submit(c, Query(i, i))
+      }
+      t.until(t.issued.size == 128)
+      assert(t.issued.map(_.row).distinct.size == 128 && t.offers(0).nonEmpty)
+      for (c <- 1 until 14) t.responseReady(c) = true
+      for (i <- 102 until 128) t.result(i)
+      t.until(t.retired.tail.forall(_.size == 2))
+      assert(t.held(0).nonEmpty && t.offers(0).nonEmpty)
+      t.responseReady(0) = true
+      t.until(t.offers(0).isEmpty)
+      for (i <- 1 until 102) t.result(i)
+      t.result(128)
+      t.drain()
+      assert(t.retired(0).size == 103)
     }
   }
 
