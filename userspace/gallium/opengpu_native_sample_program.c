@@ -75,34 +75,48 @@ void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program 
     free(program);
 }
 
+enum fragment_resources {
+    fragment_uniforms,
+    fragment_textures,
+    fragment_buffers,
+};
+
 static int compile_fragment(const void *fs,unsigned words,unsigned version,bool interpolation,uint64_t center,
-    bool direct_textures,const struct opengpu_native_tess_texture_link *arrays,struct opengpu_native_ordinary_fragment *out)
+    enum fragment_resources resources,const struct opengpu_native_tess_texture_link *arrays,
+    struct opengpu_native_ordinary_fragment *out)
 {
-    if(direct_textures)
+    if(resources==fragment_buffers) return opengpu_native_fragment_uniform_compile_buffers(fs,words,version,interpolation,center,out);
+    if(resources==fragment_textures)
         return opengpu_native_fragment_uniform_compile_direct_textures(fs,words,version,interpolation,center,arrays,out);
     return opengpu_native_fragment_uniform_compile_ordinary(fs,words,version,interpolation,center,out);
 }
 
 static struct opengpu_native_sample_program *sample_program_create(struct pipe_context *pipe,
-    const void *vs,const void *fs,bool direct_textures,const struct opengpu_native_tess_texture_link *arrays,
-    bool allow_vertex_textures)
+    const void *vs,const void *fs,enum fragment_resources resources,
+    const struct opengpu_native_tess_texture_link *arrays,bool allow_vertex_textures)
 {
     struct opengpu_native_sample_runtime r;unsigned id;
     if(!vs||!fs){errno=EINVAL;return NULL;}
     if(opengpu_native_sample_context_runtime(pipe,&r,&id))return NULL;
+    const bool buffers = resources==fragment_buffers;
+    if(buffers && (!r.limits.fragment_buffers ||
+        !opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen))))) {
+        errno=EOPNOTSUPP;
+        return NULL;
+    }
     struct opengpu_native_runtime c=compiler_runtime(&r);
     const unsigned sample_builtins=OPENGPU_FRAGMENT_SAMPLE_ID|OPENGPU_FRAGMENT_SAMPLE_POSITION;
     const unsigned fs_words=tgsi_num_tokens(fs);
     const bool interpolation=opengpu_native_sample_fragment_interpolation(&r.limits);
     struct opengpu_native_ordinary_fragment sampled;
     const bool can_sample=!compile_fragment(fs,fs_words,OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,
-        interpolation,0,direct_textures,arrays,&sampled);
+        interpolation,0,resources,arrays,&sampled);
     const bool static_sample=can_sample&&
         (sampled.sample_varyings||(sampled.program.metadata.used_sysvals&sample_builtins));
     struct opengpu_native_sample_program *program=calloc(1,sizeof(*program));
     if(!program)return NULL;
     program->context=pipe;
-    const bool fragment_textures=can_sample && sampled.samplers.used;
+    const bool checked_resources=buffers || (can_sample && sampled.samplers.used);
     if(static_sample&&!sampled.center_varyings){
         program->sample=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&sampled,allow_vertex_textures);
         if(!program->sample)goto fail;
@@ -113,22 +127,22 @@ static struct opengpu_native_sample_program *sample_program_create(struct pipe_c
          * select distinct locations for the ordinary smooth inputs. */
         struct opengpu_native_ordinary_fragment centered;
         if(compile_fragment(fs,fs_words,OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE,
-            interpolation,sampled.center_varyings,direct_textures,arrays,&centered)){
+            interpolation,sampled.center_varyings,resources,arrays,&centered)){
             errno=ENOTSUP;
             goto fail;
         }
         program->sample_with_center_inputs=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&centered,allow_vertex_textures);
         if(!program->sample_with_center_inputs)goto fail;
     }else{
-        if (!fragment_textures)
+        if (!checked_resources)
             program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,NULL,allow_vertex_textures);
-        if(!program->pixel&&(fragment_textures||errno==ENOTSUP)){
+        if(!program->pixel&&(checked_resources||errno==ENOTSUP)){
             struct opengpu_native_ordinary_fragment pixel;
             bool compiled=!compile_fragment(fs,fs_words,OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,
-                interpolation,0,direct_textures,arrays,&pixel);
+                interpolation,0,resources,arrays,&pixel);
             if(!compiled && opengpu_native_sample_pixel_mask(&r.limits))
                 compiled=!compile_fragment(fs,fs_words,OPENGPU_NATIVE_SAMPLE_TRANSPORT_PIXEL_MASK_FRAGMENT_VERSION,
-                    interpolation,0,direct_textures,arrays,&pixel) &&
+                    interpolation,0,resources,arrays,&pixel) &&
                     pixel.program.metadata.writes_sample_mask;
             if(compiled) {
                 program->pixel=opengpu_native_graphics_program_create_checked(pipe,vs,fs,&c,&pixel,allow_vertex_textures);
@@ -155,13 +169,19 @@ fail:
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *pipe,
     const void *vs,const void *fs)
 {
-    return sample_program_create(pipe,vs,fs,false,NULL,false);
+    return sample_program_create(pipe,vs,fs,fragment_uniforms,NULL,false);
+}
+
+struct opengpu_native_sample_program *opengpu_native_sample_program_create_buffers(struct pipe_context *pipe,
+    const void *vs,const void *fs)
+{
+    return sample_program_create(pipe,vs,fs,fragment_buffers,NULL,false);
 }
 
 struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *pipe,
     const void *vs,const void *fs,const struct opengpu_native_tess_texture_link *arrays,bool allow_vertex_textures)
 {
-    return sample_program_create(pipe,vs,fs,true,arrays,allow_vertex_textures);
+    return sample_program_create(pipe,vs,fs,fragment_textures,arrays,allow_vertex_textures);
 }
 
 static bool dynamic_sample_rate(struct pipe_context *pipe,unsigned sample_mode)
@@ -241,6 +261,8 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     if(!pipe || !s || !sequence || !s->runtime || !s->job || !s->frame || !s->states ||
         !s->state_count || !s->out_syncobj || (s->draw_count && (!s->draws || !s->plans)) ||
         (s->textures && (!s->draw_count || !s->textures->count)) ||
+        (s->fragment_buffers && (!s->draw_count || s->textures || s->feedback_id)) ||
+        (s->fragment_buffer_bounds && !s->fragment_buffers) ||
         (s->feedback_id && !s->draw_count) || (s->feedback_flags && !s->feedback_id) ||
         (s->feedback_flags & ~OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD) ||
         (uint64_t)s->draw_count*2048>UINT32_MAX || (uint64_t)s->state_count*512>UINT32_MAX ||
@@ -264,9 +286,18 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     uint32_t flags=0;
     if(s->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
     if(flags && !r.limits.uniform_bounds){errno=EOPNOTSUPP;return -1;}
+    if(s->fragment_buffers) {
+        if(!r.limits.fragment_buffers ||
+            !opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+            errno=EOPNOTSUPP;
+            return -1;
+        }
+        if(s->fragment_buffer_bounds) flags|=OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+    }
     const struct drm_opengpu_submit_native_binned command={
         .flags=flags,
-        .version=s->feedback_id ? OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION :
+        .version=s->fragment_buffers ? OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION :
+            s->feedback_id ? OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION :
             s->textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION,
         .context_id=id,
         .in_syncobj=s->in_syncobj,.out_syncobj=s->out_syncobj,.job=(uintptr_t)&s->job->job,
@@ -276,6 +307,7 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
         .resources=(uintptr_t)s->frame->resources,.resource_count=s->frame->resource_count,
         .resource_stride=sizeof(*s->frame->resources),
         .reserved={(uintptr_t)&s->job->completion,
+            s->fragment_buffers ? (uintptr_t)s->fragment_buffers :
             s->feedback_id ? (uintptr_t)&feedback : (uintptr_t)s->textures}};
     return opengpu_native_submit(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)),&command,sequence);
 }

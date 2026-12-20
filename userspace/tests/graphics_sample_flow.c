@@ -213,6 +213,11 @@ static void sample_source_layout(struct graphics_sample_source_plan *proof,
 static int minimum_rate_ioctl(unsigned long request,void *argument)
 {
     assert(request==DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && native_session);
+    const struct drm_opengpu_submit_native_binned *cmd = argument;
+    if (cmd->version == OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION) {
+        assert(cmd->reserved[0] && cmd->reserved[1]);
+        assert(cmd->flags == 0 || cmd->flags == OPENGPU_FRAGMENT_BUFFER_BOUNDS);
+    } else assert(cmd->version == OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION);
     int error=native_kernel_submit(native_session,argument,NULL,NULL);
     if(!error)return 0;
     errno=-error;
@@ -229,6 +234,7 @@ static void submit_minimum_rate(const struct opengpu_native_draw_request *reques
     unsigned context;
     assert(!opengpu_native_sample_context_runtime(pipe,&runtime,&context));
     enum { color, primitives, directory, pool, scratch0, scratch1, scratch2, scratch3, completion, count };
+    const bool buffered = request->sources->fragment_buffers.readable != 0;
     const unsigned row=request->width*OPENGPU_TEXTURE_FORMAT_RGBA32F_BYTES*(1u<<request->sample_mode);
     const unsigned bytes[count]={[color]=64+row*request->height+64,[primitives]=4096,
         [directory]=64,[pool]=4096,[scratch0]=49152,[scratch1]=49152,[scratch2]=49152,[scratch3]=49152,
@@ -248,7 +254,7 @@ static void submit_minimum_rate(const struct opengpu_native_draw_request *reques
         .color_mask=1,.context=context,.pass=request->pass,.generation=request->generation,.state_count=1,
         .scratch_stride=bytes[scratch0],.primitives=gem[primitives],.directory=gem[directory]}};
     frame_request.frame.attachments[0]=(struct opengpu_native_frame_attachment){
-        .format=OPENGPU_TEXTURE_FORMAT_RGBA32F,.load_op=1,.channel_mask=15,
+        .format=buffered ? OPENGPU_TEXTURE_FORMAT_RGBA32UI : OPENGPU_TEXTURE_FORMAT_RGBA32F,.load_op=1,.channel_mask=15,
         .image={.gem={.handle=gem[color].handle,.offset=64,.bytes=row*request->height},.row_pitch=row,.store=1}};
     frame_request.frame.pool[0]=gem[pool];
     for(unsigned engine=0;engine<4;engine++)frame_request.frame.scratch[engine]=gem[scratch0+engine];
@@ -260,11 +266,21 @@ static void submit_minimum_rate(const struct opengpu_native_draw_request *reques
     struct opengpu_native_sample_job_encoding job;
     assert(!opengpu_native_sample_job_encode(&runtime,context,request->pass,request->generation,1,&lease,&job));
     const struct opengpu_native_sample_submit_sources submission={.runtime=&runtime,.job=&job,.frame=&frame,
-        .draws=&encoded->draw,.states=&encoded->state,.plans=&plan,.draw_count=1,.state_count=1,.out_syncobj=sync};
+        .draws=&encoded->draw,.states=&encoded->state,.plans=&plan,.draw_count=1,.state_count=1,.out_syncobj=sync,
+        .fragment_buffers=buffered ? &request->sources->fragment_buffers : NULL,
+        .fragment_buffer_bounds=buffered && version==6};
     const unsigned fragment=request->sources->programs[1].handle;
     assert(native_original_references(fragment)==1);
     uint64_t sequence=0;
     resource_ioctl=minimum_rate_ioctl;
+    if (buffered) {
+        struct opengpu_native_sample_submit_sources bad = submission;
+        bad.feedback_id = 1;
+        assert(opengpu_native_sample_graphics_submit(pipe,&bad,&sequence)<0 && errno==EINVAL && !sequence);
+        native_fragment_buffer_reply = 0;
+        assert(opengpu_native_sample_graphics_submit(pipe,&submission,&sequence)<0 && errno==EOPNOTSUPP && !sequence);
+        native_fragment_buffer_reply = 1;
+    }
     const int error=opengpu_native_sample_graphics_submit(pipe,&submission,&sequence);
     resource_ioctl=NULL;
     if(error)fprintf(stderr,"minimum sample rate submit failed (ABI %u, %ux): %s\n",
@@ -284,6 +300,8 @@ static void submit_minimum_rate(const struct opengpu_native_draw_request *reques
     assert(!graphics_sample_source_plan_write(native_session,0,proof_path,&proof));
 #else
     assert(!live);
+    if (buffered)
+        graphics_sample_check_buffers(native_session, submission.fragment_buffers, version == 6 ? 2 : 1);
     /* Release the checked owner through the modeled CPU fixture. A successful
      * fence lets successive cases reuse the same original scratch GEM. */
     assert(!native_kernel_retire(native_session,0,0));
@@ -327,6 +345,88 @@ static struct opengpu_native_draw_request minimum_rate_request(struct pipe_conte
 }
 
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+static void check_sample_fragment_buffers(struct pipe_context *original, const char *directory)
+{
+    struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
+    memcpy(words, sample_cache.observed, sizeof words);
+    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i)
+        if (words[i].address == OPENGPU_NATIVE_PREFLIGHT_REG_FEATURES)
+            words[i].value |= OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS;
+    struct opengpu_native_sample_runtime runtime;
+    assert(!opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, &runtime));
+    assert(runtime.limits.fragment_buffers);
+    struct pipe_context *pipe = original->screen->context_create(original->screen, NULL, 0);
+    assert(pipe && !opengpu_native_sample_context_bootstrap(pipe, &runtime));
+    unsigned context;
+    assert(!opengpu_native_sample_context_runtime(pipe, &runtime, &context));
+    struct native_kernel_session *saved = native_session;
+    native_session = graphics_sample_session_create(context, &runtime);
+    assert(native_session);
+    char vs[4096], fs[4096];
+    snprintf(vs, sizeof vs, "%s/buffers.vert", directory);
+    snprintf(fs, sizeof fs, "%s/buffers.frag", directory);
+    void *linked = graphics_uniform_compile_buffers(vs, fs, NULL);
+    assert(linked);
+    const void *vertex = graphics_uniform_tokens(linked, 0), *fragment = graphics_uniform_tokens(linked, 1);
+    assert(!opengpu_native_sample_program_create_buffers(pipe, vertex, fragment) && errno == EOPNOTSUPP);
+    native_fragment_buffer_reply = 1;
+    if (!sample_cache.limits.fragment_buffers)
+        assert(!opengpu_native_sample_program_create_buffers(original, vertex, fragment) && errno == EOPNOTSUPP);
+    struct opengpu_native_sample_program *program =
+        opengpu_native_sample_program_create_buffers(pipe, vertex, fragment);
+    assert(program);
+    graphics_uniform_destroy(linked);
+    struct pipe_resource *data[4];
+    for (unsigned i = 0; i < 4; i++) {
+        data[i] = buffer(pipe->screen, 4096);
+        assert(data[i]);
+        uint32_t *map = pipe_opengpu_resource_map(opengpu_resource(data[i])->gpu);
+        assert(map);
+        for (unsigned j = 0; j < 1024; ++j) map[j] = (i + 1) * 1000 + j;
+        if (i == 2) map[7] = 0;
+    }
+    struct pipe_shader_buffer views[] = {{data[0], 256, 4}, {data[1], 512, 20}};
+    struct pipe_shader_buffer counter = {data[2], 16, 32};
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 2, views, 2);
+    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+    struct opengpu_native_draw_request request = minimum_rate_request(pipe);
+    request.sample_mode = 2;
+    request.color_types[0] = 1;
+    struct pipe_opengpu_screen *screen = opengpu_screen_gpu(pipe->screen);
+    int fd = pipe_opengpu_screen_fd(screen);
+    unsigned sync;
+    assert(!opengpu_sync_create(fd, &sync) && !native_kernel_syncobj_register(native_session, sync));
+    unsigned handles[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        struct opengpu_native_graphics_sources source;
+        pipe->set_min_samples(pipe, i == 1 ? 2 : 1);
+        views[0].buffer = data[i ? 3 : 0];
+        pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, views, 0);
+        assert(!opengpu_native_sample_program_sources(pipe, program, 2, &source));
+        const unsigned version = i == 1 ? 6 : 4;
+        assert(source.fragment_version == version && source.dynamic_sample_rate == (i == 1));
+        const struct drm_opengpu_native_fragment_buffers *b = &source.fragment_buffers;
+        assert(b->readable == 3 && b->writable == 2 && b->counter.bytes == 32);
+        assert(b->storage[0].handle == pipe_opengpu_resource_handle(opengpu_resource(views[0].buffer)->gpu));
+        handles[i] = source.programs[1].handle;
+        request.sources = &source;
+        struct opengpu_native_draw_encoding draw;
+        assert(!opengpu_native_sample_draw_encode(&request, &draw));
+        submit_minimum_rate(&request, &draw, version, sync, NULL);
+    }
+    assert(handles[0] != handles[1] && handles[0] == handles[2]);
+    assert(!opengpu_sync_destroy(fd, sync));
+    pipe_opengpu_resource_destroy(screen, request.bindings[0].view.resource);
+    pipe_opengpu_resource_destroy(screen, request.vertex_scratch.resource);
+    opengpu_native_sample_program_destroy(program);
+    for (unsigned i = 0; i < 4; ++i) pipe_resource_reference(&data[i], NULL);
+    pipe->destroy(pipe);
+    native_fragment_buffer_reply = 0;
+    assert(!native_kernel_session_destroy(native_session));
+    native_session = saved;
+    puts("Layered fragment buffer submissions passed ABI4 to ABI6 to ABI4 with storage rebinding");
+}
+
 static void check_minimum_sample_rate(struct pipe_context *pipe,const char *directory,const char *output)
 {
     struct opengpu_native_sample_program *program=minimum_rate_program(pipe,directory,output);
@@ -729,6 +829,10 @@ int main(int argc,char **argv)
         if(!index)native_program_inputs(&sources,"real",entry.output);
     }
     assert(native_kernel_records==2);
+#ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+    /* Leave the original two owner captures and their sync IDs unchanged. */
+    check_sample_fragment_buffers(pipe,entry.sources);
+#endif
     unsigned codes[2]={sources.programs[0].handle,sources.programs[1].handle};
     opengpu_native_sample_program_destroy(program);pipe->destroy(pipe);
     for(unsigned binding=0;binding<36;binding++)pipe_resource_reference(&resources[binding],NULL);
