@@ -740,6 +740,47 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles31-fragment-buffers --timeout 10800
 ```
 
+## Public GLES fragment images
+
+On the [same two-CU model](#public-gles-fragment-buffers), a default
+Mesa 22.3.6 GLES 3.1 context reported four fragment image uniforms,
+eight combined image uniforms and twelve combined shader output
+resources. Without the kernel image query, the fragment image limit
+was zero and buffer limits were unchanged. A fifth image failed to link.
+
+The ESSL 3.10 draw used four immutable RGBA32UI textures. Each original
+binding pointed to the 4×4 mip at offset 1024 of an 8×8 texture, with
+a row pitch of 64 bytes. The version 8 submission published three
+read-only images and one write-only image. The checker walked the
+read-only GIR1 and four GIU1 records, matched the level contents to
+the original GEMs and verified the mapped pages and both original
+shader programs in read-only executable memory.
+
+For each of the four active pixels, the shader took R and A from
+binding 3, G from binding 0 and B from binding 2. It added a load at
+X = −1 and attempted a store at X = 4. If either crossed a row, it
+would read nonzero texels or overwrite the destination border.
+The original program contained four image loads and two stores.
+Each pixel matched the three valid sources. Only the center 2×2
+texels of binding 1 changed. After the memory barrier and completion,
+`glReadPixels` matched both the color target and all four mip levels.
+
+This draw covers 2D unsigned integer images with ordinary single
+sampling. Mixed storage and image publication, optional atomic
+permissions and buffer image queries have separate CPU checks.
+The draw does not establish those operations on the device, a robust
+context or GLES 3.2. See [Linux submission](NATIVE_DESCRIPTOR_PREFLIGHT.md#native-fragment-buffer-submission)
+for the retained resource and bounds checks.
+
+Reuse `DUT` from the [fragment buffer build](#public-gles-fragment-buffers)
+with the same RTL and model driver sources.
+
+```sh
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-fragment-images --timeout 10800
+```
+
 ## Cached image-store publication
 
 A private-cache reader that joins an already-published L2 miss must still be

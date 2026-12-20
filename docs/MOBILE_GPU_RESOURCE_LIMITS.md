@@ -706,9 +706,10 @@ diagnostic. A compute shader using all three linked successfully.
 
 On the separate [GSS7/GJP6 fragment buffer profile](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-buffers),
 the fragment stage reports four storage blocks, eight counters and one
-counter buffer. The other stages keep the limits above. The public
-GLES 3.1 draw checked the original SSBO and counter results. Fragment
-images and the remaining GLES 3.2 requirements are separate checks.
+counter buffer. With the [fragment image interface](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-images),
+it also reports four image uniforms. The other stages keep the limits
+above. Two default GLES 3.1 draws checked SSBO and counter results,
+image updates and pixel readback. GLES 3.2 has additional requirements.
 
 The default context also reported attachmentless framebuffer limits of
 2048 per axis, 256 layers and four samples. Negative and one-past-limit

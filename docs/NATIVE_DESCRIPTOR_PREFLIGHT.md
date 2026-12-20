@@ -81,7 +81,7 @@ Linux reports `OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS` (14) as one only with
 protected sources, descriptor preflight, GIR2 support and an enabled MMU.
 
 The 128-byte `SUBMIT_NATIVE_BINNED` request retains the existing plan sizes.
-Two versions use `reserved[1]` for a pointer to an array of 88-byte
+Versions 5 and 6 use `reserved[1]` for a pointer to an array of 88-byte
 `drm_opengpu_native_fragment_buffers` records in GFS order. The length is
 `states_bytes / 512`. Each record contains four storage views, a counter
 view and two 4-bit masks for readable and writable slots. The views name
@@ -91,16 +91,33 @@ original GEM handles, offsets and lengths. Unused fields must be zero.
 | --- | --- | --- |
 | 5 | Ordinary, 792 bytes | Zero |
 | 6 | Layered, 2056 bytes | Writable GNY2 completion view |
+| 7 | Ordinary with images, 792 bytes | Zero |
+| 8 | Layered with images, 2056 bytes | Writable GNY2 completion view |
 
-Both versions use strict table bounds by default. Only these two versions
+Versions 7 and 8 require `OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES` (15).
+This query lets a driver distinguish image submission support from a
+kernel that implements only versions 5 and 6 on the same hardware.
+`reserved[1]` points to one 408-byte `drm_opengpu_native_fragment_resources`
+record per GFS state. The original 88-byte prefix is followed by four
+image views. Each bound `slot` is a GEM handle. Unused records are all
+zero and the job needs at least one image. Linux validates the pitched
+level extent, checks physical cache-line aliases and retains the backing
+objects. Image-only states use GIR1. Mixed image and buffer states use GIR2.
+Both reference a private GIU1 table with fragment-only stage masks.
+Buffer images, integer atomics and floating-point exchange also require
+their respective GCR1 grants. Atomic instructions require a read/write
+view of a compatible format.
+
+All four versions use strict storage and counter bounds by default and
 accept `OPENGPU_FRAGMENT_BUFFER_BOUNDS` (bit 1). The independent uniform
 block flag remains subject to its own capability. These versions do not
 combine the texture or feedback pointer formats with buffer views.
 
-Linux retains the original objects, waits on producers and on prior
-readers of writable views, then builds private GIR2 and GSB1 records.
+For versions 5 and 6, Linux retains the original objects, waits on
+producers and on prior readers of writable views, then builds private
+GIR2 and GSB1 records.
 The job holds its references and reservation fences through retirement.
-Tests checked the two submit versions, unsupported hardware, invalid
+Tests checked both buffer-only versions, unsupported hardware, invalid
 pointers and ranges, permissions, aliases with code and completion,
 timed-out dependencies, unchanged output fences on rejection, closed
 handles, the copied RX instructions and the original mappings.
@@ -110,9 +127,14 @@ Six AXI cases verified discovery. The independent Linux probe covered
 4,096 feature and prerequisite combinations. The ordinary 17×9 two-CU
 host test reads the extended feature word and exercises the load, atomic
 add and counter increment sequence used by the version 5 fixture.
-The Linux tests use modeled kernel primitives. RTL execution and ioctl
-tests are separate. The [public draw](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-buffers)
-checks shader lowering, advertised limits and device readback.
+Linux tests with modeled kernel primitives also covered a version 7
+cross-page read and layered image write, a same-line alias rejection
+and version 8 storage, counter and buffer image views in one GEM.
+They checked original mappings, reference lifetimes, per-state operation
+permissions and rejection before fence publication. The
+[public buffer](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-buffers)
+and [image draws](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-images)
+exercise the protected device separately.
 
 ```sh
 sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=4 -Dopengpu.simLowMem=1 \
