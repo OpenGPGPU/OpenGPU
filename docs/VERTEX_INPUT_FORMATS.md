@@ -3,7 +3,10 @@
 `VertexInputFetcher` accepts the original raw attribute contract with input
 version 1 and the converted format set with input version 2. Input version is
 independent of the vertex shader export ABI version. Version 1 accepts IDs 0–6;
-version 2 accepts IDs 0–24. IDs 25–31 and other input versions are rejected.
+version 2 accepts IDs 0–24. IDs 25–31 and other layout versions are rejected.
+[Bounded vertex attributes](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-vertex-attributes)
+use a private policy bit in the input version byte. GVI1 still reports
+layout version 2.
 Disabled arrays copy their four constant words without interpreting the format.
 
 | IDs | Format | Delivered components |
