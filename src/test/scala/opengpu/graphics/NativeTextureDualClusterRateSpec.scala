@@ -31,7 +31,13 @@ private[graphics] class NativeTextureRateHarness(cus: Int, cusPerCluster: Int = 
     val busy = Output(Bool())
   })
   private val pool = Module(
-    new NativeRgba8TexturePool(config, numComputeUnits = cus, clients = clients, sharedOutstandingRows = 128, cusPerCluster = cusPerCluster)
+    new NativeRgba8TexturePool(
+      config,
+      numComputeUnits = cus,
+      clients = clients,
+      sharedOutstandingRows = 128,
+      cusPerCluster = cusPerCluster
+    )
   )
   for (c <- 0 until clusters) {
     val endpoint = Module(

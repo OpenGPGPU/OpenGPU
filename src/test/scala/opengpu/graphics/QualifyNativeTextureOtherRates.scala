@@ -13,8 +13,10 @@ private[graphics] object NativeTextureRateFixtures {
   require(cus == 1 || cus == 2 || (cus == 4 && cusPerCluster == 2))
   val clusters = 0 until NativeRgba8TexturePool.clusterCount(cus, cusPerCluster)
   private val otherRates = Vector("trilinear", "misses", "bank-conflicts", "dependent")
-  val profiles = if (cusPerCluster == 1 || cus == 1) Vector("bilinear")
-  else if (cus == 2) "bilinear" +: otherRates else otherRates
+  val profiles =
+    if (cusPerCluster == 1 || cus == 1) Vector("bilinear")
+    else if (cus == 2) "bilinear" +: otherRates
+    else otherRates
   def fp(f: Float): BigInt = BigInt(java.lang.Float.floatToRawIntBits(f).toLong & 0xffffffffL)
   def width(p: String): Int =
     if (p == "misses") 128 else if (p == "bank-conflicts") 3 else if (p == "trilinear") 4 else 2
@@ -335,7 +337,9 @@ class NativeTextureOtherRatesQualification extends AnyFlatSpec {
           val overlap = replied.map(_(samples - 33)._1).min - replied.map(_(32)._1).max + 1
           assert(overlap == samples - 64, "cluster service windows did not overlap")
           val elapsed = retired.map(_.last._1).max - offered.map(_.head).min + 1
-          info(s"NATIVE_TEXTURE_SCALING CUs=$cus clusters=${clusters.size} samples=2048 cycles=$elapsed concurrentCycles=$overlap")
+          info(
+            s"NATIVE_TEXTURE_SCALING CUs=$cus clusters=${clusters.size} samples=2048 cycles=$elapsed concurrentCycles=$overlap"
+          )
         }
         for (c <- clusters) {
           assert(offered(c).size == instructions)
