@@ -51,6 +51,19 @@ python3 -B scripts/prepare_joint_geometry_verilator.py \
   --jobs 8 --build-memory-mib 32768
 ```
 
+For the two-CU GSS7/GJP6 resource bounds model, replace
+`--sample-transport --joint-sample-inputs --advanced-blend` with
+`--resource-bounds`. This includes ordered dither and fragment buffers.
+The compute, sample and joint profiles must agree on GCR1 (0x368 =
+0x7bfe7ff), uniform bounds (0x3ac = 255) and descriptor preflight
+(0x4f8 = 127). The CPU checks cover profile encoding and rejection of
+each missing protection bit. They do not execute GPU commands.
+
+```sh
+PYTHONPATH=scripts python3 -B -m unittest test_compute_owner \
+  test_native_sample_owner.SampleProtocolTests test_native_joint_geometry_live_oracle
+```
+
 The output contains `rtl/`, `verilator/` (`generation.json`, `executor.json`,
 `profile.json`, `sample-profile.json`, `model/native_product_driver`) and
 `elaboration.log`, `lowering.log`, `verilation.log`, `compile.log`,

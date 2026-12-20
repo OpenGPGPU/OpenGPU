@@ -61,6 +61,10 @@ class ComputeOwnerTests(unittest.TestCase):
                     ('geometry', ['-DOPENGPU_OWNER_GEOMETRY_COMPUTE=1'], b'OGCP0003'),
                     ('sample', ['-DOPENGPU_OWNER_GEOMETRY_COMPUTE_SAMPLE=1'], b'OGCP0003'),
                     ('float', ['-DOPENGPU_OWNER_IMAGE_FLOAT_STAGE=1'], b'OGCP0003'),
+                    ('resource-bounds', ['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1',
+                                         '-DOPENGPU_OWNER_ORDERED_DITHER_STAGE=1',
+                                         '-DOPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE=1',
+                                         '-DOPENGPU_OWNER_RESOURCE_BOUNDS_STAGE=1'], b'OGCP0003'),
                     ('fragment-buffers', ['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1',
                                           '-DOPENGPU_OWNER_ORDERED_DITHER_STAGE=1',
                                           '-DOPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE=1'], b'OGCP0003')):
@@ -75,6 +79,9 @@ class ComputeOwnerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(result.stdout, 'compute owner CPU protocol/guard checks: PASS\n')
                 discovery = strict_json(directory / 'profile.json')
+                if name == 'resource-bounds':
+                    from owner_resource_contract import SAMPLE_JOINT_BOUNDS_PROFILE
+                    self.assertEqual(discovery['ownerProfile'], SAMPLE_JOINT_BOUNDS_PROFILE)
                 if name == 'fragment-buffers':
                     from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE
                     self.assertEqual(discovery['ownerProfile'], SAMPLE_JOINT_BUFFER_PROFILE)

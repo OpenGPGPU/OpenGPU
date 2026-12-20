@@ -7,6 +7,7 @@ from owner_resource_contract import (
     NATIVE_SAMPLE_FACTORY_CONTRACTS, SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_GEOMETRY_STAGE,
     SAMPLE_JOINT_GEOMETRY_WORDS, SAMPLE_PROFILE,
     SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_DITHER_STAGE, SAMPLE_JOINT_DITHER_WORDS,
+    SAMPLE_JOINT_BOUNDS_PROFILE, SAMPLE_JOINT_BOUNDS_STAGE, SAMPLE_JOINT_BOUNDS_WORDS,
     SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BUFFER_STAGE, SAMPLE_JOINT_BUFFER_WORDS,
 )
 
@@ -16,6 +17,7 @@ REPLAY_CONTRACTS = {
     **NATIVE_SAMPLE_FACTORY_CONTRACTS,
     SAMPLE_JOINT_GEOMETRY_PROFILE: (SAMPLE_JOINT_GEOMETRY_STAGE, SAMPLE_JOINT_GEOMETRY_WORDS),
     SAMPLE_JOINT_DITHER_PROFILE: (SAMPLE_JOINT_DITHER_STAGE, SAMPLE_JOINT_DITHER_WORDS),
+    SAMPLE_JOINT_BOUNDS_PROFILE: (SAMPLE_JOINT_BOUNDS_STAGE, SAMPLE_JOINT_BOUNDS_WORDS),
     SAMPLE_JOINT_BUFFER_PROFILE: (SAMPLE_JOINT_BUFFER_STAGE, SAMPLE_JOINT_BUFFER_WORDS),
 }
 
@@ -61,7 +63,7 @@ def profile_bytes(profile, *, owner_profile=SAMPLE_PROFILE):
 
 def bridge_profile_bytes(profile, *, owner_profile, joint_profile=None):
     """Give the original producer the full discovery for the selected device."""
-    shared = (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE)
+    shared = (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE)
     if (joint_profile is not None) != (owner_profile in shared):
         raise ValueError('shared sample replay requires joint and sample discovery')
     sample = profile_bytes(profile, owner_profile=owner_profile)
@@ -70,8 +72,9 @@ def bridge_profile_bytes(profile, *, owner_profile, joint_profile=None):
     from native_joint_geometry_live_oracle import profile_words
 
     joint = profile_words(joint_profile, checked_textures=True, advanced_blend=True, sample_transport=True,
-                          ordered_dither=owner_profile in (SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE),
-                          fragment_buffers=owner_profile == SAMPLE_JOINT_BUFFER_PROFILE)
+                          ordered_dither=owner_profile in (SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE),
+                          fragment_buffers=owner_profile in (SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE),
+                          resource_bounds=owner_profile == SAMPLE_JOINT_BOUNDS_PROFILE)
     if joint.registers != tuple((row['address'], row['value']) for row in profile['registers']):
         raise ValueError('joint and sample discovery used different auxiliary registers')
     return joint.packet()

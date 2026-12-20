@@ -18,7 +18,7 @@ from native_joint_geometry_live_oracle import profile_words
 from native_sample_owner_controller import regular
 from native_sample_owner_protocol import profile_bytes
 from owner_resource_contract import (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE,
-                                     SAMPLE_JOINT_BUFFER_PROFILE)
+                                     SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE)
 from prepare_owner_executor import DEFAULT_DEPENDENCIES, driver_files
 from qualify_native_product_compiled import TOP, hierarchy_control, hierarchy_plan, simulation_inputs, tree_hashes, write_json
 
@@ -54,7 +54,7 @@ def sram_models(repository, revision):
                            cwd=repository).rstrip() for width in (32, 64)) + b'\n\n'
 
 
-def driver_makefile(target, sample_transport=False, ordered_dither=False, fragment_buffers=False):
+def driver_makefile(target, sample_transport=False, ordered_dither=False, fragment_buffers=False, resource_bounds=False):
     path = target / 'driver-time.mk'
     name = Path(DRIVER[0]).stem
     header = shlex.quote(str(ROOT / DRIVER[-1]))
@@ -67,6 +67,9 @@ def driver_makefile(target, sample_transport=False, ordered_dither=False, fragme
     if fragment_buffers:
         require(ordered_dither, 'fragment buffers require the ordered dither driver')
         flags += ' -DOPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE=1'
+    if resource_bounds:
+        require(fragment_buffers, 'resource bounds require the fragment buffer driver')
+        flags += ' -DOPENGPU_OWNER_RESOURCE_BOUNDS_STAGE=1'
     path.write_text(f'{name}.o: private CPPFLAGS += -include {header}{flags}\n')
     return path
 
@@ -82,10 +85,11 @@ def bounded(command, memory_mib, timeout, log):
 
 def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *,
             advanced_blend=False, sample_transport=False, joint_sample_inputs=False, ordered_dither=False,
-            fragment_buffers=False, build_timeout_seconds=None):
+            resource_bounds=False, fragment_buffers=False, build_timeout_seconds=None):
     require(out.is_relative_to(ROOT / '.artifacts'), 'GJP5 output must be inside this checkout’s .artifacts')
     require(jobs > 0 and min(build_memory_mib, verilation_memory_mib) > 0,
             'C++ jobs and verification memory limits must be positive')
+    fragment_buffers = fragment_buffers or resource_bounds
     ordered_dither = ordered_dither or fragment_buffers
     joint_sample_inputs = joint_sample_inputs or ordered_dither
     sample_transport = sample_transport or joint_sample_inputs
@@ -101,7 +105,8 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
     out.mkdir(parents=True)
 
     firrtl, rtl = out / 'host.fir', out / 'rtl'
-    host_profile = ('--joint-geometry-fragment-buffers' if fragment_buffers else
+    host_profile = ('--joint-geometry-resource-bounds' if resource_bounds else
+                    '--joint-geometry-fragment-buffers' if fragment_buffers else
                     '--joint-geometry-ordered-dither' if ordered_dither else
                     '--joint-geometry-sample-inputs' if joint_sample_inputs else
                     '--joint-geometry-samples' if sample_transport else
@@ -143,7 +148,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
     make = shutil.which('gmake') or shutil.which('make')
     verilator = shutil.which('verilator')
     require(make and compiler and verilator, 'Verilator, GNU Make and a C++ compiler are required')
-    driver_flags = driver_makefile(target, sample_transport, ordered_dither, fragment_buffers)
+    driver_flags = driver_makefile(target, sample_transport, ordered_dither, fragment_buffers, resource_bounds)
     inputs_hashes = {path: digest(regular(path)) for path in (filelist, control, driver_flags)}
 
     with (target / LOCK).open('xb') as lock:
@@ -158,7 +163,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
         generation = target / 'generation.json'
         write_json(generation, dict(schema=GENERATION, head=revision, top=TOP, rtl=str(rtl), advanced_blend=advanced_blend,
                                     sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs,
-                                    ordered_dither=ordered_dither, fragment_buffers=fragment_buffers,
+                                    ordered_dither=ordered_dither, resource_bounds=resource_bounds, fragment_buffers=fragment_buffers,
                                     rtl_sha256=rtl_hashes, driver_sha256=driver, model_sha256=generated))
 
         command = [make, '-C', str(model), '-f', f'{PREFIX}.mk', '-f', str(driver_flags), f'-j{jobs}',
@@ -171,14 +176,15 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
         bounded([str(binary), '--probe-joint-geometry-profile', str(profile)], 4096, 180, out / 'probe.log')
         checked = profile_words(strict_json(regular(profile)), checked_textures=True, advanced_blend=advanced_blend,
                                 sample_transport=sample_transport, joint_sample_inputs=joint_sample_inputs,
-                                ordered_dither=ordered_dither, fragment_buffers=fragment_buffers)
+                                ordered_dither=ordered_dither, resource_bounds=resource_bounds, fragment_buffers=fragment_buffers)
         receipt = dict(schema=EXECUTOR, backend='verilator', head=revision, executable=str(binary),
                        executable_sha256=digest(binary), generation_sha256=digest(generation), profile_sha256=digest(profile))
         if sample_transport:
             sample = target / 'sample-profile.json'
             bounded([str(binary), '--probe-sample-profile', str(sample)], 4096, 180, out / 'sample-probe.log')
             sample_profile = strict_json(regular(sample))
-            owner = (SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else
+            owner = (SAMPLE_JOINT_BOUNDS_PROFILE if resource_bounds else
+                     SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else
                      SAMPLE_JOINT_DITHER_PROFILE if ordered_dither else SAMPLE_JOINT_GEOMETRY_PROFILE)
             profile_bytes(sample_profile, owner_profile=owner)
             require(tuple(row['value'] for row in sample_profile['registers']) == tuple(value for _, value in checked.registers),
@@ -216,11 +222,13 @@ def main():
                         help='enable GSS7 with GJP6, joint sample inputs and advanced blend')
     parser.add_argument('--fragment-buffers', action='store_true',
                         help='enable GNP1 fragment storage and counters on the GSS7/GJP6 model')
+    parser.add_argument('--resource-bounds', action='store_true',
+                        help='enable compute and graphics bounds on the GSS7/GJP6 fragment buffer model')
     args = parser.parse_args()
     prepare(args.output.resolve(), args.firtool.resolve(strict=True), args.sram_source.resolve(strict=True),
             args.jobs, args.build_memory_mib, args.verilation_memory_mib, advanced_blend=args.advanced_blend,
             sample_transport=args.sample_transport, joint_sample_inputs=args.joint_sample_inputs,
-            ordered_dither=args.ordered_dither, fragment_buffers=args.fragment_buffers,
+            ordered_dither=args.ordered_dither, fragment_buffers=args.fragment_buffers, resource_bounds=args.resource_bounds,
             build_timeout_seconds=args.build_timeout_seconds)
 
 
