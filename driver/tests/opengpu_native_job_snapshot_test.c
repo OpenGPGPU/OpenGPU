@@ -369,6 +369,18 @@ static void graph_buffer_publication(struct graph_records *g,struct opengpu_devi
         u32 f=states+i*512,version=bounds?2:1,root=graph_read(vm,f+14*4,3);
         assert(graph_read(vm,f+13*4,3)==(storage||counter?2u:0u));
         assert(!g->states[i*128+13] && !g->states[i*128+14]);
+        u32 pc=graph_read(vm,f+54*4,3);
+        for(u32 d=0;d<s.plan_count;d++){
+            const struct drm_opengpu_native_draw_plan *p=opengpu_native_job_draw_plan(&s,d);
+            if(p->state_handle!=i)continue;
+            const struct drm_opengpu_native_program_view *v=&p->fragment_program;
+            const u8 *program=(const u8 *)graph_original[v->handle].cpu+v->offset;
+            for(u32 off=v->entry_offset;off<v->bytes;off+=4){
+                const u8 *q=program+off;
+                u32 insn=(u32)q[0]|(u32)q[1]<<8|(u32)q[2]<<16|(u32)q[3]<<24;
+                assert(graph_read(vm,pc+off-v->entry_offset,11)==insn);
+            }
+        }
         if(!storage && !counter){assert(!root);continue;}
         assert(root && !(root&63));
         u32 table=storage?root+64:0,counters=counter?root+(storage?320:64):0;
@@ -386,6 +398,56 @@ static void graph_buffer_publication(struct graph_records *g,struct opengpu_devi
     assert(!opengpu_private_snapshot_retire(owner));graph_retired(gpu,context);
 }
 
+/* GpuSystemFragmentBuffersSpec operation sequence with the native FS
+ * VLMAX prologue. Check copied RX bytes and grants here, execution in RTL. */
+static const u32 graph_fragment_program[]={
+    0x010072d7u,0x5e003157u,0x5e01b1d7u,0x5e023257u,
+    0x3a01802bu,0x4241002bu,0x3e41052bu, /* capture, store, load */
+    0x04800193u,0x5e01c2d7u,0x6221802bu,0x665115abu, /* atomic add */
+    0x4a01862bu,0x30500073u /* counter increment and CEASE */
+};
+
+static void graph_fragment_instructions(struct graph_records *g,struct opengpu_device *gpu,
+    struct opengpu_render_context *context,u32 output,u32 counter)
+{
+    struct opengpu_native_fragment_buffers b[GRAPH_STATES]={
+        {.readable=1,.writable=1,.storage={[0]={.handle=output,.offset=7936,.bytes=268}},
+         .counter={.handle=counter,.offset=4092,.bytes=32}}
+    };
+    struct opengpu_native_job_source s=g->source;
+    struct drm_opengpu_native_program_view original=g->plans[1].fragment_program;
+    u32 code=graph_alloc(gpu,4096);
+    struct drm_opengpu_native_program_view program={
+        .handle=code,.offset=64,.entry_offset=4,.bytes=4+sizeof(graph_fragment_program)};
+    for(u32 i=0;i<sizeof(graph_fragment_program)/4;i++)
+        word(graph_original[code].cpu,68+i*4,graph_fragment_program[i]);
+    s.fragment_buffers=b;s.fragment_buffer_count=GRAPH_STATES;
+    g->plans[1].fragment_program=g->plans[2].fragment_program=program;
+    graph_buffer_publication(g,gpu,context,b,true);
+    graph_reject(gpu,context,&g->source,-EINVAL);
+    /* A table on a different state cannot grant access to this program. */
+    b[1]=b[0];memset(b,0,sizeof(*b));
+    graph_reject(gpu,context,&s,-EINVAL);
+    b[0]=b[1];memset(&b[1],0,sizeof(*b));
+    b[0].counter=(struct drm_opengpu_compute_uniform_view){0};
+    graph_reject(gpu,context,&s,-EINVAL);
+    b[0].counter=(struct drm_opengpu_compute_uniform_view){.handle=counter,.offset=4092,.bytes=32};
+    b[0].writable=0;graph_reject(gpu,context,&s,-EINVAL);
+    b[0].writable=1;b[0].readable=0;graph_reject(gpu,context,&s,-EINVAL);
+    /* Disjoint read/write grants allow load and store but no atomic RMW. */
+    b[0].readable=2;
+    b[0].storage[1]=(struct drm_opengpu_compute_uniform_view){.handle=graph_ubo[0],.offset=256,.bytes=64};
+    graph_reject(gpu,context,&s,-EINVAL);
+    b[0].readable=3;
+    word(graph_original[code].cpu,68+9*4,graph_fragment_program[9] & ~(1u<<25));
+    graph_reject(gpu,context,&s,-EINVAL);
+    word(graph_original[code].cpu,68+9*4,graph_fragment_program[9]);
+    struct drm_opengpu_native_program_view vertex=g->plans[1].vertex_program;
+    g->plans[1].vertex_program=program;graph_reject(gpu,context,&s,-EINVAL);
+    g->plans[1].vertex_program=vertex;
+    g->plans[1].fragment_program=g->plans[2].fragment_program=original;
+}
+
 static void graph_buffer_matrix(struct graph_records *g,struct opengpu_device *gpu,
                                 struct opengpu_render_context *context)
 {
@@ -398,6 +460,7 @@ static void graph_buffer_matrix(struct graph_records *g,struct opengpu_device *g
         {.readable=4,.storage={[2]={.handle=graph_ubo[0],.offset=256,.bytes=4}}},
     };
     graph_original_contents(0);
+    graph_fragment_instructions(g,gpu,context,output,counter);
     graph_buffer_publication(g,gpu,context,b,false);
     graph_buffer_publication(g,gpu,context,b,true);
 
