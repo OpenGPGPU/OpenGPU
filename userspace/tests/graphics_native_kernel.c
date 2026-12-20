@@ -7,6 +7,20 @@
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "graphics_native_kernel.h"
 
+#ifndef OPENGPU_NATIVE_MMIO
+/* Only the modeled, non-MMIO session gets this synthetic capability. */
+void graphics_native_test_uniform_capability(struct native_kernel_session *s)
+{
+    assert(s && !s->profile && !s->head);
+    s->gpu.hw.native_sources.uniform_bounds=true;
+}
+void graphics_native_check_uniform_policies(struct native_kernel_session *s)
+{
+    assert(s && !s->profile);
+    check_queued_uniform_policies(s,0xfff);
+}
+#endif
+
 void graphics_native_source_observer(void *opaque,uint32_t handle,
     uint64_t offset,uint32_t bytes,const void *stable_original_bytes)
 {

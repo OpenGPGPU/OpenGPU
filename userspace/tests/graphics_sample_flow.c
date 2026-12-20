@@ -486,6 +486,61 @@ static int sample_compiler_reflection(void *linked,const char *path)
     return e;
 }
 
+#ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+/* Inspect flags at the ioctl boundary without sending the synthetic profile
+ * to the ordinary owner or changing the original source capture. */
+static uint32_t sample_expected_bounds;
+static unsigned sample_bounds_calls;
+static int sample_flags_ioctl(unsigned long request,void *argument)
+{
+    const struct drm_opengpu_submit_native_binned *command=argument;
+    assert(request==DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && command->version==2);
+    assert(command->flags==sample_expected_bounds);
+    sample_bounds_calls++;
+    return 0;
+}
+static void sample_uniform_policy(struct pipe_context *pipe,
+    const struct opengpu_native_sample_submit_sources *source)
+{
+    struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
+    struct opengpu_native_sample_runtime runtime;
+    memcpy(words,source->runtime->observed,sizeof(words));
+    for(unsigned i=0;i<OPENGPU_NATIVE_SAMPLE_OBSERVATIONS;i++)
+        if(words[i].address==0x3ac)words[i].value=255;
+    assert(!opengpu_native_sample_runtime_decode(words,OPENGPU_NATIVE_SAMPLE_OBSERVATIONS,&runtime));
+    struct pipe_context *other=pipe->screen->context_create(pipe->screen,NULL,0);
+    assert(other && !opengpu_native_sample_context_bootstrap(other,&runtime));
+    unsigned context;
+    assert(!opengpu_native_sample_context_runtime(other,&runtime,&context) && runtime.limits.uniform_bounds);
+    struct opengpu_native_sample_job_encoding job;
+    assert(!opengpu_native_sample_job_encode(&runtime,context,11,13,1,&source->job->completion.view,&job));
+    struct opengpu_native_sample_submit_sources copy=*source;
+    copy.runtime=&runtime;
+    copy.job=&job;
+    int (*saved)(unsigned long,void *)=resource_ioctl;
+    resource_ioctl=sample_flags_ioctl;
+    unsigned calls=sample_bounds_calls;
+    uint64_t sequence=0xabcd;
+    graphics_bounds_reply=1;
+    assert(!opengpu_pipe_set_graphics_uniform_bounds(other,1));
+    if(!source->runtime->limits.uniform_bounds){
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+        assert(opengpu_native_sample_graphics_submit(pipe,source,&sequence)<0 && errno==EOPNOTSUPP);
+        assert(sequence==0xabcd && sample_bounds_calls==calls);
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+    }
+    sample_expected_bounds=1;
+    assert(!opengpu_native_sample_graphics_submit(other,&copy,&sequence));
+    sample_expected_bounds=0;
+    assert(!opengpu_native_sample_graphics_submit(pipe,source,&sequence));
+    graphics_bounds_reply=0;
+    assert(opengpu_native_sample_graphics_submit(other,&copy,&sequence)<0 && errno==EOPNOTSUPP);
+    assert(sample_bounds_calls==calls+2);
+    resource_ioctl=saved;
+    other->destroy(other);
+}
+#endif
+
 static void sample_metadata(struct pipe_context *pipe,const struct opengpu_native_graphics_sources *sources,
     struct pipe_resource *input,unsigned color_type,const char *directory,const char *prefix,
     struct native_graphics_source_record *record,const unsigned reflection[2][12])
@@ -546,6 +601,9 @@ static void sample_metadata(struct pipe_context *pipe,const struct opengpu_nativ
     assert(!native_kernel_syncobj_register(native_session,sync));
     struct opengpu_native_sample_submit_sources submission={.runtime=&actual,.job=&job,.frame=&frame,
         .draws=&encoded.draw,.states=&encoded.state,.plans=&plan,.draw_count=1,.state_count=1,.out_syncobj=sync};
+#ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+    sample_uniform_policy(pipe,&submission);
+#endif
     uint64_t sequence=0x53535353;native_source_record=record;resource_ioctl=native_actual_transport;
     struct opengpu_native_sample_job_encoding bad=job;bad.job.words[127]=1;submission.job=&bad;
     assert(opengpu_native_sample_graphics_submit(pipe,&submission,&sequence)<0 && sequence==0x53535353);

@@ -1472,6 +1472,23 @@ static void test_rejected_native_quarantine(void)
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
 
+static void check_queued_uniform_policies(struct native_kernel_session *s,u32 active_mask)
+{
+    assert(s && s->count==2);
+    for(unsigned i=0;i<2;i++) {
+        struct opengpu_sched_job *job=native_record(s,i);
+        u32 va,flag=i?0:128;
+        assert(!opengpu_private_snapshot_native_job_address(job->native_owner,job->native_job_segment,&va));
+        u32 draw=test_read_va(s,va+16*4),frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+        u32 roots[]={test_read_va(s,draw+507*4),test_read_va(s,state+119*4)};
+        for(unsigned stage=0;stage<2;stage++){
+            u32 root=roots[stage];
+            assert(test_read_va(s,root)==(0x47555201u|flag) && test_read_va(s,root+8)==(1u|flag));
+            assert(test_read_va(s,root+24)==stage && test_read_va(s,root+28)==active_mask);
+        }
+    }
+}
+
 static void test_graphics_uniform_bounds(void)
 {
     struct native_kernel_profile_word words[96],regs[5];
@@ -1497,18 +1514,7 @@ static void test_graphics_uniform_bounds(void)
         assert(!native_kernel_submit(s,&r->submit,NULL,NULL));
         r->submit.flags^=1;
     }
-    for(unsigned i=0;i<2;i++) {
-        struct opengpu_sched_job *job=native_record(s,i);
-        u32 va,flag=i?0:128;
-        assert(!opengpu_private_snapshot_native_job_address(job->native_owner,job->native_job_segment,&va));
-        u32 draw=test_read_va(s,va+16*4),frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
-        u32 roots[]={test_read_va(s,draw+507*4),test_read_va(s,state+119*4)};
-        for(unsigned stage=0;stage<2;stage++){
-            u32 root=roots[stage];
-            assert(test_read_va(s,root)==(0x47555201u|flag) && test_read_va(s,root+8)==(1u|flag));
-            assert(test_read_va(s,root+24)==stage && test_read_va(s,root+28)==1);
-        }
-    }
+    check_queued_uniform_policies(s,1);
     for(unsigned i=0;i<2;i++){
         assert(!native_kernel_run(s,0));
         assert(!native_kernel_retire(s,0,0));
