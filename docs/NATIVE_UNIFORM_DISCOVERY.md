@@ -11,7 +11,7 @@ or an enclosing GPU clock.
 
 | Words | Meaning / value |
 | --- | --- |
-| 0–3 | Magic `0x47554301`, sixteen words, ABI version 1, features `0x7f` |
+| 0–3 | Magic `0x47554301`, sixteen words, ABI version 1, features `0x7f` or `0xff` |
 | 4 | Stage mask 3: vertex bit 0, fragment bit 1 |
 | 5–7 | Twelve blocks per stage, twenty-four bindings, 16,384 bytes per block |
 | 8–9 | Default vertex/fragment components: 1,024 / 1,024 |
@@ -21,7 +21,8 @@ or an enclosing GPU clock.
 
 Feature bits 0–6 describe scalar loads, vector loads, equal-active-lane
 coalescing within one instruction, private-prefix bounds checks, read-only
-views, cancellation drain, and native draw/state roots. They do not describe
+views, cancellation drain, and native draw/state roots. Bit 7 enables the
+[optional graphics bounds policy](#optional-graphics-uniform-bounds). These bits do not describe
 a persistent uniform cache or coalescing across warps. Stage-mask bits differ
 from the existing root stage IDs 0 (vertex) and 1 (fragment).
 
@@ -88,3 +89,51 @@ Driver/compiler API integration, complete product and full-capacity binned runti
 concurrent reset/remapping, general context/cache coherence, resource/rate/product budgets
 and the remaining H0–H8 gates remain required. The compact typed remapping/reset
 checks do not establish those broader requirements.
+
+## Optional graphics uniform bounds
+
+A host built with `graphicsUniformBoundsAvailable` sets GUC1 feature bit 7.
+The default remains `0x7f`. The extended record is `0xff` with the other
+15 words unchanged. Linux accepts these two encodings on native, geometry
+and sample transports. A native sample client checks the derived option
+against the original readback before using the runtime.
+
+`OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS` (13) returns one only with an
+enabled MMU, descriptor preflight and validated native sources advertising
+the bit. Set `OPENGPU_GRAPHICS_UNIFORM_BOUNDS` (bit 0) in a native binned,
+protected tessellation or joint submission's flags. Geometry uses its
+embedded joint flags. The kernel rejects an unknown flag with `EINVAL`
+and a known but unavailable option with `EOPNOTSUPP`. Each submission
+chooses its own [private root encoding](UNIFORM_BUFFER_RESOURCES.md#graphics-uniform-block-bounds).
+It does not alter the next submission, compute commands or public context
+capabilities.
+
+Six AXI cases checked immutable discovery, including the extended record.
+The Linux fixtures covered 512 GUC1 feature combinations, all 16 query
+prerequisite combinations and two queued draws with opposite policies.
+Both vertex and fragment roots retained the original policy after changes
+to the caller's request. Protected tessellation, joint and geometry
+submissions also passed. The C fixtures use modeled kernel primitives.
+The RTL checks of the loads and of the host discovery record ran separately.
+
+```sh
+sbt -J-Xmx4G -Dopengpu.simJobs=3 'set Test / parallelExecution := false' \
+  'runMain opengpu.elaboration.EmitNativeUniformAbi --check' \
+  'testOnly opengpu.system.NativeUniformCapabilitiesAxiSpec'
+# Linux, from the repository root
+set -e
+export OPENGPU_TEST_SANITIZERS=1 UBSAN_OPTIONS=halt_on_error=1
+out=$(mktemp -d)
+trap 'rm -f "$out/probe" && rmdir "$out"' EXIT
+for probe in native_sources_discovery native_geometry_transport_discovery native_sample_transport
+do
+  cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-omit-frame-pointer -Idriver "driver/tests/opengpu_${probe}_test.c" -o "$out/probe"
+  "$out/probe"
+done
+python3 -B scripts/test_compute_feature_query.py
+python3 -B scripts/test_native_submit.py
+python3 -B scripts/test_protected_tessellation_submit.py
+python3 -B scripts/test_native_sample_graphics.py
+python3 -B scripts/test_native_sample_graphics_source.py
+```

@@ -135,3 +135,49 @@ This verifies the changed loader/execution bound and its host discovery.
 Expanded-capacity 128-thread native frames, API/compiler integration and new
 fragment synthesis/whole-host timing remain required; this change does not
 close H6 or H8.
+
+## Graphics uniform block bounds
+
+The private snapshot owner can opt in before attaching any resources,
+segments or feedback. A graphics root with active UBOs then sets bit 7 of
+both the magic in word 0 and the record version in word 2. This applies to
+GUR1 for VS and FS, GUR2 for GS and GUR3 for TCS and TES. The binding records,
+task versions and default-only roots keep their original encoding. A partially
+changed header fails validation. Compute continues to use
+[GUM1](COMPUTE_UNIFORM_COMMANDS.md#shader-block-bounds).
+
+After the root and binding pass the usual checks, an aligned four-byte load
+outside the logical block returns zero without fetching a data line. The
+address check retains carry even for offset `0xfffffffc`. A vector preserves
+inactive lanes and still loads valid words in other lanes. Misalignment,
+invalid metadata, bad selectors, default-uniform misses and memory faults
+retain their errors. Ordinary roots still reject out-of-range accesses.
+
+The five graphics stages passed scalar and mixed-lane tests. The compute
+reader rejected graphics headers. Linux snapshot tests checked private root
+bytes for all five stages. The joint geometry owner verified both GS header
+words before publication and rejected a forged, partial or removed opt-in.
+See [host discovery and per-submit flags](NATIVE_UNIFORM_DISCOVERY.md#optional-graphics-uniform-bounds).
+On two shared CUs, 128-thread VS and FS tasks
+accessed 24 bindings concurrently. Shortening bindings 5 and 17 by four
+bytes left the nonzero final words in memory. Both stages exported zero at
+the excluded word without reading its line, completed the other bindings
+and restored strict reads on the next launch. Separate translated runs
+checked GPU publication. These checks leave public robust contexts disabled.
+
+```sh
+sbt -J-Xmx6G -Dopengpu.simJobs=2 'set Test / parallelExecution := false' \
+  'runMain opengpu.elaboration.EmitNativeUniformAbi --check' \
+  'runMain opengpu.elaboration.EmitGeometryUniformAbi --check' \
+  'runMain opengpu.elaboration.EmitTessellationUniformAbi --check' \
+  'testOnly opengpu.graphics.ShaderUniformLoadUnitSpec opengpu.graphics.ShaderUniformExecuteUnitSpec opengpu.graphics.ComputeUniformCuServiceSpec opengpu.graphics.ComputeUniformRecordAbiSpec opengpu.system.TessellationUniformAbiSpec opengpu.system.TessellationUniformCuServiceSpec'
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=3 -Dopengpu.simHierarchy=GpuComputeUnit \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 \
+  -Dopengpu.simReleaseHeap=1 'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.NativeUniformConcurrentCapacitySpec'
+export OPENGPU_TEST_SANITIZERS=1 UBSAN_OPTIONS=halt_on_error=1
+python3 -B scripts/test_private_snapshot.py
+python3 -B scripts/test_geometry_uniform_snapshot.py
+python3 -B scripts/test_tessellation_uniform_snapshot.py
+python3 -B scripts/test_protected_tessellation_joint.py
+```
