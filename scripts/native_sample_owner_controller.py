@@ -228,7 +228,7 @@ from owner_process_lifetime import CleanupIncomplete, stop_group, remove_contain
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
                                      SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE,
                                      SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE,
-                                     SAMPLE_JOINT_BUFFER_PROFILE)
+                                     SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_DESKTOP_TEXTURE_CASES = ('texture gather', 'multisample texture fetch', 'combined texture targets')
@@ -379,11 +379,12 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     rgb_columns = args.gallium_resolve in RGB_COLUMN_RESOLVES
     two_draws = depth_texture or blend_draws or rendered_texture
     dither_test = public_multisample in DITHER_CASES
-    fragment_buffers = owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
+    resource_bounds = owner_profile == SAMPLE_JOINT_BOUNDS_PROFILE
+    fragment_buffers = resource_bounds or owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
     require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
             'the ordered dither draw requires an explicit GSS7 profile')
     require((joint_rtl is not None) == (owner_profile in (
-                SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE)),
+                SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE)),
             'joint sample replays require the matching shared Verilator RTL and profile')
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
     require(shadow_compare != 'none' or joint_rtl is not None,
@@ -435,7 +436,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         if joint_rtl is not None:
             selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl,
                 require_advanced_blend=advanced_blend, ordered_dither=dither_test or fragment_buffers,
-                fragment_buffers=fragment_buffers)
+                fragment_buffers=fragment_buffers, resource_bounds=resource_bounds)
             require(selected == executor and sample_transport,
                     'replay requires the matching shared sample and joint geometry executor')
             check_inputs(capability_inputs)
@@ -654,7 +655,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if fragment_buffers:
                 label = 'image' if fragment_images else 'SSBO and counter'
-                require(f'Default GLES 3.1 fragment {label} readback passed.' in
+                confirmation = ('Robust GLES 3.2 short SSBO readback passed.' if resource_bounds else
+                                f'Default GLES 3.1 fragment {label} readback passed.')
+                require(confirmation in
                         (directory / 'bridge.log').read_text().splitlines(),
                         'Mesa did not confirm fragment color and resource readback')
             if typed_mrt is not None:
@@ -1083,6 +1086,8 @@ def main(argv=None):
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
     mode.add_argument('--public-gles31-fragment-images', action='store_true',
                       help='replay loads and stores at mip level one across four fragment image units')
+    mode.add_argument('--public-gles32-robust-fragment-buffers', action='store_true',
+                      help='verify bounded fragment stores through a robust GLES 3.2 context')
     mode.add_argument('--public-gles31-fragment-buffers', action='store_true',
                       help='replay fragment SSBO and hardware counter operations on a buffer-enabled GSS7 host')
     mode.add_argument('--public-gles31-runtime-gather', dest='public_gles_textures', action='store_const',
@@ -1826,16 +1831,19 @@ def main(argv=None):
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
-    if args.public_gles31_fragment_buffers or args.public_gles31_fragment_images:
-        from native_fragment_buffer_oracle import verify_fragment_buffers, verify_fragment_images
+    robust_buffers = args.public_gles32_robust_fragment_buffers
+    if robust_buffers or args.public_gles31_fragment_buffers or args.public_gles31_fragment_images:
+        from native_fragment_buffer_oracle import verify_fragment_buffers, verify_fragment_images, verify_robust_buffers
         images = args.public_gles31_fragment_images
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('fragment resources require the shared model, producer programs and a single sample')
-        run(args, owner_profile=SAMPLE_JOINT_BUFFER_PROFILE, input_name='gl-vertex-inputs.json',
+        verify_buffers = verify_robust_buffers if robust_buffers else verify_fragment_buffers
+        run(args, owner_profile=SAMPLE_JOINT_BOUNDS_PROFILE if robust_buffers else SAMPLE_JOINT_BUFFER_PROFILE, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=verify_fragment_images if images else verify_fragment_buffers, fragment_images=images,
+            verify_case=verify_fragment_images if images else verify_buffers, fragment_images=images,
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
-        print('Public GLES 3.1 fragment images matched original views, stores, pixels and cleanup: PASS' if images else
+        print('Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
+              'Public GLES 3.1 fragment images matched original views, stores, pixels and cleanup: PASS' if images else
               'Public GLES 3.1 fragment buffers matched original views, pixels, SSBO stores, counter and cleanup: PASS')
         return
     if args.public_gles_typed_mrt is not None or args.gallium_typed_rgb:

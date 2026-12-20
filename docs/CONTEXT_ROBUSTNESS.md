@@ -319,3 +319,26 @@ and run the following with its output directory as `DUT`.
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
   --public-gles32-resource-bounds-preflight
 ```
+
+### Robust fragment storage draw
+
+The GLES 3.2 case binds 16 bytes of a reflected 32-byte output block.
+Four fragments atomically add 599 to the first word. Counter tickets
+0 through 2 select in-range stores of the prior sums. Ticket 3 selects
+the first word outside the binding, which must retain 0xa5a5a5a5.
+The GPU check compares original pages, private descriptor limits, pixels,
+counter results and Mesa readback independently of fragment order.
+
+With CPU-constructed discovery, Linux ASan/UBSan submission passed for
+both this 2×2 draw and the original GLES 3.1 full binding. The CPU oracle
+tested all permutations of sums and tickets, rejecting a changed guard.
+These results do not establish RTL execution. Use the resource bounds
+model for the preflight and live draw respectively.
+
+```sh
+PYTHONPATH=scripts python3 -B -m unittest test_native_sample_owner.SampleProtocolTests
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-robust-fragment-buffers-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-robust-fragment-buffers
+```

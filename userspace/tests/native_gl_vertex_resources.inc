@@ -580,6 +580,7 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_texture_builtins.inc"
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "native_gl_compute_textures.inc"
+static bool resource_bounds_request(unsigned long, void *, int *);
 #include "native_gl_fragment_buffers.inc"
 #include "native_gl_fragment_images.inc"
 #include "native_gl_vertex_fetch.inc"
@@ -1343,7 +1344,11 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-images"))
         return public_es31_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-buffers"))
-        return public_es31_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+        return public_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-robust-fragment-buffers")) {
+        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        return public_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
+    }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures"))

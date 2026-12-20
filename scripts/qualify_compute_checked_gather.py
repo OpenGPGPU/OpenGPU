@@ -64,6 +64,7 @@ GLES_RENDERED_DEPTH = {
     for bits in (16, 24) for comparison in ('lequal', 'gequal')
 }
 GLES_RESOURCE_DRAWS = {
+    '--gles32-robust-fragment-buffers': 'a robust fragment store at the end of a short SSBO view',
     '--gles31-fragment-buffers': 'fragment SSBO load, atomic add, indexed store and a hardware atomic counter',
     '--gles31-fragment-images': 'four fragment image units with level-one loads and stores',
     **GLES_BLEND_DRAWS,
@@ -141,7 +142,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_triangle_strip_draw=False, gles_line_loop_draw=False,
            gles_line_strip_draw=False, gles_first_vertex_draw=False):
     build = dut / 'verilator'
-    resource_bounds = gles_preflight == "--gles32-resource-bounds"
+    resource_bounds = (gles_preflight or gles_resource_draw) in (
+        '--gles32-resource-bounds', '--gles32-robust-fragment-buffers')
     fragment_buffers = resource_bounds or (gles_preflight or gles_resource_draw) in ('--gles31-fragment-buffers', '--gles31-fragment-images')
     owner_profile = (SAMPLE_JOINT_BOUNDS_PROFILE if resource_bounds else
                      SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else SAMPLE_JOINT_GEOMETRY_PROFILE)
@@ -1705,7 +1707,7 @@ def main():
                        const='--gles31-uploads', help='check all five uncompressed texture groups with one Mesa build')
     for option, description in GLES_RESOURCE_DRAWS.items():
         public = '--public-' + option[2:]
-        version = '3.2' if option in GLES32_FRAGMENT_DRAWS else '3.1'
+        version = '3.2' if option.startswith('--gles32-') else '3.1'
         cases.add_argument(public + '-preflight', dest='gles_preflight',
                            action='store_const', const=option, help=f'submit a GLES {version} draw with {description}')
         cases.add_argument(public, dest='gles_resource_draw',

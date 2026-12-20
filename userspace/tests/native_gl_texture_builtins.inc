@@ -112,19 +112,19 @@ static int public_geometry_parameter(unsigned param, uint64_t *value)
 }
 
 static struct st_context_iface *public_texture_context_ex(struct st_manager *manager, const char *path,
-    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32, bool notify)
+    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32, unsigned flags)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
-    if (notify)
+    if (flags & ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED)
         native_parameter_query = public_geometry_parameter;
     sample_live_directory = directory;
     *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = desktop ? ST_PROFILE_DEFAULT : ST_PROFILE_OPENGL_ES2,
                                         .major = desktop ? 1 : (es32 ? 3 : 2),
                                         .minor = desktop ? 0 : (es32 ? 2 : 0),
-                                        .flags = notify ? ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED : 0};
+                                        .flags = flags};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
@@ -2625,7 +2625,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     struct st_manager manager;
     setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_geometry_draw, false, true, cancel);
+                                                                submit_public_es31_geometry_draw, false, true,
+        cancel ? ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED : 0);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     struct st_context_iface *peer = NULL;
