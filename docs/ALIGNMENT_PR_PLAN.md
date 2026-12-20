@@ -729,7 +729,7 @@ P33–P36 的组件/时序性能工作保持各自范围。P37/P38 的六场景 
 
 | 编号 | PR 范围 | 验收条件 | 依赖 | 当前状态 / PR |
 |---|---|---|---|---|
-| P33 | Native texture吞吐与memory ownership资格 | 每cluster长resident conflict-free bilinear RGBA8流达到约定1结果/clock；分别测trilinear、miss、bank conflict、dependent sample与translation/fault，记录实际服务率 | P11、P19、P27 | 双 CU、14 个客户端、128 行共享窗口的[原生端点](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#two-cu-checked-endpoint)在 2048 个四抽头 RGBA8 结果中连续 1984 拍每拍接收并返回一组。三线性、未命中、同存储体冲突与依赖采样分别记录服务率。饱和时 13 个对端各能完成两笔请求。[Sv32 物理服务](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#two-cu-translated-service)核对冷启动、驻留、权限拒绝、页表与数据故障及新页表复用。完整主机联合验收待执行。 |
+| P33 | Native texture吞吐与memory ownership资格 | 每cluster长resident conflict-free bilinear RGBA8流达到约定1结果/clock；分别测trilinear、miss、bank conflict、dependent sample与translation/fault，记录实际服务率 | P11、P19、P27 | 双 CU、14 个客户端、128 行共享窗口的[原生端点](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#two-cu-checked-endpoint)在 2048 个四抽头 RGBA8 结果中连续 1984 拍每拍接收并返回一组。三线性、未命中、同存储体冲突与依赖采样分别记录服务率。饱和时 13 个对端各能完成两笔请求。[Sv32 物理服务](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#two-cu-translated-service)核对冷启动、驻留、权限拒绝、页表与数据故障及新页表复用。[双 CU 主机原始 RTL](NATIVE_PRODUCTION_TEXTURE_RATE.md#two-cu-gss6-and-gjp6-endpoint)中，等值线 TCS 经第 5 号端口复现相同驻留速率。完整主机指令回放待执行。 |
 | P34 | Pixel吞吐、hazard 与attachment locality资格 | 每engine约定4个RGBA8+D24S8 sample updates/clock；blend/depth/stencil模式、same-sample冲突、early/late等价；clear/discard无old读、中间不外写、最终store/resolve正确 | P20、P21、P28 | 已有组件证据，联合验收待执行 |
 | P35 | 1→2 CU固定/比例资源 scaling | 同工作、完整CU容量、固定非CU资源的长shader-bound测试；比例资源与真实固定带宽另测，counter解释瓶颈；4CU只作可选扩展 | P26、P33、P34 | 历史结果范围有限，目标联合验收待执行 |
 | P36 | 完整host映射时序/面积与匹配频率 | 当前政策下先完成whole-host映射综合，包含I/O约束、SRAM假设、实现阶段、完整配置与源码匹配；按实际达标频率给预算，组件PPA或1GHz假设不可替代最终所需时序证据 | P15–P35、P39/P40的最终合同/实现 | 待执行/闭合 |
