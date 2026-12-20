@@ -10,6 +10,6 @@ class NativeFourEngineDefaultHostAxiSpec extends NativeFourEngineSharedHostAxiSp
   override protected def frameHeight: Int = 32
   override protected def tileLog2: Int = 4
   override protected def complementaryDraws: Boolean = true
-  override protected def requireFourFullFragmentCUs: Boolean = true
+  override protected def requireAllFullFragmentCUs: Boolean = true
   override protected def repeatedFragmentSamples: Int = 8
 }
