@@ -243,7 +243,8 @@ struct opengpu_context {
     unsigned cs_access[4];
     int cs_binding_error;
     struct pipe_sampler_view *cs_sampler_views[32];
-    struct pipe_image_view cs_image_views[4];
+    struct pipe_image_view cs_image_views[4], fs_image_views[4];
+    unsigned fs_image_errors;
     int cs_sampler_error, cs_image_error;
     struct pipe_surface *cbufs[4];
     struct pipe_surface *zsbuf;
@@ -6013,7 +6014,7 @@ static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_nativ
     const struct opengpu_native_tile_layout *tile, uint64_t primitives,
     const struct opengpu_native_binned_draw *draw, const struct drm_opengpu_native_layered_draw_plan *plan,
     const struct opengpu_typed_fragment_state *state, const struct drm_opengpu_joint_texture_bindings *textures,
-    const struct drm_opengpu_native_fragment_buffers *buffers, unsigned feedback_id, bool discard)
+    const struct opengpu_native_graphics_sources *resources, unsigned feedback_id, bool discard)
 {
     struct pipe_screen *screen = ctx->base.screen;
     const struct opengpu_native_sample_runtime *runtime = request->runtime;
@@ -6055,7 +6056,9 @@ static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_nativ
     const struct opengpu_native_sample_submit_sources submission = {
         .runtime = runtime, .job = &job, .frame = &encoded_frame, .draws = draw,
         .states = state, .plans = plan, .draw_count = !!draw, .state_count = 1, .out_syncobj = fence->syncobj,
-        .textures = textures, .fragment_buffers = buffers, .feedback_id = feedback_id,
+        .textures = textures, .feedback_id = feedback_id,
+        .fragment_buffers = resources && !resources->fragment_images ? &resources->fragment_buffers : NULL,
+        .fragment_resources = resources && resources->fragment_images ? &resources->fragment_resources : NULL,
         .feedback_flags = discard ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0,
     };
     uint64_t sequence;
@@ -6210,7 +6213,7 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
             &sources.programs[PIPE_SHADER_VERTEX], kind);
     if (!feedback || !status)
         status = submit_sample_frame(ctx, &frame_request, &tile, primitives, &encoding.draw, &plan, &encoding.state,
-            textures.count ? &textures : NULL, buffered ? &sources.fragment_buffers : NULL,
+            textures.count ? &textures : NULL, buffered ? &sources : NULL,
             feedback ? ctx->joint_capture->id : 0, discard);
     free((void *)(uintptr_t)textures.bindings);
     if (!status && feedback)
@@ -8446,24 +8449,33 @@ static void set_shader_images(struct pipe_context *pipe, enum pipe_shader_type s
 {
     struct opengpu_context *ctx=octx(pipe);
     struct pipe_image_view next[4]={{0}};
-    if (shader != PIPE_SHADER_COMPUTE) return;
+    const bool fragment = shader == PIPE_SHADER_FRAGMENT;
+    struct pipe_image_view *bound = fragment ? ctx->fs_image_views : ctx->cs_image_views;
+    unsigned mask = 15u;
+    if (!fragment && shader != PIPE_SHADER_COMPUTE) return;
     if (start>4 || count>4-start || unbind>4-start-count) goto invalid;
+    mask = ((1u << (count+unbind))-1u) << start;
+    if (fragment && count && images &&
+        !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) goto invalid;
     for (unsigned i=0;i<count;i++) if (images && images[i].resource) {
         struct drm_opengpu_compute_image_view native;
         if (images[i].resource->screen != pipe->screen ||
-            !pipe_opengpu_screen_compute_buffer_images(opengpu_screen_gpu(pipe->screen)) ||
+            (!fragment && !pipe_opengpu_screen_compute_buffer_images(opengpu_screen_gpu(pipe->screen))) ||
             !opengpu_gallium_image_init(&native,13+start+i,&images[i])) goto invalid;
     }
     for (unsigned i=0;i<count;i++) util_copy_image_view(&next[i],images?&images[i]:NULL);
     for (unsigned i=0;i<count;i++) {
-        util_copy_image_view(&ctx->cs_image_views[start+i],NULL);
-        ctx->cs_image_views[start+i]=next[i];
+        util_copy_image_view(&bound[start+i],NULL);
+        bound[start+i]=next[i];
     }
-    for (unsigned i=0;i<unbind;i++) util_copy_image_view(&ctx->cs_image_views[start+count+i],NULL);
-    ctx->cs_image_error=0;
+    for (unsigned i=0;i<unbind;i++) util_copy_image_view(&bound[start+count+i],NULL);
+    if (fragment) ctx->fs_image_errors &= ~mask;
+    else ctx->cs_image_error=0;
     return;
 invalid:
-    ctx->cs_image_error=1;errno=EINVAL;gpu_failed("invalid compute image view");
+    if (fragment) ctx->fs_image_errors |= mask;
+    else ctx->cs_image_error=1;
+    errno=EINVAL;gpu_failed(fragment ? "invalid fragment image view" : "invalid compute image view");
 }
 
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
@@ -8710,19 +8722,48 @@ static struct drm_opengpu_compute_uniform_view fragment_view(const struct pipe_s
 }
 
 int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
-    const struct opengpu_native_fragment_buffer_usage *usage, struct drm_opengpu_native_fragment_buffers *out)
+    const struct opengpu_native_fragment_buffer_usage *usage, struct drm_opengpu_native_fragment_resources *out)
 {
     if (!pipe || !usage || !out) { errno = EINVAL; return -1; }
     struct opengpu_context *ctx = octx(pipe);
     const unsigned slots = usage->reads | usage->writes;
     const unsigned counters = usage->counter_reads | usage->counter_writes;
-    if ((!slots && !counters) || (slots & ~15u) || (counters & ~255u) ||
+    const struct opengpu_image_usage *images = &usage->images;
+    const unsigned units = opengpu_image_units(images);
+    if ((!slots && !counters && !units) || (slots & ~15u) || (counters & ~255u) ||
+        (units & ~15u) || (units & ~images->declared) || (images->writes & ~images->writable) ||
+        (images->atomics & ~(images->reads & images->writes)) ||
         (usage->atomics & ~(usage->reads & usage->writes)) ||
         (usage->counter_writes & ~usage->counter_reads)) { errno = EINVAL; return -1; }
     if (check_fragment_buffers(pipe)) return -1;
-    struct drm_opengpu_native_fragment_buffers result = {
-        .readable = usage->reads, .writable = usage->writes,
-    };
+    struct drm_opengpu_native_fragment_resources resources = {0};
+    struct drm_opengpu_native_fragment_buffers *result = &resources.buffers;
+    result->readable = usage->reads;
+    result->writable = usage->writes;
+    if (units && !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP; return -1;
+    }
+    if (ctx->fs_image_errors & units) { errno = EINVAL; return -1; }
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned bit = 1u << i;
+        if (!(units & bit)) continue;
+        const struct pipe_image_view *v = &ctx->fs_image_views[i];
+        struct drm_opengpu_compute_image_view *view = &resources.images[i];
+        if (!v->resource || !opengpu_gallium_image_for_shader(view, i+1, v, images->targets[i]) ||
+            view->image_format != images->formats[i] ||
+            ((images->reads & bit) && !(v->access & PIPE_IMAGE_ACCESS_READ)) ||
+            ((images->writes & bit) && !(v->access & PIPE_IMAGE_ACCESS_WRITE))) {
+            errno = EINVAL; return -1;
+        }
+        /* Only retain writes that this shader can issue. Size-only queries
+         * keep the view's original access for descriptor validation. */
+        if ((images->reads | images->writes) & bit) {
+            if (!(images->reads & bit)) view->flags &= ~OPENGPU_COMPUTE_IMAGE_READ;
+            if (!(images->writes & bit)) view->flags &= ~OPENGPU_COMPUTE_IMAGE_WRITE;
+        }
+        view->slot = pipe_opengpu_resource_handle(opengpu_resource(v->resource)->gpu);
+        if (!view->slot) { errno = EINVAL; return -1; }
+    }
     if (ctx->fs_binding_errors & slots) { errno = EINVAL; return -1; }
     for (unsigned i = 0; i < 4; ++i) {
         if (!(slots & (1u << i))) continue;
@@ -8731,18 +8772,18 @@ int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
             errno = EINVAL;
             return -1;
         }
-        result.storage[i] = fragment_view(&ctx->fs_buffers[i]);
-        if (!result.storage[i].handle) { errno = EINVAL; return -1; }
+        result->storage[i] = fragment_view(&ctx->fs_buffers[i]);
+        if (!result->storage[i].handle) { errno = EINVAL; return -1; }
     }
     /* Gallium has one context-wide HW atomic binding. The storage slots
      * above are independent from the compute stage's storage array. */
     if (counters) {
         if (ctx->cs_counter_error || !ctx->cs_counter.buffer || ctx->cs_counter.buffer_size > 32 ||
             (counters >> (ctx->cs_counter.buffer_size / 4))) { errno = EINVAL; return -1; }
-        result.counter = fragment_view(&ctx->cs_counter);
-        if (!result.counter.handle) { errno = EINVAL; return -1; }
+        result->counter = fragment_view(&ctx->cs_counter);
+        if (!result->counter.handle) { errno = EINVAL; return -1; }
     }
-    *out = result;
+    *out = resources;
     return 0;
 }
 
@@ -9059,7 +9100,10 @@ static void context_destroy(struct pipe_context *pipe)
             pipe_sampler_view_reference(&ctx->joint_views[stage][i], NULL);
 #endif
     for (i = 0; i < 32; i++) pipe_sampler_view_reference(&ctx->cs_sampler_views[i],NULL);
-    for (i = 0; i < 4; i++) util_copy_image_view(&ctx->cs_image_views[i],NULL);
+    for (i = 0; i < 4; i++) {
+        util_copy_image_view(&ctx->cs_image_views[i],NULL);
+        util_copy_image_view(&ctx->fs_image_views[i],NULL);
+    }
     if (ctx->base.stream_uploader)
         u_upload_destroy(ctx->base.stream_uploader);
     ctx->base.stream_uploader = NULL;

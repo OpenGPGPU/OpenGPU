@@ -58,6 +58,8 @@ struct opengpu_native_submit_sources {
     unsigned draw_count, state_count, in_syncobj, out_syncobj;
     /* Optional version 5 array in GFS order, one record per state. */
     const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
+    /* Version 7 also carries four image views. Supply just one array. */
+    const struct drm_opengpu_native_fragment_resources *fragment_resources;
     bool fragment_buffer_bounds;
 };
 /* Protected native transport only. Source objects and metadata stay live until

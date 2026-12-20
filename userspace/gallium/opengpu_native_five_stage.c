@@ -216,7 +216,7 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
     result->next = nir->info.next_stage;
     /* Choose the checked path from the shader, independently of any
      * unused buffers left bound on the context. */
-    result->fragment_buffers = stage == PIPE_SHADER_FRAGMENT && (nir->info.num_ssbos || nir->info.num_abos);
+    result->fragment_buffers = stage == PIPE_SHADER_FRAGMENT && (nir->info.num_ssbos || nir->info.num_abos || nir->info.num_images);
     result->linked = !nir->info.separate_shader &&
         capture_feedback(nir, &state->stream_output, &result->feedback) &&
         capture_samplers(nir, &result->textures, result->texture_targets, &result->shadow_samplers) &&

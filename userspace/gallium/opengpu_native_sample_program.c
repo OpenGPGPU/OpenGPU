@@ -261,8 +261,9 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     if(!pipe || !s || !sequence || !s->runtime || !s->job || !s->frame || !s->states ||
         !s->state_count || !s->out_syncobj || (s->draw_count && (!s->draws || !s->plans)) ||
         (s->textures && (!s->draw_count || !s->textures->count)) ||
-        (s->fragment_buffers && (!s->draw_count || s->textures || s->feedback_id)) ||
-        (s->fragment_buffer_bounds && !s->fragment_buffers) ||
+        (s->fragment_buffers && s->fragment_resources) ||
+        ((s->fragment_buffers || s->fragment_resources) && (!s->draw_count || s->textures || s->feedback_id)) ||
+        (s->fragment_buffer_bounds && !s->fragment_buffers && !s->fragment_resources) ||
         (s->feedback_id && !s->draw_count) || (s->feedback_flags && !s->feedback_id) ||
         (s->feedback_flags & ~OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD) ||
         (uint64_t)s->draw_count*2048>UINT32_MAX || (uint64_t)s->state_count*512>UINT32_MAX ||
@@ -286,13 +287,17 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     uint32_t flags=0;
     if(s->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
     if(flags && !r.limits.uniform_bounds){errno=EOPNOTSUPP;return -1;}
-    if (s->fragment_buffers) {
+    if (s->fragment_resources && !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP; return -1;
+    }
+    if (s->fragment_buffers || s->fragment_resources) {
         if (!r.limits.fragment_buffers) { errno = EOPNOTSUPP; return -1; }
         if (opengpu_native_fragment_buffer_flags(pipe, s->fragment_buffer_bounds, &flags)) return -1;
     }
     const struct drm_opengpu_submit_native_binned command={
         .flags=flags,
-        .version=s->fragment_buffers ? OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION :
+        .version=s->fragment_resources ? OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION :
+            s->fragment_buffers ? OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION :
             s->feedback_id ? OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION :
             s->textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION,
         .context_id=id,
@@ -303,6 +308,7 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
         .resources=(uintptr_t)s->frame->resources,.resource_count=s->frame->resource_count,
         .resource_stride=sizeof(*s->frame->resources),
         .reserved={(uintptr_t)&s->job->completion,
+            s->fragment_resources ? (uintptr_t)s->fragment_resources :
             s->fragment_buffers ? (uintptr_t)s->fragment_buffers :
             s->feedback_id ? (uintptr_t)&feedback : (uintptr_t)s->textures}};
     return opengpu_native_submit(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)),&command,sequence);

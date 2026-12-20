@@ -21,7 +21,11 @@ struct opengpu_native_graphics_sources {
     unsigned sample_input_location;
     unsigned interpolation_version;
     unsigned advanced_blend_modes;
-    struct drm_opengpu_native_fragment_buffers fragment_buffers;
+    union {
+        struct drm_opengpu_native_fragment_buffers fragment_buffers;
+        struct drm_opengpu_native_fragment_resources fragment_resources;
+    };
+    bool fragment_images;
 };
 
 /* Bounded native frontend, separate from legacy create_vs/fs_state/draw_vbo.

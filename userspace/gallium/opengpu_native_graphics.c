@@ -137,8 +137,9 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
     result.fragment_writes_depth=program->fragment_writes_depth;
     result.interpolation_version=program->interpolation_version;
     result.advanced_blend_modes = program->advanced_blend_modes;
-    if ((program->buffers.reads || program->buffers.writes || program->buffers.counter_reads) &&
-        opengpu_native_fragment_buffer_sources(pipe, &program->buffers, &result.fragment_buffers)) return -1;
+    result.fragment_images = opengpu_image_units(&program->buffers.images) != 0;
+    if ((program->buffers.reads || program->buffers.writes || program->buffers.counter_reads || result.fragment_images) &&
+        opengpu_native_fragment_buffer_sources(pipe, &program->buffers, &result.fragment_resources)) return -1;
     if (uniforms(pipe,required,result.uniforms)) return -1;
     *output=result;
     return 0;

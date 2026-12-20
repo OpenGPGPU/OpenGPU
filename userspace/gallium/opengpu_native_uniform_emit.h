@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "opengpu_native_fragment_v2.h"
+#include "opengpu_image_usage.h"
 #include "opengpu_six_stage_texture_abi.h"
 /* Native SoA layout. Vertex point size adds one output array in ABI v2. */
 struct opengpu_native_uniform_layout {
@@ -55,6 +56,7 @@ int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token
 struct opengpu_native_fragment_buffer_usage {
     uint32_t reads, writes, atomics;
     uint32_t counter_reads, counter_writes;
+    struct opengpu_image_usage images;
 };
 /* In-memory ordinary ABI4/6/8 with checked uniforms and the full 128/16/4
  * layout. Keep the GSS3 program opt-in outside the serialized FS formats. */
