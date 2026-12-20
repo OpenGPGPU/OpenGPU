@@ -872,7 +872,16 @@ static void test_joint_geometry_cancel(const char *directory,int reason)
     assert(!record->hardware->signaled && !s->gpu.hw.reset_pending);
     s->gpu.hw.unified_owner_cookie=s->context.vm.owner_cookie;
     assert(native_kernel_abort_joint(s,&held,request,-EIO)==-EINVAL);
+    if(reason==-ETIMEDOUT){
+        const unsigned long armed=s->gpu.hw.timeout_work.delay;
+        assert(armed==msecs_to_jiffies(OPENGPU_DRAW_WAIT_MS));
+        s->gpu.hw.timeout_work.delay=0;
+        assert(native_kernel_abort_joint(s,&held,request,reason)==-EINVAL);
+        assert(!record->hardware->signaled && !s->gpu.hw.reset_pending);
+        s->gpu.hw.timeout_work.delay=armed;
+    }
     assert(!native_kernel_abort_joint(s,&held,request,reason));
+    assert(!s->gpu.hw.timeout_work.delay);
     assert(s->gpu.hw.reset_pending && dma_fence_is_signaled(record->hardware) &&
         record->hardware->error==reason && !s->gpu.hw.joint_geometry_pending_completion);
     /* Only a timeout assigns guilt. The owner can poll while reset is
