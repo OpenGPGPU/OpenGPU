@@ -225,6 +225,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS 13u
 /* One for native binned submissions with typed, per-state buffer views. */
 #define OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS 14u
+/* One when the native driver accepts per-state image views. */
+#define OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES 15u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -861,13 +863,22 @@ struct drm_opengpu_native_draw_plan {
 #define OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION 4u
 #define OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION 5u
 #define OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION 6u
-/* Only versions 5 and 6. Both tables use strict bounds by default. */
+#define OPENGPU_NATIVE_IMAGE_SUBMIT_VERSION 7u
+#define OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION 8u
+/* Versions 5 through 8. Storage and counter tables use strict bounds by default. */
 #define OPENGPU_FRAGMENT_BUFFER_BOUNDS (1u << 1)
 /* One record per GFS state in state order. Bits 0..3 select storage slots.
  * Unused views are all zero. The counter is always read/write if present. */
 struct drm_opengpu_native_fragment_buffers {
     struct drm_opengpu_compute_uniform_view storage[4], counter;
     __u32 readable, writable;
+};
+/* Versions 7 and 8 require at least one bound image across the states.
+ * Each image slot is an original GEM handle in this interface. Unused
+ * units are entirely zero. Images and buffers share the state lifetime. */
+struct drm_opengpu_native_fragment_resources {
+    struct drm_opengpu_native_fragment_buffers buffers;
+    struct drm_opengpu_compute_image_view images[4];
 };
 #define OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD (1u << 0)
 struct drm_opengpu_native_layered_feedback {
@@ -904,7 +915,9 @@ struct drm_opengpu_submit_native_binned {
      * Versions 5 and 6: reserved[1] points to an array of exactly
      * states_bytes / 512 drm_opengpu_native_fragment_buffers records.
      * Version 5 uses version 1 plans and reserved[0] must be zero.
-     * Version 6 uses version 2 plans and its completion view. */
+     * Version 6 uses version 2 plans and its completion view.
+     * Versions 7 and 8 follow 5 and 6 respectively with one
+     * drm_opengpu_native_fragment_resources per state instead. */
     __aligned_u64 reserved[2];
 };
 

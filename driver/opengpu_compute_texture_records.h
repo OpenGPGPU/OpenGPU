@@ -330,9 +330,9 @@ static inline u32 opengpu_compute_texture_level_rows(const struct opengpu_comput
 
 /* Prove the full level span using wide arithmetic. Device-specific dimensions,
  * image/level consistency and overlap between levels are checked separately. */
-static inline bool opengpu_encode_compute_texture_level(
+static inline bool opengpu_encode_texture_level_span(
     u32 words[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS],
-    const struct opengpu_compute_texture_level_config *level)
+    const struct opengpu_compute_texture_level_config *level, unsigned long long *limit)
 {
     u32 result[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS] = {0};
     unsigned long long rows, planes, slices, row_bytes, plane_span, end;
@@ -418,6 +418,14 @@ static inline bool opengpu_encode_compute_texture_level(
     result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLES_WORD] = level->samples;
     result[OPENGPU_TEXTURE_IMAGE_LEVEL_VIEW_SAMPLEPITCH_WORD] = level->sample_pitch;
     for (unsigned i = 0; i < OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS; ++i) words[i] = result[i];
+    if (limit) *limit = end;
     return true;
+}
+
+static inline bool opengpu_encode_compute_texture_level(
+    u32 words[OPENGPU_COMPUTE_TEXTURE_LEVEL_WORDS],
+    const struct opengpu_compute_texture_level_config *level)
+{
+    return opengpu_encode_texture_level_span(words, level, 0);
 }
 #endif

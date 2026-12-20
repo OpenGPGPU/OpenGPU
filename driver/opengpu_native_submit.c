@@ -196,9 +196,15 @@ static int native_collect(struct native_sources *sources,const struct opengpu_na
         ret=native_view(sources,&p->vertex_scratch,true);if(ret)return ret;
     }
     for(i=0;i<s->fragment_buffer_count;i++){
-        const struct drm_opengpu_native_fragment_buffers *b=&s->fragment_buffers[i];
+        const struct drm_opengpu_native_fragment_buffers *b=opengpu_native_job_fragment_buffers(s,i);
         for(j=0;j<4;j++){
             ret=native_view(sources,&b->storage[j],!!(b->writable&(1u<<j)));
+            if(ret)return ret;
+        }
+        if(s->fragment_resources)for(j=0;j<4;j++){
+            const struct drm_opengpu_compute_image_view *v=&s->fragment_resources[i].images[j];
+            if(!v->slot)continue;
+            ret=native_retain(sources,v->slot,!!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE));
             if(ret)return ret;
         }
         ret=native_view(sources,&b->counter,true);if(ret)return ret;
@@ -539,7 +545,9 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     u32 i;
     int ret=-EINVAL;
     if(!args)return -EINVAL;
-    const bool buffered=args->version==OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION ||
+    const bool images=args->version==OPENGPU_NATIVE_IMAGE_SUBMIT_VERSION ||
+        args->version==OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION;
+    const bool buffered=images || args->version==OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION ||
         args->version==OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION;
     const u32 flags=args->flags;
     const int flag_error=native_submission_flags(gpu,buffered ? flags & ~OPENGPU_FRAGMENT_BUFFER_BOUNDS : flags);
@@ -547,7 +555,8 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     textured=args->version==OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
     capturing=args->version==OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION;
     layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured || capturing ||
-        args->version==OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION;
+        args->version==OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION ||
+        args->version==OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION;
     texture_pointer=textured?args->reserved[1]:0;
     if((args->version!=1 && !layered && !buffered) || args->pad ||
         ((textured || capturing || buffered) ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
@@ -575,15 +584,16 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         if(ret || !profile.transform_feedback)return -EOPNOTSUPP;
         if(!native_pointer_valid(args->reserved[1]))return -EINVAL;
     }
-    /* The GFS array is bounded by 4 GiB. Its 88-byte per-state sidecar
+    /* The GFS array is bounded by 4 GiB. Each 88 or 408 byte sidecar
      * is therefore smaller and fits the already checked size_t range. */
     const u32 buffer_count=buffered ? args->states_bytes/512u : 0;
-    const size_t buffer_bytes=(size_t)buffer_count*sizeof(struct drm_opengpu_native_fragment_buffers);
+    const size_t buffer_bytes=(size_t)buffer_count*(images ?
+        sizeof(struct drm_opengpu_native_fragment_resources) : sizeof(struct drm_opengpu_native_fragment_buffers));
     plans_bytes=(u64)args->plan_count*args->plan_stride;
     resources_bytes=(u64)args->resource_count*sizeof(struct opengpu_native_frame_resource);
     max_refs=(u64)args->plan_count*(layered?61u:47u)+args->resource_count+(layered?1u:0u)+
         ((textured || capturing)?2u*OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u)+
-        (capturing?OPENGPU_TF_BINDINGS:0u)+(u64)buffer_count*5u;
+        (capturing?OPENGPU_TF_BINDINGS:0u)+(u64)buffer_count*(images?9u:5u);
     if(plans_bytes>(u64)(~(size_t)0) || max_refs>0xffffffffu ||
        max_refs*sizeof(*sources.refs)>(u64)(~(size_t)0) ||
        max_refs*sizeof(*deps)>(u64)(~(size_t)0))return -ERANGE;
@@ -613,7 +623,8 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     source=(struct opengpu_native_job_source){.job=records[0],.frame=records[1],.draws=records[2],.states=records[3],
         .draws_bytes=args->draws_bytes,.states_bytes=args->states_bytes,.plans=layered?NULL:records[4],.plan_count=args->plan_count,
         .layered=layered,.layered_plans=layered?records[4]:NULL,
-        .fragment_buffers=buffered?records[7]:NULL,.fragment_buffer_count=buffer_count,
+        .fragment_buffers=buffered && !images?records[7]:NULL,.fragment_resources=images?records[7]:NULL,
+        .fragment_buffer_count=buffer_count,
         .fragment_buffer_bounds=!!(flags&OPENGPU_FRAGMENT_BUFFER_BOUNDS),
         .resources=records[5],.resource_count=args->resource_count,.context=args->context_id,
         .capacity=gpu->hw.native_sources.capacity,.engines=gpu->hw.native_sources.engines,

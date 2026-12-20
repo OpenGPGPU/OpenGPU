@@ -666,7 +666,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     u64 value=0;
     if(!p || !output || !p->limits.available || p->missing)return -EINVAL;
     if(param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS) value=p->limits.uniform_bounds;
-    else if(param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS) value=p->limits.fragment_buffers;
+    else if(param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS || param==OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES)
+        value=p->limits.fragment_buffers;
     else if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
         if (p->joint_geometry.available) {
             value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
@@ -1474,6 +1475,117 @@ static void test_rejected_native_quarantine(void)
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
 
+static void test_native_fragment_images(void)
+{
+    struct native_kernel_profile_word words[96],regs[5];
+    native_test_profile_words(words,regs);
+    for(unsigned i=0;i<96;i++)if(words[i].address==0x4f8)words[i].value=31;
+    struct native_kernel_profile *p=native_kernel_profile_create(words,96,regs,5);
+    u64 value=0;
+    assert(p && !native_kernel_profile_query(p,OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES,&value) && value==1);
+    struct native_kernel_session *s=native_kernel_session_create_profile(7,p);
+    native_kernel_profile_destroy(p);
+    assert(s && s->gpu.hw.native_sources.fragment_buffers);
+    test_next_handle=0;
+    u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle;
+    u32 src=test_gem(s,8192).handle,dst=test_gem(s,4096).handle;
+    word(original_handle(s,code)->gem.vaddr,0,0x30500073);
+    /* Set both coordinate pairs and load a four-component image result. */
+    const u32 fs[]={0x010072d7,0x5e003157,0x2221002b,0x2221102b,0x262101ab,0x2e00322b,0x30500073};
+    for(unsigned i=0;i<sizeof(fs)/4;i++)word(original_handle(s,code)->gem.vaddr,64+4*i,fs[i]);
+    struct native_test_record r;
+    test_record_init(s,&r,code,defaults);
+    struct drm_opengpu_native_fragment_resources res={0};
+    r.submit.version=7;
+    r.submit.reserved[1]=(uintptr_t)&res;
+    /* Empty v7, including an otherwise valid SSBO-only v5 record. */
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    res.buffers.readable=1;
+    res.buffers.storage[0]=(struct drm_opengpu_compute_uniform_view){.handle=src,.bytes=64};
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    memset(&res,0,sizeof(res));
+    struct drm_opengpu_compute_image_view *v=&res.images[3];
+    const struct drm_opengpu_compute_image_view valid={
+        .slot=src,.flags=OPENGPU_COMPUTE_IMAGE_READ,.offset=4092,.row_pitch=64,
+        .width=2,.height=2,.depth=1,.layers=1,.storage_format=14,.image_format=14};
+    *v=valid;
+    r.plan.fragment_program=(struct drm_opengpu_native_program_view){.handle=code,.offset=64,.bytes=sizeof(fs)};
+    s->gpu.hw.native_sources.fragment_buffers=false;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EOPNOTSUPP);
+    s->gpu.hw.native_sources.fragment_buffers=true;
+    r.state[12]=1;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    r.state[12]=0;
+    res.images[0].pad=1;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    res.images[0].pad=0;
+    v->slot=0xffff;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-ENOENT);
+#define BAD_IMAGE(field,val) do { *v=valid; v->field=(val); \
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL); } while(0)
+    BAD_IMAGE(offset,1ULL<<32);
+    BAD_IMAGE(offset,8121);
+    BAD_IMAGE(row_pitch,7);
+    BAD_IMAGE(layer_pitch,64);
+    BAD_IMAGE(level,16);
+    BAD_IMAGE(storage_format,0xffff);
+    BAD_IMAGE(image_format,0xffff);
+    BAD_IMAGE(flags,0);
+    BAD_IMAGE(flags,OPENGPU_COMPUTE_IMAGE_WRITE);
+    BAD_IMAGE(flags,OPENGPU_COMPUTE_IMAGE_READ|16);
+    BAD_IMAGE(pad,1);
+#undef BAD_IMAGE
+    *v=valid;
+    res.images[1]=valid;
+    res.images[1].flags=OPENGPU_COMPUTE_IMAGE_WRITE;
+    res.images[1].offset=4164; /* Abutting byte ranges, shared last cache line. */
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    res.images[1].slot=code;res.images[1].offset=4;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    res.images[1].slot=dst;res.images[1].offset=256;
+    res.images[1].flags|=OPENGPU_COMPUTE_IMAGE_LAYERED;
+    res.images[1].target=1;res.images[1].layers=2;res.images[1].layer_pitch=128;
+    assert(!s->count && r.submit.fence_seqno==0xfeed && !s->sync[r.submit.out_syncobj].fence);
+    word(original_handle(s,src)->gem.vaddr,4160,0x12345678);
+    word(original_handle(s,dst)->gem.vaddr,452,0x87654321);
+    assert(!native_kernel_submit(s,&r.submit,NULL,NULL));
+    assert(s->count==1 && r.submit.fence_seqno!=0xfeed && s->sync[r.submit.out_syncobj].fence);
+    assert(original_handle(s,src)->resv.read && original_handle(s,dst)->resv.write);
+    memset(&res,0,sizeof(res));
+    assert(!native_kernel_original_close(s,src) && !native_kernel_original_close(s,dst));
+    assert(native_kernel_original_refcount(s,src)==1 && native_kernel_original_refcount(s,dst)==1);
+    struct opengpu_sched_job *job=native_record(s,0);
+    u32 va;
+    assert(!opengpu_private_snapshot_native_job_address(job->native_owner,job->native_job_segment,&va));
+    u32 frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+    u32 root=test_read_va(s,state+14*4),table=test_read_va(s,root+8*4);
+    assert(test_read_va(s,state+13*4)==1 && test_read_va(s,root)==0x47495201);
+    assert(test_read_va(s,root+7*4)==1 && test_read_va(s,root+9*4)==table+1024);
+    for(unsigned i=10;i<16;i++)assert(!test_read_va(s,root+i*4));
+    for(unsigned i=0;i<4;i++){
+        u32 unit=table+256*i;
+        const u32 header[]={0x47495501,256,1,7,8,9,i};
+        for(unsigned j=0;j<7;j++)assert(test_read_va(s,unit+4*j)==header[j]);
+        if(!(i&1)){
+            for(unsigned j=7;j<64;j++)assert(!test_read_va(s,unit+4*j));
+            continue;
+        }
+        assert(test_read_va(s,unit+9*4)==2 && test_read_va(s,unit+10*4)==(i==3));
+        assert(test_read_va(s,unit+11*4)==(i==1));
+        const u32 base=test_read_va(s,unit+25*4);
+        assert(test_read_va(s,unit+22*4)==(base&~63u));
+        assert(test_read_va(s,unit+23*4)==((base+(i==3?72:200)+63)&~63u));
+        assert(test_read_va(s,base+(i==3?68:196))==(i==3?0x12345678u:0x87654321u));
+        const struct opengpu_buffer *l1=vm_live_l1(&s->context.vm,base/MMU_SUPERPAGE_SIZE);
+        u32 leaf=((u32 *)l1->cpu)[(base%MMU_SUPERPAGE_SIZE)/4096];
+        assert((leaf&14u)==(i==3?2u:6u));
+    }
+    assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
+    assert(!native_kernel_original_refcount(s,src) && !native_kernel_original_refcount(s,dst));
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+    test_next_handle=0;
+}
+
 static void test_native_fragment_submit(void)
 {
     struct native_kernel_profile_word words[96],regs[5];
@@ -1613,6 +1725,7 @@ int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
     native_test_profile();
     test_graphics_uniform_bounds();
     test_native_fragment_submit();
+    test_native_fragment_images();
     test_rejected_native_quarantine();
     test_reused_native_handle();
     struct native_kernel_session *s=native_kernel_session_create(7);assert(s);

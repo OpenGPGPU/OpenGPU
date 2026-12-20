@@ -23,9 +23,10 @@ struct opengpu_native_program_profile {
     bool direct_texture_root;
     bool fragment_sampler_arrays;
     u32 texture_units[3];
-    /* Derived from this GFS state's typed GIR2 source, never from RX code. */
+    /* Derived from this GFS state's typed GIR1/GIR2 source, never from RX code. */
     u32 fragment_readable, fragment_writable;
     bool fragment_counter;
+    u32 fragment_image_readable, fragment_image_writable;
 };
 struct opengpu_native_program_snapshot {
     u32 segment, entry_offset;
