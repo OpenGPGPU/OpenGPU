@@ -129,8 +129,8 @@ int main(void)
     assert(!memcmp(out.sample_words,center_coverage,sizeof(center_coverage)));
     assert(!opengpu_native_sample_ordered_dither(&out));
     const u32 dither[]={0x47535307,8,7,2047,448,0x4d041004,0x7ff,7};
-    for(unsigned joint=0;joint<2;++joint){
-        const u32 flags=joint?0x1bfe7ffu:0x1fffffu;
+    for(unsigned bounds=0;bounds<4;++bounds)for(unsigned joint=0;joint<2;++joint){
+        const u32 flags=(joint?0x1bfe7ffu:0x1fffffu) | (bounds<<25);
         valid();memcpy(registers+0x520/4,dither,sizeof(dither));
         assert(probe(2,flags,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
         assert(!memcmp(out.sample_words,dither,sizeof(dither)) && opengpu_native_sample_ordered_dither(&out) &&
@@ -169,13 +169,34 @@ int main(void)
         valid();memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
         const u32 flags=0x1fffff^(1u<<test);
         if(test==20 || test==21)continue; /* absence and the exact R32F successor are separate contracts */
+        if(test==25 || test==26){
+            assert(probe(2,flags,caps,0x540,&out,&layered,&sample) && sample && layered);
+            assert(!out.texel_fetch_bounds && !out.vertex_bounds && !out.uniform_bounds);
+            continue;
+        }
         assert(!probe(2,flags,caps,0x540,&out,&layered,&sample) && !reads);
         assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
     }
     for(unsigned test=0;test<32;++test)if(test!=21){
         valid();memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
+        if(test==25 || test==26){
+            assert(probe(2,0x3fffff^(1u<<test),caps,0x540,&out,&layered,&sample) && sample && layered);
+            continue;
+        }
         assert(!probe(2,0x3fffff^(1u<<test),caps,0x540,&out,&layered,&sample));
         assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
+    }
+    for(unsigned bit=0;bit<32;++bit){
+        valid();memcpy(registers+0x520/4,dither,sizeof(dither));
+        const u32 flags=0x7bfe7ffu^(1u<<bit);
+        if(bit==20 || bit==25 || bit==26)continue;
+        memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
+        assert(!probe(2,flags,caps,0x540,&out,&layered,&sample) && !reads);
+        assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
+    }
+    for(unsigned bit=5;bit<=8;++bit){
+        const u32 flags=0x7bfe7ffu^(1u<<bit);
+        assert(opengpu_native_profile_flags(flags)&(1u<<(bit==7?26:25)));
     }
     for(unsigned bit=0;bit<32;++bit)if(caps&(1u<<bit)){
         valid();assert(!probe(2,0x1fffff,caps^(1u<<bit),0x540,&out,&layered,&sample) && !reads);

@@ -46,7 +46,8 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
     bool geometry=false;
     u32 words[8],i,shader;
     const u32 float_flags=OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS|OPENGPU_COMPUTE_RESOURCE_IMAGE_FLOAT_EXCHANGE;
-    const bool joint_geometry=flags==OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+    const u32 profile=opengpu_native_profile_flags(flags);
+    const bool joint_geometry=profile==OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
     if(!limits || !layered || !sample)return false;
     if(!(flags&OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE)){
         if(!opengpu_read_native_geometry_transport_limits(id,flags,caps,mmio_bytes,context,read_reg,
@@ -54,7 +55,7 @@ static inline bool opengpu_read_native_sample_transport_limits(u32 id,u32 flags,
         *limits=value;*layered=geometry;*sample=false;return true;
     }
     if((id&0xffffu)<GPU_ABI_COMPUTE_RESOURCE_VERSION ||
-        (flags!=OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS && flags!=float_flags && !joint_geometry) ||
+        (profile!=OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS && profile!=float_flags && !joint_geometry) ||
         (caps&required)!=required ||
         ((caps&GPU_CAP_FRAGMENT_BATCH_MASK)>>GPU_CAP_FRAGMENT_BATCH_SHIFT)!=128 ||
         !read_reg || mmio_bytes<0x540)return false;

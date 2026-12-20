@@ -86,5 +86,5 @@ int main(void)
     assert(((out.frame.words[7]>>8)&15)==11 && ((out.frame.words[7]>>12)&7)==5);
     valid();assert(!probe(2,flags,caps,0x520,0,&enabled) && !reads);
     assert(!probe(2,flags,caps,0x520,&out,0) && !reads);
-    puts("GGS1: exact 8-word cache, 1280 bit flips including optional uniform and vertex bounds, old-profile isolation, safe absent/truncated BAR and atomic failure outputs PASS");
+    puts("GGS1: exact 8-word cache, 1280 bit flips including optional uniform, vertex and texel bounds, old-profile isolation, safe absent/truncated BAR and atomic failure outputs PASS");
 }

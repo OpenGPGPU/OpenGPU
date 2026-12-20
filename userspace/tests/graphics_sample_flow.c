@@ -350,10 +350,14 @@ static void check_sample_fragment_buffers(struct pipe_context *original, const c
 {
     struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
     memcpy(words, sample_cache.observed, sizeof words);
-    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i)
+    for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i) {
+        if (words[i].address == OPENGPU_COMPUTE_RESOURCE_REG_FLAGS)
+            words[i].value |= OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 |
+                OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
         if (words[i].address == OPENGPU_NATIVE_PREFLIGHT_REG_FEATURES)
             words[i].value |= OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS |
                 OPENGPU_NATIVE_PREFLIGHT_TEXEL_FETCH_BOUNDS;
+    }
     struct opengpu_native_sample_runtime runtime;
     assert(!opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, &runtime));
     assert(runtime.limits.fragment_buffers && runtime.limits.vertex_bounds && runtime.limits.texel_fetch_bounds);
