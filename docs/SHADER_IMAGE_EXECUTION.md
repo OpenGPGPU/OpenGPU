@@ -506,7 +506,7 @@ and full tables, a cross-page counter view and both table versions. They
 rejected physical aliases through distinct handles, invalid masks and
 ranges, stale state references, unauthorized operations and lookup errors.
 These CPU tests use modeled kernel primitives. The [DRM submission checks](NATIVE_DESCRIPTOR_PREFLIGHT.md#native-fragment-buffer-submission)
-cover GEM references, dependencies and retirement. Public limits are unchanged.
+cover GEM references, dependencies and retirement.
 
 ```sh
 set -e
@@ -562,7 +562,7 @@ All four invocations exported the expected colors and control words.
 
 These checks cover a compiler-only Mesa profile and routed RTL tasks.
 They do not submit the linked shader through a public graphics context.
-Public limits and the default compiler remain unchanged.
+The [public draw](#public-gles-fragment-buffers) checks the default context separately.
 
 Use the Mesa environment in [local qualification](LOCAL_QUALIFICATION_ENVIRONMENT.md).
 Run the first commands in Linux with the output directory shared with
@@ -645,9 +645,9 @@ and absent, the original 1×, 2× and 4× draws and 2× and 4× resolves passed
 with leak detection enabled.
 
 Linux OS primitives and the hardware kick are modeled. RTL execution of
-the same shader ran separately. This private call does not advertise
-public fragment storage or robust contexts. Reproduce in the Linux Mesa
-environment with the following commands.
+the same shader ran separately. The [public draw](#public-gles-fragment-buffers) uses a separate
+opt-in owner. Neither test enables robust contexts. Reproduce the private
+checks in the Linux Mesa environment with the following commands.
 
 ```sh
 python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
@@ -693,6 +693,51 @@ python3 -B scripts/test_gallium_compute.py --fixture framebuffer-blit
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_submit.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_job_snapshot.py
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_sample_graphics.py
+```
+
+## Public GLES fragment buffers
+
+The opt-in two-CU GSS7/GJP6 model publishes GNP1 bit 4 at `0x4f8`.
+The Gallium fragment stage requires that bit, the kernel query, a
+reported storage alignment and the dedicated counter transport. The
+default Mesa 22.3.6 context reported GLES 3.1, four fragment storage
+blocks, eight counters and one 32-byte counter buffer. GSS6 and the
+original GSS7 profile keep these fragment limits at zero.
+
+An ESSL 3.10 draw used all four blocks in declaration order 3, 1, 0, 2.
+The test used the linked block indices to match each range to its
+original GL binding. Mesa rejected a fifth block, a ninth counter, a
+misaligned range and both one-past binding points. The version 6 layered
+submission used four SSBO offsets of 256 and a counter offset of 16.
+The checker followed the read-only GIR2 and GSB1 records through the
+page tables and verified the original executable programs, allocation
+identities, access rights and guarded ranges.
+
+Each of the four fragments added 599 to a sum initialized to 11.
+The final value was 2407. The returned values were 11, 610, 1209 and
+1808 in unspecified order. A separate counter selected each indexed
+store. The checker matched it to the corresponding RGBA32UI pixel
+without assuming a common arbitration order. The eight final counters
+were 5, 5, 11, 7, 10, 6, 16 and 4. After the barrier and completion,
+`glReadPixels` and five `glMapBufferRange` calls agreed with the
+independent memory checks. Guard bytes were unchanged.
+
+This 2×2 draw covers SSBOs and counters. It does not establish robust
+context behavior, simultaneous texture sampling or GLES 3.2 support.
+Use the [pinned build and Mesa environment](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and a new model directory in a clean topic worktree. The SRAM source
+comes from the main checkout.
+
+```sh
+set -e
+GPU=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+DUT="$PWD/.artifacts/fragment-buffers"
+python3 -B scripts/prepare_joint_geometry_verilator.py --fragment-buffers \
+  --output "$DUT" --firtool "$HOME/Library/Caches/org.chipsalliance.llvm-firtool/1.158.0/bin/firtool" \
+  --sram-source "$GPU/depends/asap7_sram_0p0" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles31-fragment-buffers --timeout 10800
 ```
 
 ## Cached image-store publication
@@ -793,7 +838,7 @@ native client's grants and clears the separate patch owner's grants.
 The layered path has router and preflight coverage. The end-to-end buffer
 draw used the ordinary path. The [Linux snapshot checks](#private-linux-fragment-buffer-snapshots)
 cover publication separately. [Linked fragment programs](#linked-fragment-buffer-programs)
-exercise the private compiler. Public API limits remain unchanged.
+exercise the private compiler.
 
 ```sh
 sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \

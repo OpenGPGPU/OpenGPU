@@ -703,8 +703,12 @@ feature check that could reject a supported query with `GL_INVALID_ENUM`.
 Three fragment programs separately read a storage block, image or
 atomic counter. Each failed to link with the corresponding limit
 diagnostic. A compute shader using all three linked successfully.
-GLES 3.2 fragment storage, images and counters still require a protected
-execution path and result checks.
+
+On the separate [GSS7/GJP6 fragment buffer profile](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-buffers),
+the fragment stage reports four storage blocks, eight counters and one
+counter buffer. The other stages keep the limits above. The public
+GLES 3.1 draw checked the original SSBO and counter results. Fragment
+images and the remaining GLES 3.2 requirements are separate checks.
 
 The default context also reported attachmentless framebuffer limits of
 2048 per axis, 256 layers and four samples. Negative and one-past-limit

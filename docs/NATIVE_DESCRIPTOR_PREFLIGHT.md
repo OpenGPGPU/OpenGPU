@@ -111,8 +111,8 @@ Six AXI cases verified discovery. The independent Linux probe covered
 host test reads the extended feature word and exercises the load, atomic
 add and counter increment sequence used by the version 5 fixture.
 The Linux tests use modeled kernel primitives. RTL execution and ioctl
-tests are separate. Public shader lowering and advertised API limits
-remain open.
+tests are separate. The [public draw](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-buffers)
+checks shader lowering, advertised limits and device readback.
 
 ```sh
 sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=4 -Dopengpu.simLowMem=1 \
