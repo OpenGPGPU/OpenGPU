@@ -313,6 +313,15 @@ static void joint_geometry_capture(const std::filesystem::path &base) {
   require(cancel.cancel_read && cancel.checks.empty() && !cancel.write_fault &&
     cancel.uniform_read_fault==JointUniformReadFault::none,"geometry cancel contains a predicted completion or fault");
   const auto request=OwnerResetTrace::read(base/"joint-geometry-cancel.request",ResetPhase::request_with_irq,cancel.command_id);
+  const auto timeout_dir=base/"timeout";
+  const auto timed=JointGeometryCapture::read((timeout_dir/"joint-geometry-cancel.capture").string());
+  const auto timer=OwnerResetTrace::read(timeout_dir/"joint-geometry-cancel.request",ResetPhase::watchdog_request,timed.command_id);
+  rejects([&]{timer.validate(ResetPhase::request_with_irq,timed.command_id);});
+  rejects([&]{request.validate(ResetPhase::watchdog_request,cancel.command_id);});
+  auto reversed=timer;std::swap(reversed.actions[0],reversed.actions[1]);
+  rejects([&]{reversed.validate(ResetPhase::watchdog_request,timed.command_id);});
+  auto forged=timer;forged.actions[0].address=GPU_REG_UCMD_COMPLETION_POP;
+  rejects([&]{forged.validate(ResetPhase::watchdog_request,timed.command_id);});
   const auto reset_retire=OwnerResetTrace::read(base/"joint-geometry-cancel.retire",ResetPhase::retire,cancel.command_id);
   auto premature=request;std::swap(premature.actions[2],premature.actions[3]);
   rejects([&]{premature.validate(ResetPhase::request_with_irq,cancel.command_id);});

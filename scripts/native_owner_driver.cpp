@@ -167,7 +167,7 @@ int main(int argc,char **argv) {
           }
         }
         const auto [read_faults,write_faults]=active_records(sim,agent,bus,memory,output,session,first,count,std::cout,
-          response_timeout,cleanup?&pte:nullptr,continuation);
+          response_timeout,cleanup?&pte:nullptr,continuation,timeout_peer);
         if(cleanup)cleanup_records(sim,agent,bus,memory,session,pte,count,response_timeout,read_faults,write_faults,idle_asid);
         sim.model->final();
       };

@@ -1089,7 +1089,7 @@ int native_kernel_abort_joint(struct native_kernel_session *s,
         fault->status || fault->bytes_processed)return -EIO;
     if(r->companion_owner && (gpu->hw.companion_fence || !dma_fence_is_signaled(r->companion_hardware) ||
         r->companion_hardware->error!=reason))return -EIO;
-    return native_mmio_reset_trace(m,request_trace,"OGJCQ001",held->command_id,start);
+    return native_mmio_reset_trace(m,request_trace,r->joint_timeout?"OGJTQ001":"OGJCQ001",held->command_id,start);
 }
 static bool native_mmio_aborted_fence(struct native_kernel_session *s,struct native_kernel_record *r)
 {
