@@ -213,8 +213,29 @@ policy selection on the submission owner.
 Both full-capacity two-CU profiles emitted FIRRTL and SystemVerilog.
 The combined host's generated AXI registers matched the three values
 above. Its GCR1 retained 16 lanes, eight warps per CU and 128 KiB L2.
-Replay of original Mesa commands on this full configuration and public
-robust contexts remain open.
+On the modeled combined profile the triangle PATCHES producer selected
+all three graphics policies through Gallium. The DRM ioctl received the
+exact combined flags and Sv32 preflight passed with a pending fence.
+This CPU check does not establish device execution or public robust contexts.
+
+For the bounded CPU variant of the recipe below, set
+`OPENGPU_TEST_JOINT_BOUNDED_DRAW=1` alongside the CPU preflight variable
+and use `--ordinary-buffer-textures-1`. For device replay, build as in
+[the shared model instructions](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+with `--resource-bounds` selecting the combined profile. The first draw
+keeps strict defaults. The second checks input version 0x82, tagged
+GUR and GXR roots and unchanged binding records. The GLES compute
+control runs with default context policy on the same configuration.
+
+```sh
+for mode in '' '--bounded-draw'; do
+  python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --resource-bounds $mode \
+    --ordinary-buffer-textures triangle --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" \
+    --timeout 14400 || exit 1
+done
+python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds --dut "$DUT" \
+  --public-gles31-compute-offset --timeout 10800
+```
 
 The [Mesa commands](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
 exercise the per-context controls. Run the following in the

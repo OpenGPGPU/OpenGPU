@@ -370,7 +370,7 @@ def uniform_bindings(upper_geometry_bindings):
     return BINDINGS
 
 
-def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindings=False,
+def uniform_graph(read, roots, identity, *, bounded_draw=False, rebound=False, upper_geometry_bindings=False,
                   low_tes_endpoint=False, level_index=None):
     layout_versions = (1, 3, 3, 2, 1)
     reflected_bindings = uniform_bindings(upper_geometry_bindings)
@@ -388,7 +388,8 @@ def uniform_graph(read, roots, identity, *, rebound=False, upper_geometry_bindin
     for index, (root_address, version, stage, reflected) in enumerate(zip(
             roots, layout_versions, STAGES, reflected_bindings)):
         root = struct.unpack('<16I', read(root_address, 64))
-        require(root[:8] == (0x47555200 + version, 64, version, *identity, stage, 0xfff) and
+        root_version = version | (0x80 if bounded_draw else 0)
+        require(root[:8] == (0x47555200 + root_version, 64, root_version, *identity, stage, 0xfff) and
                 max(root[8:10]) < 1 << 30 and root[10] + 24 * 64 == root[11] and
                 not root[12] and root[13] and root[14:] == (1, 0),
                 f'{NAMES[index]} changed its GUR version, stage or original layout')
@@ -804,7 +805,7 @@ def volume_mip(stage, mip):
     return data
 
 
-def checked_texture_graph(memory, satp, identity, geometry, words, row):
+def checked_texture_graph(memory, satp, identity, geometry, words, row, *, bounded_draw=False):
     colors = (0x000000ff, 0x0000ff00, 0xff000003, 0xffff0000, 0xff0000ff, 0xff00ff00)
     first_array_colors = (0x11000080, 0x22008000, 0x33000044, 0x44550000, 0x550000ff, 0x66006000)
     domain = row['domain']
@@ -850,7 +851,8 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
             continue
         require(active == active_bits and tuple(mapping) == expected_map, f'checked stage {stage} changed its API map')
         resource = words(root, 32)
-        require(resource[:8] == (0x47585202, 128, 1, *identity, stage, len(units)) and
+        policy = 0x80 if bounded_draw else 0
+        require(resource[:8] == (0x47585202 | policy, 128, 1 | policy, *identity, stage, len(units)) and
                 resource[18:27] == (active, *mapping), f'checked stage {stage} changed its root')
         for slot, unit in enumerate(units):
             binding = words(resource[8] + slot * 64, 16)
@@ -1089,7 +1091,7 @@ def checked_texture_graph(memory, satp, identity, geometry, words, row):
     return fragment_line
 
 
-def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
+def protected_graph(memory, regs, context, row, code, *, abi10_profile=False, bounded_draw=False):
     """Walk the actual command, owner relocations and Sv32 permissions."""
     satp = regs[0x14c]
     domain = row['domain']
@@ -1202,7 +1204,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
     require(draw[0] == 0x474e4401 and draw[180:182] == (7, 0xffffffff if index_size else 0) and
             draw[307] == divisor and draw[310:313] == (16, draw_count, first_index) and
             draw[313] == (0 if index_size else first_vertex) and draw[317] == index_format and
-            draw[325:328] == (instances, 0, 2), 'published GND lost its original PATCHES draw')
+            draw[325:328] == (instances, 0, 0x82 if bounded_draw else 2), 'published GND lost its original PATCHES draw')
     if index_size:
         require(read(draw[322], len(index_bytes)) == index_bytes and
                 physical(memory, satp, draw[322], len(index_bytes), 3) % 4096 == index_offset,
@@ -1286,7 +1288,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(not any(geometry[181:211]) and not any(geometry[226:256]),
                 'original untextured fixture acquired unexpected stage texture bindings')
     elif attachment_version == 2:
-        fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row)
+        fragment_line = checked_texture_graph(memory, satp, identity, geometry, words, row, bounded_draw=bounded_draw)
     gng = words(geometry[12], 256)
     triangle_output = 'depth' in row or row.get('jointSampleInputs', False)
     output_topology = 2 if triangle_output else int(row.get('wideRasterShape') == 'line')
@@ -1347,7 +1349,8 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False):
         require(pc and not pc & 3 and len(expected) % 4 == 0 and 4 <= len(expected) <= 2048,
                 f'invalid {name} code extent')
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
-    uniform_lines = uniform_graph(read, roots, identity, rebound=row.get('uniformRebound', False),
+    uniform_lines = uniform_graph(read, roots, identity, bounded_draw=bounded_draw,
+                                  rebound=row.get('uniformRebound', False),
                                   upper_geometry_bindings='uniformRebound' in row and domain == 2,
                                   low_tes_endpoint=row.get('patchEndpoint') == 'low',
                                   level_index=DYNAMIC_LEVEL_MODES.get(tessellation_mode))
