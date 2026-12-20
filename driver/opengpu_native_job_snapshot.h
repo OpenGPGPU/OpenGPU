@@ -8,13 +8,7 @@ struct opengpu_private_snapshot;
 struct opengpu_six_stage_texture_source;
 struct opengpu_native_feedback_source;
 
-/* One kernel-owned entry per GFS handle. No caller-supplied descriptor,
- * address or permission beyond the selected original buffer views. */
-struct opengpu_native_fragment_buffers {
-    struct drm_opengpu_compute_uniform_view storage[4], counter;
-    u32 readable, writable;
-};
-static inline bool opengpu_native_fragment_buffers_active(const struct opengpu_native_fragment_buffers *b)
+static inline bool opengpu_native_fragment_buffers_active(const struct drm_opengpu_native_fragment_buffers *b)
 {
     return b->readable || b->writable || b->counter.handle;
 }
@@ -44,7 +38,7 @@ struct opengpu_native_job_source {
     const struct opengpu_six_stage_texture_source *direct_textures;
     bool fragment_sampler_arrays;
     const struct opengpu_native_feedback_source *feedback;
-    const struct opengpu_native_fragment_buffers *fragment_buffers;
+    const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
     u32 fragment_buffer_count;
     bool fragment_buffer_bounds;
 };

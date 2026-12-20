@@ -325,7 +325,7 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         profile.fragment_interpolation=get(f,F(INTERPOLATIONPROGRAMVERSION))==
             OPENGPU_NATIVE_SAMPLE_TRANSPORT_INTERPOLATION_PROGRAM_VERSION;
         if(s->fragment_buffers){
-            const struct opengpu_native_fragment_buffers *b=&s->fragment_buffers[p->state_handle];
+            const struct drm_opengpu_native_fragment_buffers *b=&s->fragment_buffers[p->state_handle];
             profile.fragment_readable=b->readable;
             profile.fragment_writable=b->writable;
             profile.fragment_counter=b->counter.handle!=0;

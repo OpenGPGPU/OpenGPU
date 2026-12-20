@@ -162,7 +162,7 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
         }
     }
     for(i=0;i<s->fragment_buffer_count;i++){
-        const struct opengpu_native_fragment_buffers *b=&s->fragment_buffers[i];
+        const struct drm_opengpu_native_fragment_buffers *b=&s->fragment_buffers[i];
         if((b->readable|b->writable)&~15u){ret=-EINVAL;goto done;}
         for(j=0;j<5;j++){
             const struct drm_opengpu_compute_uniform_view *v=j==4?&b->counter:&b->storage[j];

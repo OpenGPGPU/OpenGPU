@@ -195,6 +195,14 @@ static int native_collect(struct native_sources *sources,const struct opengpu_na
         ret=native_view(sources,&p->indirect,false);if(ret)return ret;
         ret=native_view(sources,&p->vertex_scratch,true);if(ret)return ret;
     }
+    for(i=0;i<s->fragment_buffer_count;i++){
+        const struct drm_opengpu_native_fragment_buffers *b=&s->fragment_buffers[i];
+        for(j=0;j<4;j++){
+            ret=native_view(sources,&b->storage[j],!!(b->writable&(1u<<j)));
+            if(ret)return ret;
+        }
+        ret=native_view(sources,&b->counter,true);if(ret)return ret;
+    }
     if(s->layered){ret=native_view(sources,&s->completion,true);if(ret)return ret;}
     for(i=0;i<s->resource_count;++i){
         const struct opengpu_native_frame_resource *r=&s->resources[i];
@@ -531,15 +539,18 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     u32 i;
     int ret=-EINVAL;
     if(!args)return -EINVAL;
+    const bool buffered=args->version==OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION ||
+        args->version==OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION;
     const u32 flags=args->flags;
-    const int flag_error=native_submission_flags(gpu,flags);
+    const int flag_error=native_submission_flags(gpu,buffered ? flags & ~OPENGPU_FRAGMENT_BUFFER_BOUNDS : flags);
     if(flag_error)return flag_error;
     textured=args->version==OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
     capturing=args->version==OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION;
-    layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured || capturing;
+    layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured || capturing ||
+        args->version==OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION;
     texture_pointer=textured?args->reserved[1]:0;
-    if((args->version!=1 && !layered) || args->pad ||
-        ((textured || capturing) ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
+    if((args->version!=1 && !layered && !buffered) || args->pad ||
+        ((textured || capturing || buffered) ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
         (layered?!args->reserved[0]:!!args->reserved[0]) ||
         args->plan_stride!=(layered?sizeof(struct drm_opengpu_native_layered_draw_plan):sizeof(struct drm_opengpu_native_draw_plan)) ||
         args->resource_stride!=sizeof(struct opengpu_native_frame_resource) ||
@@ -548,9 +559,13 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         (args->plan_count && (!args->plans || !args->draws || !args->draws_bytes)) ||
         args->draws_bytes>(1ULL<<32) || args->states_bytes>(1ULL<<32) ||
         args->draws_bytes>(u64)(~(size_t)0) || args->states_bytes>(u64)(~(size_t)0))return -EINVAL;
-    if(layered && (!native_pointer_valid(args->reserved[0]) || !native_pointer_valid(args->job) ||
+    if(buffered && !native_pointer_valid(args->reserved[1]))return -EINVAL;
+    if((layered || buffered) && ((layered && !native_pointer_valid(args->reserved[0])) || !native_pointer_valid(args->job) ||
        !native_pointer_valid(args->frame) || !native_pointer_valid(args->draws) || !native_pointer_valid(args->states) ||
        !native_pointer_valid(args->plans) || !native_pointer_valid(args->resources)))return -EINVAL;
+    if(buffered && !opengpu_native_fragment_buffers_supported(&gpu->hw.native_sources,
+        gpu->hw.native_descriptor_preflight,gpu->mmu.enabled))
+        return -EOPNOTSUPP;
     if((textured && !gpu->hw.native_sample_transport) || (layered!=gpu->hw.native_layered_transport) ||
        !gpu->hw.native_sources.available || !gpu->hw.native_descriptor_preflight ||
        !gpu->hw.native_sources.capacity || gpu->hw.native_sources.capacity>255)return -EOPNOTSUPP;
@@ -560,11 +575,15 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         if(ret || !profile.transform_feedback)return -EOPNOTSUPP;
         if(!native_pointer_valid(args->reserved[1]))return -EINVAL;
     }
+    /* The GFS array is bounded by 4 GiB. Its 88-byte per-state sidecar
+     * is therefore smaller and fits the already checked size_t range. */
+    const u32 buffer_count=buffered ? args->states_bytes/512u : 0;
+    const size_t buffer_bytes=(size_t)buffer_count*sizeof(struct drm_opengpu_native_fragment_buffers);
     plans_bytes=(u64)args->plan_count*args->plan_stride;
     resources_bytes=(u64)args->resource_count*sizeof(struct opengpu_native_frame_resource);
     max_refs=(u64)args->plan_count*(layered?61u:47u)+args->resource_count+(layered?1u:0u)+
         ((textured || capturing)?2u*OPENGPU_SIX_STAGE_TEXTURE_MAX_BINDINGS_PER_STAGE:0u)+
-        (capturing?OPENGPU_TF_BINDINGS:0u);
+        (capturing?OPENGPU_TF_BINDINGS:0u)+(u64)buffer_count*5u;
     if(plans_bytes>(u64)(~(size_t)0) || max_refs>0xffffffffu ||
        max_refs*sizeof(*sources.refs)>(u64)(~(size_t)0) ||
        max_refs*sizeof(*deps)>(u64)(~(size_t)0))return -ERANGE;
@@ -581,6 +600,7 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         completion=records[6];
         if(completion->reserved[0] || completion->reserved[1]){ret=-EINVAL;goto out;}
     }
+    if(buffered){COPY(7,args->reserved[1],buffer_bytes);}
     if(capturing){
         COPY(7,args->reserved[1],sizeof(*capture));
         capture=records[7];
@@ -593,6 +613,8 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     source=(struct opengpu_native_job_source){.job=records[0],.frame=records[1],.draws=records[2],.states=records[3],
         .draws_bytes=args->draws_bytes,.states_bytes=args->states_bytes,.plans=layered?NULL:records[4],.plan_count=args->plan_count,
         .layered=layered,.layered_plans=layered?records[4]:NULL,
+        .fragment_buffers=buffered?records[7]:NULL,.fragment_buffer_count=buffer_count,
+        .fragment_buffer_bounds=!!(flags&OPENGPU_FRAGMENT_BUFFER_BOUNDS),
         .resources=records[5],.resource_count=args->resource_count,.context=args->context_id,
         .capacity=gpu->hw.native_sources.capacity,.engines=gpu->hw.native_sources.engines,
         .scalar_fpu=!!(gpu->hw.capabilities&GPU_CAP_COMPUTE_SCALAR_FPU),

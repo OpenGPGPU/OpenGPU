@@ -11,7 +11,7 @@ struct fragment_buffer_mapping {
 
 static int fragment_buffer_map(struct opengpu_private_snapshot *owner,
     const struct opengpu_native_job_copy *copy, const struct opengpu_native_job_source *s,
-    const struct opengpu_native_fragment_buffers *b, unsigned slot,
+    const struct drm_opengpu_native_fragment_buffers *b, unsigned slot,
     struct fragment_buffer_mapping *map, unsigned char *record)
 {
     const bool counter = slot == 4;
@@ -71,7 +71,7 @@ static int native_fragment_buffers_append(struct opengpu_private_snapshot *owner
     const struct opengpu_native_job_copy *copy, const struct opengpu_native_job_source *s,
     u32 handle, u32 states)
 {
-    const struct opengpu_native_fragment_buffers *b = &s->fragment_buffers[handle];
+    const struct drm_opengpu_native_fragment_buffers *b = &s->fragment_buffers[handle];
     const bool storage = b->readable || b->writable;
     const bool counter = b->counter.handle != 0;
     const u32 version = s->fragment_buffer_bounds ? 2 : 1;

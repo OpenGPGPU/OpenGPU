@@ -223,6 +223,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS 12u
 /* Private graphics block reads support the per-submission flag below. */
 #define OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS 13u
+/* One for native binned submissions with typed, per-state buffer views. */
+#define OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS 14u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -857,6 +859,16 @@ struct drm_opengpu_native_draw_plan {
 #define OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION 2u
 #define OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION 3u
 #define OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION 4u
+#define OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION 5u
+#define OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION 6u
+/* Only versions 5 and 6. Both tables use strict bounds by default. */
+#define OPENGPU_FRAGMENT_BUFFER_BOUNDS (1u << 1)
+/* One record per GFS state in state order. Bits 0..3 select storage slots.
+ * Unused views are all zero. The counter is always read/write if present. */
+struct drm_opengpu_native_fragment_buffers {
+    struct drm_opengpu_compute_uniform_view storage[4], counter;
+    __u32 readable, writable;
+};
 #define OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD (1u << 0)
 struct drm_opengpu_native_layered_feedback {
     /* Optional pointer to drm_opengpu_joint_texture_bindings. */
@@ -888,7 +900,11 @@ struct drm_opengpu_submit_native_binned {
      * with direct fragment slots and, if discovered, direct vertex slots
      * for an ordinary layered draw.
      * Version 4: reserved[1] points to drm_opengpu_native_layered_feedback.
-     * The feedback object belongs to context_id and must be active. */
+     * The feedback object belongs to context_id and must be active.
+     * Versions 5 and 6: reserved[1] points to an array of exactly
+     * states_bytes / 512 drm_opengpu_native_fragment_buffers records.
+     * Version 5 uses version 1 plans and reserved[0] must be zero.
+     * Version 6 uses version 2 plans and its completion view. */
     __aligned_u64 reserved[2];
 };
 
