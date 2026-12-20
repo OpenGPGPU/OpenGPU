@@ -23,6 +23,40 @@ The current driver/userspace helpers already follow that rule. Four workers
 retain eight banks, 32 staging credits and 64 kernel-word IDs across 1/2/4 CUs.
 Three workers use six banks; a single worker may feed a larger CU pool.
 
+## One to two CUs with a fixed shader workload
+
+The shared renderer ran the same 64×64 draw and 64-loop integer fragment
+program with the runtime ABI, vertex stage and FPU backend enabled. Both
+configurations used four workers, eight scratch banks, 128-thread batches,
+64 output credits and the same 256-set, four-way L2. The 512-bit AXI model
+used a two-cycle read delay and a twelve-cycle write acknowledgment delay.
+The shader words, draw record and fixed settings matched. Both runs checked
+all color, depth and scratch guard words and reached four active workers.
+
+| CUs (16 lanes × 8 warps each) | Service clocks | Busy CU clocks | Idle CU clocks | Output blocked | OM stalls | Staging blocked |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 384,518 | 382,272 | 2,246 | 2,473 | 583 | 4 |
+| 2 | 194,308 | 381,751 | 6,865 | 4,447 | 1,311 | 5 |
+
+The measured speedup was **1.979×**. The dual-CU run took 2,049 clocks
+more than half the single-CU time. Summing dispatcher busy bits across CUs
+shows 521 fewer busy CU clocks and 4,619 more idle CU clocks. Their net
+difference divided by two accounts for the gap. Output blocking and OM
+stalls increased while staging stayed below six blocked clocks. These
+counters can overlap. They do not assign every idle clock to a single cause.
+The test uses the legacy shared renderer. Native tile and texture scaling,
+external bandwidth and the product frame budget require separate measurements.
+
+Run both configurations together. The qualifier rejects a missing case,
+changed draw or incomplete image check.
+
+```sh
+sbt -J-Xmx6G -J-XX:ActiveProcessorCount=2 -Dopengpu.productQualification=0 \
+  -Dopengpu.simJobs=1 -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 \
+  -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 -Dopengpu.simHierarchy=GpuComputeUnit \
+  'Test / runMain opengpu.system.QualifyTwoCuShaderScaling --reports .artifacts/scaling-reports'
+```
+
 ## Measurements and interpretation
 
 Changing worker count with CU count also changes front-end buffering, samplers
