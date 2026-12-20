@@ -457,6 +457,10 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             gpu->hw.compute_storage_transport, gpu->hw.compute_counter_transport,
             gpu->hw.compute_uniform_transport);
         break;
+    case OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS:
+        args->value = opengpu_graphics_uniform_bounds_supported(&gpu->hw.native_sources,
+            gpu->hw.native_descriptor_preflight, gpu->mmu.enabled);
+        break;
     case OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES:
         args->value = gpu->mmu.enabled && gpu->hw.native_sample_transport &&
             gpu->hw.native_layered_transport && gpu->hw.native_descriptor_preflight &&

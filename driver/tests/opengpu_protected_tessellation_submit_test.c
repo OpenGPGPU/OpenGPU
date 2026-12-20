@@ -110,6 +110,8 @@ static void test_joint_drm(void)
         };
         s->context.vm.reserve_joint_lds = true;
         inputs.request.flags = 1;
+        assert(joint_drm_submit(s, &inputs.request) == -EOPNOTSUPP && !s->head);
+        inputs.request.flags = 2;
         assert(joint_drm_submit(s, &inputs.request) == -EINVAL && inputs.request.fence_seqno == 0xfeed);
         inputs.request.flags = 0;
         inputs.job[34]++;
@@ -127,6 +129,14 @@ static void test_joint_drm(void)
         assert(ret == -ENOMEM && !s->gpu.mmu.snapshot_leases &&
             source->refs == 1 && inputs.request.fence_seqno == 0xfeed);
         s->submit_error = 0;
+        if (domain == 2) {
+            s->gpu.hw.native_sources.uniform_bounds = true;
+            inputs.request.flags = 1;
+            inputs.plan.control_uniforms.active_mask = 1;
+            inputs.plan.control_uniforms.blocks[0] = (struct drm_opengpu_compute_uniform_view) {
+                .handle = defaults, .offset = 256, .bytes = 16,
+            };
+        }
         ret = joint_drm_submit(s, &inputs.request);
         if (ret)
             fprintf(stderr, "joint DRM domain %u returned %d\n", domain, ret);
@@ -139,6 +149,11 @@ static void test_joint_drm(void)
             &s->context, job->native_job_segment, &request);
         mutex_unlock(&s->gpu.hw.submit_lock);
         assert(!ret && request.domain == domain && request.pass == 8 && request.generation == 9);
+        if (domain == 2) {
+            const u32 seq = test_read_va(s, request.job_base + 16 * 4);
+            const u32 root = test_read_va(s, seq + 500 * 4);
+            assert(test_read_va(s, root) == 0x47555283 && test_read_va(s, root + 8) == 131);
+        }
         const u32 directory = test_read_va(s, request.job_base + 28 * 4);
         assert(test_read_va(s, directory) == 0x47564d02 && test_read_va(s, directory + 24) == 1);
         assert(test_read_va(s, directory + 64 + 8) == 3 && test_read_va(s, directory + 64 + 12) == 1);
@@ -172,11 +187,14 @@ int main(void)
   assert(opengpu_protected_tessellation_ioctl(&s->drm,&first.request,&s->file)==-EOPNOTSUPP && first.request.fence_seqno==0xfeed);
   assert(private_alloc_fail_after==0 && !s->head && s->context.references==1);private_alloc_fail_after=-1;s->copy_error=0;
   s->copy_error=1;assert(pts_submit(s,&first)==-EFAULT);s->copy_error=0;
+  first.request.flags=1;
+  assert(pts_submit(s,&first)==-EOPNOTSUPP && !s->head && first.request.fence_seqno==0xfeed);
+  first.request.flags=0;
   struct pts_record saved=first;
   for(u32 bad=0;bad<24;++bad){
    first=saved;int expected=-EINVAL;
    switch(bad){
-   case 0:first.request.version=2;break;case 1:first.request.flags=1;break;case 2:first.request.pad=1;break;
+   case 0:first.request.version=2;break;case 1:first.request.flags=2;break;case 2:first.request.pad=1;break;
    case 3:first.request.reserved[0]=1;break;case 4:first.request.reserved[1]=1;break;
    case 5:first.request.plan_stride--;break;case 6:first.request.state_plan_stride--;break;case 7:first.request.resource_stride--;break;
    case 8:first.request.job=0;break;case 9:first.request.frame=0;break;case 10:first.request.states=0;break;
@@ -216,7 +234,17 @@ int main(void)
   assert(!s->head && !s->gpu.mmu.snapshot_leases && s->context.references==1 && first.request.fence_seqno==0xfeed);pts_check_sources(s,1);
   struct opengpu_render_context other={.gpu=&s->gpu,.references=1,.id=8};
   test_ordinary_queue(s,&other);assert(pts_submit(s,&first)==-ETIMEDOUT && !s->gpu.mmu.snapshot_leases);
+  if(domain==1){
+   s->gpu.hw.native_sources.uniform_bounds=true;
+   first.request.flags=1;
+   first.plan.control_uniforms.active_mask=1;
+   first.plan.control_uniforms.blocks[0]=(struct drm_opengpu_compute_uniform_view){.handle=defaults,.offset=256,.bytes=16};
+  }
   s->progress=pts_retire_ordinary;assert(!pts_submit(s,&first));assert(s->context.references==3 && !s->gpu.compute.ordinary_pending);
+  if(domain==1){
+   u32 seq=test_read_va(s,pts_root(s,0)+16*4),root=test_read_va(s,seq+500*4);
+   assert(test_read_va(s,root)==0x47555283 && test_read_va(s,root+8)==131);
+  }
   assert(test_read_va(s,pts_root(s,0))==0x474e5101u+domain && pts_default(s,0)==0x11223344);
   for(u32 i=0;i<first.base.encoded.resource_count;++i){
    const struct opengpu_native_frame_resource *resource=&first.base.encoded.resources[i];
