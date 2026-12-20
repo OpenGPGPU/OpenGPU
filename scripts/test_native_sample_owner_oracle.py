@@ -30,6 +30,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReplayCleanupTests(unittest.TestCase):
+    def test_cancelled_geometry_preserves_every_original_byte(self):
+        before, after = Mock(), Mock()
+        before.ranges = after.ranges = [(4096, 4160, 0), (8192, 8256, 0xa5)]
+        before.read.side_effect = after.read.side_effect = lambda address, size: bytes(size)
+        controller.verify_cancelled_geometry(before, after)
+        after.read.side_effect = [bytes(64), bytes(63) + b'\x01']
+        with self.assertRaisesRegex(ValueError, 'protected memory'):
+            controller.verify_cancelled_geometry(before, after)
+        after.ranges = before.ranges[:-1]
+        with self.assertRaisesRegex(ValueError, 'allocation map'):
+            controller.verify_cancelled_geometry(before, after)
+
     def test_only_proven_exit_releases_ipc(self):
         for failure in (None, 'executor', 'bridge', 'container'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:

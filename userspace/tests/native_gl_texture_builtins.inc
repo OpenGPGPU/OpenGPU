@@ -2171,6 +2171,58 @@ static struct pipe_context *public_geometry_pipe;
 static bool public_geometry_cancel;
 static unsigned public_geometry_reset_queries;
 
+static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint id, GLenum severity,
+    GLsizei length, const GLchar *message, const void *data)
+{
+    unsigned *phase = (void *)data;
+    if (type == GL_DEBUG_TYPE_ERROR) {
+        assert(*phase == 1 && source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
+        assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
+        assert(sample_expected.waits == 1 && public_geometry_reset_queries == 1);
+        ++*phase;
+    } else if (type == GL_DEBUG_TYPE_PUSH_GROUP || type == GL_DEBUG_TYPE_POP_GROUP) {
+        assert(source == GL_DEBUG_SOURCE_APPLICATION && id == 41 && length == 5 && !memcmp(message, "patch", 5));
+        assert(*phase == (type == GL_DEBUG_TYPE_PUSH_GROUP ? 0 : 2));
+        ++*phase;
+    }
+}
+
+static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool begin)
+{
+    const PFNGLDEBUGMESSAGECALLBACKPROC callback =
+        (PFNGLDEBUGMESSAGECALLBACKPROC)_glapi_get_proc_address("glDebugMessageCallback");
+    assert(callback);
+    if (begin) {
+        const PFNGLOBJECTLABELPROC label = (PFNGLOBJECTLABELPROC)_glapi_get_proc_address("glObjectLabel");
+        const PFNGLPUSHDEBUGGROUPPROC push =
+            (PFNGLPUSHDEBUGGROUPPROC)_glapi_get_proc_address("glPushDebugGroup");
+        const PFNGLDEBUGMESSAGECONTROLPROC control =
+            (PFNGLDEBUGMESSAGECONTROLPROC)_glapi_get_proc_address("glDebugMessageControl");
+        assert(label && push && control);
+        glEnable(GL_DEBUG_OUTPUT);
+        glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        callback(public_geometry_debug, phase);
+        control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
+        label(GL_PROGRAM, program, -1, "patch program");
+        push(GL_DEBUG_SOURCE_APPLICATION, 41, -1, "patch");
+        assert(*phase == 1);
+    } else {
+        const PFNGLPOPDEBUGGROUPPROC pop =
+            (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroup");
+        const PFNGLGETOBJECTLABELPROC get_label =
+            (PFNGLGETOBJECTLABELPROC)_glapi_get_proc_address("glGetObjectLabel");
+        assert(pop && get_label && *phase == 2);
+        char name[16];
+        GLsizei length;
+        get_label(GL_PROGRAM, program, sizeof(name), &length, name);
+        assert(length == 13 && !strcmp(name, "patch program"));
+        pop();
+        assert(*phase == 3);
+        callback(NULL, NULL);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+}
+
 static int wait_public_geometry(unsigned handle, int *status)
 {
     assert(handle == sample_expected.syncobj);
@@ -2650,15 +2702,18 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(glGetError() == GL_NO_ERROR);
     const PFNGLGETGRAPHICSRESETSTATUSPROC get_status =
         (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
+    unsigned phase = 0;
     if (cancel) {
         gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
         assert(get_status && get_status() == GL_NO_ERROR && public_geometry_reset_queries == 1);
+        public_geometry_debug_scope(program, &phase, true);
     }
     /* Tessellation programs draw patches through the public API. */
     glDrawArrays(GL_PATCHES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel) {
+        public_geometry_debug_scope(program, &phase, false);
         assert(get_status() == GL_UNKNOWN_CONTEXT_RESET && public_geometry_reset_queries == 2);
         assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 3);
         GLint count = -1;
