@@ -60,6 +60,7 @@ int opengpu_compute_buffer_bounds_supported(int fd);
 int opengpu_compute_texel_fetch_bounds_supported(int fd);
 int opengpu_has_graphics_uniform_bounds(int fd);
 int opengpu_has_vertex_attribute_bounds(int fd);
+int opengpu_has_graphics_texel_fetch_bounds(int fd);
 int opengpu_has_native_fragment_buffers(int fd);
 int opengpu_has_native_fragment_images(int fd);
 /* GCR1 shared-SRAM base/bytes/lanes, or all zero when unavailable. Results

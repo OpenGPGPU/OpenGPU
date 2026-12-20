@@ -287,7 +287,8 @@ int opengpu_native_sample_graphics_submit(struct pipe_context *pipe,const struct
     uint32_t flags=0;
     if(s->draw_count && opengpu_native_graphics_flags(pipe,&flags))return -1;
     if(((flags & OPENGPU_GRAPHICS_UNIFORM_BOUNDS) && !r.limits.uniform_bounds) ||
-        ((flags & OPENGPU_VERTEX_ATTRIBUTE_BOUNDS) && !r.limits.vertex_bounds)){
+        ((flags & OPENGPU_VERTEX_ATTRIBUTE_BOUNDS) && !r.limits.vertex_bounds) ||
+        ((flags & OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS) && !r.limits.texel_fetch_bounds)){
         errno=EOPNOTSUPP;return -1;
     }
     if (s->fragment_resources && !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {

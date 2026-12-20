@@ -201,6 +201,7 @@ struct opengpu_context {
     bool cs_texel_fetch_bounds;
     bool graphics_uniform_bounds;
     bool vertex_attribute_bounds;
+    bool graphics_texel_fetch_bounds;
     bool fragment_buffer_bounds;
     struct opengpu_compute_state *cs, *cs_states;
     struct pipe_shader_buffer cs_buffers[4], fs_buffers[4];
@@ -8015,17 +8016,37 @@ bool opengpu_pipe_vertex_attribute_bounds(struct pipe_context *pipe)
     return pipe && octx(pipe)->vertex_attribute_bounds;
 }
 
-/* Recheck both policies at submission. Only the kernel may select the
- * private input version or change uniform roots with active blocks. */
+static int check_graphics_texel_fetch_bounds(struct pipe_context *pipe)
+{
+    if (!opengpu_has_graphics_texel_fetch_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return 0;
+}
+
+int opengpu_pipe_set_graphics_texel_fetch_bounds(struct pipe_context *pipe, int enable)
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    if (enable && check_graphics_texel_fetch_bounds(pipe)) return -1;
+    octx(pipe)->graphics_texel_fetch_bounds = !!enable;
+    return 0;
+}
+
+/* Recheck each policy at submission. Only the kernel may select private
+ * input versions or mark the uniform and texture roots. */
 int opengpu_native_graphics_flags(struct pipe_context *pipe, uint32_t *flags)
 {
     if (!pipe || !flags) { errno = EINVAL; return -1; }
     bool uniform = octx(pipe)->graphics_uniform_bounds;
     bool vertex = octx(pipe)->vertex_attribute_bounds;
+    bool texels = octx(pipe)->graphics_texel_fetch_bounds;
     if (uniform && check_graphics_uniform_bounds(pipe)) return -1;
     if (vertex && check_vertex_attribute_bounds(pipe)) return -1;
+    if (texels && check_graphics_texel_fetch_bounds(pipe)) return -1;
     *flags = (uniform ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS : 0) |
-        (vertex ? OPENGPU_VERTEX_ATTRIBUTE_BOUNDS : 0);
+        (vertex ? OPENGPU_VERTEX_ATTRIBUTE_BOUNDS : 0) |
+        (texels ? OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS : 0);
     return 0;
 }
 
