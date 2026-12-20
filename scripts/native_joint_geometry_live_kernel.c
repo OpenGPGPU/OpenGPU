@@ -1281,13 +1281,13 @@ static struct native_kernel_reset_receipt joint_geometry_reset_receipt(unsigned 
     live_require(receipt.record_index==index,"joint geometry reset record identity");
     return receipt;
 }
-static void joint_geometry_live_cancel(struct native_kernel_session *session,unsigned index)
+static void joint_geometry_live_cancel(struct native_kernel_session *session,unsigned index,int reason)
 {
     char name[96],path[4096];
     struct native_kernel_reset_receipt receipt=joint_geometry_reset_receipt(index,"held","OGJCH001");
     snprintf(name,sizeof(name),"record-%u.reset.request",index);
     live_path(path,name);
-    live_require(!native_kernel_cancel_joint(session,&receipt,path),"joint geometry command abort");
+    live_require(!native_kernel_abort_joint(session,&receipt,path,reason),"joint geometry command abort");
     receipt=joint_geometry_reset_receipt(index,"ack","OGJCA001");
     snprintf(name,sizeof(name),"record-%u.reset.irq",index);
     live_path(path,name);
@@ -1556,7 +1556,8 @@ int joint_geometry_context_reset(struct native_kernel_session *session, struct d
 void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
     unsigned index, enum joint_continuation_mode mode)
 {
-    const bool cancel = mode == JOINT_CONTINUE_CANCEL || mode == JOINT_CONTINUE_GL_CANCEL;
+    const bool timeout = mode == JOINT_CONTINUE_GL_TIMEOUT;
+    const bool cancel = mode == JOINT_CONTINUE_CANCEL || mode == JOINT_CONTINUE_GL_CANCEL || timeout;
     live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || cancel)),
         "only the first draw can fault or be cancelled");
     live_prepare_continuation(session, directory, index);
@@ -1570,16 +1571,21 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
             "context was already lost before cancellation");
         live_require(!native_kernel_capture_joint_cancel(session, index, path,
             OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32), "continued joint cancellation capture");
-        joint_geometry_live_cancel(session, index);
+        joint_geometry_live_cancel(session, index, timeout ? -ETIMEDOUT : -ECANCELED);
         const struct native_kernel_record *record = native_session_record(session, index);
         live_require(record && record->verified && !record->freed && record->job->native_owner &&
             !session->gpu.hw.reset_pending && session->context.vm.reset_lost &&
             session->gpu.hw.last_fault.owner_cookie == session->context.vm.owner_cookie &&
             native_kernel_finish_observed(session, index) == -EBUSY,
             "cancelled draw released before cleanup authorization");
-        if (mode == JOINT_CONTINUE_GL_CANCEL) {
-            live_require(session->context.vm.reset_status == OPENGPU_CONTEXT_RESET_UNKNOWN,
+        if (mode == JOINT_CONTINUE_GL_CANCEL || timeout) {
+            live_require(session->context.vm.reset_status ==
+                         (timeout ? OPENGPU_CONTEXT_RESET_GUILTY : OPENGPU_CONTEXT_RESET_UNKNOWN),
                          "reset notification lost before GL query");
+            if (timeout)
+                live_require(session->alternate_context.vm.reset_lost &&
+                             session->alternate_context.vm.reset_status == OPENGPU_CONTEXT_RESET_INNOCENT,
+                             "peer context did not retain an independent reset notification");
             return;
         }
         live_require(!joint_geometry_context_reset(session, &query) &&
@@ -1658,7 +1664,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         else error=native_kernel_capture(session,i,path,paired?1000000:OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
         live_require(!error,"joint geometry capture enqueue");
         if(cancel) {
-            joint_geometry_live_cancel(session,i);
+            joint_geometry_live_cancel(session,i,-ECANCELED);
             continue;
         }
         if(paired && !geometry_first)joint_geometry_live_drain_companion(session,i);

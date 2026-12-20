@@ -2168,8 +2168,9 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
 
 static unsigned public_geometry_context_id;
 static struct pipe_context *public_geometry_pipe;
-static bool public_geometry_cancel;
+static enum joint_continuation_mode public_geometry_mode;
 static unsigned public_geometry_reset_queries;
+static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
 static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *data)
@@ -2228,25 +2229,30 @@ static int wait_public_geometry(unsigned handle, int *status)
     assert(handle == sample_expected.syncobj);
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
-    if (public_geometry_cancel) {
-        joint_geometry_live_continuation_draw(session, sample_live_directory, 0, JOINT_CONTINUE_GL_CANCEL);
+    if (public_geometry_mode != JOINT_CONTINUE_NORMAL) {
+        joint_geometry_live_continuation_draw(session, sample_live_directory, 0, public_geometry_mode);
     } else {
         joint_geometry_live_export(session, sample_live_directory);
         joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
     }
     *status = native_kernel_syncobj_status(session, handle);
-    assert(*status == (public_geometry_cancel ? -ECANCELED : 1));
+    assert(*status == (public_geometry_mode == JOINT_CONTINUE_GL_TIMEOUT ? -ETIMEDOUT :
+                       public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED : 1));
     ++sample_expected.waits;
     return 0;
 }
 
 static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
 {
-    if (public_geometry_cancel && ioctl == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
+    if (public_geometry_mode != JOINT_CONTINUE_NORMAL && ioctl == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
         struct drm_opengpu_context_reset *query = argument;
-        assert(query->context_id == public_geometry_context_id && !query->status);
+        const bool peer = public_geometry_peer_id && query->context_id == public_geometry_peer_id;
+        assert((peer || query->context_id == public_geometry_context_id) && !query->status);
         assert(!joint_geometry_context_reset(session, query));
-        ++public_geometry_reset_queries;
+        if (peer)
+            ++public_geometry_peer_queries;
+        else
+            ++public_geometry_reset_queries;
         return 0;
     }
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY && !sample_expected.submits);
@@ -2608,10 +2614,12 @@ static void check_multisample_line_queries(bool es32)
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
 static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
-                                     const char *directory, bool cancel)
+                                     const char *directory, enum joint_continuation_mode mode)
 {
+    const bool timeout = mode == JOINT_CONTINUE_GL_TIMEOUT;
+    const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
     assert(!cancel || directory);
-    public_geometry_cancel = cancel;
+    public_geometry_mode = mode;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
@@ -2620,6 +2628,19 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
                                                                 submit_public_es31_geometry_draw, false, true, cancel);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
+    struct st_context_iface *peer = NULL;
+    if (timeout) {
+        const struct st_context_attribs attribs = {
+            .profile = ST_PROFILE_OPENGL_ES2, .major = 3, .minor = 2,
+            .flags = ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED,
+        };
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        peer = st_api_create_context(&manager, &attribs, &error, NULL);
+        assert(peer && error == ST_CONTEXT_SUCCESS);
+        public_geometry_peer_id = opengpu_gallium_context_id(peer->pipe);
+        assert(public_geometry_peer_id != public_geometry_context_id &&
+               !native_kernel_session_add_context(session, public_geometry_peer_id));
+    }
     if (directory)
         native_sync_wait = wait_public_geometry;
     gl_require_integer(GL_MAJOR_VERSION, 3);
@@ -2714,16 +2735,29 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel) {
         public_geometry_debug_scope(program, &phase, false);
-        assert(get_status() == GL_UNKNOWN_CONTEXT_RESET && public_geometry_reset_queries == 2);
+        assert(get_status() == (timeout ? GL_GUILTY_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET) &&
+               public_geometry_reset_queries == 2);
         assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 3);
         GLint count = -1;
         glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
         assert(count == -1 && glGetError() == GL_CONTEXT_LOST);
+        if (peer) {
+            assert(st_api_make_current(peer, NULL, NULL));
+            gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
+            assert(!public_geometry_peer_queries);
+            assert(get_status() == GL_INNOCENT_CONTEXT_RESET && public_geometry_peer_queries == 1);
+            assert(get_status() == GL_NO_ERROR && public_geometry_peer_queries == 2);
+            glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
+            assert(count == -1 && glGetError() == GL_CONTEXT_LOST && public_geometry_reset_queries == 3);
+        }
         joint_geometry_live_finish(session, 1);
         /* Lost contexts release their object namespace at destruction. */
-        close_public_texture_context(&manager, context);
+        if (peer)
+            context->destroy(context);
+        close_public_texture_context(&manager, peer ? peer : context);
         assert(!compute_host_destroy(rendered_compute.host));
-        puts("OpenGL ES 3.2 observed one administrative reset and lost its drawing context.");
+        puts(timeout ? "OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout." :
+                       "OpenGL ES 3.2 observed one administrative reset and lost its drawing context.");
         return 0;
     }
     /* Multisample targets cannot be read back directly; the controller
