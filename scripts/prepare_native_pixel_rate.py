@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Prepare the unchanged emitted native pixel owner for explicit local testing."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-
-def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+from joint_emitted_components import joint_components, joint_generation, ports, sha
 
 
 def sources(repo):
@@ -18,26 +15,6 @@ def sources(repo):
     assert not subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', *paths], cwd=repo).strip()
     names = subprocess.check_output(['git', 'ls-files', *paths], cwd=repo, text=True).splitlines()
     return {n: sha(repo / n) for n in names if (repo / n).is_file()}
-
-
-def ports(path):
-    code = re.sub(r'//[^\n]*|/\*.*?\*/', '', Path(path).read_text(), flags=re.S)
-    header = code[code.index('(') + 1:code.index(');')]
-    result = {}
-    direction, width = None, 1
-    for item in header.split(','):
-        item = item.strip()
-        match = re.fullmatch(r'(input|output)\s*(?:\[(\d+):(\d+)\])?\s*(\w+)', item)
-        if match:
-            direction = match[1]
-            width = int(match[2]) - int(match[3]) + 1 if match[2] else 1
-            name = match[4]
-        else:
-            assert re.fullmatch(r'\w+', item), item
-            name = item
-        assert direction and width > 0 and name not in result
-        result[name] = (direction, width)
-    return result
 
 
 def emit(output, repo):
@@ -102,7 +79,32 @@ def prepare(provenance, output, repo):
     print(json.dumps(dict(prepared=True, definitions=result['definitions'], real_SRAMs=16, ports=len(top_ports))))
 
 
+def joint_manifest(model, sram):
+    from extract_emitted_rtl import code_only
+
+    provenance, rtl, vendor, hashes = joint_generation(model.resolve(), sram.resolve())
+    top = 'TypedTilePixelBackend'
+    parents = {'TypedTileRenderPipeline' + (f'_{i}' if i else '') + '.sv' for i in range(8)}
+    assert {n for n in hashes if re.fullmatch(r'TypedTileRenderPipeline(?:_\d+)?\.sv', n)} == parents
+    for parent in parents:
+        source = rtl / parent
+        assert sha(source) == hashes[parent]
+        assert len(re.findall(r'\bTypedTilePixelBackend\s+pixels\s*\(', code_only(source.read_text()))) == 1
+    roots = [('pixel', top, 142, {'srambank_64x4x64_6t122': 16})]
+    _, files = joint_components(rtl, hashes, roots)
+    assert 'NativeTypedSamplePixelBackend.sv' in files
+    public = ports(rtl / (top + '.sv'))
+    assert len(public) == 285 and public['io_in_bits_color_dither'] == ('input', 1)
+    return dict(schema=2, top=top, definitions=len(files), real_SRAMs=16, tile_bytes=32768, streaming_word_ports=8,
+                vendor=str(vendor), vendor_SRAM_sha256=sha(vendor), sram_source=str(sram.resolve()),
+                provenance=str(provenance), provenance_sha256=sha(provenance), rtl=str(rtl), rtl_sha256=files,
+                ports=[dict(name=n, direction=d, width=w) for n, (d, w) in public.items()],
+                no_DUT_ports_or_logic_modified=True)
+
+
 def main():
+    if not __debug__:
+        raise SystemExit('Python assertions required for production RTL validation')
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
     emitter = sub.add_parser('emit', help='Emit the full eight-port native owner with provenance')
@@ -110,6 +112,12 @@ def main():
     preparer = sub.add_parser('prepare', help='Copy the complete unchanged production RTL closure')
     preparer.add_argument('provenance')
     preparer.add_argument('output')
+    joint = sub.add_parser('joint', help='Use the native backend in the original two-CU GSS6/GJP6 emission')
+    joint.add_argument('model', type=Path)
+    joint.add_argument('output', type=Path)
+    joint.add_argument('--sram-source', type=Path, default=Path(__file__).resolve().parents[1] / 'depends/asap7_sram_0p0')
+    check = sub.add_parser('check-joint', help='Revalidate host instances and all backend inputs')
+    check.add_argument('manifest', type=Path)
     checker = sub.add_parser('check-wrapper', help='CPU-only exact public port signature check')
     checker.add_argument('model')
     checker.add_argument('wrapper')
@@ -119,6 +127,15 @@ def main():
         emit(args.output, repo)
     elif args.mode == 'prepare':
         prepare(args.provenance, args.output, repo)
+    elif args.mode == 'joint':
+        result = joint_manifest(args.model, args.sram_source)
+        args.output.mkdir(parents=True)
+        (args.output / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(json.dumps(dict(prepared=True, definitions=result['definitions'], ports=len(result['ports']))))
+    elif args.mode == 'check-joint':
+        manifest = json.loads(args.manifest.read_text())
+        model = Path(manifest['provenance']).parents[1]
+        assert manifest == joint_manifest(model, Path(manifest['sram_source']))
     else:
         model = json.loads((Path(args.model) / 'manifest.json').read_text())
         expected = {p['name']: (p['direction'], p['width']) for p in model['ports']}

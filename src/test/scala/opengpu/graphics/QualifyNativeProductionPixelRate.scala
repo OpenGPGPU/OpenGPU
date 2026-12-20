@@ -2,7 +2,7 @@ package opengpu.graphics
 
 import chisel3._
 import chisel3.reflect.DataMirror
-import chisel3.util.HasBlackBoxPath
+import chisel3.util.{Decoupled, HasBlackBoxPath}
 import opengpu.testutil.GpuSim._
 import org.scalatest.DoNotDiscover
 import org.scalatest.flatspec.AnyFlatSpec
@@ -27,25 +27,31 @@ private[graphics] object NativeProductionPixelModel {
       .toAbsolutePath
     val file = if (Files.isDirectory(selected)) selected.resolve("manifest.json") else selected
     val c = ujson.read(Files.readString(file))
-    require(c("schema").num == 1 && c("top").str == "TypedTilePixelBackend" && c("definitions").num == 130)
-    require(c("ports").arr.size == 314)
-    require(c("production_RTL_copied_byte_exact").bool && c("no_DUT_ports_or_logic_modified").bool)
+    require(c("top").str == "TypedTilePixelBackend" && c("no_DUT_ports_or_logic_modified").bool)
     require(c("real_SRAMs").num == 16 && c("tile_bytes").num == 32768 && c("streaming_word_ports").num == 8)
-    val names = Process(Seq("git", "ls-files", "src/main", "build.sbt", "project")).!!.linesIterator
-      .filter(n => Files.isRegularFile(Paths.get(n)))
-      .toSet
-    require(names == c("source_sha256").obj.keySet.toSet, "production/build source inventory changed")
-    require(
-      Process(
-        Seq("git", "ls-files", "--others", "--exclude-standard", "src/main", "build.sbt", "project")
-      ).!!.trim.isEmpty
-    )
-    for ((n, h) <- c("source_sha256").obj) require(sha(Paths.get(n)) == h.str, s"production source changed: $n")
-    require(
-      Process(Seq("git", "rev-parse", "HEAD"), Paths.get("depends/asap7_sram_0p0").toFile).!!.trim == c(
-        "dependency_pin"
-      ).str
-    )
+    if (c("schema").num == 2) {
+      require(c("definitions").num == 142 && c("ports").arr.size == 285)
+      val check = Seq("python3", "-B", "scripts/prepare_native_pixel_rate.py", "check-joint", file.toString)
+      require(Process(check).! == 0, "inconsistent two-CU host pixel model")
+    } else {
+      require(c("schema").num == 1 && c("definitions").num == 130 && c("ports").arr.size == 314)
+      require(c("production_RTL_copied_byte_exact").bool)
+      val names = Process(Seq("git", "ls-files", "src/main", "build.sbt", "project")).!!.linesIterator
+        .filter(n => Files.isRegularFile(Paths.get(n)))
+        .toSet
+      require(names == c("source_sha256").obj.keySet.toSet, "production/build source inventory changed")
+      require(
+        Process(
+          Seq("git", "ls-files", "--others", "--exclude-standard", "src/main", "build.sbt", "project")
+        ).!!.trim.isEmpty
+      )
+      for ((n, h) <- c("source_sha256").obj) require(sha(Paths.get(n)) == h.str, s"production source changed: $n")
+      require(
+        Process(Seq("git", "rev-parse", "HEAD"), Paths.get("depends/asap7_sram_0p0").toFile).!!.trim == c(
+          "dependency_pin"
+        ).str
+      )
+    }
     require(sha(Paths.get(c("provenance").str)) == c("provenance_sha256").str)
     require(c("rtl_sha256").obj.size == c("definitions").num)
     for ((n, h) <- c("rtl_sha256").obj)
@@ -53,13 +59,44 @@ private[graphics] object NativeProductionPixelModel {
     require(sha(Paths.get(c("vendor").str)) == c("vendor_SRAM_sha256").str)
     c
   }
+  lazy val joint: Boolean = model("schema").num == 2
+}
+
+// In a full host the parent consumes only these three result fields. The
+// end handshake likewise has no payload after whole-design optimization.
+private[graphics] class JointPixelQuadResult extends Bundle {
+  val status = UInt(3.W)
+  val faultOffset = UInt(17.W)
+  val passingSamples = UInt(5.W)
+}
+
+private[graphics] class ProductionPixelPorts extends Bundle {
+  private val joint = NativeProductionPixelModel.joint
+  private val p = NativeProductionPixelModel.config
+  val begin = Flipped(Decoupled(new TypedTilePixelDescriptor))
+  val end = Flipped(Decoupled(UInt((if (joint) 0 else 1).W)))
+  val in = Flipped(Decoupled(new TypedTilePixelQuad))
+  val out = Decoupled(if (joint) new JointPixelQuadResult else new TypedTilePixelQuadCompletion)
+  val completion = Decoupled(new TypedTilePixelCompletion)
+  val cancel = Input(Bool())
+  val cancelSource = Output(Bool())
+  val busy = Output(Bool())
+  val maintenance = Input(Bool())
+  val memory = Flipped(Decoupled(new TypedTileColorMemoryRequest(p)))
+  val reply = Decoupled(new TypedTileColorMemoryReply)
+  val refill = Decoupled(new TypedTileColorRefill(p))
+  val refillReply = Flipped(Decoupled(new TypedTileColorRefillReply))
+  def detailed: TypedTilePixelQuadCompletion = out.bits match {
+    case r: TypedTilePixelQuadCompletion => r
+    case _ => throw new IllegalStateException("per-quad diagnostics require the standalone backend")
+  }
 }
 
 private[graphics] class NativeProductionPixelBlackBox extends BlackBox with HasBlackBoxPath {
   override def desiredName: String = "TypedTilePixelBackend"
   val io = IO(new Bundle {
     val clock = Input(Clock()); val reset = Input(Bool())
-    val io = new TypedTilePixelBackendIO(NativeProductionPixelModel.config)
+    val io = new ProductionPixelPorts
     val depthBounds = Output(new D24DepthBounds)
   })
   private val c = NativeProductionPixelModel.model
@@ -69,7 +106,7 @@ private[graphics] class NativeProductionPixelBlackBox extends BlackBox with HasB
 
 /** Only public wires surround the literal production RTL and vendor SRAM model. */
 private[graphics] class NativeProductionPixelHarness extends Module {
-  val io = IO(new TypedTilePixelBackendIO(NativeProductionPixelModel.config))
+  val io = IO(new ProductionPixelPorts)
   val depthBounds = IO(Output(new D24DepthBounds))
   private val dut = Module(new NativeProductionPixelBlackBox)
   dut.io.clock := clock; dut.io.reset := reset.asBool
@@ -79,7 +116,7 @@ private[graphics] class NativeProductionPixelHarness extends Module {
 /** Check resident traffic against a sequential, byte-addressed reference. */
 @DoNotDiscover
 class NativeProductionPixelRateQualification extends AnyFlatSpec {
-  private val nativeSamples = true
+  private val joint = NativeProductionPixelModel.joint
   private def model(): NativeProductionPixelHarness = new NativeProductionPixelHarness
   import TypedColorReference._
   private case class View(f: Int, offset: Int, load: Int = 1, z: BigInt = fp(0.75), st: Int = 5)
@@ -124,8 +161,8 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
     case v: Vec[_]                                                     => v.foreach(zero)
     case b: Bool if DataMirror.directionOf(b) == ActualDirection.Input => b.poke(false.B)
     case s: SInt if DataMirror.directionOf(s) == ActualDirection.Input => s.poke(0.S)
-    case u: UInt if DataMirror.directionOf(u) == ActualDirection.Input => u.poke(0.U)
-    case _                                                             => ()
+    case u: UInt if u.getWidth > 0 && DataMirror.directionOf(u) == ActualDirection.Input => u.poke(0.U)
+    case _                                                                               => ()
   }
   private class Driver(val d: NativeProductionPixelHarness) {
     val p = TypedTileColorConfig(); zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
@@ -358,7 +395,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
       d.io.in.valid.poke(false.B)
     }
     def output(code: Int = 0, expected: Option[Expected] = None, holdClocks: Int = 3): Unit = {
-      until(d.io.out.valid.peek().litToBoolean); val r = d.io.out.bits; r.status.expect(code.U)
+      until(d.io.out.valid.peek().litToBoolean); val r = d.io.detailed; r.status.expect(code.U)
       expected.foreach { e =>
         r.testedSamples.expect(e.tested.U); r.passingSamples.expect(e.passed.U); r.stencilRejected.expect(e.sfail.U);
         r.depthRejected.expect(e.zfail.U)
@@ -368,7 +405,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
       completedWrites += r.dsWrites.peek().litValue; completedFills += r.dsFills.peek().litValue
       val held = r.peek().litValue;
       for (_ <- 0 until holdClocks) {
-        tick(); assert(r.peek().litValue == held); if (!nativeSamples) d.io.in.ready.expect(false.B)
+        tick(); assert(r.peek().litValue == held)
       }
       d.io.out.ready.poke(true.B); tick(); d.io.out.ready.poke(false.B)
     }
@@ -383,7 +420,8 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
     }
     def finish(code: Int = 0, automatic: Boolean = false): Unit = {
       if (!automatic) {
-        d.io.end.valid.poke(true.B); d.io.end.bits.poke(true.B); until(d.io.end.ready.peek().litToBoolean); tick();
+        d.io.end.valid.poke(true.B); if (!joint) d.io.end.bits.poke(1.U); until(d.io.end.ready.peek().litToBoolean);
+        tick();
         d.io.end.valid.poke(false.B)
       }
       until(d.io.completion.valid.peek().litToBoolean); d.io.completion.bits.status.expect(code.U)
@@ -397,7 +435,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
       d.io.completion.ready.poke(false.B); d.io.busy.expect(false.B)
     }
   }
-  if (nativeSamples) {
+  locally {
     it should "overlap native quads at the full sample rate while preserving logical counters and every canonical word" in {
       simulate(model()) { d =>
         val t = new Driver(d)
@@ -442,16 +480,21 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
                 sent += 1; t.submittedQuads += 1
               }
               if (d.io.out.valid.peek().litToBoolean) {
-                val (seed, e) = expected.dequeue(); val r = d.io.out.bits
-                r.status.expect(0.U); r.sequence.expect((100 + seed).U); r.primitiveId.expect((20 + seed).U);
-                r.partIndex.expect((seed % 7).U)
-                r.testedSamples.expect(e.tested.U); r.passingSamples.expect(e.passed.U)
-                r.stencilRejected.expect(e.sfail.U); r.depthRejected.expect(e.zfail.U)
-                r.depthUpdates.expect(e.depth.U); r.stencilUpdates.expect(e.stencil.U)
-                r.dsReads.expect(e.reads.U); r.dsFills.expect(e.fills.U); r.dsWrites.expect(e.writes.U)
-                r.colors.sequence.expect((100 + seed).U); r.colors.touchedSamples.expect(e.passed.U)
-                r.colors.completedLocations.expect(e.passed.U); r.colors.wordWrites.expect(e.passed.U)
-                r.colors.writtenBits.expect((e.passed * 32).U)
+                val (seed, e) = expected.dequeue()
+                d.io.out.bits match {
+                  case r: JointPixelQuadResult =>
+                    r.status.expect(0.U); r.faultOffset.expect(0.U); r.passingSamples.expect(e.passed.U)
+                  case r: TypedTilePixelQuadCompletion =>
+                    r.status.expect(0.U); r.sequence.expect((100 + seed).U); r.primitiveId.expect((20 + seed).U);
+                    r.partIndex.expect((seed % 7).U)
+                    r.testedSamples.expect(e.tested.U); r.passingSamples.expect(e.passed.U)
+                    r.stencilRejected.expect(e.sfail.U); r.depthRejected.expect(e.zfail.U)
+                    r.depthUpdates.expect(e.depth.U); r.stencilUpdates.expect(e.stencil.U)
+                    r.dsReads.expect(e.reads.U); r.dsFills.expect(e.fills.U); r.dsWrites.expect(e.writes.U)
+                    r.colors.sequence.expect((100 + seed).U); r.colors.touchedSamples.expect(e.passed.U)
+                    r.colors.completedLocations.expect(e.passed.U); r.colors.wordWrites.expect(e.passed.U)
+                    r.colors.writtenBits.expect((e.passed * 32).U)
+                }
                 t.completedWrites += e.writes; t.completedFills += e.fills; retired += 1; replies += clocks
               }
               t.tick(); clocks += 1
@@ -485,6 +528,8 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
         }
       }
     }
+  }
+  if (!joint) {
     it should "bound a stalled native prefix, cancel it in order and retain early EOF ownership through healthy reuse" in {
       simulate(model()) { d =>
         val t = new Driver(d); t.begin(m = 0, tile = 4)
@@ -519,7 +564,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
         while (received < sent && clocks < 20000) {
           val ready = clocks % 3 != 0; d.io.out.ready.poke(ready.B)
           if (d.io.out.valid.peek().litToBoolean) {
-            val r = d.io.out.bits; r.sequence.expect((100 + received).U)
+            val r = d.io.detailed; r.sequence.expect((100 + received).U)
             val code = r.status.peek().litValue.toInt; assert(code == 0 || code == 4)
             if (ready) {
               t.completedWrites += r.dsWrites.peek().litValue; t.completedFills += r.dsFills.peek().litValue
@@ -533,7 +578,7 @@ class NativeProductionPixelRateQualification extends AnyFlatSpec {
         for (i <- 0 until 16) {
           expected.enqueue(t.packet(seed = i, state = Tests(function = 6), allLanes = true)); t.submit()
         }
-        d.io.end.valid.poke(true.B); d.io.end.bits.poke(true.B)
+        d.io.end.valid.poke(true.B); d.io.end.bits.poke(1.U)
         t.until(d.io.end.ready.peek().litToBoolean); t.tick(); d.io.end.valid.poke(false.B)
         for (i <- 0 until 16) {
           d.io.completion.valid.expect(false.B)
@@ -554,9 +599,9 @@ object QualifyNativeProductionPixelRate {
     require(args.length == 2 && !opengpu.testutil.GraphicsTestResolution.productQualification)
     if (args(0) == "--check-model") {
       sys.props("opengpu.nativePixelRateModel") = args(1)
-      NativeProductionPixelModel.model
+      val c = NativeProductionPixelModel.model
       println(
-        "NATIVE_PRODUCTION_PIXEL_MODEL PASS definitions=130 realSRAMs=16 tileBytes=32768 wordPorts=8 ports=314 hardwareExecuted=false"
+        s"NATIVE_PRODUCTION_PIXEL_MODEL PASS definitions=${c("definitions").num.toInt} realSRAMs=16 tileBytes=32768 wordPorts=8 ports=${c("ports").arr.size} hardwareExecuted=false"
       );
       return
     }
@@ -569,7 +614,9 @@ object QualifyNativeProductionPixelRate {
       println("NATIVE_PRODUCTION_PIXEL_WRAPPER emitted=true hardwareExecuted=false"); return
     }
     require(args(0) == "--reports")
-    val suite = new NativeProductionPixelRateQualification; require(suite.testNames.size == 2)
+    val suite = new NativeProductionPixelRateQualification
+    val expected = if (NativeProductionPixelModel.joint) 1 else 2
+    require(suite.testNames.size == expected)
     require(
       org.scalatest.tools.Runner
         .run(Array("-s", classOf[NativeProductionPixelRateQualification].getName, "-oD", "-u", args(1)))
@@ -579,7 +626,7 @@ object QualifyNativeProductionPixelRate {
     )
     val cases = report \ "testcase"
     require(
-      (report \ "@tests").text == "2" && cases.size == 2 && cases
+      (report \ "@tests").text == expected.toString && cases.size == expected && cases
         .map(n => (n \ "@name").text)
         .toSet == suite.testNames.toSet
     )
@@ -588,7 +635,7 @@ object QualifyNativeProductionPixelRate {
         Seq("failure", "error", "skipped").forall(n => (report \\ n).isEmpty)
     )
     println(
-      "NATIVE_PRODUCTION_PIXEL_RATE PASS cases=2 byteExactRTL=true realSRAMs=16 tileBytes=32768 wordPorts=8 clockQualified=false FPSQualified=false"
+      s"NATIVE_PRODUCTION_PIXEL_RATE PASS cases=$expected joint=${NativeProductionPixelModel.joint} byteExactRTL=true realSRAMs=16 tileBytes=32768 wordPorts=8 clockQualified=false FPSQualified=false"
     )
   }
 }
