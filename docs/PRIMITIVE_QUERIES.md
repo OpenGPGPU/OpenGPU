@@ -4,7 +4,8 @@
 The optional native path now connects command transport, capability registers,
 translated record memory and capture events in both typed and binned hosts.
 Typed/binned healthy capture AXI runtime now passes in both payload modes.
-Additional query coverage and composed budgets remain open; this does not complete H6/Q02.
+The [public GLES replay](#public-gles-transform-feedback-query) also
+checks committed counts through Mesa. Composed budgets remain open.
 
 The default controller has eight live context/full-root counters and one event
 producer. Counts saturate at 64 bits; the 32-bit result view clamps to UINT32_MAX.
@@ -104,6 +105,40 @@ Together with the31 transport/component checks this gives35 distinct checks,
 plus three previously qualified host emissions. Paused/inactive/incomplete
 capture counting, native query/capture permission and bus-fault matrices, full
 product runtime and composed timing/resources remain open.
+
+## Public GLES transform feedback query
+
+The shared two-CU GSS6/GJP6 Verilator model ran two original GLES 3.0
+draws per layout. The first wrote white to a 4×4 image. The second
+resumed capture with rasterizer discard and preserved that image. Mesa
+reported an available `GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN` query
+and returned two primitives. The application mapped the original
+512-byte buffer and checked both triangles and the untouched guard bytes.
+
+| Capture layout | Byte offsets | Components per vertex |
+| --- | --- | --- |
+| Interleaved | 64 | 9 |
+| Separate | 64, 320, 448 | 4, 4, 1 |
+
+The checker decoded the original protected programs, bindings and
+checkpoint. It compared positions, a four-component output and point
+size with independently computed values. The executor held the eighth
+write response after seven acknowledgements. The checkpoint could
+complete only after this last response. It restored the previous count
+and offsets for the second draw. Both GNY2 completions and final
+resource cleanup passed.
+
+Gallium derives this public count from committed GTF1 feedback.
+The dedicated GQP1 record path has separate [binned fault, reset and
+scope tests](#binned-query-faults-and-continuous-lifetimes). The host
+preflight also checks [paused scopes after failed waits](VISIBILITY_QUERIES.md#public-query-and-fence-ordering).
+Use the [shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles-vertex-feedback
+python3 -B scripts/test_native_sample_owner_oracle.py
+```
 
 ## Native capture/query recovery
 

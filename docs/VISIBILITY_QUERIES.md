@@ -1,8 +1,9 @@
 # Visibility query hardware
 
-Status: component,actual late-pixel integration and native typed/binned AXI
-query transport are qualified on their recorded sources. API support and
-composed timing remain open. PPA is synthesis only.
+The component, late-pixel integration and native typed/binned AXI
+transport are qualified on their recorded sources. The [public query and
+sync replay](#public-query-and-fence-ordering) uses the original Mesa and
+Linux paths. Composed timing and product qualification remain open.
 
 The component record
 retains eight checks and one default emission on873 frozen inputs.
@@ -87,7 +88,7 @@ Public quad replies and query records are checked through backpressure.
 
 The separate native host milestone below now supplies ordered transport,
 discovery,typed/binned sample/fault hooks,translated records and whole-host
-reset/VM evidence. API integration and composed synthesis remain open. The separate
+reset/VM evidence. Composed synthesis remains open. The separate
 standalone synthesis passes1000ps with core+277.509ps,I/O+423.249ps,zero
 skipped instances,11241 mapped cells and library area1489.798980. Metadata
 is synthesized without SRAM macros. This is a component screen only. Q01
@@ -227,10 +228,52 @@ on the assertion-enabled dual-CU GSS6/GJP6 model at `b2413f8b5`. The DUT
 retired both commands, wrote the exact empty GQO2 record, and preserved
 the rest of the result page. The Linux MMU fixture allocates the private
 result page and exports its uncached mapping and page tables for replay.
-Full DRM query replay around original Mesa draws remains pending.
+The [public replay](#public-query-and-fence-ordering) covers a nonempty
+scope around the original draw.
 
 ```sh
 python3 -B scripts/test_native_mmio_capture.py --visibility-model "$DUT/verilator/model"
+```
+
+### Public query and fence ordering
+
+The two-CU GSS6/GJP6 model replayed the pinned Mesa desktop OpenGL
+producer at 1×, 2× and 4×. Each 4×4 draw selected one layer of a
+two-layer attachmentless framebuffer. The original Linux query commands
+and the protected draw used the same Sv32 root. The result page and
+`glGetQueryObjectuiv` agreed on 16, 32 and 64 passing samples. The
+controller verified the original vertex data, GNY2 completion and
+acknowledged owner and context teardown.
+
+A shared GL sync retained the original draw fence after the issuing
+context was destroyed. The peer waited, observed the signalled state,
+released the last reference to the syncobj and deleted the GL sync.
+The server wait is synchronous. A signalled fence establishes ordering.
+Paths requiring successful execution also check the completion status.
+
+The Linux CPU preflight separately held an original submit pending.
+Zero and finite client waits timed out. A new query could not begin
+ahead of the draw. An interrupted server wait retried and a successful
+wait allowed the dependent map. An I/O error on a different context
+invalidated its paused primitive query and prevented a new scope and
+dependent map. The [query ownership tests](#query-object-ownership)
+also cover foreign handles. The injected wait failures use the host
+fixture. [Reset and paired fence tests](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#same-vm-driver-fences)
+cover in-flight geometry and compute. The [context reset tests](CONTEXT_ROBUSTNESS.md#linux-reset-transport-and-context-ownership)
+cover fault attribution.
+
+Build the [shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+and the [standalone producer](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).
+Run the host tests in the pinned Linux environment.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gl-visibility-sync
+"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
+"$OUT/producer/native-gl-vertex" --attachmentless-preflight "$OUT/joint-samples.bin"
+for suite in fence_wait context_fence_wait compute_reservation_wait unified_completion_race visibility_query_completion; do
+  python3 -B "scripts/test_$suite.py" || exit 1
+done
 ```
 
 ### Attachmentless Mesa draws
