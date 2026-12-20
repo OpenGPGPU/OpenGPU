@@ -80,6 +80,10 @@ class ShaderUniformRootRecord(stageWidth: Int = 1) extends Bundle {
   val defaultView = UInt(32.W); val defaultPresent = Bool()
 }
 object ShaderUniformRootLayout {
+  // A graphics root opts into zero for an aligned out-of-view block word by
+  // setting bit 7 in BOTH the magic and the record version. Binding records
+  // and task references still use the stage provider's original version.
+  val boundedBlocks = 0x80
   val magic = BigInt("47555201", 16); val words = 16
   def fields(d: ShaderUniformRootRecord): Seq[NativeTypedGraphicsLayout.Field] = {
     import NativeTypedGraphicsLayout.Field

@@ -151,6 +151,79 @@ class ShaderUniformLoadUnitSpec extends AnyFlatSpec {
     def healthy(): Unit = { start(); finish(0, pattern(if (stage >= 2) 0 else stage * 12, 0)) }
   }
 
+  for (stage <- 0 until 6) it should s"select bounded blocks only on an intact graphics root stage=$stage" in {
+    simulate(
+      new ShaderUniformLoadUnit(
+        GpuConfig(lanes = 4, warps = 2),
+        stage,
+        geometryAvailable = stage == 3,
+        tessellationAvailable = stage >= 4
+      )
+    ) { d =>
+      val t = new Driver(d, stage); t.fixture(defaultBytes = 4096)
+      val strict = rootWords(stage)
+      val bounded = strict.updated[BigInt](0, strict(0) | 0x80).updated[BigInt](2, strict(2) | 0x80)
+      val binding = if (stage == 1) 12 else 0
+      val view = tableAddress + binding * 64
+      def addresses: Seq[BigInt] = t.memory.seen.map(_.address).toVector
+      t.start(offset = 16384); t.finish(2, source = 3)
+      for (
+        bad <- Seq(
+          strict.updated[BigInt](2, bounded(2)),
+          strict.updated[BigInt](0, bounded(0)),
+          bounded.updated[BigInt](15, 1),
+          bounded.updated[BigInt](5, 14),
+          bounded.updated[BigInt](6, stage ^ 1)
+        )
+      ) {
+        t.record(rootAddress, bad)
+        val before = addresses.size
+        t.start(offset = 16384); t.finish(7, source = 1)
+        assert(addresses.drop(before) == Seq(rootAddress))
+      }
+      t.record(rootAddress, bounded)
+      if (stage == 2) {
+        // GUM1 is the sole authority for compute block misses.
+        t.start(offset = 16384); t.finish(7, source = 1)
+      } else {
+        t.healthy()
+        for (off <- Seq[BigInt](16384, 16388, 0xfffffffcL)) {
+          val before = addresses.size
+          t.start(offset = off); t.finish(0)
+          assert(addresses.drop(before) == Seq(rootAddress, view))
+        }
+        t.start(offset = 16380); t.finish(0, pattern(binding, 16380))
+        t.start(31, 4096); t.finish(2, source = 3)
+        t.start(12, 16384); t.finish(1, source = 1)
+        t.start(offset = 16385); t.finish(2, source = 3)
+        t.start(offset = 16384, privateBase = bufferBase(binding), privateLimit = bufferBase(binding) + 64)
+        t.finish(1, source = 2)
+        t.memory.faultAt = Set(view)
+        t.start(offset = 16384); t.finish(3, source = 2, fault = Some(view))
+        t.memory.faultAt = Set(bufferBase(binding))
+        t.start(); t.finish(3, source = 3, fault = Some(bufferBase(binding)))
+        t.memory.faultAt = Set.empty
+        val version = strict(2).toInt
+        val valid = viewWords(binding, bufferBase(binding), 4, 1 << stage, version)
+        t.record(view, valid.updated[BigInt](7, 0))
+        t.start(offset = 4); t.finish(7, source = 2)
+        t.record(view, valid.updated[BigInt](0, valid(0) | 0x80).updated[BigInt](2, version | 0x80))
+        t.start(offset = 4); t.finish(7, source = 2)
+        t.record(view, valid)
+        t.healthy()
+        val before = addresses.size
+        t.start(offset = 4); t.finish(0)
+        assert(addresses.drop(before) == Seq(rootAddress, view))
+        t.memory.holdResponses = true
+        t.start(offset = 4); t.until(t.memory.pending.nonEmpty)
+        d.io.cancel.poke(true.B); for (_ <- 0 until 3) { t.tick(); d.io.out.valid.expect(false.B) }
+        t.memory.holdResponses = false; t.finish(4)
+      }
+      t.fixture()
+      t.start(offset = 16384); t.finish(2, source = 3); t.healthy()
+    }
+  }
+
   for (stage <- Seq(4, 5)) it should s"require an explicit tessellation provider stage=$stage" in {
     intercept[IllegalArgumentException] {
       circt.stage.ChiselStage.emitCHIRRTL(new ShaderUniformLoadUnit(GpuConfig(lanes = 4, warps = 2), stage))

@@ -87,17 +87,29 @@ class ShaderUniformLoadUnit(
   private val bindingFields = ShaderUniformBindingLayout.fields(binding)
   NativeTypedGraphicsLayout.check(root, rootFields, 16); NativeTypedGraphicsLayout.check(binding, bindingFields, 16)
   private val receive = io.memoryResponse.fire && !io.memoryResponse.bits.fault && !stop
+  private val rootMagic =
+    if (tessellation) TessellationUniformResources.rootMagic
+    else if (geometry) GeometryUniformResources.rootMagic
+    else ShaderUniformRootLayout.magic
+  private val boundedGraphics = Option.when(stage != 2)(RegInit(false.B))
+  private val boundsFlag = ShaderUniformRootLayout.boundedBlocks
+  private val boundedBlocks = boundedGraphics.getOrElse(request.robustBlocks.getOrElse(false.B))
   private val badRoot = NativeTypedGraphicsLayout.receive(
     rootFields,
     16,
-    if (tessellation) TessellationUniformResources.rootMagic
-    else if (geometry) GeometryUniformResources.rootMagic
-    else ShaderUniformRootLayout.magic,
+    rootMagic,
     0.U,
     io.memoryResponse.bits.readData,
     receive && phase === State.readRoot,
-    resourceVersion
+    resourceVersion,
+    alternateRecord = Option.when(stage != 2)((rootMagic | boundsFlag, resourceVersion | boundsFlag))
   )
+  boundedGraphics.foreach { bounded =>
+    when(io.in.fire) { bounded := false.B }
+    when(receive && phase === State.readRoot) {
+      bounded := !badRoot && io.memoryResponse.bits.readData(95, 64) === (resourceVersion | boundsFlag).U
+    }
+  }
   private val badBinding = NativeTypedGraphicsLayout.receive(
     bindingFields,
     16,
@@ -242,7 +254,7 @@ class ShaderUniformLoadUnit(
         .elsewhen(wideAddress >= (BigInt(1) << 32).U || endSum.io.sum > binding.limit) {
           // A validated uniform block may opt into zero on a logical miss.
           // The default-uniform view and physical line protection stay strict.
-          when(isDefault || !request.robustBlocks.getOrElse(false.B)) { fail(2.U, 3.U) }
+          when(isDefault || !boundedBlocks) { fail(2.U, 3.U) }
           phase := State.finish
         }
         .elsewhen(dataLine < binding.allocationBase || dataLine.pad(33) + 64.U > binding.allocationLimit) {
