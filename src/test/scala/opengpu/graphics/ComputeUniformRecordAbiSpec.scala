@@ -41,7 +41,8 @@ class ComputeUniformRecordAbiSpec extends AnyFlatSpec {
     assert(GeometryUniformResources.bindingMagic == BigInt("47554202", 16))
     assert(ShaderUniformRootLayout.magic == BigInt("47555201", 16))
     assert(ShaderUniformBindingLayout.magic == BigInt("47554201", 16))
-    assert(ShaderUniformLimits.defaultComponents == Seq(1024, 1024, 1024, 1024))
+    assert(TessellationUniformResources.controlStage == 4 && TessellationUniformResources.evaluationStage == 5)
+    assert(ShaderUniformLimits.defaultComponents == Seq.fill(6)(1024))
     opengpu.elaboration.EmitGeometryUniformAbi.main(Array("--check"))
     EmitNativeUniformAbi.main(Array("--check"))
   }
