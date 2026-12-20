@@ -25,8 +25,10 @@ Three workers use six banks; a single worker may feed a larger CU pool.
 
 ## One to two CUs with a fixed shader workload
 
-The shared renderer ran the same 64×64 draw and 64-loop integer fragment
-program with the runtime ABI, vertex stage and FPU backend enabled. Both
+The shared renderer used the production RTL and memory fixture from
+[`06947318d`](https://github.com/OpenGPGPU/OpenGPU/commit/06947318dfb373d869039305d4956529b4dcdb05).
+It ran the same 64×64 draw and 64-loop integer fragment program with
+the runtime ABI, vertex stage and FPU backend enabled. Both
 configurations used four workers, eight scratch banks, 128-thread batches,
 64 output credits and the same 256-set, four-way L2. The 512-bit AXI model
 used a two-cycle read delay and a twelve-cycle write acknowledgment delay.
