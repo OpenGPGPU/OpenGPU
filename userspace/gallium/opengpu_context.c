@@ -2081,6 +2081,8 @@ static void *create_shader(struct pipe_context *pipe,
             want_fs ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX);
         if (!joint)
             return NULL;
+        if (joint->fragment_buffers)
+            legacy = false;
         converted = *state;
         converted.type = PIPE_SHADER_IR_TGSI;
         converted.tokens = joint->tokens;
@@ -6010,7 +6012,7 @@ static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_nativ
     const struct opengpu_native_tile_layout *tile, uint64_t primitives,
     const struct opengpu_native_binned_draw *draw, const struct drm_opengpu_native_layered_draw_plan *plan,
     const struct opengpu_typed_fragment_state *state, const struct drm_opengpu_joint_texture_bindings *textures,
-    unsigned feedback_id, bool discard)
+    const struct drm_opengpu_native_fragment_buffers *buffers, unsigned feedback_id, bool discard)
 {
     struct pipe_screen *screen = ctx->base.screen;
     const struct opengpu_native_sample_runtime *runtime = request->runtime;
@@ -6052,7 +6054,7 @@ static int submit_sample_frame(struct opengpu_context *ctx, struct opengpu_nativ
     const struct opengpu_native_sample_submit_sources submission = {
         .runtime = runtime, .job = &job, .frame = &encoded_frame, .draws = draw,
         .states = state, .plans = plan, .draw_count = !!draw, .state_count = 1, .out_syncobj = fence->syncobj,
-        .textures = textures, .feedback_id = feedback_id,
+        .textures = textures, .fragment_buffers = buffers, .feedback_id = feedback_id,
         .feedback_flags = discard ? OPENGPU_NATIVE_LAYERED_FEEDBACK_DISCARD : 0,
     };
     uint64_t sequence;
@@ -6092,6 +6094,11 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         errno = ENOTSUP;
         return -1;
     }
+    const bool buffered = fs->joint && fs->joint->fragment_buffers;
+    if (buffered && (feedback || !runtime->limits.fragment_buffers)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
     const struct tgsi_token *vs_tokens = vs->joint ? vs->joint->tokens : vs->sample_tokens;
     const struct tgsi_token *fs_tokens = fs->joint ? fs->joint->tokens : fs->sample_tokens;
     struct opengpu_native_joint_raster raster;
@@ -6110,10 +6117,13 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
         if (ctx->fragment_textures && fs->joint && fs->joint->linked &&
             pipe_opengpu_screen_native_fragment_sampler_arrays(opengpu_screen_gpu(screen)))
             arrays = &fs->joint->textures;
-        ctx->sample_program = ctx->fragment_textures
-            ? opengpu_native_sample_program_create_textured(&ctx->base, vs_tokens, fs_tokens, arrays,
-                                                          ctx->vertex_textures)
-            : opengpu_native_sample_program_create(&ctx->base, vs_tokens, fs_tokens);
+        if (buffered)
+            ctx->sample_program = opengpu_native_sample_program_create_buffers(&ctx->base, vs_tokens, fs_tokens);
+        else if (ctx->fragment_textures)
+            ctx->sample_program = opengpu_native_sample_program_create_textured(&ctx->base, vs_tokens, fs_tokens,
+                arrays, ctx->vertex_textures);
+        else
+            ctx->sample_program = opengpu_native_sample_program_create(&ctx->base, vs_tokens, fs_tokens);
     }
     if (!ctx->sample_program)
         return -1;
@@ -6199,7 +6209,8 @@ static int submit_sample_draw(struct opengpu_context *ctx, const struct pipe_dra
             &sources.programs[PIPE_SHADER_VERTEX], kind);
     if (!feedback || !status)
         status = submit_sample_frame(ctx, &frame_request, &tile, primitives, &encoding.draw, &plan, &encoding.state,
-            textures.count ? &textures : NULL, feedback ? ctx->joint_capture->id : 0, discard);
+            textures.count ? &textures : NULL, buffered ? &sources.fragment_buffers : NULL,
+            feedback ? ctx->joint_capture->id : 0, discard);
     free((void *)(uintptr_t)textures.bindings);
     if (!status && feedback)
         status = joint_feedback_checkpoint(ctx, ctx->joint_capture);
@@ -6868,7 +6879,7 @@ static int blit_sample_resolve(struct pipe_context *pipe, const struct pipe_blit
         struct opengpu_typed_fragment_state state;
         opengpu_native_fragment_state_init(&state, request.frame.context, request.frame.pass,
             request.frame.generation, 0, runtime->limits.engines, tile.sample_mode);
-        if (submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state, NULL, 0, false))
+        if (submit_sample_frame(ctx, &request, &tile, 0, NULL, NULL, &state, NULL, NULL, 0, false))
             return -1;
     }
     return 0;
