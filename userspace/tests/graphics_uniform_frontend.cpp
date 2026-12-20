@@ -36,7 +36,9 @@ static int shader_param(pipe_screen *, pipe_shader_type, pipe_shader_cap cap)
 
 static thread_local bool fragment_buffers;
 
-void opengpu_frontend_compiler_limits(gl_context *ctx)
+/* Shared by the ordinary and five-stage standalone Mesa fixtures. Only
+ * graphics_uniform_compile_buffers requests the private fragment limits. */
+void opengpu_fragment_buffer_compiler_limits(gl_context *ctx)
 {
     if (fragment_buffers) {
         auto &fs = ctx->Const.Program[MESA_SHADER_FRAGMENT];
@@ -49,6 +51,11 @@ void opengpu_frontend_compiler_limits(gl_context *ctx)
         ctx->Const.MaxCombinedAtomicBuffers = fs.MaxAtomicBuffers = 1;
         ctx->Const.MaxCombinedAtomicCounters = fs.MaxAtomicCounters = 8;
     }
+}
+
+void opengpu_frontend_compiler_limits(gl_context *ctx)
+{
+    opengpu_fragment_buffer_compiler_limits(ctx);
     ctx->Const.MaxUniformBufferBindings = 36;
     ctx->Const.MaxCombinedUniformBlocks = 24;
     ctx->Const.MaxUniformBlockSize = 16384;
@@ -234,7 +241,19 @@ extern "C" void graphics_uniform_destroy(void *p)
     if (!f) return;
     for (auto *tokens : f->tokens) if (tokens) ureg_free_tokens(tokens);
     for (auto *nir : f->nir_sources) ralloc_free(nir);
-    if (f->program) standalone_compiler_cleanup(f->program);
+    if (f->program) {
+        for (auto stage : stages) {
+            auto *shader = f->program->_LinkedShaders[stage];
+            if (!shader || !shader->Program) continue;
+            ralloc_free(shader->Program->nir);
+            shader->Program->nir = nullptr;
+            if (shader->Program->Parameters) {
+                _mesa_free_parameter_list(shader->Program->Parameters);
+                shader->Program->Parameters = nullptr;
+            }
+        }
+        standalone_compiler_cleanup(f->program);
+    }
     delete f;
 }
 
@@ -244,7 +263,7 @@ extern "C" void *graphics_uniform_compile_buffers(const char *vs,const char *fs,
 {
     assert(!fragment_buffers);
     fragment_buffers = true;
-    void *p = compile(vs,fs,prefix,false);
+    void *p = compile(vs,fs,prefix,false,true);
     fragment_buffers = false;
     return p;
 }
