@@ -142,3 +142,34 @@ Use the pinned Mesa producer and profile from the
 ```sh
 "$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
 ```
+
+## GLES bounded getters and reset polling
+
+The explicit GLES 3.2 producer checked the core `glReadnPixels` entry
+point with the same 51- and 52-byte destinations. Core `glGetnUniformfv`,
+`glGetnUniformiv` and `glGetnUniformuiv` rejected 15 bytes and returned
+the four components at 16 bytes. The unsigned case preserved the high
+bit and all ones. Every short call preserved the whole destination.
+
+The pinned Mesa state tracker used to cache a polled reset as an
+asynchronous callback and report the same cause on the next poll.
+The overlay now enters the lost-context dispatch on a polled reset
+without queuing a second notification. Asynchronous callbacks still
+queue their status. Default desktop GL and explicit GLES 3.2 both
+reported guilty, innocent and unknown causes once each. A second poll
+reached the Linux ioctl and returned `GL_NO_ERROR`. Query availability
+and sync status then returned ready and signalled with `GL_CONTEXT_LOST`.
+The no-notification context skipped the ioctl and remained usable.
+
+These Linux ASan/UBSan checks use modeled reset events. They do not
+qualify shader resource bounds or enable robustness in default GLES.
+Use a [shared two-CU model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+for capability discovery and run the overlay test in the pinned Linux
+environment with a fresh output directory.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-robust-api-preflight
+python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
+  --out .artifacts/mesa-patch-test
+```
