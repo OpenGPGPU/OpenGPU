@@ -158,6 +158,12 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
                           field(state, catalog, 'fragment.shaderPc'), vertices, vertex_offset=0)
     root = field(state, catalog, 'image.address')
     if images:
+        # Require both out-of-range operations in the original RX as well as
+        # the three source reads and the in-range destination store.
+        operations = [word >> 26 for (word,) in struct.iter_unpack('<I', programs[1])
+                      if word & 0x7f == 0x2b]
+        require(operations.count(9) == 4 and operations.count(10) == 2,
+                'missing fragment image load or store')
         result = fragment_image_views(initial, space, writable, root, description['image_views'])
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'])

@@ -94,7 +94,10 @@ static int public_es31_fragment_images(const char *graphics_profile, const char 
         "layout(location=0) out uvec4 color;"
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);"
-        "imageStore(dst,p,v);color=v;}", 1, NULL);
+        /* If X wraps to an adjacent row, the negative load reads a nonzero
+         * right border and the one-past store damages a left border. */
+        "v+=imageLoad(a,ivec2(-1,p.y));"
+        "imageStore(dst,ivec2(4,p.y),v);imageStore(dst,p,v);color=v;}", 1, NULL);
     glUseProgram(program);
     const char *names[] = {"b", "dst", "d", "a"};
     for (GLint i = 0; i < 4; ++i) {
