@@ -111,8 +111,13 @@ class GpuHostAxi(
     graphicsUniformBoundsAvailable: Boolean = false,
     nativeFragmentBuffersAvailable: Boolean = false,
     nativeVertexBoundsAvailable: Boolean = false,
-    computeTexelFetchBoundsAvailable: Boolean = false
+    computeTexelFetchBoundsAvailable: Boolean = false,
+    graphicsTexelFetchBoundsAvailable: Boolean = false
 ) extends Module {
+  require(
+    !graphicsTexelFetchBoundsAvailable || nativeProtectedSources,
+    "graphics texel fetch bounds require protected native sources"
+  )
   require(!computeTexelFetchBoundsAvailable || computeTextureAvailable)
   require(!jointGeometryFeedback || (jointTessellationGeometryHost && transformFeedback))
   require(
@@ -976,7 +981,7 @@ class GpuHostAxi(
       if (nativeDescriptorPreflight) when(targetNativePreflight) {
         rdata := VecInit(
           opengpu.graphics.NativeDescriptorPreflightCapabilities
-            .hostWords(nativeFragmentBuffersAvailable, nativeVertexBoundsAvailable)
+            .hostWords(nativeFragmentBuffersAvailable, nativeVertexBoundsAvailable, graphicsTexelFetchBoundsAvailable)
             .map(_.U(32.W))
         )(
           ((beatAddr - opengpu.graphics.NativeDescriptorPreflightCapabilities.base.U) >> 2)(2, 0)
