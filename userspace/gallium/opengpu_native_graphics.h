@@ -21,6 +21,7 @@ struct opengpu_native_graphics_sources {
     unsigned sample_input_location;
     unsigned interpolation_version;
     unsigned advanced_blend_modes;
+    struct drm_opengpu_native_fragment_buffers fragment_buffers;
 };
 
 /* Bounded native frontend, separate from legacy create_vs/fs_state/draw_vbo.
@@ -29,6 +30,10 @@ struct opengpu_native_graphics_sources {
  */
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create(
     struct pipe_context *, const void *vertex_tokens, const void *fragment_tokens);
+/* Private ABI4 compiler with direct storage slots and counters. Capture
+ * the current bindings again for each submission, after any state change. */
+struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_buffers(
+    struct pipe_context *, const void *vertex_tokens, const void *fragment_tokens, unsigned fragment_words);
 void opengpu_native_graphics_program_destroy(struct opengpu_native_graphics_program *);
 /* Capture current real Gallium constant bindings and code source views. Source
  * ownership remains with the program/context until protected submit accepts.

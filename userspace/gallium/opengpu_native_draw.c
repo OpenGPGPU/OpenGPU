@@ -217,6 +217,9 @@ int opengpu_native_graphics_submit(struct pipe_context *pipe,
     struct opengpu_native_runtime actual;
     if (!pipe || !source || !fence_sequence || !source->runtime || !source->job || !source->frame ||
         !source->state_count || !source->states || !source->out_syncobj ||
+        (source->fragment_buffer_bounds && !source->fragment_buffers) ||
+        (source->fragment_buffers && (!source->draw_count ||
+            (uint64_t)source->state_count * sizeof(*source->fragment_buffers) > SIZE_MAX)) ||
         (source->draw_count && (!source->draws || !source->plans)) ||
         (uint64_t)source->draw_count*OPENGPU_NATIVE_BINNED_DRAW_BYTES>SIZE_MAX ||
         (uint64_t)source->state_count*OPENGPU_TYPED_FRAGMENT_STATE_BYTES>SIZE_MAX ||
@@ -233,9 +236,18 @@ int opengpu_native_graphics_submit(struct pipe_context *pipe,
         job[OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWCOUNT_WORD]!=source->draw_count) { errno=EINVAL;return -1; }
     uint32_t flags=0;
     if(source->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
+    if (source->fragment_buffers) {
+        if (!opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(screen))) {
+            errno = EOPNOTSUPP;
+            return -1;
+        }
+        if (source->fragment_buffer_bounds) flags |= OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+    }
     const struct drm_opengpu_submit_native_binned command={
         .flags=flags,
-        .version=1,.context_id=context_id,.in_syncobj=source->in_syncobj,.out_syncobj=source->out_syncobj,
+        .version=source->fragment_buffers ? OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION : 1,
+        .reserved={0,(uintptr_t)source->fragment_buffers},
+        .context_id=context_id,.in_syncobj=source->in_syncobj,.out_syncobj=source->out_syncobj,
         .job=(uintptr_t)source->job,.frame=(uintptr_t)&source->frame->frame,
         .draws=(uintptr_t)source->draws,.draws_bytes=(uint64_t)source->draw_count*OPENGPU_NATIVE_BINNED_DRAW_BYTES,
         .states=(uintptr_t)source->states,.states_bytes=(uint64_t)source->state_count*OPENGPU_TYPED_FRAGMENT_STATE_BYTES,

@@ -56,6 +56,9 @@ struct opengpu_native_submit_sources {
     const struct opengpu_typed_fragment_state *states;
     const struct drm_opengpu_native_draw_plan *plans;
     unsigned draw_count, state_count, in_syncobj, out_syncobj;
+    /* Optional version 5 array in GFS order, one record per state. */
+    const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
+    bool fragment_buffer_bounds;
 };
 /* Protected native transport only. Source objects and metadata stay live until
  * ioctl returns; successful kernel admission takes its own refs/snapshots.

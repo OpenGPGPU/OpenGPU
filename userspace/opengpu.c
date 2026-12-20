@@ -221,6 +221,12 @@ int opengpu_compute_local_limits(int fd, uint32_t *items, uint32_t *axis)
     return 0;
 }
 
+int opengpu_has_native_fragment_buffers(int fd)
+{
+    struct drm_opengpu_param param = {.param = OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS};
+    return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
+}
+
 int opengpu_has_graphics_uniform_bounds(int fd)
 {
     struct drm_opengpu_param param = {.param = OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS};
