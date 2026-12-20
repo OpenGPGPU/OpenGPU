@@ -28,7 +28,8 @@ final case class NativeAlignmentHostConfig(
     jointGeometryCheckedTextures: Boolean = false,
     nativeSampleAlphaToCoverage: Boolean = false,
     computeBufferBoundsAvailable: Boolean = false,
-    computeTexelFetchBoundsAvailable: Boolean = false
+    computeTexelFetchBoundsAvailable: Boolean = false,
+    graphicsTexelFetchBoundsAvailable: Boolean = false
 ) {
   require(
     computeUnits > 0 && transactionsPerCu >= 16,
@@ -41,6 +42,10 @@ final case class NativeAlignmentHostConfig(
     "native and tessellation renderers require the complete shared payload owner set"
   )
 
+  require(
+    !graphicsTexelFetchBoundsAvailable || nativeProtectedSources,
+    "graphics texel fetch bounds require protected native sources"
+  )
   require(
     !native.vertex.input.attributeBounds || nativeProtectedSources,
     "vertex bounds require protected native sources"
@@ -167,7 +172,8 @@ final case class NativeAlignmentHostConfig(
       (if (native.descriptorPreflight)
          block(
            NativeDescriptorPreflightCapabilities.base,
-           NativeDescriptorPreflightCapabilities.hostWords(native.fragmentBuffers, native.vertex.input.attributeBounds)
+           NativeDescriptorPreflightCapabilities
+             .hostWords(native.fragmentBuffers, native.vertex.input.attributeBounds, graphicsTexelFetchBoundsAvailable)
          )
        else Vector.empty) ++
       (if (nativeProtectedSources)
@@ -299,5 +305,6 @@ class NativeAlignmentHostSystemAxi(
       exposeJointPatchReplies = exposeJointPatchReplies,
       jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures,
       computeBufferBoundsAvailable = profile.computeBufferBoundsAvailable,
-      computeTexelFetchBoundsAvailable = profile.computeTexelFetchBoundsAvailable
+      computeTexelFetchBoundsAvailable = profile.computeTexelFetchBoundsAvailable,
+      graphicsTexelFetchBoundsAvailable = profile.graphicsTexelFetchBoundsAvailable
     )

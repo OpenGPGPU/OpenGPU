@@ -16,7 +16,7 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
     case u: UInt if DataMirror.directionOf(u) == ActualDirection.Input => u.poke(0.U)
     case _                                                             => ()
   }
-  for (
+  for {
     (enabled, version, native, sources, buffers, bounded) <- Seq(
       (true, 2, true, false, false, false),
       (false, 2, true, false, false, false),
@@ -27,8 +27,9 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
       (true, 2, true, true, false, true),
       (true, 2, true, true, true, true)
     )
-  )
-    it should s"discover independent native descriptor preflight without aliases enabled=$enabled abi=$version native=$native sources=$sources buffers=$buffers bounded=$bounded" in {
+    texels <- (if (sources) Seq(false, true) else Seq(false))
+  }
+    it should s"discover independent native descriptor preflight without aliases enabled=$enabled abi=$version native=$native sources=$sources buffers=$buffers bounded=$bounded texels=$texels" in {
       val cfg = GpuConfig(lanes = 4, warps = 2); val modern = version >= 2
       simulate(
         new GpuHostAxi(
@@ -49,6 +50,7 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
           storageAtomicAvailable = buffers,
           nativeFragmentBuffersAvailable = buffers,
           nativeVertexBoundsAvailable = bounded,
+          graphicsTexelFetchBoundsAvailable = texels,
           nativeCompletionInfo = sources,
           nativeUniformResources = sources,
           shaderExecutionLimits = sources,
@@ -85,7 +87,7 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
           for (_ <- 0 until 3) { d.io.s_axi_bvalid.expect(true.B); d.io.s_axi_bresp.expect(2.U); d.clock.step() }
           d.io.s_axi_bready.poke(true.B); d.clock.step(); d.io.s_axi_bready.poke(false.B)
         }
-        val features = (if (buffers) 31 else 15) + (if (bounded) 32 else 0)
+        val features = (if (buffers) 31 else 15) + (if (bounded) 32 else 0) + (if (texels) 64 else 0)
         val canonical = Vector[BigInt](BigInt("474e5001", 16), 8, 512, 2048, 2048, 512, features, 0)
         val invalid = BigInt(0) -> BigInt(2);
         val expected = if (enabled) canonical.map(_ -> BigInt(0)) else Vector.fill(8)(invalid)

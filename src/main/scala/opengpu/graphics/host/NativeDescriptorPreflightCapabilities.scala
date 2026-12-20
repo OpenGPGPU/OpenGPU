@@ -11,6 +11,7 @@ object NativeDescriptorPreflightCapabilities {
   val allDraws = 1; val allReferencedStates = 2; val typedCompatibility = 4; val completeDrain = 8
   val fragmentBuffers = 16
   val vertexBounds = 32
+  val texelFetchBounds = 64
   val features = allDraws | allReferencedStates | typedCompatibility | completeDrain
   val fields = Seq("MAGIC", "WORDS", "JOB_BYTES", "FRAME_BYTES", "DRAW_BYTES", "STATE_BYTES", "FEATURES", "RESERVED")
   val words = Seq[BigInt](
@@ -23,10 +24,13 @@ object NativeDescriptorPreflightCapabilities {
     features,
     0
   )
-  def hostWords(buffers: Boolean, boundedVertex: Boolean = false): Seq[BigInt] =
+  def hostWords(buffers: Boolean, boundedVertex: Boolean = false, boundedTexels: Boolean = false): Seq[BigInt] =
     words.updated(
       6,
-      BigInt(features | (if (buffers) fragmentBuffers else 0) | (if (boundedVertex) vertexBounds else 0))
+      BigInt(
+        features | (if (buffers) fragmentBuffers else 0) | (if (boundedVertex) vertexBounds else 0) |
+          (if (boundedTexels) texelFetchBounds else 0)
+      )
     )
   require(base == NativeAdvancedBlendCapabilities.end && end <= 0x800 && (base & 31) == 0)
   require(words.size == wordCount && words.forall(w => w >= 0 && w < (BigInt(1) << 32)))
@@ -49,6 +53,7 @@ object NativeDescriptorPreflightCapabilities {
         "COMPLETE_DRAIN" -> BigInt(completeDrain),
         "FRAGMENT_BUFFERS" -> BigInt(fragmentBuffers),
         "VERTEX_BOUNDS" -> BigInt(vertexBounds),
+        "TEXEL_FETCH_BOUNDS" -> BigInt(texelFetchBounds),
         "INPUT_BOUNDS_FLAG" -> BigInt(VertexInputFormat.boundsFlag)
       ).map { case (n, v) => s"#define $p$n 0x${v.toString(16)}u\n" }.mkString +
       fields.zipWithIndex.map { case (n, i) =>

@@ -153,7 +153,8 @@ class GpuHostSystemAxi(
     nativeSampleAlphaToCoverage: Boolean = false,
     computeBufferBoundsAvailable: Boolean = false,
     graphicsUniformBoundsAvailable: Boolean = false,
-    computeTexelFetchBoundsAvailable: Boolean = false
+    computeTexelFetchBoundsAvailable: Boolean = false,
+    graphicsTexelFetchBoundsAvailable: Boolean = false
 ) extends RawModule {
   require(
     !(jointTessellationNative && jointTessellationGeometryNative),
@@ -594,6 +595,7 @@ class GpuHostSystemAxi(
         atomicCounterAvailable = atomicCounterAvailable,
         computeBufferBoundsAvailable = computeBufferBoundsAvailable,
         computeTexelFetchBoundsAvailable = computeTexelFetchBoundsAvailable,
+        graphicsTexelFetchBoundsAvailable = graphicsTexelFetchBoundsAvailable,
         graphicsUniformBoundsAvailable = graphicsUniformBoundsAvailable,
         computeResources = Some(opengpu.config.ComputeResourceProfile(gpuConfig, numComputeUnits, memoryAxiDataBytes)),
         primitiveQueries = primitiveQueries,
