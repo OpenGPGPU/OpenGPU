@@ -236,13 +236,8 @@ int opengpu_native_graphics_submit(struct pipe_context *pipe,
         job[OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWCOUNT_WORD]!=source->draw_count) { errno=EINVAL;return -1; }
     uint32_t flags=0;
     if(source->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
-    if (source->fragment_buffers) {
-        if (!opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(screen))) {
-            errno = EOPNOTSUPP;
-            return -1;
-        }
-        if (source->fragment_buffer_bounds) flags |= OPENGPU_FRAGMENT_BUFFER_BOUNDS;
-    }
+    if (source->fragment_buffers && opengpu_native_fragment_buffer_flags(pipe, source->fragment_buffer_bounds, &flags))
+        return -1;
     const struct drm_opengpu_submit_native_binned command={
         .flags=flags,
         .version=source->fragment_buffers ? OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION : 1,
