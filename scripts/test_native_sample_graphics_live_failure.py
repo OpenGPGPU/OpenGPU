@@ -85,7 +85,8 @@ def exercise(args, *, gpu, source, cpu, temporary, image, case):
                 # capture, wire codecs and verify_result must all execute.
                 controller.exchange(directory,profile,bridge,start,never_qualified,args.timeout)
             except ValueError as error:
-                expected = 'ABI1 RGBA32UI image/prefix/suffix guard differs' if case == 'unchanged' else 'ordinary112 GNY2:'
+                expected = ('ABI1 RGBA32UI image/prefix/suffix guard differs' if case == 'unchanged' else
+                            'ordinary112 GNY2 word 0 differs (0x0, expected 0x474e5902)')
                 require(expected in str(error),'did not reach the intended independent result rejection: '+str(error))
             else:
                 raise AssertionError('original controller accepted deliberately unexecuted CPU RAM')
