@@ -65,6 +65,7 @@ GLES_RENDERED_DEPTH = {
 }
 GLES_RESOURCE_DRAWS = {
     '--gles31-fragment-buffers': 'fragment SSBO load, atomic add, indexed store and a hardware atomic counter',
+    '--gles31-fragment-images': 'four fragment image units with level-one loads and stores',
     **GLES_BLEND_DRAWS,
     **GLES32_FRAGMENT_DRAWS,
     **{mode: f'D{bits} mip rendering followed by a linear {comparison.upper()} comparison'
@@ -140,7 +141,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_triangle_strip_draw=False, gles_line_loop_draw=False,
            gles_line_strip_draw=False, gles_first_vertex_draw=False):
     build = dut / 'verilator'
-    fragment_buffers = (gles_preflight or gles_resource_draw) == '--gles31-fragment-buffers'
+    fragment_buffers = (gles_preflight or gles_resource_draw) in ('--gles31-fragment-buffers', '--gles31-fragment-images')
     owner_profile = SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else SAMPLE_JOINT_GEOMETRY_PROFILE
     sample_executor, identities, _, sample = verilator_qualification(
         build, dut / 'rtl', ordered_dither=fragment_buffers, fragment_buffers=fragment_buffers)

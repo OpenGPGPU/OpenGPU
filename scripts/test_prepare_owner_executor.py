@@ -538,6 +538,11 @@ class ExecutorTests(unittest.TestCase):
     def test_public_graphics_producer_binds_fragment_buffer_sources(self):
         files = q.checker_files('native-sample', q.SAMPLE_INTERPOLATION_PROFILE)
         self.assertIn('userspace/tests/native_gl_fragment_buffers.inc', files)
+        self.assertIn('userspace/tests/native_gl_fragment_images.inc', files)
+        for source in ('driver/opengpu_image_view_descriptor.h', 'userspace/gallium/opengpu_image_usage.h',
+                       'userspace/gallium/opengpu_image_tgsi.h'):
+            self.assertIn(source, files)
+            self.assertIn(source, q.checker_files('compute'))
         self.assertIn('scripts/native_fragment_buffer_oracle.py', files)
 
     def test_graphics_sample_exact_factory_driver_and_mandatory_producer_closure(self):

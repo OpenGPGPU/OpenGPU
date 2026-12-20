@@ -1,4 +1,4 @@
-"""Check a protected GLES fragment SSBO/counter draw against the original Linux pages."""
+"""Check protected GLES fragment image or buffer draws against the original Linux pages."""
 import json
 import struct
 
@@ -74,7 +74,70 @@ def check_fragment_results(pixels, output, counter):
             'fragment SSBO stores disagree with RGBA32UI results')
 
 
+def image_contents(binding):
+    """Original level-one GL_RGBA32UI texels, before execution."""
+    return struct.pack('<64I', *(0x81000000 + (binding << 16) + (p << 8) + c
+                                for p in range(16) for c in range(4)))
+
+
+def fragment_image_views(initial, space, writable, root, views):
+    """Match the immutable GIR1 table to independently identified source GEMs."""
+    require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
+    table = root + 64
+    ident = GALLIUM_SAMPLE_IDENTITY
+    require(struct.unpack('<16I', space.read(root, 64)) ==
+            (0x47495201, 64, 1, *ident, 1, 1, table, table + 1024, 0, 0, 0, 0, 0, 0),
+            'invalid GLES fragment GIR1 publication')
+    private = space.physical(root, 1088)
+    require(all(end <= private or start >= private + 1088 for start, end in writable),
+            'fragment image metadata must be private read-only memory')
+    contents = [image_contents(i) for i in range(4)]
+    pages = {}
+    for unit, view in enumerate(views):
+        page, size = original_gem(initial, view['allocation'])
+        require(size == 4096 and page not in pages.values() and view['offset'] == 1024 and view['bytes'] == 256,
+                'wrong original fragment mip view')
+        data = initial.read(page + 1024, 256)
+        require(data in contents, 'wrong original fragment image contents')
+        binding = contents.index(data)
+        require(binding not in pages, 'repeated original fragment image binding')
+        pages[binding] = page
+        write = binding == 1
+        record = struct.unpack('<64I', space.read(table + unit * 256, 256))
+        base = record[25]
+        expected = (0x47495501, 256, 1, *ident, unit, 1, 1, 2, int(not write), int(write),
+                    26, 26, 1, 1, 1, 1, 0, 0, 0, 1, base, base + 256, 0, base,
+                    4, 4, 1, 1, 64, 0, 0, 0, 0, 0, 0, 16) + (0,) * 26
+        require(record == expected and space.physical(base, 256, writable=write) == page + 1024,
+                'wrong GIU1 stage, access, level, format, pitch, bounds or original backing')
+        if write:
+            public_multisample_writable(space, writable, base, base + 256)
+        else:
+            require(all(end <= page or start >= page + size for start, end in writable),
+                    'read-only image has write authority')
+    return pages[1] + 1024
+
+
+def check_fragment_image_results(pixels, output):
+    require(len(pixels) == 4, 'expected four active fragment pixels')
+    expected = bytearray(image_contents(1))
+    for pixel, p in zip(pixels, (5, 6, 9, 10)):
+        values = tuple(0x81000000 + (binding << 16) + (p << 8) + c
+                       for c, binding in enumerate((3, 0, 2, 3)))
+        require(pixel == values, 'fragment image loads differ from the independent texel coordinates')
+        struct.pack_into('<4I', expected, p * 16, *values)
+    require(output == expected, 'fragment image stores or untouched border differ')
+
+
 def verify_fragment_buffers(initial, returned, description, programs, capture_data, observed_profile):
+    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile, images=False)
+
+
+def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile):
+    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile, images=True)
+
+
+def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
         observed_profile, 1, owner_profile=SAMPLE_JOINT_BUFFER_PROFILE, samples=1, draw_height=2, draw_width=2)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
@@ -89,12 +152,15 @@ def verify_fragment_buffers(initial, returned, description, programs, capture_da
         'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'fragment.colorTypes[0]',
         'fragment.resources.version', 'fragment.resources.address', 'image.version',
         'fragment.identity.context', 'fragment.identity.pass', 'fragment.identity.generation')) ==
-        (4, 0, 1, 1, 0, 0, 2, *GALLIUM_SAMPLE_IDENTITY), 'wrong typed fragment state for a buffer-only draw')
+        (4, 0, 1, 1, 0, 0, 1 if images else 2, *GALLIUM_SAMPLE_IDENTITY), 'wrong typed fragment resource state')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
                           field(state, catalog, 'fragment.shaderPc'), vertices, vertex_offset=0)
-    result, counter = fragment_buffer_views(initial, space, writable, field(state, catalog, 'image.address'),
-                                            description['buffers'])
+    root = field(state, catalog, 'image.address')
+    if images:
+        result = fragment_image_views(initial, space, writable, root, description['image_views'])
+    else:
+        result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'])
     require(len(description['colors']) == 1, 'expected one original GLES integer renderbuffer')
     color, size = original_gem(initial, description['colors'][0])
     target = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
@@ -107,10 +173,17 @@ def verify_fragment_buffers(initial, returned, description, programs, capture_da
             'wrong original GLES RGBA32UI renderbuffer')
     if returned is not None:
         pixels = [struct.unpack('<4I', returned.read(color + offset, 16)) for offset in (0, 16, 64, 80)]
-        check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
-                               struct.unpack('<8I', returned.read(counter, 32)))
-    # Neither row padding nor the two read-only counter words are shader outputs.
-    allowed = [(color, color + 32), (color + 64, color + 96), (result, result + 20),
-               (counter, counter + 8), (counter + 12, counter + 20), (counter + 24, counter + 32)]
+        if images:
+            check_fragment_image_results(pixels, returned.read(result, 256))
+        else:
+            check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
+                                   struct.unpack('<8I', returned.read(counter, 32)))
+    allowed = [(color, color + 32), (color + 64, color + 96)]
+    if images:
+        # Only the center 2x2 texels may change. Keep level zero and the border intact.
+        allowed.extend((result + offset, result + offset + 32) for offset in (80, 144))
+    else:
+        allowed.extend(((result, result + 20), (counter, counter + 8),
+                        (counter + 12, counter + 20), (counter + 24, counter + 32)))
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command

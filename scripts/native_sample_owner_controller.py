@@ -365,7 +365,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         typed_mrt=None,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
         gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_textures=None,
-        gallium_textures=None, attachmentless=False):
+        gallium_textures=None, attachmentless=False, fragment_images=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -519,9 +519,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 description['textures'] = strict_json(textures)
                 guarded.append(textures)
             if fragment_buffers:
-                buffers = directory / 'gl-fragment-buffers.json'
+                buffers = directory / ('gl-fragment-images.json' if fragment_images else 'gl-fragment-buffers.json')
                 wait_file(buffers, bridge, None, args.timeout)
-                description['buffers'] = strict_json(regular(buffers))
+                description['image_views' if fragment_images else 'buffers'] = strict_json(regular(buffers))
                 guarded.append(buffers)
             if attachmentless:
                 wait_file(directory / 'visibility.actions', bridge, None, args.timeout)
@@ -577,7 +577,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if gl_color_readback:
                     allocations = list(description['colors'])
                     if fragment_buffers:
-                        allocations.extend(view['allocation'] for view in description['buffers']['views'])
+                        views = description['image_views'] if fragment_images else description['buffers']['views']
+                        allocations.extend(view['allocation'] for view in views)
                     gl_color = gl_readback_payload(after, allocations)
                 if geometry_feedback:
                     with ExitStack() as observations:
@@ -652,9 +653,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if fragment_buffers:
-                require('Default GLES 3.1 fragment SSBO and counter readback passed.' in
+                label = 'image' if fragment_images else 'SSBO and counter'
+                require(f'Default GLES 3.1 fragment {label} readback passed.' in
                         (directory / 'bridge.log').read_text().splitlines(),
-                        'Mesa did not confirm fragment color and buffer readback')
+                        'Mesa did not confirm fragment color and resource readback')
             if typed_mrt is not None:
                 label = 'Gallium typed RGB' if typed_mrt == 'rgb' else f'GLES typed MRT {typed_mrt}'
                 confirmation = f'{label} passed device readback.'
@@ -1079,6 +1081,8 @@ def main(argv=None):
     mode.add_argument('--public-gles31-sampler-array', dest='public_gles_textures', action='store_const',
                       const='3.1 dynamic sampler array',
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
+    mode.add_argument('--public-gles31-fragment-images', action='store_true',
+                      help='replay loads and stores at mip level one across four fragment image units')
     mode.add_argument('--public-gles31-fragment-buffers', action='store_true',
                       help='replay fragment SSBO and hardware counter operations on a buffer-enabled GSS7 host')
     mode.add_argument('--public-gles31-runtime-gather', dest='public_gles_textures', action='store_const',
@@ -1822,14 +1826,17 @@ def main(argv=None):
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
-    if args.public_gles31_fragment_buffers:
-        from native_fragment_buffer_oracle import verify_fragment_buffers
+    if args.public_gles31_fragment_buffers or args.public_gles31_fragment_images:
+        from native_fragment_buffer_oracle import verify_fragment_buffers, verify_fragment_images
+        images = args.public_gles31_fragment_images
         if not shared_profile or args.program or args.samples not in (None, 1):
-            parser.error('fragment buffers require the shared model, producer programs and a single sample')
+            parser.error('fragment resources require the shared model, producer programs and a single sample')
         run(args, owner_profile=SAMPLE_JOINT_BUFFER_PROFILE, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=verify_fragment_buffers, context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
-        print('Public GLES 3.1 fragment buffers matched original views, pixels, SSBO stores, counter and cleanup: PASS')
+            verify_case=verify_fragment_images if images else verify_fragment_buffers, fragment_images=images,
+            context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
+        print('Public GLES 3.1 fragment images matched original views, stores, pixels and cleanup: PASS' if images else
+              'Public GLES 3.1 fragment buffers matched original views, pixels, SSBO stores, counter and cleanup: PASS')
         return
     if args.public_gles_typed_mrt is not None or args.gallium_typed_rgb:
         if not shared_profile or args.program or args.samples not in (None, 1):
