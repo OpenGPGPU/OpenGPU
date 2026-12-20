@@ -203,8 +203,9 @@ static void finish_job(unsigned s,int execute)
             for (uint32_t z=0;z<cmd->launch.grid[2];z++) for(uint32_t y=0;y<cmd->launch.grid[1];y++)
                 for(uint32_t x=0;x<cmd->launch.grid[0];x++) {
                     uint32_t group[3]={x,y,z};
-                    cs_vm_group_uniforms((uint32_t *)bos[shader->handle].data,shader->size/4,
-                        cmd->launch.grid,group,cmd->launch.local,m,j->uniforms);
+                    cs_vm_group_resources_counters_checked((uint32_t *)bos[shader->handle].data,shader->size/4,
+                        cmd->launch.grid,group,cmd->launch.local,m,j->uniforms,NULL,NULL,NULL,
+                        !!(cmd->launch.flags & OPENGPU_COMPUTE_BUFFER_BOUNDS));
                 }
         } else if (j->kind==2) {
             assert(j->fill.destination_offset+j->fill.bytes<=65536);

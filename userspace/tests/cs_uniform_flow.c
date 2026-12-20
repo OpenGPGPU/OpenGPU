@@ -40,6 +40,18 @@ static void capture_uniform(const struct drm_opengpu_compute_uniform_resources *
         for(unsigned i=0;i<13;i++)for(unsigned k=0;k<i;k++)assert(handles[i]!=handles[k]);
     }
 }
+static unsigned short_handle;
+static void capture_short_block(const struct drm_opengpu_compute_uniform_resources *gum,
+    const struct job *j, const struct drm_opengpu_resource *shader)
+{
+    (void)shader;
+    const struct drm_opengpu_compute_uniform_view *v = &gum->blocks[0];
+    assert(gum->resources.launch.flags & OPENGPU_COMPUTE_BUFFER_BOUNDS);
+    assert(gum->active_mask == 1 && gum->defaults.bytes == 16);
+    assert(v->handle == short_handle && v->offset == 16380 && v->bytes == 4);
+    assert(j->uniforms[1].bytes == 4 && j->uniforms[1].data[0] == value(9,12,4095));
+}
+
 static uint32_t expected(unsigned epoch, unsigned producer)
 {
     uint32_t a=value(epoch,0,2)^value(epoch,0,1023);
@@ -369,6 +381,37 @@ int main(int argc,char **argv)
         uint32_t *m=pipe_opengpu_resource_map(opengpu_resource(out[b])->gpu);
         for(unsigned i=0;i<512;i++)assert(m[i]==(i<128?(value(9,0,3-b)^value(9,12,b)):0xdeadbeefu));
     }
+    /* Binding 35 maps to block 0. Only X fits in the final word. */
+    short_handle=pipe_opengpu_resource_handle(opengpu_resource(ub[35])->gpu);
+    cb(p,1,ub[35],16380,4,false);
+    expect_uniform_reject(p,&g);
+    compute_bounds_reply=1;
+    assert(!opengpu_pipe_set_compute_buffer_bounds(p,1));
+    cb(p,0,ub[35],0,12,false);
+    expect_uniform_reject(p,&g);
+    cs_frontend_defaults(f,p,defaults,4);
+    cb(p,1,ub[35],16380,8,false);
+    expect_uniform_reject(p,&g);
+    cb(p,1,ub[35],16378,4,false);
+    expect_uniform_reject(p,&g);
+    cb(p,1,NULL,0,0,false);
+    expect_uniform_reject(p,&g);
+    cb(p,1,ub[35],16380,4,false);
+    clear_output(out);
+    before=computes;
+    snapshots_before=uniform_snapshots;
+    uniform_capture=capture_short_block;
+    p->launch_grid(p,&g);
+    uniform_capture=capture_uniform;
+    assert(computes==before+1 && uniform_snapshots==snapshots_before+2);
+    for(unsigned b=0;b<4;b++){
+        const uint32_t *m=pipe_opengpu_resource_map(opengpu_resource(out[b])->gpu);
+        uint32_t want=value(9,0,3-b)^(b?0:value(9,12,4095));
+        for(unsigned i=0;i<512;i++)assert(m[i]==(i<128?want:0xdeadbeefu));
+    }
+    assert(!opengpu_pipe_set_compute_buffer_bounds(p,0));
+    compute_bounds_reply=0;
+    expect_uniform_reject(p,&g);
     p->delete_compute_state(p,cs);cs_frontend_destroy(f);
     /* Real frontend partial tail: the product keeps eight physical warps but
      * this CPU oracle executes exactly125 local items from actual metadata. */
