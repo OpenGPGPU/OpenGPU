@@ -205,8 +205,9 @@ writes, traps and physical reads. The AXI host read the discovery bit
 and exercised direct and indirect legacy commands. The Linux and Mesa
 22.3.6 tests checked the original ESSL 3.20 direct and indirect submissions,
 capability loss, retry and restoration of strict roots with modeled kernel
-services. Original Mesa command replay on RTL, graphics submission controls
-and the public robust context remain open.
+services. [Graphics submissions](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
+use a separate capability and flag. Original Mesa compute command replay
+on RTL and the public robust context remain open.
 
 Run the following in the [local qualification environments](LOCAL_QUALIFICATION_ENVIRONMENT.md).
 

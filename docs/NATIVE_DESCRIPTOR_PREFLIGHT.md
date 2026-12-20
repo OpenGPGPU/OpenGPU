@@ -60,7 +60,7 @@ GNP1 occupies eight words.
 | 3 | `2048` | GNF bytes |
 | 4 | `2048` | GND bytes |
 | 5 | `512` | GFS bytes |
-| 6 | `15`, `31`, `47` or `63` | All draws, referenced states, typed compatibility, complete drain. Bit 4 adds [fragment buffers](#native-fragment-buffer-submission). Bit 5 adds [bounded vertex attributes](#bounded-vertex-attributes). |
+| 6 | `0x0f` plus optional bits 4–6 | All draws, referenced states, typed compatibility, complete drain. Bit 4 adds [fragment buffers](#native-fragment-buffer-submission). Bit 5 adds [bounded vertex attributes](#bounded-vertex-attributes). Bit 6 adds [bounded graphics texel fetches](#bounded-graphics-texel-fetches). |
 | 7 | `0` | reserved |
 
 The driver rejects any unknown feature, changed fixed field or nonzero reserved bit. Missing presence
@@ -103,7 +103,7 @@ read still aborts the draw. A protected nonempty draw needs a nonempty,
 mapped view for each used binding. This is a private control. Public
 robust contexts remain unavailable.
 
-AXI discovery covered all four feature combinations. The fetcher tests
+AXI discovery covered all four combinations of bits 4 and 5. The fetcher tests
 covered all 25 formats, cached partial tails, packed words, restart,
 large products, signed bias, sliced instancing, the last word below
 4 GiB, cancellation with a held result, memory faults and reuse.
@@ -113,7 +113,7 @@ submission, PATCHES and joint geometry. The tests use modeled OS and
 hardware submission primitives. The [Mesa reproduction commands](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
 exercise the vertex and uniform controls together. In the layered sample
 tests, the three successive vertex views were 48, 43 and 48 bytes with
-the vertex and fragment controls enabled only for the middle draw.
+the vertex, fragment buffer and texel controls enabled only for the middle draw.
 
 The two-CU virtual image host (four lanes, two warps per CU) passed
 17×9 rendering with 2× MSAA through Sv32. The first draw retained
@@ -154,6 +154,123 @@ python3 -B scripts/test_native_sample_transport.py
 python3 -B scripts/test_native_sample_graphics.py
 python3 -B scripts/test_tessellation_vertex_source.py --sanitize
 python3 -B scripts/test_tessellation_vertex_plan.py --sanitize
+```
+
+## Bounded graphics texel fetches
+
+GNP1 word 6 bit 6 requires protected sources. It is independent of the
+[compute control](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches).
+Linux returns one for `OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS` (18)
+only with validated preflight, protected source transport and an enabled
+MMU. The private Gallium setter `opengpu_pipe_set_graphics_texel_fetch_bounds`
+requires an exact one. Nonempty submissions recheck the capability.
+Sample submissions also check the saved runtime profile. Capability loss
+returns `EOPNOTSUPP` before the submit ioctl and leaves the output fence untouched.
+
+Graphics flag `OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS` (bit 3) selects the
+policy on a fresh snapshot owner. Linux marks both header words in each
+private GXR1 or GXR2 texture root it builds. Joint geometry validation
+reconstructs the expected headers from the same owner after relocation.
+The flag changes no API-unit mapping, resource permission, sampler state
+or image extent. Submissions without textures gain no additional bindings.
+New contexts and existing device profiles default to strict fetches.
+
+AXI covered all eight combinations of bits 4–6. The Linux preflight probe
+checked 8,192 feature and prerequisite combinations. CPU tests exercised
+direct and layered vertex and fragment tables, tessellation tables,
+compressed images with border colors, late policy changes and retirement.
+Mesa 22.3.6 tested ordinary, sample, interpolation and joint submissions
+using modeled kernel services. In three consecutive layered submissions
+only the middle owner selected the vertex, fragment buffer and texel
+policies together.
+
+The six-stage RTL tests switched between strict and bounded GXR2 roots
+on the same unit. An out-of-range fetch returned zero without reading
+texel data. A bad binding identity and a partial marker still failed.
+In-range fetches, sampling and size queries kept their original results.
+
+A two-CU Sv32 host ran three 17×9 frames with 2× MSAA. The vertex stage
+used unit 31 and the fragment stage used unit 17. Against a 2×2 RGBA8
+view the first frame used x = −1 and x = 2, respectively. Both read
+level metadata and neither touched the backing data pages on physical
+AXI. The next two frames fetched (1, 1) in bounded and strict mode.
+Each frame matched the four color attachments, depth, resolves and
+guards byte for byte.
+
+The opt-in GSS7/GJP6 resource profile combines all three GNP1 options
+(`0x7f`), GUC1 graphics uniform bounds (`0xff`) and both GCR1 compute
+policies (`0x07bfe7ff`). The native transport comparison tolerates GCR1 bits
+25 and 26 only with their required commands. It still checks the exact
+underlying profile. Two inconsistent GCR1 reads fail sample discovery,
+even when both values would be valid separately. The unchanged original
+word drives compute capability queries.
+
+The original Mesa five-stage buffer texture draw passed DRM and Sv32
+preflight with a modeled combined profile. Its CPU-only fence remained
+pending as expected. The layered tests separately checked private
+policy selection on the submission owner.
+
+Both full-capacity two-CU profiles emitted FIRRTL and SystemVerilog.
+The combined host's generated AXI registers matched the three values
+above. Its GCR1 retained 16 lanes, eight warps per CU and 128 KiB L2.
+Replay of original Mesa commands on this full configuration and public
+robust contexts remain open.
+
+The [Mesa commands](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
+exercise the per-context controls. Run the following in the
+[qualification environments](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+
+```sh
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 \
+  -Dopengpu.simReleaseHeap=1 -Dopengpu.simHierarchy=GpuComputeUnit,Fp32PrimitiveRasterEngine,Rgba8BlendFmaEngine \
+  'runMain opengpu.elaboration.EmitNativeDescriptorPreflightAbi --check' \
+  'testOnly opengpu.system.NativeDescriptorPreflightCapabilitiesAxiSpec' \
+  'testOnly opengpu.system.TessellationNativeHostElaborationSpec -- -z "advertise bounded"' \
+  'testOnly opengpu.system.NativeAlignmentHostProfileSpec opengpu.system.ComputeResourceCapabilitiesAxiSpec' \
+  'testOnly opengpu.system.NativeUniformCapabilitiesAxiSpec' \
+  'testOnly opengpu.graphics.SixStageTextureSpec -- -z "execute real sample/fetch/size"' \
+  'testOnly opengpu.graphics.NativeBinnedGraphicsVirtualImageHostAxiSpec -- -z "bound vertex and fragment texel fetches"'
+mkdir -p .artifacts
+out=$(mktemp -d .artifacts/graphics-texels.XXXXXXXX)
+export OPENGPU_TEST_SANITIZERS=1
+for suite in preflight sources; do
+  gcc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -fno-pie -no-pie -I driver/tests/compute_submit_stubs -I driver "driver/tests/opengpu_native_${suite}_discovery_test.c" \
+    -o "$out/$suite" && "$out/$suite" || exit 1
+done
+for suite in compute_feature_query private_snapshot native_submit native_layered_submit \
+             native_sample_transport native_sample_graphics protected_tessellation_joint_geometry_host; do
+  python3 -B "scripts/test_$suite.py" || exit 1
+done
+```
+
+The full-capacity emission uses the [vertex profile commands](#bounded-vertex-attributes)
+with a fresh output directory for each of `--joint-geometry-texel-fetch-bounds`
+and `--joint-geometry-resource-bounds` in place of `--joint-geometry-vertex-bounds`.
+Run the combined CPU preflight in the pinned Mesa environment.
+
+```sh
+mkdir -p .artifacts
+out=$(mktemp -d .artifacts/joint-bounds.XXXXXXXX)
+python3 -B scripts/test_native_five.py --joint-geometry-producer --geometry-pixel-mask \
+  --geometry-buffer-textures --sanitize --build "$out/build"
+PYTHONPATH=scripts python3 -B - "$out/profile.ognp" <<'PY'
+import struct, sys
+from pathlib import Path
+from owner_resource_contract import SAMPLE_JOINT_DITHER_WORDS
+from native_joint_geometry_live_oracle import SAMPLE_INPUT_PROFILE
+caps = {0x368: 0x7bfe7ff, 0x3ac: 255, 0x4f8: 127}
+words = [(w["address"], caps.get(w["address"], w["value"])) for w in SAMPLE_JOINT_DITHER_WORDS]
+words.extend((0x600 + i * 4, v) for i, v in enumerate(SAMPLE_INPUT_PROFILE))
+aux = [(0, 0x47550002), (0x60, 0x22c48040), (0x68, 0x160), (0x320, 1048576), (0x158, 0x02020810)]
+def block(bank):
+    return struct.pack("<I", len(bank)) + b"".join(struct.pack("<II", *pair) for pair in bank)
+Path(sys.argv[1]).write_bytes(b"OGNP0004" + block(words) + block(aux))
+PY
+mkdir "$out/session"
+OPENGPU_TEST_JOINT_CPU_PREFLIGHT=1 "$out/build/native-five-geometry" "$out/build/sources" \
+  "$out/profile.ognp" "$out/session" --ordinary-buffer-textures-0
 ```
 
 ## Native fragment buffer submission
