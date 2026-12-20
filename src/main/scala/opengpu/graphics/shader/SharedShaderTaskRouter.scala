@@ -6,7 +6,7 @@ import opengpu.config.GpuConfig
 import opengpu.core.memory.CacheLineInvalidate
 import opengpu.dispatch.TaggedKernelLaunch
 import opengpu.core.memory.ShaderPayloadBinding
-import opengpu.system.SharedCuGraphicsPort
+import opengpu.system.{FragmentBufferTasks, SharedCuGraphicsPort}
 
 /** Connect independent shader clients to one physical CU pool. Each client owns a bounded task window (one task by
   * default). Pool tags identify reserved task slots; local tags are retained through completion and fault consumption.
@@ -24,8 +24,39 @@ class SharedShaderTaskRouter(
     imageAvailable: Boolean = false,
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      numComputeUnits: Int,
+      numClients: Int,
+      taskIdWidth: Int,
+      tasksPerClient: Int,
+      shaderPayload: Option[ShaderPayloadConfig],
+      geometryAvailable: Boolean,
+      tessellationAvailable: Boolean,
+      imageAvailable: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean,
+      fragmentInterpolationAvailable: Boolean
+  ) = this(
+      config,
+      numComputeUnits,
+      numClients,
+      taskIdWidth,
+      tasksPerClient,
+      shaderPayload,
+      geometryAvailable,
+      tessellationAvailable,
+      imageAvailable,
+      evaluationPatchAvailable,
+      tessellationInfoAvailable,
+      fragmentInterpolationAvailable,
+      false
+    )
+
   // Preserve the previous full JVM constructor for frozen default-off callers.
   def this(
       config: GpuConfig,
@@ -72,7 +103,8 @@ class SharedShaderTaskRouter(
         imageAvailable,
         evaluationPatchAvailable,
         tessellationInfoAvailable,
-        fragmentInterpolationAvailable
+        fragmentInterpolationAvailable,
+        fragmentBuffersAvailable
       )
     )
     val pool = Flipped(
@@ -85,7 +117,8 @@ class SharedShaderTaskRouter(
         imageAvailable,
         evaluationPatchAvailable,
         tessellationInfoAvailable,
-        fragmentInterpolationAvailable
+        fragmentInterpolationAvailable,
+        fragmentBuffersAvailable
       )
     )
     val clientPayload = shaderPayload.map(p => Input(Vec(numClients, Valid(new ShaderPayloadBinding(config, p)))))
@@ -105,6 +138,7 @@ class SharedShaderTaskRouter(
   private val nativeProviders = Reg(Vec(slots, Bool()))
   private val uniformProviders = Reg(Vec(slots, Bool()))
   private val imageTasks = if (imageAvailable) Some(Reg(Vec(slots, new ShaderImageTask))) else None
+  private val fragmentBuffers = Option.when(fragmentBuffersAvailable)(Reg(Vec(slots, new FragmentBufferTasks)))
   private val geometryTasks =
     if (geometryAvailable) Some(Reg(Vec(slots, Valid(new GeometryInvocationLaunch)))) else None
   private val tessellationTasks =
@@ -148,6 +182,7 @@ class SharedShaderTaskRouter(
       nativeProviders(chosen) := port.nativeResources
       uniformProviders(chosen) := port.uniformResources
       if (imageAvailable) imageTasks.get(chosen) := port.imageTask.get
+      fragmentBuffers.foreach(_(chosen) := port.fragmentBuffers.get)
       if (tessellationInfoAvailable) tessellationTasks.get(chosen) := port.tessellationTask.get
       if (evaluationPatchAvailable) evaluationBindings.get(chosen) := port.evaluationPatchBinding.get
       interpolationVersions.foreach(_(chosen) := port.fragmentInterpolationVersion.get)
@@ -220,6 +255,9 @@ class SharedShaderTaskRouter(
   io.pool.uniformResources := uniformProviders(providerHead)
   if (imageAvailable) {
     io.pool.imageTask.get := Mux(io.pool.launch.valid, imageTasks.get(providerHead), 0.U.asTypeOf(new ShaderImageTask))
+  }
+  fragmentBuffers.foreach { tasks =>
+    io.pool.fragmentBuffers.get := Mux(io.pool.launch.valid, tasks(providerHead), 0.U.asTypeOf(new FragmentBufferTasks))
   }
   if (tessellationInfoAvailable) {
     io.pool.tessellationTask.get.valid := io.pool.launch.valid && tessellationTasks.get(providerHead).valid

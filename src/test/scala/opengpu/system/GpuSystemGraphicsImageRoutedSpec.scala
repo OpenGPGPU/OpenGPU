@@ -9,28 +9,43 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-private class GraphicsImageRouterSystemHarness(atomic: Boolean = false) extends Module {
+private class GraphicsImageRouterSystemHarness(atomic: Boolean = false, buffers: Boolean = false) extends Module {
+  private val cus = if (buffers) 2 else 1
   private val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
   private val gpu = Module(
     new GpuSystem(
       config,
-      numComputeUnits = 1,
+      numComputeUnits = cus,
       commandIdWidth = 4,
-      transactionsPerCu = 8,
+      transactionsPerCu = if (buffers) 16 else 8,
       enableGraphicsKernels = true,
       imageAvailable = true,
       graphicsImageAvailable = true,
       imageAtomicAvailable = atomic,
+      fragmentBuffersAvailable = buffers,
+      storageAvailable = buffers,
+      storageAtomicAvailable = buffers,
+      atomicCounterAvailable = buffers,
       instructionCacheSets = 4,
       instructionCacheWays = 1,
       vectorCacheSets = 4,
       vectorCacheWays = 1
     )
   )
-  private val router = Module(new SharedShaderTaskRouter(config, 1, 2, taskIdWidth = 4, imageAvailable = true))
+  private val router = Module(
+    new SharedShaderTaskRouter(
+      config,
+      cus,
+      2,
+      taskIdWidth = 4,
+      imageAvailable = true,
+      fragmentBuffersAvailable = buffers
+    )
+  )
   val io = IO(new Bundle {
     val system = chiselTypeOf(gpu.io)
-    val clients = Vec(2, new SharedCuGraphicsPort(config, 4, 1, imageAvailable = true))
+    val clients =
+      Vec(2, new SharedCuGraphicsPort(config, 4, cus, imageAvailable = true, fragmentBuffersAvailable = buffers))
     val blockLaunch = Input(Bool())
   })
   io.system <> gpu.io

@@ -95,8 +95,83 @@ class GpuSystem(
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     checkedComputeTextures: Boolean = false,
-    fragmentInterpolationAvailable: Boolean = false
+    fragmentInterpolationAvailable: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  // Keep the preceding JVM constructor for callers without fragment buffers.
+  def this(
+      config: GpuConfig,
+      numComputeUnits: Int,
+      commandIdWidth: Int,
+      transactionsPerCu: Int,
+      useBlackBoxes: Boolean,
+      enableFpuBackend: Boolean,
+      enableUnifiedCommands: Boolean,
+      graphicsHostTransactions: Int,
+      instructionCacheSets: Int,
+      instructionCacheWays: Int,
+      instructionCacheMissEntries: Int,
+      vectorCacheSets: Int,
+      vectorCacheWays: Int,
+      enableGraphicsKernels: Boolean,
+      shaderPayload: Option[ShaderPayloadConfig],
+      producerPayloadPins: Int,
+      drainGraphicsPayloadWork: Boolean,
+      shaderExecutionLimits: Boolean,
+      enableIndirectCompute: Boolean,
+      nativeExecutionProfile: Boolean,
+      imageAvailable: Boolean,
+      storageAvailable: Boolean,
+      computeUniformAvailable: Boolean,
+      geometryAvailable: Boolean,
+      computeTextureAvailable: Boolean,
+      atomicCounterAvailable: Boolean,
+      tessellationAvailable: Boolean,
+      graphicsImageAvailable: Boolean,
+      imageAtomicAvailable: Boolean,
+      storageAtomicAvailable: Boolean,
+      evaluationPatchAvailable: Boolean,
+      tessellationInfoAvailable: Boolean,
+      checkedComputeTextures: Boolean,
+      fragmentInterpolationAvailable: Boolean
+  ) = this(
+      config,
+      numComputeUnits,
+      commandIdWidth,
+      transactionsPerCu,
+      useBlackBoxes,
+      enableFpuBackend,
+      enableUnifiedCommands,
+      graphicsHostTransactions,
+      instructionCacheSets,
+      instructionCacheWays,
+      instructionCacheMissEntries,
+      vectorCacheSets,
+      vectorCacheWays,
+      enableGraphicsKernels,
+      shaderPayload,
+      producerPayloadPins,
+      drainGraphicsPayloadWork,
+      shaderExecutionLimits,
+      enableIndirectCompute,
+      nativeExecutionProfile,
+      imageAvailable,
+      storageAvailable,
+      computeUniformAvailable,
+      geometryAvailable,
+      computeTextureAvailable,
+      atomicCounterAvailable,
+      tessellationAvailable,
+      graphicsImageAvailable,
+      imageAtomicAvailable,
+      storageAtomicAvailable,
+      evaluationPatchAvailable,
+      tessellationInfoAvailable,
+      checkedComputeTextures,
+      fragmentInterpolationAvailable,
+      false
+    )
+
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(
       config: GpuConfig,
@@ -185,6 +260,10 @@ class GpuSystem(
     !graphicsImageAvailable || (imageAvailable && enableGraphicsKernels),
     "graphics image tasks require image execution and graphics kernels"
   )
+  require(
+    !fragmentBuffersAvailable || (graphicsImageAvailable && storageAvailable && atomicCounterAvailable),
+    "fragment buffers require the graphics stage tag and both buffer services"
+  )
   require(!imageAvailable || transactionsPerCu >= 8, "image execution reserves eight CU transaction IDs")
   require(!storageAvailable || transactionsPerCu >= 16, "storage execution reserves sixteen CU transaction IDs")
   require(
@@ -264,7 +343,8 @@ class GpuSystem(
             graphicsImageAvailable,
             evaluationPatchAvailable,
             tessellationInfoAvailable,
-            fragmentInterpolationAvailable
+            fragmentInterpolationAvailable,
+            fragmentBuffersAvailable
           )
         )
       else None
@@ -635,6 +715,22 @@ class GpuSystem(
     if (atomicCounterAvailable) {
       dispatcher.io.graphicsLaunch.bits.atomicCounter.get := 0.U.asTypeOf(new opengpu.core.memory.AtomicCounterTask)
     }
+    graphics.fragmentBuffers.foreach { buffers =>
+      // The trusted stage is sampled with the launch even when it has no image instructions.
+      // A missing grant leaves the corresponding opcodes disabled on the CU.
+      val image = graphics.imageTask.get
+      val storage = buffers.storage
+      val counter = buffers.counter
+      val sameOwner = !storage.enabled || !counter.enabled ||
+        storage.table.identity.asUInt === counter.table.identity.asUInt
+      val imageOwner = !image.enabled ||
+        ((!storage.enabled || image.table.identity.asUInt === storage.table.identity.asUInt) &&
+          (!counter.enabled || image.table.identity.asUInt === counter.table.identity.asUInt))
+      when(image.stage === opengpu.graphics.GraphicsStage.fragment.U && sameOwner && imageOwner) {
+        dispatcher.io.graphicsLaunch.bits.storage.get := storage
+        dispatcher.io.graphicsLaunch.bits.atomicCounter.get := counter
+      }
+    }
     graphics.launch.ready := dispatcher.io.graphicsLaunch.ready && graphicsWorkAllowed
     graphics.completion <> dispatcher.io.graphicsCompletion
     graphics.owned := dispatcher.io.graphicsOwner
@@ -645,6 +741,7 @@ class GpuSystem(
     dispatcher.io.graphicsCompletion.ready := true.B
   }
   io.busyComputeUnits := dispatcher.io.busy
+  private val graphicsBufferLease = WireDefault(false.B)
   if (imageAvailable) {
     val computeImageLease =
       if (enableUnifiedCommands) commandRouter.io.imageLease.get
@@ -662,10 +759,12 @@ class GpuSystem(
       owners.orR
     } else false.B
     io.imageLease.get := computeImageLease || graphicsImageLease
+    // Also pin publications while a router holds a launch upstream of CU admission.
+    if (fragmentBuffersAvailable) graphicsBufferLease := graphicsImageLease || !io.graphicsDrained
   }
   if (storageAvailable) {
-    io.storageLease.get := (if (enableUnifiedCommands) commandRouter.io.storageLease.get
-                            else commandProcessor.io.storageLease.get)
+    io.storageLease.get := graphicsBufferLease || (if (enableUnifiedCommands) commandRouter.io.storageLease.get
+                                                   else commandProcessor.io.storageLease.get)
   }
   if (computeUniformAvailable) {
     io.computeUniformLease.get := (if (enableUnifiedCommands) commandRouter.io.computeUniformLease.get
@@ -676,8 +775,9 @@ class GpuSystem(
                                    else commandProcessor.io.computeTextureLease.get)
   }
   if (atomicCounterAvailable) {
-    io.atomicCounterLease.get := (if (enableUnifiedCommands) commandRouter.io.atomicCounterLease.get
-                                  else commandProcessor.io.atomicCounterLease.get)
+    io.atomicCounterLease.get := graphicsBufferLease || (if (enableUnifiedCommands)
+                                                           commandRouter.io.atomicCounterLease.get
+                                                         else commandProcessor.io.atomicCounterLease.get)
   }
   io.commandProcessorBusy := commandProcessor.io.busy
   io.queuedCommands := commandProcessor.io.queued
