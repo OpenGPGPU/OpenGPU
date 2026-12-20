@@ -55,7 +55,7 @@ static unsigned live_sync[N], exported[N], sync_status[N], semantic=1;
 static uint64_t features=OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE;
 static uint64_t native_raster_line_width;
 static uint32_t limit_items=128, limit_axis=128;
-static uint64_t compute_bounds_reply, graphics_bounds_reply;
+static uint64_t compute_bounds_reply, graphics_bounds_reply, native_fragment_buffer_reply;
 static unsigned graphics_bounds_queries;
 static unsigned compute_bounds_queries;
 static uint32_t limit_shared_base, limit_shared_bytes, limit_shared_lanes;
@@ -270,6 +270,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             p->param==OPENGPU_PARAM_SHADER_CONFIG || p->param==OPENGPU_PARAM_DRIVER_FEATURES ||
             p->param==OPENGPU_PARAM_CONTEXT_RESET_SUPPORT || p->param==OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES ||
             p->param==OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH || p->param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS ||
+            p->param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS ||
             p->param==OPENGPU_PARAM_NATIVE_LAYOUT || (p->param>=OPENGPU_PARAM_NATIVE_CAPS_BASE &&
             p->param<OPENGPU_PARAM_NATIVE_CAPS_BASE+OPENGPU_PARAM_NATIVE_CAPS_WORDS) ||
             (p->param>=OPENGPU_PARAM_TESS_JOINT_PROFILE_BASE &&
@@ -309,6 +310,8 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             p->value=fixture_native_layout;break;
 #endif
         case OPENGPU_PARAM_COMPUTE_LOCAL_ITEMS:p->value=limit_items;break;
+        case OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS:
+            p->value=native_fragment_buffer_reply;break;
         case OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS:
             graphics_bounds_queries++;p->value=graphics_bounds_reply;break;
         case OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS:

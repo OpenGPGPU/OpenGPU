@@ -644,6 +644,31 @@ static int native_transport(unsigned long request,void *arg)
     if(native_transport_fail){errno=EIO;return -1;}
     return 0;
 }
+static void native_test_frame(struct pipe_context *pipe, const struct opengpu_native_graphics_sources *sources,
+    struct pipe_resource *input, struct pipe_opengpu_resource *frame_objects[8],
+    struct opengpu_native_frame_gem windows[8], struct opengpu_native_frame_encoding *frame)
+{
+    struct pipe_opengpu_screen *screen = opengpu_screen_gpu(pipe->screen);
+    /* ABI4 uses the maximum varying prefix even with only color 0 enabled. */
+    const unsigned stride = sources->fragment_version == 4 ? 65536 : 8192;
+    const unsigned allocation_bytes[8]={384,65536,4096,4096,stride,stride,stride,stride};
+    for(unsigned i=0;i<8;i++) {
+        frame_objects[i]=pipe_opengpu_resource_create(screen,allocation_bytes[i]);assert(frame_objects[i]);
+        void *mapping=pipe_opengpu_resource_map(frame_objects[i]);assert(mapping);
+        memset(mapping,i?0:0x5a,allocation_bytes[i]);
+        windows[i]=(struct opengpu_native_frame_gem){.handle=pipe_opengpu_resource_handle(frame_objects[i]),.bytes=allocation_bytes[i]};
+    }
+    struct opengpu_native_frame_request frame_request={.caps=&sources->runtime.frame,.width=4,.height=4,
+        .samples=1,.color_mask=1,.context=opengpu_native_graphics_context_id(pipe),.pass=11,.generation=13,
+        .state_count=1,.scratch_stride=stride,.primitives=windows[1],.directory=windows[2]};
+    frame_request.attachments[0]=(struct opengpu_native_frame_attachment){.format=26,.load_op=1,.channel_mask=15,
+        .image={.gem={.handle=windows[0].handle,.offset=64,.bytes=256},.row_pitch=64,.store=1}};
+    frame_request.pool[0]=windows[3];
+    for(unsigned i=0;i<4;i++)frame_request.scratch[i]=windows[4+i];
+    assert(!opengpu_native_frame_encode(&frame_request,frame)&&frame->resource_count==8);
+    const float triangle[12]={-1,-1,0,1,3,-1,0,1,-1,3,0,1};
+    memcpy((uint8_t *)pipe_opengpu_resource_map(opengpu_resource(input)->gpu)+4,triangle,sizeof(triangle));
+}
 static void native_metadata(struct pipe_context *pipe, const struct opengpu_native_graphics_sources *sources,
     struct pipe_resource *input, unsigned color_type, const char *directory,const char *prefix,
     struct native_graphics_source_record *observation)
@@ -671,26 +696,10 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
     assert(!memcmp(&encoded.plan.indices,&zero,sizeof(zero))&&!memcmp(&encoded.plan.indirect,&zero,sizeof(zero)));
     struct opengpu_native_binned_job job;
     assert(!opengpu_native_job_encode(opengpu_native_graphics_context_id(pipe),11,13,1,&job));
-    const unsigned allocation_bytes[8]={384,65536,4096,4096,8192,8192,8192,8192};
     struct pipe_opengpu_resource *frame_objects[8];
     struct opengpu_native_frame_gem windows[8];
-    for(unsigned i=0;i<8;i++) {
-        frame_objects[i]=pipe_opengpu_resource_create(screen,allocation_bytes[i]);assert(frame_objects[i]);
-        void *mapping=pipe_opengpu_resource_map(frame_objects[i]);assert(mapping);
-        memset(mapping,i?0:0x5a,allocation_bytes[i]);
-        windows[i]=(struct opengpu_native_frame_gem){.handle=pipe_opengpu_resource_handle(frame_objects[i]),.bytes=allocation_bytes[i]};
-    }
-    struct opengpu_native_frame_request frame_request={.caps=&sources->runtime.frame,.width=4,.height=4,
-        .samples=1,.color_mask=1,.context=opengpu_native_graphics_context_id(pipe),.pass=11,.generation=13,
-        .state_count=1,.scratch_stride=8192,.primitives=windows[1],.directory=windows[2]};
-    frame_request.attachments[0]=(struct opengpu_native_frame_attachment){.format=26,.load_op=1,.channel_mask=15,
-        .image={.gem={.handle=windows[0].handle,.offset=64,.bytes=256},.row_pitch=64,.store=1}};
-    frame_request.pool[0]=windows[3];
-    for(unsigned i=0;i<4;i++)frame_request.scratch[i]=windows[4+i];
     struct opengpu_native_frame_encoding frame;
-    assert(!opengpu_native_frame_encode(&frame_request,&frame)&&frame.resource_count==8);
-    const float triangle[12]={-1,-1,0,1,3,-1,0,1,-1,3,0,1};
-    memcpy((uint8_t *)pipe_opengpu_resource_map(opengpu_resource(input)->gpu)+4,triangle,sizeof(triangle));
+    native_test_frame(pipe, sources, input, frame_objects, windows, &frame);
     const void *records[]={&job,&encoded.draw,&encoded.state,&frame.frame};
     const unsigned sizes[]={sizeof(job),sizeof(encoded.draw),sizeof(encoded.state),sizeof(frame.frame)};
     const char *names[]={"gnj","gnd","gfs","gnf"};
@@ -809,6 +818,188 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
     for(unsigned i=0;i<8;i++)pipe_opengpu_resource_destroy(screen,frame_objects[i]);
     pipe_opengpu_resource_destroy(screen,scratch);
 }
+#if defined(OPENGPU_CS_NATIVE_KERNEL) && !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
+static unsigned expected_fragment_flags;
+static int fragment_transport(unsigned long request, void *arg)
+{
+    struct drm_opengpu_submit_native_binned *cmd = arg;
+    assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED);
+    assert(cmd->version == OPENGPU_NATIVE_BUFFER_SUBMIT_VERSION && !cmd->reserved[0] && cmd->reserved[1]);
+    assert(cmd->flags == expected_fragment_flags);
+    int ret = native_kernel_submit(native_session, cmd, NULL, NULL);
+    if (ret) { errno = -ret; return -1; }
+    return 0;
+}
+
+static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned words)
+{
+    const uint64_t original_features = features;
+    features |= OPENGPU_DRIVER_FEATURE_NATIVE_BINNED | OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE;
+    fixture_native_layout = native_layout_word(128);
+    struct pipe_screen *screen = opengpu_drm_screen_create(7, NULL);
+    assert(screen);
+    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
+    assert(pipe);
+    unsigned id = opengpu_native_graphics_context_id(pipe);
+    native_session = native_kernel_session_create(id);
+    assert(native_session);
+    native_original_allocate = native_allocate_original;
+    native_original_close = native_close_original;
+    native_original_refcount = native_original_references;
+    const void *vs = graphics_uniform_tokens(linked, 0);
+    const struct tgsi_token *fs = graphics_uniform_tokens(linked, 1);
+    const unsigned n = tgsi_num_tokens(fs);
+    native_fragment_buffer_reply = UINT64_C(0x100000001);
+    assert(!opengpu_native_graphics_program_create_buffers(pipe, vs, fs, n) && errno == EOPNOTSUPP);
+    native_fragment_buffer_reply = 1;
+    assert(!opengpu_native_graphics_program_create_buffers(pipe, vs, fs, n - 1));
+    struct opengpu_native_graphics_program *program =
+        opengpu_native_graphics_program_create_buffers(pipe, vs, fs, n);
+    assert(program);
+    struct opengpu_native_graphics_sources sources, before;
+    memset(&sources, 0x5a, sizeof sources);
+    memcpy(&before, &sources, sizeof before);
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+    assert(!memcmp(&sources, &before, sizeof sources));
+    struct pipe_resource *input = buffer(screen, 4096);
+    struct pipe_resource *data[3];
+    unsigned handles[3];
+    for (unsigned i = 0; i < 3; i++) {
+        data[i] = buffer(screen, 8192);
+        assert(data[i]);
+        handles[i] = pipe_opengpu_resource_handle(opengpu_resource(data[i])->gpu);
+        uint32_t *mapped = pipe_opengpu_resource_map(opengpu_resource(data[i])->gpu);
+        assert(mapped);
+        if (i < 2) mapped[i ? 128 : 64] = i ? 101 : 3;
+        else { mapped[1023] = 0; mapped[1024] = 0x12345678; }
+    }
+    struct pipe_shader_buffer ssbo[] = {{data[0], 256, 4}, {data[1], 512, 20}};
+    struct pipe_shader_buffer counter = {data[2], 4080, 32};
+    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 2, ssbo, 0);
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 1, 1, ssbo + 1, 1);
+    assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
+    assert(sources.fragment_version == 4 && sources.programs[1].bytes == 4 * words);
+    const struct drm_opengpu_native_fragment_buffers expected = {
+        .readable = 3, .writable = 2,
+        .storage = {{256, handles[0], 4}, {512, handles[1], 20}},
+        .counter = {4080, handles[2], 32},
+    };
+    assert(!memcmp(&sources.fragment_buffers, &expected, sizeof expected));
+    struct pipe_context *other = screen->context_create(screen, NULL, 0);
+    assert(other);
+    struct opengpu_native_graphics_program *isolated =
+        opengpu_native_graphics_program_create_buffers(other, vs, fs, n);
+    assert(isolated);
+    assert(opengpu_native_graphics_program_sources(other, program, &sources) < 0);
+    assert(opengpu_native_graphics_program_sources(other, isolated, &sources) < 0);
+    opengpu_native_graphics_program_destroy(isolated);
+    other->destroy(other);
+    struct pipe_shader_buffer bad = {data[0], 128, 4};
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, &bad, 0);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 1, 1, ssbo + 1, 1);
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+    bad.buffer_offset = 8192;
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, &bad, 0);
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, ssbo, 0);
+    struct pipe_shader_buffer compute = {data[2], 0, 4096};
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_COMPUTE, 0, 1, &compute, 1);
+    assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
+    assert(!memcmp(&sources.fragment_buffers, &expected, sizeof expected));
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_COMPUTE, 0, 1, NULL, 0);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, NULL, 0);
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, ssbo, 0);
+    counter.buffer_size = 12;
+    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+    counter.buffer_size = 32;
+    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+    native_fragment_buffer_reply = 0;
+    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0 && errno == EOPNOTSUPP);
+    native_fragment_buffer_reply = 1;
+    assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
+
+    struct pipe_opengpu_screen *gpu = opengpu_screen_gpu(screen);
+    unsigned bytes = opengpu_native_uniform_vertex_bytes(&sources.layout[0]);
+    struct pipe_opengpu_resource *scratch = pipe_opengpu_resource_create(gpu, bytes);
+    assert(scratch);
+    struct opengpu_native_draw_request req = {
+        .context = pipe, .sources = &sources, .pass = 11, .generation = 13, .state_count = 1,
+        .width = 4, .height = 4, .topology = 4, .count = 3, .instances = 1, .token = 19,
+        .vertex_scratch = {scratch, 0, bytes}, .color_types = {1},
+    };
+    req.attributes[0] = (struct opengpu_native_draw_attribute){.enabled = 1, .components = 4};
+    req.bindings[0] = (struct opengpu_native_draw_binding){.view = {opengpu_resource(input)->gpu, 4, 48}, .stride = 16};
+    struct opengpu_native_draw_encoding encoded;
+    assert(!opengpu_native_draw_encode(&req, &encoded));
+    struct opengpu_native_binned_job job;
+    assert(!opengpu_native_job_encode(id, 11, 13, 1, &job));
+    struct pipe_opengpu_resource *objects[8];
+    struct opengpu_native_frame_gem windows[8];
+    struct opengpu_native_frame_encoding frame;
+    native_test_frame(pipe, &sources, input, objects, windows, &frame);
+    unsigned sync;
+    assert(!opengpu_sync_create(pipe_opengpu_screen_fd(gpu), &sync));
+    assert(!native_kernel_syncobj_register(native_session, sync));
+    struct opengpu_native_submit_sources submission = {
+        .runtime = &sources.runtime, .job = &job, .frame = &frame, .draws = &encoded.draw,
+        .plans = &encoded.plan, .states = &encoded.state, .draw_count = 1, .state_count = 1,
+        .out_syncobj = sync, .fragment_buffer_bounds = true,
+    };
+    uint64_t sequence = 0x2345;
+    resource_ioctl = fragment_transport;
+    assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EINVAL);
+    submission.fragment_buffers = &sources.fragment_buffers;
+    submission.fragment_buffer_bounds = false;
+    expected_fragment_flags = 0;
+    native_fragment_buffer_reply = 0;
+    assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
+    native_fragment_buffer_reply = 1;
+    assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
+    assert(sequence == 0x2345);
+    graphics_native_test_fragment_capability(native_session);
+    assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+    graphics_native_check_fragment_sources(native_session, code, words, 1);
+    assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
+    sequence = 0x2345;
+    expected_fragment_flags = OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+    submission.fragment_buffer_bounds = true;
+    assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+    resource_ioctl = NULL;
+    memset(&sources.fragment_buffers, 0, sizeof sources.fragment_buffers);
+    pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 2, NULL, 0);
+    pipe->set_hw_atomic_buffers(pipe, 0, 1, NULL);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(data[i]->reference.count == 1);
+        pipe_resource_reference(&data[i], NULL);
+        assert(native_original_references(handles[i]) == 1);
+    }
+    opengpu_native_graphics_program_destroy(program);
+    assert(!opengpu_sync_destroy(pipe_opengpu_screen_fd(gpu), sync));
+    for (unsigned i = 0; i < 8; ++i) pipe_opengpu_resource_destroy(gpu, objects[i]);
+    pipe_opengpu_resource_destroy(gpu, scratch);
+    pipe_resource_reference(&input, NULL);
+    pipe->destroy(pipe);
+    screen->destroy(screen);
+    graphics_native_check_fragment_sources(native_session, code, words, 2);
+    assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
+    for (unsigned i = 0; i < 3; ++i) assert(!native_original_references(handles[i]));
+    for (unsigned h = 1; h < next_bo; ++h) if (bos[h].native_owned) maybe_free(h);
+    assert(!native_kernel_session_destroy(native_session));
+    native_session = NULL;
+    native_original_allocate = NULL;
+    native_original_close = NULL;
+    native_original_refcount = NULL;
+    native_fragment_buffer_reply = 0;
+    features = original_features;
+    puts("Linked fragment storage and counters passed strict and bounded Linux submissions");
+    no_leaks();
+}
+#endif
+
 static void linked_fragment_buffers(const char *directory)
 {
     char vs[4096], fs[4096], prefix[4096];
@@ -838,6 +1029,9 @@ static void linked_fragment_buffers(const char *directory)
     for (unsigned i = 0; i < f.program.words; ++i)
         assert(fprintf(stream, "%08x\n", f.program.code[i]) == 9);
     assert(!fclose(stream));
+#if defined(OPENGPU_CS_NATIVE_KERNEL) && !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
+    submit_fragment_buffers(p, f.program.code, f.program.words);
+#endif
     graphics_uniform_destroy(p);
 }
 
