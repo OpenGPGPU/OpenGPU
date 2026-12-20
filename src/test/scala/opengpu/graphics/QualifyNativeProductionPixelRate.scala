@@ -27,7 +27,8 @@ private[graphics] object NativeProductionPixelModel {
       .toAbsolutePath
     val file = if (Files.isDirectory(selected)) selected.resolve("manifest.json") else selected
     val c = ujson.read(Files.readString(file))
-    require(c("schema").num == 1 && c("top").str == "TypedTilePixelBackend" && c("definitions").num == 128)
+    require(c("schema").num == 1 && c("top").str == "TypedTilePixelBackend" && c("definitions").num == 130)
+    require(c("ports").arr.size == 314)
     require(c("production_RTL_copied_byte_exact").bool && c("no_DUT_ports_or_logic_modified").bool)
     require(c("real_SRAMs").num == 16 && c("tile_bytes").num == 32768 && c("streaming_word_ports").num == 8)
     val names = Process(Seq("git", "ls-files", "src/main", "build.sbt", "project")).!!.linesIterator
@@ -46,7 +47,7 @@ private[graphics] object NativeProductionPixelModel {
       ).str
     )
     require(sha(Paths.get(c("provenance").str)) == c("provenance_sha256").str)
-    require(c("rtl_sha256").obj.size == 128)
+    require(c("rtl_sha256").obj.size == c("definitions").num)
     for ((n, h) <- c("rtl_sha256").obj)
       require(sha(Paths.get(c("rtl").str).resolve(n)) == h.str, s"production RTL changed: $n")
     require(sha(Paths.get(c("vendor").str)) == c("vendor_SRAM_sha256").str)
@@ -510,7 +511,7 @@ object QualifyNativeProductionPixelRate {
       sys.props("opengpu.nativePixelRateModel") = args(1)
       NativeProductionPixelModel.model
       println(
-        "NATIVE_PRODUCTION_PIXEL_MODEL PASS definitions=128 realSRAMs=16 tileBytes=32768 ports=8 hardwareExecuted=false"
+        "NATIVE_PRODUCTION_PIXEL_MODEL PASS definitions=130 realSRAMs=16 tileBytes=32768 wordPorts=8 ports=314 hardwareExecuted=false"
       );
       return
     }

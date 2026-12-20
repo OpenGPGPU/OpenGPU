@@ -85,12 +85,13 @@ def prepare(provenance, output, repo):
     subprocess.run([sys.executable, str(repo / 'scripts/extract_emitted_rtl.py'), str(rtl),
                     'TypedTilePixelBackend', str(output / 'rtl')], check=True)
     closure = json.loads((output / 'rtl/manifest.json').read_text())
-    assert len(closure['files']) == 128 and closure['external_macros'] == {'srambank_64x4x64_6t122': 16}
+    assert len(closure['files']) == 130 and closure['external_macros'] == {'srambank_64x4x64_6t122': 16}
     assert all(data['rtl_sha256'][n] == digest and sha(output / 'rtl' / n) == digest for n, digest in closure['files'].items())
     assert sources(repo) == data['source_sha256'] and sha(vendor) == data['vendor_SRAM_sha256']
     assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=dependency, text=True).strip() == pin
     top_ports = ports(output / 'rtl/TypedTilePixelBackend.sv')
-    result = dict(schema=1, top='TypedTilePixelBackend', definitions=128, real_SRAMs=16,
+    assert len(top_ports) == 314 and top_ports['io_in_bits_color_dither'] == ('input', 1)
+    result = dict(schema=1, top='TypedTilePixelBackend', definitions=len(closure['files']), real_SRAMs=16,
                   tile_bytes=32768, streaming_word_ports=8, source_sha256=data['source_sha256'],
                   dependency_pin=pin, vendor=str(vendor), vendor_SRAM_sha256=sha(vendor),
                   provenance=str(provenance), provenance_sha256=sha(provenance),
@@ -98,7 +99,7 @@ def prepare(provenance, output, repo):
                   ports=[dict(name=n, direction=d, width=w) for n, (d, w) in top_ports.items()],
                   production_RTL_copied_byte_exact=True, no_DUT_ports_or_logic_modified=True)
     (output / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
-    print(json.dumps(dict(prepared=True, definitions=128, real_SRAMs=16, ports=len(top_ports))))
+    print(json.dumps(dict(prepared=True, definitions=result['definitions'], real_SRAMs=16, ports=len(top_ports))))
 
 
 def main():
