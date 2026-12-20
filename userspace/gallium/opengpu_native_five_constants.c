@@ -99,7 +99,7 @@ struct opengpu_native_five_bindings *opengpu_native_five_capture(struct opengpu_
                 }
             }
         }
-        if(pipe_opengpu_native_uniform_stages_checked(b->screen,views,needs,stages))goto fail;
+        if (opengpu_native_uniform_stages(source, views, needs, false, stages)) goto fail;
         for(unsigned i=0;i<2;i++)if(pairs[p][i]<5)result[pairs[p][i]]=stages[i];
     }
     memcpy(out,result,sizeof(result));return b;

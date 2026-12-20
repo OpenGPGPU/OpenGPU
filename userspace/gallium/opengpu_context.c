@@ -8085,6 +8085,15 @@ int opengpu_native_joint_geometry_uniform_binding(struct pipe_context *pipe,
 
 static const enum pipe_shader_type native_vs_fs[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_FRAGMENT};
 
+int opengpu_native_uniform_stages(struct pipe_context *pipe,
+    const struct pipe_opengpu_uniform_view views[2][13], const unsigned required[2][13],
+    bool query_layout, struct drm_opengpu_native_uniform_stage stages[2])
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    return pipe_opengpu_native_uniform_stages_for_draw(opengpu_screen_gpu(pipe->screen),
+        views, required, octx(pipe)->graphics_uniform_bounds, query_layout, stages);
+}
+
 static int graphics_uniform_sources(struct pipe_context *pipe,
     const unsigned required[2][13], struct drm_opengpu_native_uniform_stage stages[2],int sample)
 {
@@ -8098,8 +8107,7 @@ static int graphics_uniform_sources(struct pipe_context *pipe,
         if (ctx->native_constant_errors[native_vs_fs[stage]] & ((1u << slot) | (1u << 13))) { errno = EINVAL; return -1; }
         if (cb->buffer) views[stage][slot] = (struct pipe_opengpu_uniform_view){opengpu_resource(cb->buffer)->gpu,cb->buffer_offset,cb->buffer_size};
     }
-    return sample ? pipe_opengpu_native_uniform_stages_checked(opengpu_screen_gpu(pipe->screen),views,required,stages) :
-        pipe_opengpu_native_uniform_stages(opengpu_screen_gpu(pipe->screen),views,required,stages);
+    return opengpu_native_uniform_stages(pipe, views, required, !sample, stages);
 }
 int opengpu_native_graphics_uniform_sources(struct pipe_context *pipe,
     const unsigned required[2][13],struct drm_opengpu_native_uniform_stage stages[2])

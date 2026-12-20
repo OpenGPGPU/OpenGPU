@@ -115,6 +115,9 @@ int opengpu_native_graphics_flags(struct pipe_context *pipe, uint32_t *flags);
 int opengpu_native_fragment_buffer_flags(struct pipe_context *pipe, bool bounded, uint32_t *flags);
 /* Borrowed sources from actual stage constant callbacks; no job submission or
  * ownership transfer occurs until the protected native producer accepts them. */
+int opengpu_native_uniform_stages(struct pipe_context *,
+    const struct pipe_opengpu_uniform_view [2][13], const unsigned [2][13],
+    bool query_layout, struct drm_opengpu_native_uniform_stage [2]);
 int opengpu_native_graphics_uniform_sources(struct pipe_context *pipe,
     const unsigned required[2][13], struct drm_opengpu_native_uniform_stage stages[2]);
 uint32_t opengpu_native_graphics_context_id(struct pipe_context *);

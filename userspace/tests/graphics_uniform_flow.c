@@ -283,13 +283,29 @@ static void tracker_bindings(void *program)
         {NULL,0,0}, {original.resource,original.offset+2,original.bytes},
         {original.resource,original.offset,original.bytes-4},
         {original.resource,UINT64_MAX-255,original.bytes},
-        {(struct pipe_opengpu_resource *)(uintptr_t)1,0,16384}
+        {(struct pipe_opengpu_resource *)(uintptr_t)1,0,16384},
+        {original.resource,original.offset,0}, {original.resource,original.offset,6},
+        {original.resource,20480,4}
     };
     for (unsigned i=0;i<sizeof(malformed)/sizeof(malformed[0]);i++) {
         views[1][12] = malformed[i];
         assert(pipe_opengpu_native_uniform_plan(gpu_screen,views,required,&plan)<0 && !memcmp(&plan,&saved,sizeof(plan)));
         assert(pipe_opengpu_native_uniform_stages(gpu_screen,views,required,stages)<0&&!memcmp(stages,original_stages,sizeof(stages)));
+        assert(pipe_opengpu_native_uniform_stages_checked(gpu_screen, views, required, stages)<0);
+        assert(!memcmp(stages, original_stages, sizeof(stages)));
+        if (i != 2) {
+            assert(pipe_opengpu_native_uniform_stages_for_draw(gpu_screen, views, required, 1, 1, stages)<0);
+            assert(!memcmp(stages,original_stages,sizeof(stages)));
+        }
     }
+    views[1][12] = original;
+    views[0][0].bytes -= 4;
+    assert(pipe_opengpu_native_uniform_stages_for_draw(gpu_screen, views, required, 1, 1, stages)<0);
+    views[0][0].bytes += 4;
+    required[1][12] = 16388;
+    assert(pipe_opengpu_native_uniform_stages_for_draw(gpu_screen, views, required, 1, 1, stages)<0);
+    required[1][12] = 16384;
+    assert(!memcmp(stages,original_stages,sizeof(stages)));
     struct pipe_opengpu_screen *foreign_screen = pipe_opengpu_screen_create_fd(7); assert(foreign_screen);
     struct pipe_opengpu_resource *foreign = pipe_opengpu_resource_create(foreign_screen,16384); assert(foreign);
     views[1][12] = (struct pipe_opengpu_uniform_view){foreign,0,16384};
@@ -1505,6 +1521,28 @@ static void production_constants(void *program, const char *directory)
     unsigned last_slot=0;
     for(unsigned slot=1;slot<13;slot++)if(graphics_uniform_binding(program,1,slot-1)==35)last_slot=slot;
     assert(last_slot);
+    if (!native_parameter_query) {
+        struct pipe_constant_buffer short_block = {
+            .buffer=resources[35], .buffer_offset=20476, .buffer_size=4,
+        };
+        pipe->set_constant_buffer(pipe, PIPE_SHADER_FRAGMENT, last_slot, false, &short_block);
+        assert(opengpu_native_graphics_program_sources(pipe, compiled, &sources)<0);
+        assert(!memcmp(&sources,&original_sources,sizeof(sources)));
+        graphics_bounds_reply=1;
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,1));
+        assert(!opengpu_native_graphics_program_sources(pipe, compiled, &sources));
+        struct opengpu_native_graphics_sources expected = original_sources;
+        expected.uniforms[1].blocks[last_slot-1].offset=20476;
+        expected.uniforms[1].blocks[last_slot-1].bytes=4;
+        assert(!memcmp(&sources,&expected,sizeof(sources)));
+        assert(!opengpu_pipe_set_graphics_uniform_bounds(pipe,0));
+        graphics_bounds_reply=0;
+        assert(opengpu_native_graphics_program_sources(pipe, compiled, &sources)<0);
+        assert(!memcmp(&sources,&expected,sizeof(sources)));
+        graphics_uniform_ubos(program,pipe,resources,offsets,sizes);
+        assert(!opengpu_native_graphics_program_sources(pipe, compiled, &sources));
+        assert(!memcmp(&sources,&original_sources,sizeof(sources)));
+    }
     int32_t references=resources[35]->reference.count;
     struct pipe_resource *owned=NULL;pipe_resource_reference(&owned,resources[35]);
     struct pipe_constant_buffer bad={.buffer=owned,.buffer_offset=20224,.buffer_size=16384};
