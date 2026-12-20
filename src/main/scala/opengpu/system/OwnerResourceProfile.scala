@@ -116,6 +116,12 @@ object OwnerResourceProfile {
     base.copy(native = base.native.copy(fragmentBuffers = true))
   }
 
+  val boundedVertexJointGeometryStage: NativeAlignmentHostConfig = {
+    val base = fragmentBufferJointGeometryStage
+    val vertex = base.native.vertex
+    base.copy(native = base.native.copy(vertex = vertex.copy(input = vertex.input.copy(attributeBounds = true))))
+  }
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.

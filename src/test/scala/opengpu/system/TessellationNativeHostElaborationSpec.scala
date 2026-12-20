@@ -53,6 +53,7 @@ object PrepareProtectedJointOwnerHost {
     val jointGeometrySampleInputs = args.length == 2 && args(1) == "--joint-geometry-sample-inputs"
     val orderedDither = args.length == 2 && args(1) == "--joint-geometry-ordered-dither"
     val fragmentBuffers = args.length == 2 && args(1) == "--joint-geometry-fragment-buffers"
+    val vertexBounds = args.length == 2 && args(1) == "--joint-geometry-vertex-bounds"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
@@ -63,7 +64,7 @@ object PrepareProtectedJointOwnerHost {
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
     val fullCapacity =
       fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples ||
-        jointGeometrySampleInputs || orderedDither || fragmentBuffers
+        jointGeometrySampleInputs || orderedDither || fragmentBuffers || vertexBounds
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
         compactPatchReplies || compactGeometryTextures || compactAdvancedBlend || compactGeometrySamples,
@@ -72,7 +73,8 @@ object PrepareProtectedJointOwnerHost {
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (fragmentBuffers) OwnerResourceProfile.fragmentBufferJointGeometryStage
+      if (vertexBounds) OwnerResourceProfile.boundedVertexJointGeometryStage
+      else if (fragmentBuffers) OwnerResourceProfile.fragmentBufferJointGeometryStage
       else if (orderedDither) OwnerResourceProfile.orderedDitherJointGeometryStage
       else if (jointGeometrySampleInputs) OwnerResourceProfile.sampleShadedJointGeometryStage
       else if (jointGeometrySamples) OwnerResourceProfile.sampleJointGeometryStage
@@ -787,6 +789,19 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
       jointSubmit ||= line.contains("host.io.jointTessellationGeometrySubmit")
     }
     assert(sharedPools == 1 && ordinarySubmit && jointSubmit)
+  }
+
+  it should "advertise bounded vertex attributes only with the matching protected fetcher" in {
+    val previous = OwnerResourceProfile.fragmentBufferJointGeometryStage
+    val profile = OwnerResourceProfile.boundedVertexJointGeometryStage
+    assert(profile.native.vertex.input.attributeBounds && !previous.native.vertex.input.attributeBounds)
+    assert(profile.native.vertex.copy(input = previous.native.vertex.input) == previous.native.vertex)
+    assert(profile.copy(native = profile.native.copy(vertex = previous.native.vertex)) == previous)
+    assert(profile.requiredDiscovery == previous.requiredDiscovery.map {
+      case (0x4f8, _) => 0x4f8 -> BigInt(63)
+      case other      => other
+    })
+    assertThrows[IllegalArgumentException](profile.copy(nativeProtectedSources = false))
   }
 
   it should "advertise fragment buffers only on the opt-in GSS7 and GJP6 owner" in {

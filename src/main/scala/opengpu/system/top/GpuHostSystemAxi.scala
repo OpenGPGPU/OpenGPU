@@ -611,6 +611,7 @@ class GpuHostSystemAxi(
         jointGeometryFeedback = jointGeometryFeedback,
         nativeDescriptorPreflight = nativeBinnedGraphics.exists(_.descriptorPreflight),
         nativeFragmentBuffersAvailable = nativeFragmentBuffers && storageAtomicAvailable,
+        nativeVertexBoundsAvailable = nativeBinnedGraphics.exists(_.vertex.input.attributeBounds),
         nativeProtectedSources = nativeProtectedSources,
         nativeGeometryTransport = nativeGeometryTransport,
         nativeSampleTransport = nativeSampleTransport,

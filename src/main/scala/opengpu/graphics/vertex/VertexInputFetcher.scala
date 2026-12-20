@@ -6,7 +6,7 @@ import opengpu.config.{CachePolicy, GpuConfig}
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 import opengpu.util.{BlockPrefixAdder, CarrySaveMultiplier}
 
-case class VertexInputFetchConfig(attributes: Int = 16, bindings: Int = 16) {
+case class VertexInputFetchConfig(attributes: Int = 16, bindings: Int = 16, attributeBounds: Boolean = false) {
   require(attributes >= 1 && attributes <= 16 && bindings >= 1 && bindings <= 16)
   val attributeWidth: Int = math.max(1, log2Ceil(attributes))
   val bindingWidth: Int = math.max(1, log2Ceil(bindings))
@@ -21,6 +21,8 @@ object VertexInputFormat {
   val unorm32 = 18; val snorm32 = 19; val unorm2101010 = 20; val snorm2101010 = 21
   val uint2101010Float = 22; val sint2101010Float = 23; val fixed16_16 = 24
   val version = 2
+  val boundsBit = 7
+  val boundsFlag = 1 << boundsBit
   val formats = Seq(
     "FLOAT32" -> float32,
     "UINT32" -> uint32,
@@ -120,12 +122,15 @@ object VertexInputDescriptor {
       v.base >= v.allocationBase && v.limit >= v.base && v.limit <= v.allocationLimit
   def errors(draw: VertexInputDraw, p: VertexInputFetchConfig): (Bool, Bool) = {
     val work = draw.count =/= 0.U && draw.instances =/= 0.U
+    // Only the protected opt-in path accepts bit 7. Keep both layout
+    // versions, including the narrower format set of version 1.
+    val version = if (p.attributeBounds) draw.version(VertexInputFormat.boundsBit - 1, 0) else draw.version
     val attributesValid = draw.attributes
       .map { a =>
         val b = draw.bindings(Mux(a.bindingIndex < p.bindings.U, a.bindingIndex, 0.U))
         val mask = (1.U(4.W) << VertexInputFormat.sizeLog2(a.format)) - 1.U
         !a.enabled || (a.bindingIndex < p.bindings.U && a.components >= 1.U && a.components <= 4.U &&
-          a.format <= Mux(draw.version === 2.U, VertexInputFormat.fixed16_16.U, VertexInputFormat.sint8.U) &&
+          a.format <= Mux(version === 2.U, VertexInputFormat.fixed16_16.U, VertexInputFormat.sint8.U) &&
           (!VertexInputFormat.packed(a.format) || a.components === 4.U) &&
           ((b.base +& a.offset) & mask) === 0.U && (b.stride & mask) === 0.U)
       }
@@ -139,7 +144,7 @@ object VertexInputDescriptor {
     val indexSize = Mux(draw.indexFormat === 1.U, 0.U(2.W), Mux(draw.indexFormat === 2.U, 1.U(2.W), 2.U(2.W)))
     val indexMask = (1.U(4.W) << indexSize) - 1.U
     val layout =
-      (draw.version === 1.U || draw.version === 2.U) && (!draw.restart || draw.indexFormat =/= 0.U) && attributesValid && bindingsValid &&
+      (version === 1.U || version === 2.U) && (!draw.restart || draw.indexFormat =/= 0.U) && attributesValid && bindingsValid &&
         (!(work && draw.indexFormat =/= 0.U) || (validView(draw.indices) && (draw.indices.base & indexMask) === 0.U))
     val indexEnd = draw.indices.base +& ((draw.firstIndex +& draw.count) << indexSize)
     val arraysEnd = draw.firstVertex +& draw.count
@@ -303,6 +308,8 @@ class VertexInputFetcher(
   when(converter.io.out.fire) { conversionPending := false.B }
   private val bindingIndex = Mux(currentAttribute.bindingIndex < p.bindings.U, currentAttribute.bindingIndex, 0.U)
   private val binding = Reg(new VertexInputBinding)
+  private val bounded = p.attributeBounds.B && draw.version(VertexInputFormat.boundsBit)
+  private val vertexOverflow = RegInit(false.B)
   private val selectedElement = Reg(UInt(33.W))
   private val e = selectedElement(31, 0); private val stride = binding.stride
   private val partialLL = CarrySaveMultiplier(e(15, 0), stride(15, 0), false, false)
@@ -316,12 +323,16 @@ class VertexInputFetcher(
       MuxLookup(draw.indexFormat, word)(Seq(1.U -> Cat(0.U(24.W), word(7, 0)), 2.U -> Cat(0.U(16.W), word(15, 0))))
     val sentinel = MuxLookup(draw.indexFormat, "hffffffff".U(32.W))(Seq(1.U -> 255.U(32.W), 2.U -> 65535.U(32.W)))
     val biased = value.zext +& draw.baseVertex
+    val overflow = biased < 0.S || biased.asUInt > "hffffffff".U
     when(draw.restart && value === sentinel) {
       record.restart := true.B; record.vertexId := 0.U; record.values := 0.U.asTypeOf(record.values)
       phase := publish
-    }.elsewhen(biased < 0.S || biased.asUInt > "hffffffff".U) {
+    }.elsewhen(overflow && !bounded) {
       fail(VertexInputStatus.bounds, at)
     }.otherwise {
+      // Never use a wrapped vertex ID as an address. Instanced bindings
+      // still select their own elements independently of the index.
+      vertexOverflow := overflow
       record.vertexId := biased.asUInt; attr := 0.U; phase := selectAttribute
     }
   }
@@ -427,6 +438,7 @@ class VertexInputFetcher(
       is(vertex) {
         record := 0.U.asTypeOf(record); record.identity := draw.identity; record.ordinal := ordinal
         record.instanceId := instance; record.baseInstance := draw.baseInstance
+        vertexOverflow := false.B
         attr := 0.U
         when(draw.indexFormat === 0.U) { record.vertexId := draw.firstVertex + ordinal; phase := selectAttribute }
           .otherwise { phase := prepareIndex }
@@ -456,7 +468,11 @@ class VertexInputFetcher(
       is(selectBinding) {
         val selected = draw.bindings(bindingIndex)
         binding := selected
-        selectedElement := Mux(selected.divisor === 0.U, Cat(0.U(1.W), record.vertexId), instanceElement(bindingIndex))
+        selectedElement := Mux(
+          selected.divisor === 0.U,
+          Cat(p.attributeBounds.B && vertexOverflow, record.vertexId),
+          instanceElement(bindingIndex)
+        )
         phase := attribute
       }
       is(attribute) {
@@ -466,7 +482,7 @@ class VertexInputFetcher(
               record.values(attr)(k) := (if (k == 3)
                                            Mux(VertexInputFormat.floating(currentAttribute.format), "h3f800000".U, 1.U)
                                          else 0.U)
-            when(selectedElement(32)) { fail(VertexInputStatus.bounds, binding.base, true.B) }
+            when(selectedElement(32) && !bounded) { fail(VertexInputStatus.bounds, binding.base, true.B) }
               .otherwise {
                 ll := partialLL; lh := partialLH; hl := partialHL; hh := partialHH
                 baseOffset := binding.base +& currentAttribute.offset; component := 0.U; phase := middle
@@ -482,12 +498,16 @@ class VertexInputFetcher(
         phase := addressCheck
       }
       is(addressCheck) {
-        addressSafe := attributeInBounds; attributeHit := attrValid && attrAddress === lineAddress
+        addressSafe := attributeInBounds && !(p.attributeBounds.B && selectedElement(32))
+        attributeHit := attrValid && attrAddress === lineAddress
         nextReusedReads := reusedReads + 1.U
         phase := address
       }
       is(address) {
-        when(!addressSafe) { fail(VertexInputStatus.bounds, byteAddress, true.B) }
+        // Test the logical span even for a hit on a previously fetched
+        // line. Zero decodes to zero in every supported component format.
+        when(!addressSafe && bounded) { consumeAttribute(0.U) }
+          .elsewhen(!addressSafe) { fail(VertexInputStatus.bounds, byteAddress, true.B) }
           .elsewhen(attributeHit) {
             reusedReads := nextReusedReads; consumeAttribute((attrData >> (byteAddress(5, 0) << 3))(31, 0))
           }

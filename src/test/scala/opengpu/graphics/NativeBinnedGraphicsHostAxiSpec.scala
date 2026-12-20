@@ -56,7 +56,12 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
     groupedTexture = groupedTexture,
     transformFeedback = transformFeedback
   )
-  private def host(local: Boolean, fragmentImages: Boolean = false, fragmentBuffers: Boolean = false) =
+  private def host(
+      local: Boolean,
+      fragmentImages: Boolean = false,
+      fragmentBuffers: Boolean = false,
+      vertexBounds: Boolean = false
+  ) =
     new GpuHostSystemAxi(
       graphics,
       gpu,
@@ -76,7 +81,13 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       vectorCacheSets = 4,
       vectorCacheWays = 1,
       exposePerformance = true,
-      nativeBinnedGraphics = Some(profile(local).copy(fragmentBuffers = fragmentBuffers)),
+      nativeProtectedSources = vertexBounds,
+      nativeBinnedGraphics = Some(
+        profile(local).copy(
+          fragmentBuffers = fragmentBuffers,
+          vertex = p.copy(input = p.input.copy(attributeBounds = vertexBounds))
+        )
+      ),
       visibilityQueries = visibilityQueries,
       primitiveQueries = primitiveQueries,
       tessellationNative = tessellationHostCompatibility
@@ -751,6 +762,38 @@ abstract class NativeBinnedGraphicsHostBaseSpec extends AnyFlatSpec with GpuHost
       pop(); v
     }
   }
+  if (getClass == classOf[NativeBinnedGraphicsVirtualImageHostAxiSpec])
+    it should "zero short vertex attributes through Sv32 and two CUs without changing the next draw" in {
+      simulate(host(local = false, vertexBounds = true)) { d =>
+        initialize(d); vm(d)
+        assert(axiRead(d, 0x4f8) == 47)
+        // Upload the original nonzero gradients first. Only the reference
+        // sees the shortened view. Both draws share the same position data.
+        var shortView = false
+        val image = new Image(d) {
+          override def gradient(h: Int, vertex: Int): Vector[BigInt] = {
+            val original = super.gradient(h, vertex)
+            if (!shortView || h != 0 || vertex == 0) original
+            else if (vertex == 1) Vector[BigInt](original.head, 0, 0, 0)
+            else Vector.fill(4)(BigInt(0))
+          }
+        }
+        image.setup(1, fragmentVersion = 3)
+        val full = image.expectedBytes
+        val k = "draw.vertex.geometry.vertex.input."
+        image.patchDraw(k + "version", 0x82)
+        image.patchDraw(k + "bindings[1].limit", image.region + 0x26000 + 22)
+        shortView = true
+        assert(full != image.expectedBytes)
+        axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
+        image.submit(210); image.run(id = 210); image.verify(); image.pop()
+        shortView = false
+        image.setup(1, fragmentVersion = 3)
+        axiWrite(d, GpuCommandMmioRegs.TLB_FLUSH, 1)
+        image.submit(211); image.run(id = 211); image.verify(); image.pop()
+      }
+    }
+
   if (getClass == classOf[NativeBinnedGraphicsHostAxiSpec])
     it should "preflight GIR2 and execute per-draw fragment buffers through Sv32" in {
       simulate(host(local = false, fragmentImages = true, fragmentBuffers = true)) { d =>
