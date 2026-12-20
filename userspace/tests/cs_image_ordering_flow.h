@@ -106,6 +106,25 @@ static void image_ordering_flow(const char *directory)
             assert(data[i]==expected);
             assert(result[i]==(i==2?1:!producer&&i<2?0:0xa5a5a5a5u));
         }
+        if (!test) {
+            /* Same image producer, first with an SSBO and then with only image
+             * and texture bindings. The second launch must clear the policy. */
+            compute_bounds_reply = 1;
+            assert(!opengpu_pipe_set_compute_buffer_bounds(p, 1));
+            expected_compute_flags = OPENGPU_COMPUTE_BUFFER_BOUNDS;
+            unsigned accepted = kernel_admissions;
+            p->launch_grid(p, &grid);
+            p->memory_barrier(p, PIPE_BARRIER_ALL);
+            assert(kernel_admissions == accepted + 1);
+            p->set_shader_buffers(p, PIPE_SHADER_COMPUTE, 0, 1, NULL, 0);
+            expected_compute_flags = 0;
+            data[1] = data[17] = 0;
+            p->launch_grid(p, &grid);
+            p->memory_barrier(p, PIPE_BARRIER_ALL);
+            assert(kernel_admissions == accepted + 2 && data[1] == 7 && data[17] == 1);
+            assert(!opengpu_pipe_set_compute_buffer_bounds(p, 0));
+            compute_bounds_reply = 0;
+        }
         p->delete_compute_state(p,cs);cs_frontend_destroy(front);
     }
     p->set_sampler_views(p,PIPE_SHADER_COMPUTE,0,0,1,false,NULL);

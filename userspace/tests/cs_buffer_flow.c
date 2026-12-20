@@ -26,6 +26,7 @@ static uint32_t shared_publication_seed;
 static void shared_publication_execute(struct buffer_job *j);
 #endif
 static unsigned buffer_submissions, kernel_admissions, buffer_executions;
+static unsigned expected_compute_flags;
 static unsigned indirect_submissions, indirect_groups;
 /* CPU-only visibility guard: grant the source mapping only inside the
  * production ioctl bridge, then protect it while the word oracle executes. */
@@ -252,6 +253,8 @@ static int submit_buffers(unsigned long request, void *arg)
             in->texture_version = OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION;
     }
     unsigned context = in->command.launch.context_id, sync = in->command.launch.out_syncobj;
+    assert(in->command.launch.flags == expected_compute_flags);
+    in->bounds_supported = compute_bounds_reply == 1;
     assert(contexts[context].live && live_sync[sync] && !jobs[sync].live && !buffer_jobs[sync].input);
     in->shared_base=limit_shared_base;in->shared_bytes=limit_shared_bytes;in->shared_lanes=limit_shared_lanes;
     memcpy(in->bindings, contexts[context].b, sizeof(in->bindings));

@@ -55,6 +55,8 @@ static unsigned live_sync[N], exported[N], sync_status[N], semantic=1;
 static uint64_t features=OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE;
 static uint64_t native_raster_line_width;
 static uint32_t limit_items=128, limit_axis=128;
+static uint64_t compute_bounds_reply;
+static unsigned compute_bounds_queries;
 static uint32_t limit_shared_base, limit_shared_bytes, limit_shared_lanes;
 static unsigned shared_query_error;
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
@@ -306,6 +308,8 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             p->value=fixture_native_layout;break;
 #endif
         case OPENGPU_PARAM_COMPUTE_LOCAL_ITEMS:p->value=limit_items;break;
+        case OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS:
+            compute_bounds_queries++;p->value=compute_bounds_reply;break;
         case OPENGPU_PARAM_COMPUTE_LOCAL_AXIS:p->value=limit_axis;break;
         case OPENGPU_PARAM_COMPUTE_SHARED_BASE:
         case OPENGPU_PARAM_COMPUTE_SHARED_BYTES:

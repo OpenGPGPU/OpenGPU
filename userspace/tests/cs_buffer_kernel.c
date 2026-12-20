@@ -54,6 +54,10 @@ int cs_buffer_kernel_begin(const struct cs_buffer_kernel_input *in, struct cs_bu
         s->gpu.hw.compute_counter_transport = true;
         s->gpu.hw.compute_resource_flags |= OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS;
     }
+    if (in->bounds_supported) {
+        s->gpu.hw.compute_counter_transport = true;
+        s->gpu.hw.compute_resource_flags |= bounds_features;
+    }
     s->gpu.hw.compute_indirect_transport = !!in->with_indirect;
     s->with_indirect = in->with_indirect;
     if(in->shared_bytes) s->gpu.hw.compute_shared_limits =
@@ -123,6 +127,7 @@ int cs_buffer_kernel_begin(const struct cs_buffer_kernel_input *in, struct cs_bu
     if (ret) { cleanup_state(s); return ret; }
     assert(queued_count == 1 && s->context.refs == 2);
     s->job = queued[0];
+    assert(s->job->kernel.buffer_bounds == !!(in->command.launch.flags & OPENGPU_COMPUTE_BUFFER_BOUNDS));
     out->private_state = s; out->context = s->context.id;
     out->textures = s->job->texture_records.cpu; out->texture_bytes = s->job->texture_records.size;
     out->images = s->job->image_records.cpu; out->image_bytes = s->job->image_records.size;
@@ -158,7 +163,15 @@ void cs_buffer_kernel_finish(struct cs_buffer_kernel_result *out, int cancel)
         s->job->base.s_fence->finished.signaled = true;
         opengpu_sched_free_job(&s->job->base);
     } else {
+        const bool bounds = s->job->kernel.buffer_bounds;
+        const bool storage = s->job->kernel.storage_enabled, counters = s->job->kernel.counter_enabled;
+        const bool uniforms = s->job->kernel.uniform_enabled;
         finish(&s->gpu, s->job, 0);
+        if (s->gpu.hw.compute_resource_flags & OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1) {
+            if (storage) assert(s->gpu.regs[OPENGPU_STORAGE_COMMAND_REG_CONTROL/4] == (bounds ? 0x201 : 0x101));
+            if (counters) assert(s->gpu.regs[OPENGPU_ATOMIC_COUNTER_COMMAND_REG_CONTROL/4] == (bounds ? 0x201 : 0x101));
+            if (uniforms) assert(s->gpu.captured[0] == (bounds ? 0x501 : 0x101));
+        }
         if (s->with_indirect) {
             assert(s->gpu.regs[GPU_REG_UCMD_OPCODE / 4] == GPU_UCMD_OP_KERNEL_INDIRECT);
             assert(s->gpu.regs[GPU_REG_UCMD_SOURCE / 4] == out->indirect_base);
