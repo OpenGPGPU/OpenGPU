@@ -125,6 +125,37 @@ sbt 'runMain opengpu.elaboration.EmitComputeResourceAbi --check' \
   'runMain opengpu.elaboration.EmitGpuTop .artifacts/bounds-rtl --width 16 --height 16 --compute-units 2 --cu-lanes 4 --cu-warps 2 --memory-axi-data-bytes 32 --compute-resources --compute-uniforms --atomic-counters --image-atomics --storage-atomics --compute-buffer-bounds'
 ```
 
+### Gallium compute buffer bounds
+
+The private Gallium entry point `opengpu_pipe_set_compute_buffer_bounds(pipe, 1)`
+opts a single context into the Linux policy above. New contexts default to
+strict checks. A zero argument restores them without a capability query.
+The winsys checks for an exact positive reply on enable and again when
+creating a replacement compute context. Losing support prevents submission.
+Direct and indirect commands select the flag after stale bindings have
+been removed. Texture and image bindings alone leave it clear.
+Graphics and public robust context support are unchanged.
+
+Five original GLSL programs produced 20 accepted indirect submissions
+through Mesa, Gallium and the Linux ioctl handlers. Tests checked the
+launch flags, queued jobs, storage, counter and uniform control words,
+count snapshots and recovery after a failed ioctl. A failed capability
+recheck caused no resource ioctl. Retrying on a supported context preserved
+the policy. A separate image producer wrote the same two words before
+and after removing the last SSBO. The second dispatch used strict controls.
+
+These Linux ASan/UBSan checks use simulated kernel services, MMIO and a
+CPU instruction oracle. They exercise driver selection and resource
+publication. The individual RTL suites above check shader results.
+With the [pinned Mesa build](LOCAL_QUALIFICATION_ENVIRONMENT.md) and
+the [Linux environment](COMPUTE_INDIRECT_SUBMISSION.md), run
+
+```sh
+for suite in compute_indirect image_ordering buffer_flow; do
+  python3 -B "scripts/test_gallium_$suite.py" --sanitize --build ".artifacts/bounds-$suite" || exit 1
+done
+```
+
 ## Linux direct-compute workgroups
 
 The driver previously rejected local products above 32 even when GCR1 reported
