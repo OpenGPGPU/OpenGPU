@@ -53,16 +53,16 @@ class KernelShaderStage(
       imageStage: Option[Int],
       fragmentInterpolationAvailable: Boolean
   ) = this(
-      config,
-      enableScalarFpu,
-      sharedShader,
-      helperInvocations,
-      nativeResources,
-      nativeUniforms,
-      imageStage,
-      fragmentInterpolationAvailable,
-      false
-    )
+    config,
+    enableScalarFpu,
+    sharedShader,
+    helperInvocations,
+    nativeResources,
+    nativeUniforms,
+    imageStage,
+    fragmentInterpolationAvailable,
+    false
+  )
 
   def this(
       config: GpuConfig,
