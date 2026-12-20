@@ -9,6 +9,36 @@
 
 #ifndef OPENGPU_NATIVE_MMIO
 /* Only the modeled, non-MMIO session gets this synthetic capability. */
+void graphics_native_test_fragment_capability(struct native_kernel_session *s)
+{
+    assert(s && !s->profile && !s->head);
+    s->gpu.hw.native_sources.fragment_buffers = true;
+}
+
+void graphics_native_check_fragment_sources(struct native_kernel_session *s, const uint32_t *code,
+                                            unsigned words, unsigned version)
+{
+    assert(s && !s->profile && s->count == 1);
+    struct opengpu_sched_job *job = native_record(s, 0);
+    u32 va;
+    assert(!opengpu_private_snapshot_native_job_address(job->native_owner, job->native_job_segment, &va));
+    u32 frame = test_read_va(s, va + 21*4), state = test_read_va(s, frame + 292*4);
+    u32 root = test_read_va(s, state + 14*4), table = test_read_va(s, root + 12*4);
+    u32 counters = test_read_va(s, root + 14*4), pc = test_read_va(s, state + 54*4);
+    assert(test_read_va(s, state + 13*4) == 2 && test_read_va(s, root) == 0x47495202);
+    assert(test_read_va(s, root + 11*4) == version && test_read_va(s, root + 13*4) == version);
+    for (unsigned i = 0; i < 2; ++i) {
+        u32 descriptor = table + 64*i, address = test_read_va(s, descriptor + 40);
+        assert(test_read_va(s, descriptor + 24) == i && test_read_va(s, descriptor + 32) == 1);
+        assert(test_read_va(s, descriptor + 36) == i);
+        assert(test_read_va(s, descriptor + 44) == address + (i ? 20 : 4));
+        assert(test_read_va(s, address) == (i ? 101 : 3));
+    }
+    u32 count = test_read_va(s, counters + 40);
+    assert(test_read_va(s, count + 12) == 0 && test_read_va(s, count + 16) == 0x12345678);
+    for (unsigned i = 0; i < words; ++i) assert(test_read_va(s, pc + i*4) == code[i]);
+}
+
 void graphics_native_test_uniform_capability(struct native_kernel_session *s)
 {
     assert(s && !s->profile && !s->head);
