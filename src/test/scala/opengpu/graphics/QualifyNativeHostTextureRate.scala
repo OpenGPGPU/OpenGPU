@@ -27,35 +27,50 @@ private[graphics] object NativeHostProductionModel {
       .toAbsolutePath
     val file = if (Files.isDirectory(selected)) selected.resolve("manifest.json") else selected
     val c = ujson.read(Files.readString(file))
-    require(c("production_RTL_copied_byte_exact").bool && c("no_DUT_ports_or_logic_modified").bool)
-    require(c("schema").num == 2 && c("configured_clients").num == 5 && c("real_SRAMs").num == 28)
-    require(c("components").arr.map(_("definitions").num.toInt).toVector == Vector(101, 101, 104))
+    require(c("no_DUT_ports_or_logic_modified").bool)
     require(sha(Paths.get(c("provenance").str)) == c("provenance_sha256").str)
-    for ((name, digest) <- c("source_sha256").obj) {
-      require(!Paths.get(name).isAbsolute && !name.split('/').contains(".."))
-      require(sha(Paths.get(name)) == digest.str, s"production source changed: $name")
+    val components = c("components").arr.map(_("definitions").num.toInt).toVector
+    val vendors = c("vendor_SRAMs_sha256").obj
+    if (c("schema").num == 3) {
+      require(c("configured_clients").num == 14 && c("real_SRAMs").num == 14)
+      require(components == Vector(114, 106) && c("rtl_sha256").obj.size == 183 && c("ports").arr.size == 997)
+      // Reconstruct all group wires and both emitted closures from the original
+      // host before loading the black box, even when the manifest hashes match.
+      val check = Seq("python3", "-B", "scripts/prepare_native_host_texture_rate.py", "check-joint", file.toString)
+      require(Process(check).! == 0, "inconsistent two-CU host texture model")
+    } else {
+      require(c("production_RTL_copied_byte_exact").bool)
+      require(c("schema").num == 2 && c("configured_clients").num == 5 && c("real_SRAMs").num == 28)
+      require(components == Vector(101, 101, 104))
+      for ((name, digest) <- c("source_sha256").obj) {
+        require(!Paths.get(name).isAbsolute && !name.split('/').contains(".."))
+        require(sha(Paths.get(name)) == digest.str, s"production source changed: $name")
+      }
+      require(
+        Process(Seq("git", "rev-parse", "HEAD"), Paths.get("depends/asap7_sram_0p0").toFile).!!.trim == c(
+          "dependency_pin"
+        ).str
+      )
+      require(
+        vendors.keys.map(p => Paths.get(p).getFileName.toString).toSet ==
+          Set("srambank_64x4x32_6t122.v", "srambank_64x4x64_6t122.v") && vendors.size == 2
+      )
     }
-    require(
-      Process(Seq("git", "rev-parse", "HEAD"), Paths.get("depends/asap7_sram_0p0").toFile).!!.trim == c(
-        "dependency_pin"
-      ).str
-    )
     for ((name, digest) <- c("rtl_sha256").obj)
       require(sha(Paths.get(c("rtl").str).resolve(name)) == digest.str, s"RTL changed: $name")
     require(sha(Paths.get(c("wrapper").str)) == c("wrapper_sha256").str)
     require(sha(Paths.get(c("vendor").str)) == c("vendor_SRAM_sha256").str)
-    val vendors = c("vendor_SRAMs_sha256").obj
-    require(
-      vendors.keys.map(p => Paths.get(p).getFileName.toString).toSet ==
-        Set("srambank_64x4x32_6t122.v", "srambank_64x4x64_6t122.v") && vendors.size == 2
-    )
     for ((path, digest) <- vendors) require(sha(Paths.get(path)) == digest.str)
     c
   }
+  lazy val joint: Boolean = config("schema").num == 3
+  lazy val active: Vector[Int] = if (joint) Vector(5) else Vector(0, 1)
+  lazy val inactive: Seq[Int] = (0 until config("configured_clients").num.toInt).filterNot(active.contains)
+  lazy val faultPort: String = if (joint) "hardFault" else "responseFault"
   lazy val ports: Vector[Port] = {
     val result = config("ports").arr.map(p => Port(p("name").str, p("direction").str, p("width").num.toInt)).toVector
     val required = mutable.ArrayBuffer.empty[String]
-    for (c <- 0 until 2) {
+    for (c <- active.indices) {
       for (
         name <- Seq(
           "vectorIn_valid",
@@ -71,7 +86,7 @@ private[graphics] object NativeHostProductionModel {
           "vectorCommit_bits_writeback_vd",
           "vectorCommit_bits_writesVd",
           "vectorCommit_bits_writesScalar",
-          "responseFault",
+          faultPort,
           "resources_version",
           "resources_address",
           "identity_context",
@@ -103,8 +118,9 @@ private[graphics] object NativeHostProductionModel {
           required += response + name
       }
     }
-    for (c <- 0 until 5) required += s"pool_io_cuMask_$c"
-    for (c <- 2 until 5) required += s"pool_io_client_${c}_response_ready"
+    if (joint) required += "n0_io_bindingMap_activeMask"
+    for (c <- active ++ inactive) required += s"pool_io_cuMask_$c"
+    for (c <- inactive) required += s"pool_io_client_${c}_response_ready"
     val missing = required.toSet -- result.map(_.name).toSet
     require(missing.isEmpty, s"required production interface is absent: ${missing.toVector.sorted.mkString(",")}")
     result
@@ -148,7 +164,9 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
   private def instruction(parameter: Boolean, field: Int): BigInt =
     (BigInt(if (parameter) 3 else 4) << 26) | (BigInt(1) << 25) | (BigInt(6) << 20) | (BigInt(5) << 15) |
       (BigInt(field) << 12) | (if (parameter) BigInt(0) else BigInt(10) << 7) | 0x2b
-  it should "sustain two samples per cycle through byte-exact production endpoints and SRAM clusters" in {
+  it should "sustain one sample per cluster per cycle through byte-exact production RTL" in {
+    import NativeHostProductionModel.{active, inactive, faultPort, joint}
+    val clusters = active.indices
     require(!GraphicsTestResolution.productQualification)
     simulate(new NativeHostTextureRateHarness) { d =>
       def field(name: String): UInt = d.io.elements
@@ -161,8 +179,8 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
       for (p <- NativeHostProductionModel.ports if p.direction == "input" && !Set("clock", "reset")(p.name))
         set(p.name, 0)
       d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
-      set("pool_io_cuMask_0", 1); set("pool_io_cuMask_1", 4)
-      for (c <- 2 until 5) set(s"pool_io_client_${c}_response_ready", 1)
+      for (c <- clusters) set(s"pool_io_cuMask_${active(c)}", 1 << (2 * c))
+      for (c <- inactive) set(s"pool_io_client_${c}_response_ready", 1)
       val bytes = mutable.Map.empty[BigInt, Int]
       var cycle = 0; var measuring = false
       case class Reply(id: BigInt, value: BigInt, due: Int)
@@ -194,10 +212,10 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
         }
         def drained: Boolean = pending.isEmpty && offered.isEmpty
       }
-      val metadata = (0 until 2).map(c => new Memory(n(c, "memoryRequest_"), n(c, "memoryResponse_"), 2))
-      val data = (0 until 2).map(c => new Memory(s"pool_io_memoryRequest_${c}_", s"pool_io_memoryResponse_${c}_", 16))
+      val metadata = clusters.map(c => new Memory(n(c, "memoryRequest_"), n(c, "memoryResponse_"), 2))
+      val data = clusters.map(c => new Memory(s"pool_io_memoryRequest_${c}_", s"pool_io_memoryResponse_${c}_", 16))
       val walks =
-        (0 until 2).map(c => new Memory(s"pool_io_pageWalk_${c}_", s"pool_io_pageWalkResponse_${c}_", 4, true))
+        clusters.map(c => new Memory(s"pool_io_pageWalk_${c}_", s"pool_io_pageWalkResponse_${c}_", 4, true))
       val memories = metadata ++ data ++ walks
       val raw = Seq(
         Seq[BigInt](0x11233444L, 0x55667788L, 0x9aaabbcdL, 0xddeeff01L),
@@ -206,17 +224,18 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
       val expected = raw.map(xs =>
         TextureFilterReference.filter(xs.map(x => ImageFormatReference.decode("RGBA8", x)), Seq(fp(0.5f), fp(0.5f)), 2)
       )
-      val admitted = Seq.fill(2)(mutable.ArrayBuffer.empty[(Int, BigInt)])
-      val replied = Seq.fill(2)(mutable.ArrayBuffer.empty[(Int, BigInt)])
-      val retired = Seq.fill(2)(mutable.ArrayBuffer.empty[Int])
+      val admitted = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[(Int, BigInt)])
+      val replied = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[(Int, BigInt)])
+      val retired = Seq.fill(clusters.size)(mutable.ArrayBuffer.empty[Int])
       def tick(): Unit = {
         memories.foreach(_.drive())
-        if (measuring) for (c <- 0 until 2) {
+        if (measuring) for (c <- clusters) {
+          if (joint) assert(!high(n(c, faultPort)), s"hard fault at cycle=$cycle")
           if (high(s"monitor${c}_requestFire")) admitted(c) += ((cycle, get(s"monitor${c}_requestTag")))
           if (high(s"monitor${c}_replyFire")) replied(c) += ((cycle, get(s"monitor${c}_replyTag")))
           if (high(n(c, "vectorCommit_valid")) && high(n(c, "vectorCommit_ready"))) {
             val warp = get(n(c, "vectorCommit_bits_writeback_warpId")).toInt
-            assert(warp >= 0 && warp < 8 && high(n(c, "vectorCommit_bits_writesVd")) && !high(n(c, "responseFault")))
+            assert(warp >= 0 && warp < 8 && high(n(c, "vectorCommit_bits_writesVd")) && !high(n(c, faultPort)))
             assert(get(n(c, "vectorCommit_bits_writeback_vd")) == 10)
             for (lane <- 0 until 16)
               assert(get(n(c, s"vectorCommit_bits_writeback_data_$lane")) == expected(c)(warp % 4))
@@ -230,7 +249,7 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
         assert(condition, s"production texture stalled cycle=$cycle")
       }
       def issue(warp: Int, parameter: Boolean, component: Int, left: BigInt = 0, right: BigInt = 1): Unit = {
-        for (c <- 0 until 2) {
+        for (c <- clusters) {
           for (
             p <- NativeHostProductionModel.ports if p.direction == "input" && p.name.startsWith(n(c, "vectorIn_bits_"))
           ) set(p.name, 0)
@@ -243,7 +262,7 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
           }
           set(n(c, "vectorIn_valid"), 1)
         }
-        val pending = mutable.Set(0, 1); var count = 0
+        val pending = mutable.Set.from(clusters); var count = 0
         while (pending.nonEmpty && count < 60000) {
           val fires = pending.filter(c => high(n(c, "vectorIn_ready"))).toVector
           tick(); for (c <- fires) { set(n(c, "vectorIn_valid"), 0); pending -= c }; count += 1
@@ -251,9 +270,9 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
         assert(pending.isEmpty)
       }
       def setupRetire(parameter: Boolean): Unit = {
-        until((0 until 2).forall(c => high(n(c, "vectorCommit_valid"))))
-        for (c <- 0 until 2) {
-          assert(!high(n(c, "responseFault")))
+        until(clusters.forall(c => high(n(c, "vectorCommit_valid"))))
+        for (c <- clusters) {
+          assert(!high(n(c, faultPort)))
           assert(high(n(c, "vectorCommit_bits_writesVd")) == !parameter)
           assert(high(n(c, "vectorCommit_bits_writesScalar")) == parameter)
           for (lane <- 0 until 16)
@@ -262,16 +281,17 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
             )
           set(n(c, "vectorCommit_ready"), 1)
         };
-        tick(); for (c <- 0 until 2) set(n(c, "vectorCommit_ready"), 0)
+        tick(); for (c <- clusters) set(n(c, "vectorCommit_ready"), 0)
       }
-      for (c <- 0 until 2) {
+      for (c <- clusters) {
         val m = metadata(c); val offset = BigInt(c * 0x40000)
-        NativeTextureFetchTestData.roots(m.put, stage = c, offset = offset)
+        val stage = if (joint) 4 else c
+        NativeTextureFetchTestData.roots(m.put, stage = stage, offset = offset)
         NativeTextureFetchTestData.install(
           m.put,
           (a, b) => bytes(a) = b,
           0,
-          stage = c,
+          stage = stage,
           offset = offset,
           swizzle = Seq(0, 1, 2, 3)
         )
@@ -280,35 +300,53 @@ class NativeHostTextureRateQualification extends AnyFlatSpec {
         m.put(NativeTextureFetchTestData.samplers + offset + 7 * 4, 1);
         m.put(NativeTextureFetchTestData.samplers + offset + 8 * 4, 1)
         for (i <- 0 until 4) m.put(0x20000 + offset + i * 4, raw(c)(i))
-        set(n(c, "resources_version"), 1); set(n(c, "resources_address"), NativeTextureFetchTestData.root + offset)
+        if (joint) {
+          m.put(NativeTextureFetchTestData.root, BigInt("47585202", 16))
+          m.put(NativeTextureFetchTestData.root + 18 * 4, 1)
+          m.put(NativeTextureFetchTestData.bindings, BigInt("47584202", 16))
+          set(n(c, "bindingMap_activeMask"), 1)
+        }
+        set(n(c, "resources_version"), if (joint) 2 else 1);
+        set(n(c, "resources_address"), NativeTextureFetchTestData.root + offset)
         set(n(c, "identity_context"), 7); set(n(c, "identity_pass"), 11); set(n(c, "identity_generation"), 13)
         set(n(c, "clearParameters"), 1)
       };
-      tick(); for (c <- 0 until 2) set(n(c, "clearParameters"), 0)
+      tick(); for (c <- clusters) set(n(c, "clearParameters"), 0)
       for (warp <- 0 until 8; pair <- 0 until 8) {
         issue(warp, true, pair, if (pair == 0) fp(0.5f) else BigInt(0), if (pair == 0) fp(0.5f) else BigInt(0));
         setupRetire(true)
       }
       issue(0, false, 0); setupRetire(false); until(memories.forall(_.drained))
       val readsBefore = memories.map(_.seen); val start = cycle; measuring = true
-      for (c <- 0 until 2) set(n(c, "vectorCommit_ready"), 1)
-      for (_ <- 0 until 4; warp <- 0 until 8) issue(warp, false, warp % 4)
-      until(retired.forall(_.size == 32) && memories.forall(_.drained)); measuring = false
+      for (c <- clusters) set(n(c, "vectorCommit_ready"), 1)
+      val rounds = if (joint) 16 else 4
+      val perCluster = rounds * 8 * 16
+      val steady = perCluster - 64
+      for (_ <- 0 until rounds; warp <- 0 until 8) issue(warp, false, warp % 4)
+      until(retired.forall(_.size == rounds * 8) && memories.forall(_.drained)); measuring = false
       assert(memories.map(_.seen) == readsBefore, "warm production benchmark performed external reads")
-      for (c <- 0 until 2) {
-        assert(admitted(c).size == 512 && replied(c).size == 512 && admitted(c).map(_._2) == replied(c).map(_._2))
-        assert((0 until 8).forall(w => retired(c).count(_ == w) == 4))
-        val middle = admitted(c).slice(32, 480); assert(middle.last._1 - middle.head._1 + 1 == 448)
+      for (c <- clusters) {
+        assert(
+          admitted(c).size == perCluster && replied(c).size == perCluster && admitted(c).map(_._2) == replied(c).map(
+            _._2
+          )
+        )
+        assert((0 until 8).forall(w => retired(c).count(_ == w) == rounds))
+        val middle = admitted(c).slice(32, perCluster - 32); assert(middle.last._1 - middle.head._1 + 1 == steady)
         assert(admitted(c).zip(replied(c)).forall { case (a, b) => b._1 - a._1 == 93 })
       }
-      val first = admitted.map(_(32)._1).max; val last = admitted.map(_(479)._1).min
+      val first = admitted.map(_(32)._1).max; val last = admitted.map(_(perCluster - 33)._1).min
       val accepted = admitted.flatten.groupBy(_._1).view.mapValues(_.size).toMap
       val replies = replied.flatten.groupBy(_._1).view.mapValues(_.size).toMap
-      assert(last - first + 1 == 448 && (first to last).forall(t => accepted.getOrElse(t, 0) == 2))
-      assert((first + 93 to last + 93).forall(t => replies.getOrElse(t, 0) == 2))
-      val checked = retired.map(_.size).sum * 16; assert(checked == 1024)
+      assert(last - first + 1 == steady && (first to last).forall(t => accepted.getOrElse(t, 0) == clusters.size))
+      assert((first + 93 to last + 93).forall(t => replies.getOrElse(t, 0) == clusters.size))
+      val checked = retired.map(_.size).sum * 16; assert(checked == (if (joint) 2048 else 1024))
+      val srams = NativeHostProductionModel.config("real_SRAMs").num.toInt
       info(
-        s"NATIVE_PRODUCTION_TEXTURE_RATE byteExactRTL=true uniformAvailable=true realSRAMs=28 clients=5 activeClients=2 CUs=4 lanes=16 warps=8 instructions=64 samples=1024 taps=4 steadyCycles=448 aggregateSamplesPerCycle=2 replyLatency=93 exactLaneResults=$checked totalCycles=${cycle - start} warmExternalReads=0 publicOrder=true clockQualified=false FPSQualified=false"
+        s"NATIVE_PRODUCTION_TEXTURE_RATE byteExactRTL=true uniformAvailable=true realSRAMs=$srams clients=${active.size + inactive.size} " +
+          s"activeClients=${active.size} CUs=${clusters.size * 2} lanes=16 warps=8 instructions=${checked / 16} samples=$checked taps=4 " +
+          s"steadyCycles=$steady aggregateSamplesPerCycle=${clusters.size} replyLatency=93 exactLaneResults=$checked " +
+          s"totalCycles=${cycle - start} warmExternalReads=0 publicOrder=true clockQualified=false FPSQualified=false"
       )
     }
   }
@@ -319,9 +357,10 @@ object QualifyNativeHostTextureRate {
     require(args.length == 2 && !GraphicsTestResolution.productQualification)
     if (args(0) == "--check-model") {
       sys.props("opengpu.nativeHostTextureModel") = args(1)
-      NativeHostProductionModel.config
+      val config = NativeHostProductionModel.config
+      val components = config("components").arr.map(_("definitions").num.toInt).mkString("/")
       println(
-        s"NATIVE_PRODUCTION_TEXTURE_MODEL PASS ports=${NativeHostProductionModel.ports.size} components=101/101/104 realSRAMs=28 hardwareExecuted=false"
+        s"NATIVE_PRODUCTION_TEXTURE_MODEL PASS ports=${NativeHostProductionModel.ports.size} components=$components realSRAMs=${config("real_SRAMs").num.toInt} hardwareExecuted=false"
       );
       return
     }
