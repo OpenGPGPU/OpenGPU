@@ -59,6 +59,8 @@ static uint64_t compute_bounds_reply, graphics_bounds_reply, native_fragment_buf
 static uint64_t vertex_bounds_reply;
 static unsigned graphics_bounds_queries;
 static unsigned compute_bounds_queries;
+static uint64_t texel_fetch_bounds_reply;
+static unsigned texel_fetch_bounds_queries;
 static uint32_t limit_shared_base, limit_shared_bytes, limit_shared_lanes;
 static unsigned shared_query_error;
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
@@ -318,6 +320,8 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         case OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS:p->value=vertex_bounds_reply;break;
         case OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS:
             graphics_bounds_queries++;p->value=graphics_bounds_reply;break;
+        case OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS:
+            texel_fetch_bounds_queries++;p->value=texel_fetch_bounds_reply;break;
         case OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS:
             compute_bounds_queries++;p->value=compute_bounds_reply;break;
         case OPENGPU_PARAM_COMPUTE_LOCAL_AXIS:p->value=limit_axis;break;

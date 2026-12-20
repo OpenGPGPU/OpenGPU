@@ -65,6 +65,7 @@ int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *scree
 int pipe_opengpu_screen_compute_shared_atomics(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_storage_atomics(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_buffer_bounds(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_compute_texel_fetch_bounds(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_atomics(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_float_exchange(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_counter_source(const struct pipe_opengpu_screen *screen);
@@ -84,6 +85,8 @@ struct pipe_opengpu_context *pipe_opengpu_context_create(
     struct pipe_opengpu_screen *screen);
 /* Opt in for subsequent storage, counter and uniform dispatches only. */
 int pipe_opengpu_set_compute_buffer_bounds(struct pipe_opengpu_context *ctx, int enable);
+/* Independent per-context policy for launches that carry texture views. */
+int pipe_opengpu_set_compute_texel_fetch_bounds(struct pipe_opengpu_context *ctx, int enable);
 /* Accepted kernel context identity; zero after ownership transfer/orphaning. */
 uint32_t pipe_opengpu_context_id(const struct pipe_opengpu_context *context);
 /* Void final destroy transfers an unresolved context to its screen exactly

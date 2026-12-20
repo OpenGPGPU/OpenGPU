@@ -91,6 +91,7 @@ struct pipe_opengpu_context {
     int fs_bound;
     int cs_bound;
     int cs_buffer_bounds;
+    int cs_texel_fetch_bounds;
     int cs_storage_failed;
     unsigned cs_storage_bound;
     uint32_t cs_textures_bound;
@@ -1117,6 +1118,22 @@ int pipe_opengpu_screen_compute_shared_atomics(const struct pipe_opengpu_screen 
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS);
 }
 
+int pipe_opengpu_screen_compute_texel_fetch_bounds(const struct pipe_opengpu_screen *screen)
+{
+    return screen && opengpu_compute_texel_fetch_bounds_supported(screen->fd);
+}
+
+int pipe_opengpu_set_compute_texel_fetch_bounds(struct pipe_opengpu_context *ctx, int enable)
+{
+    if (!ctx) { errno = EINVAL; return -1; }
+    if (enable && !pipe_opengpu_screen_compute_texel_fetch_bounds(ctx->screen)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    ctx->cs_texel_fetch_bounds = !!enable;
+    return 0;
+}
+
 int pipe_opengpu_screen_compute_buffer_bounds(const struct pipe_opengpu_screen *screen)
 {
     return screen && opengpu_compute_buffer_bounds_supported(screen->fd);
@@ -1439,10 +1456,11 @@ static uint32_t compute_texture_view_flags(uint32_t version)
     return version ? OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS : 0;
 }
 
-static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
+static int pack_compute_texture_views(const struct pipe_opengpu_context *ctx,
     const struct pipe_opengpu_buffer_texture textures[32], bool checked,
     union compute_texture_views *views, uint32_t *count, uint32_t *version)
 {
+    const struct pipe_opengpu_screen *screen = ctx->screen;
     *count = 0;
     *version = checked ? OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION : 0;
     for (unsigned i = 0; i < 32; ++i) {
@@ -1518,6 +1536,10 @@ static int pack_compute_texture_views(const struct pipe_opengpu_screen *screen,
         }
     }
     if (checked && !*count) goto invalid;
+    if (*count && ctx->cs_texel_fetch_bounds && !pipe_opengpu_screen_compute_texel_fetch_bounds(screen)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
     return 0;
 invalid:
     errno = EINVAL;
@@ -1528,7 +1550,7 @@ invalid:
  * with just image or texture views has no checked buffer publisher. */
 static void init_resource_launch(const struct pipe_opengpu_context *ctx,
     struct drm_opengpu_compute *launch, const uint32_t grid[3], const uint32_t local[3],
-    const struct pipe_opengpu_fence *fence, bool uniforms_or_counters)
+    const struct pipe_opengpu_fence *fence, bool uniforms_or_counters, uint32_t texture_count)
 {
     launch->context_id = ctx->context_id;
     launch->shader_slot = PIPE_CS_SLOT;
@@ -1538,6 +1560,8 @@ static void init_resource_launch(const struct pipe_opengpu_context *ctx,
     launch->out_syncobj = fence->handle;
     if (ctx->cs_buffer_bounds && (ctx->cs_storage_bound || uniforms_or_counters))
         launch->flags |= OPENGPU_COMPUTE_BUFFER_BOUNDS;
+    if (ctx->cs_texel_fetch_bounds && texture_count)
+        launch->flags |= OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
 }
 
 static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
@@ -1589,7 +1613,7 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     if (checked && (uniforms || image_mask) && !pipe_opengpu_screen_compute_checked_texture_resources(ctx->screen)) {
         errno = ENOTSUP; return -1;
     }
-    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count, &texture_version)) return -1;
+    if (pack_compute_texture_views(ctx, textures, checked, &views, &texture_count, &texture_version)) return -1;
     {
         uint64_t combined = image_mask ?
             (texture_count ? OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_STORAGE_TEXTURE :
@@ -1650,7 +1674,7 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     memcpy(ctx->kernarg.map, grid, 12);
     fence = alloc_fence(ctx->screen->fd);
     if (!fence) goto poisoned;
-    init_resource_launch(ctx, launch, grid, local, fence, uniforms != NULL);
+    init_resource_launch(ctx, launch, grid, local, fence, uniforms != NULL, texture_count);
     command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
     command.texture_version = texture_version;
     if (uniforms) {
@@ -1811,7 +1835,7 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
             !opengpu_compute_image_view_valid(&v->view,39+i,v->binding_bytes)) goto invalid;
         command.images[i] = v->view; image_mask |= 1u << i;
     }
-    if (pack_compute_texture_views(ctx->screen, textures, checked, &views, &texture_count, &texture_version)) return -1;
+    if (pack_compute_texture_views(ctx, textures, checked, &views, &texture_count, &texture_version)) return -1;
     resource_flags |= compute_texture_view_flags(texture_version);
     if (!indirect) {
         uint64_t combined = image_mask ?
@@ -1881,7 +1905,7 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     if (!indirect) memcpy(ctx->kernarg.map, grid, 12);
     fence = alloc_fence(ctx->screen->fd);
     if (!fence) goto poisoned;
-    init_resource_launch(ctx, launch, grid, local, fence, uniforms || counter.resource);
+    init_resource_launch(ctx, launch, grid, local, fence, uniforms || counter.resource, texture_count);
     command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
     if (uniforms || independent) {
         memcpy(gum.resources.bindings, command.bindings, sizeof(command.bindings));
@@ -2053,7 +2077,7 @@ static int launch_grid_resources(struct pipe_opengpu_context *ctx,
     memcpy(ctx->kernarg.map, grid, 12);
     fence = alloc_fence(ctx->screen->fd);
     if (!fence) return -1;
-    init_resource_launch(ctx, launch, grid, local, fence, uniforms != NULL);
+    init_resource_launch(ctx, launch, grid, local, fence, uniforms != NULL, 0);
     ret = uniforms ? opengpu_compute_uniform_resources(ctx->screen->fd, &gum) :
                      opengpu_compute_storage(ctx->screen->fd, &command);
     if (!ret) {

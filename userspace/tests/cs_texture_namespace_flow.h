@@ -664,6 +664,19 @@ static void check_combined_resource_snapshot(const struct cs_buffer_kernel_input
     }
 }
 
+static void check_texel_fetch_policy(const struct cs_buffer_kernel_input *input,
+    const struct cs_buffer_kernel_result *records)
+{
+    const uint32_t *root = records->textures;
+    const uint32_t marker = expected_compute_flags & OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS ? 0x80u : 0u;
+    assert(input->command.launch.flags == expected_compute_flags);
+    assert(input->texture_version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION);
+    assert(root[0] == (OPENGPU_SIX_STAGE_TEXTURE_ROOT_MAGIC | marker) && root[2] == (1u | marker));
+    assert(root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_BINDINGCOUNT_WORD] == 3);
+    assert(root[OPENGPU_SIX_STAGE_TEXTURE_ROOT_APIMAP_0_WORD] == ((15u << 7) | (16u << 14)));
+    assert(root[32] == OPENGPU_SIX_STAGE_TEXTURE_BINDING_MAGIC);
+}
+
 static void checked_sampler_resource_flow(const char *directory)
 {
     char path[4096];
@@ -725,6 +738,12 @@ static void checked_sampler_resource_flow(const char *directory)
     };
     unsigned bound = 0;
     checked_texture_observer = check_combined_resource_snapshot;
+    assert(!pipe_opengpu_screen_compute_texel_fetch_bounds(NULL));
+    for (unsigned reply = 0; reply <= 2; reply += 2) {
+        texel_fetch_bounds_reply = reply;
+        assert(opengpu_pipe_set_compute_texel_fetch_bounds(p, 1) < 0 && errno == EOPNOTSUPP);
+    }
+    texel_fetch_bounds_reply = 1;
     const char *names[] = {"checked-arrays-image", "checked-arrays-mixed", "checked-arrays-counter"};
     for (unsigned i = 0; i < 3; i++) {
         const bool use_ubo = i != 0, use_counter = i == 2;
@@ -761,6 +780,29 @@ static void checked_sampler_resource_flow(const char *directory)
         if (use_ubo) {
             p->launch_grid(p, &indirect);
             assert(buffer_submissions == before + 2 && indirect_submissions == indirect_before + 1);
+        }
+        if (use_counter) {
+            checked_texture_observer = check_texel_fetch_policy;
+            assert(!opengpu_pipe_set_compute_texel_fetch_bounds(p, 1));
+            expected_compute_flags = OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
+            p->launch_grid(p, &direct);
+            assert(buffer_submissions == before + 3);
+            texel_fetch_bounds_reply = 0;
+            const unsigned queries = texel_fetch_bounds_queries;
+            reject_launch(p, &indirect);
+            assert(texel_fetch_bounds_queries == queries + 1);
+            texel_fetch_bounds_reply = 1;
+            compute_bounds_reply = 1;
+            assert(!opengpu_pipe_set_compute_buffer_bounds(p, 1));
+            expected_compute_flags |= OPENGPU_COMPUTE_BUFFER_BOUNDS;
+            p->launch_grid(p, &indirect);
+            assert(buffer_submissions == before + 4 && indirect_submissions == indirect_before + 2);
+            assert(!opengpu_pipe_set_compute_buffer_bounds(p, 0));
+            assert(!opengpu_pipe_set_compute_texel_fetch_bounds(p, 0));
+            expected_compute_flags = 0;
+            p->launch_grid(p, &direct);
+            assert(buffer_submissions == before + 5);
+            compute_bounds_reply = texel_fetch_bounds_reply = 0;
         }
         p->set_shader_images(p, PIPE_SHADER_COMPUTE, 0, 0, 1, NULL);
         p->delete_compute_state(p, shader);
