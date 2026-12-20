@@ -610,6 +610,16 @@ block or unrelated draw behavior. Tests covered context isolation, loss
 of support, retry, disabling the policy after submission and checking the
 queued job's original policy.
 
+For a short counter range, enable the context control before collecting
+the program sources. The one-shot flag applies at submission, after
+source collection. A shader referencing word three was rejected with
+a 12-byte view in strict mode. With the context control enabled, the
+same binding produced a version 2 table with an exact 12-byte extent.
+Restoring strict mode and rebinding the full 32 bytes left the queued
+descriptor unchanged. Bounded mode still rejected unbound or misaligned
+ranges. This CPU test checks the submission and descriptor. The
+[RTL task checks](#fragment-buffer-tasks) cover the accesses separately.
+
 The [linked shader](#linked-fragment-buffer-programs) passed the real
 Linux submit handler with strict and bounded tables on a 4×4 frame.
 The test followed Sv32 mappings to the original input, output and
