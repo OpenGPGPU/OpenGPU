@@ -56,7 +56,7 @@ class GpuHostComputeUniformCommandSpec extends AnyFlatSpec with GpuHostTestSuppo
         writes += 1
         for (i <- 0 until 64 if mask.testBit(i)) memory(a + i) = ((data >> (8 * i)) & 255).toInt
       }
-      for (id <- 1 to 2) {
+      for (id <- Seq(1, 2, 4)) {
         val root = 0x6000 + id * 0x2000; val table = root + 64
         def record(address: Int, magic: BigInt, fields: Seq[(Int, BigInt)]): Unit = {
           val words = Array.fill[BigInt](16)(0); words(0) = magic; words(1) = 64; words(2) = 1
@@ -75,20 +75,29 @@ class GpuHostComputeUniformCommandSpec extends AnyFlatSpec with GpuHostTestSuppo
           record(
             table + block * 64,
             BigInt("47554201", 16),
-            Seq(6 -> block, 7 -> 4, 8 -> data, 9 -> (data + 16384), 11 -> data, 12 -> (data + 16384), 14 -> 1)
+            Seq(
+              6 -> block,
+              7 -> 4,
+              8 -> data,
+              9 -> (data + (if (id == 4 && block == 0) 4 else 16384)),
+              11 -> data,
+              12 -> (data + 16384),
+              14 -> 1
+            )
           );
           put(data, id * 20 + block)
         }
-        val program = Vector(BigInt("0104f057", 16), vector(23, 3, 2, 0)) ++ (0 until 12).flatMap { block =>
-          Vector(vector(23, 3, 3, block), uniform(10 + block, 3, 2))
+        val program = Vector(BigInt("0104f057", 16), vector(23, 3, 2, if (id == 4) 4 else 0)) ++ (0 until 12).flatMap {
+          block =>
+            Vector(vector(23, 3, 3, block), uniform(10 + block, 3, 2))
         } ++ Vector(BigInt("30500073", 16))
         program.zipWithIndex.foreach { case (v, i) => put(id * 0x1000 + i * 4, v) }
       }
       put(0x3000, 3); put(0x3004, 1); put(0x3008, 1)
-      def stageUniform(publication: Int, version: Int = 1): Unit = {
+      def stageUniform(publication: Int, version: Int = 1, robust: Boolean = false): Unit = {
         for (
           (a, v) <- Seq(
-            I.CONTROL -> ((version << 8) | 1),
+            I.CONTROL -> ((version << 8) | (if (robust) 0x401 else 1)),
             I.ROOT -> (0x6000 + publication * 0x2000),
             I.CONTEXT -> 7,
             I.PASS -> 11,
@@ -191,6 +200,17 @@ class GpuHostComputeUniformCommandSpec extends AnyFlatSpec with GpuHostTestSuppo
       expected(4) = false; submit(4, 1); service(5)
       stageUniform(1); expected(4) = true; submit(4, 1); service(6)
       checkUniform(); axiWrite(d, R.VECTOR_SATP, 0)
+      val dataBase = 0x120000
+      val first = reads.size
+      stageUniform(4); expected(4) = false; submit(4, 4); service(7)
+      assert(!reads.drop(first).exists(_ >= dataBase))
+      stageUniform(4, robust = true); expected(4) = true; submit(4, 4)
+      axiWrite(d, I.CONTROL, 0x101)
+      service(8)
+      assert(!reads.drop(first).exists(a => a >= dataBase && a < dataBase + 16384))
+      for (block <- 1 until 12) assert(reads.drop(first).contains(dataBase + block * 16384))
+      assert(writes == before)
+      info("UNIFORM_AXI_BOUNDS strictTrap=true robustNoDataRead=true subsequentBlocks=11")
       info(
         "UNIFORM_AXI_COMMAND directAndIndirect=true CUs2=true AXIbits256=true independentPublications=true blocks12=true oneIndirectRead=true readOnlyBacking=true delayedAcks=true VMHeldThroughSoftwarePop=true malformedTableNoTraffic=true resetPermissionCleared=true healthyIDreuse=true"
       )
