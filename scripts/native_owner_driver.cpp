@@ -114,7 +114,8 @@ int main(int argc,char **argv) {
 #else
     constexpr bool joint_then_sample=false;
 #endif
-    const bool joint_geometry=mode=="--active-joint-geometry-owner-series" || continuation || joint_then_sample;
+    const bool timeout_peer=mode=="--active-joint-geometry-timeout-peer";
+    const bool joint_geometry=mode=="--active-joint-geometry-owner-series" || continuation || joint_then_sample || timeout_peer;
     if(mode=="--active-series" || mode=="--active-owner-series" || joint || joint_geometry) {
       const bool cleanup=mode!="--active-series";
       require(argc==6,"usage: native_owner_driver --active[-owner|-joint-owner|-joint-geometry-owner]-series "
@@ -123,6 +124,7 @@ int main(int argc,char **argv) {
       size_t used=0;const auto count=std::stoull(argv[5],&used);
       require(used==std::string(argv[5]).size() && count>=((joint || joint_geometry)?1u:2u) && count<=0xffffffffu,"invalid active record count");
       require(!(continuation || joint_then_sample) || count==2,"joint geometry continuation requires two original draws");
+      require(!timeout_peer || count==1,"timeout requires one original geometry command");
       const std::filesystem::path output=argv[3],session=argv[4];
       require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),"invalid active session directory");
       require(!std::filesystem::exists(output),"owner replay output already exists");
@@ -145,9 +147,28 @@ int main(int argc,char **argv) {
         }
 #endif
         PtePages pte;
+        uint32_t idle_asid=0;
+        if constexpr(std::decay_t<decltype(first)>::geometry_completion) {
+          if(timeout_peer) {
+            require(first.cancel_read && !first.companion,"timeout requires an isolated held read");
+            std::ifstream peer(session/"timeout-peer.vm",std::ios::binary);
+            magic(peer,"OGJVM001");
+            const uint32_t owner=read_le(peer,4),context=read_le(peer,4);
+            const uint32_t active=read_le(peer,4),idle=read_le(peer,4);
+            require(peer.peek()==EOF && owner && context && owner!=context && active==owner_enqueued_satp(first),
+              "timeout peer does not match the original geometry command");
+            const auto root=uint64_t(idle&0x3fffffu)<<12;
+            for(const auto &r:first.writable)
+              require(r.end<=root || r.first>=root+4096,"timeout peer root aliases a writable view");
+            // Observe active roots and child pages before admitting the idle VM.
+            pte.observe_tables(memory,first.trace);
+            pte.observe_empty(memory,idle);
+            idle_asid=(idle>>GPU_SATP_ASID_SHIFT)&GPU_SATP_ASID_MASK;
+          }
+        }
         const auto [read_faults,write_faults]=active_records(sim,agent,bus,memory,output,session,first,count,std::cout,
           response_timeout,cleanup?&pte:nullptr,continuation);
-        if(cleanup)cleanup_records(sim,agent,bus,memory,session,pte,count,response_timeout,read_faults,write_faults);
+        if(cleanup)cleanup_records(sim,agent,bus,memory,session,pte,count,response_timeout,read_faults,write_faults,idle_asid);
         sim.model->final();
       };
       if(joint_geometry)run(JointGeometryCapture::read(first_path));
