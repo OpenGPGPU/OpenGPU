@@ -182,6 +182,48 @@ void native_graphics_v2_test(void *frontend,unsigned full,const char *output)
 }
 
 int reference_uniform_compile(const void *,unsigned,unsigned,struct opengpu_native_uniform_layout *,struct opengpu_native_uniform_program *);
+/* The independent bcdbdfd70 compiler materializes each address from
+ * the warp base. The current ABI1 compiler advances x6 between adjacent
+ * arrays. Decode only the original full-program address sequences, then
+ * compare every emitted byte, including all other instructions. */
+static unsigned reference_payload_words(const struct opengpu_native_uniform_program *old,
+    unsigned stage, uint32_t expected[512])
+{
+    const unsigned stride = 128 * sizeof(uint32_t);
+    unsigned count = 0, previous = 0, addresses = 0;
+    assert(old->words == (stage ? 301u : 308u));
+    for (unsigned pc = 0; pc < old->words;) {
+        const unsigned begin = pc;
+        const uint32_t word = old->code[pc++];
+        unsigned offset;
+        if ((word & 0xfffff) == 0x38313) { /* addi x6, x7, offset */
+            offset = word >> 20;
+            if (pc < old->words && (old->code[pc] & 0xfffff) == 0x30313)
+                offset += old->code[pc++] >> 20;
+        } else if ((word & 0xfffff) == 0x00313) { /* x7 + array * stride */
+            assert(pc + 2 < old->words && old->code[pc] == 0x02628333 &&
+                old->code[pc + 1] == 0x00638333);
+            pc += 2;
+            offset = (word >> 20) * stride;
+        } else {
+            expected[count++] = word;
+            continue;
+        }
+        assert(pc < old->words && !(offset % stride));
+        uint32_t access = old->code[pc] & 0xfffff07f;
+        assert(access == 0x02036007 || access == 0x02036027);
+        if (addresses && (offset == previous + stride || offset == previous + 2 * stride)) {
+            expected[count++] = ((offset - previous) << 20) | 0x30313;
+        } else {
+            for (unsigned i = begin; i < pc; i++) expected[count++] = old->code[i];
+        }
+        addresses++;
+        previous = offset;
+    }
+    assert(addresses == (stage ? 9u : 12u) && count == (stage ? 286u : 294u));
+    return count;
+}
+
 void native_graphics_v2_legacy_test(void *frontend)
 {
     struct pipe_screen *screen=opengpu_drm_screen_create(7,NULL);assert(screen);
@@ -197,9 +239,10 @@ void native_graphics_v2_legacy_test(void *frontend)
     for(unsigned stage=0;stage<2;stage++){
         struct opengpu_native_uniform_layout layout;struct opengpu_native_uniform_program reference;
         assert(!reference_uniform_compile(graphics_uniform_tokens(frontend,stage),stage,128,&layout,&reference));
-        assert(reference.words==(stage?301:308));
-        assert(source.programs[stage].bytes==reference.words*4&&!memcmp(&layout,&source.layout[stage],sizeof(layout)));
-        assert(!memcmp(bos[source.programs[stage].handle].data,reference.code,reference.words*4));
+        uint32_t expected[512];
+        unsigned bytes = reference_payload_words(&reference, stage, expected) * sizeof(uint32_t);
+        assert(source.programs[stage].bytes == bytes && !memcmp(&layout,&source.layout[stage],sizeof(layout)));
+        assert(!memcmp(bos[source.programs[stage].handle].data, expected, bytes));
     }
     struct opengpu_native_fragment_reflection_v2 reflection;
     assert(graphics_uniform_reflection_v2(frontend,&reflection)); /* ESSL310 is not v2 reflection */
@@ -207,5 +250,5 @@ void native_graphics_v2_legacy_test(void *frontend)
     for(unsigned i=0;i<36;i++)pipe_resource_reference(&resources[i],NULL);
     pipe_resource_reference(&original,NULL);pipe->destroy(pipe);screen->destroy(screen);
     for(unsigned i=1;i<next_bo;i++)assert(!bos[i].handle&&!bos[i].maps&&!bos[i].jobs);
-    puts("ORIGINAL_NATIVE_ABI1 exact308/301 old-byte/reference isolation PASS");
+    puts("ORIGINAL_NATIVE_ABI1 reference308/301 cursor294/286 exact bytes PASS");
 }

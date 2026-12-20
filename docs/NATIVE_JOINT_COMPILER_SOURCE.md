@@ -92,9 +92,12 @@ Actual arithmetic is covered separately below; a constant or
 instruction-pattern count is not execution. Numerical metadata tests retained
 64-component/120-per-patch packing and rejected oversized output atomically.
 
-Old linked VS/FS remained exactly 308/301 words before and after the new
-cases, byte-for-byte equal to the separately compiled original emitter. Three
-v1 and five v2 original ESSL cases also matched the independently supplied
+Before and after the joint cases, the ordinary VS and FS matched the
+[reference byte checks](NATIVE_GRAPHICS_PRIMITIVE_LIFECYCLE.md) for
+294 and 286 words. The ordinary entry rejected a vertex program marked
+for TCS, emitted binary32 arithmetic for the fragment successor and
+rejected DADD without changing the output. Three v1 and five v2
+original ESSL cases also matched the independently supplied
 original production tessellation emitter's full machine words, static
 selections, constant extents, masks and barriers. The original TCS
 indirect-store source now passes through its actual linked compiler path; the

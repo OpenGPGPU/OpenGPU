@@ -65,15 +65,17 @@ The full-resource cases used both real 1024-component defaults and all 24
 covered positive same-GEM rebind into a second lease, old-lease immutability,
 caller/program release, code/data-reference retention, create/map rollback,
 short-view rollback, cross-context/legacy entry rejection and unchanged output
-on record/description failure. The old linked recipe still produced exactly
-308/301 words, byte-for-byte equal to the privately compiled original emitter,
-before and after the new cases. Independent published schemas checked actual
-record reserved/high bits and every private device-address field.
+on record/description failure. The independently compiled bcdbdfd70
+emitter produced 308 VS and 301 FS words. The current compiler reuses
+x6 between nearby payload arrays. The test decodes the reference
+addresses, replaces only one- or two-array advances by the expected
+relative step and compares all 294 VS and 286 FS words and both layouts
+before and after the cases. Independent schemas checked reserved and
+high bits and every private device-address field.
 
-Two independent production-source mutants were rejected at precise assertions:
-omitting resource retention lost the original live GEM after rebind/release;
-writing ABI1 instead of saved ABI8 failed the actual record-version assertion.
-These are CPU lifecycle/encoding controls, not GPU result tests.
+Three CPU controls detected an extra four bytes in a payload step,
+missing retention of a live GEM and a draw retagged from ABI8 to ABI1.
+GPU execution is a separate check.
 
 All 30 actual translation units and 238 MMD dependencies were bound, together
 with original Mesa/DRM/generated headers, eight archives, two state-tracker
