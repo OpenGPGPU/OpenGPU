@@ -717,6 +717,7 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
         ~(OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_V1 |
           OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1 |
           OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1);
+    source_flags = opengpu_native_profile_flags(source_flags);
     if ((gpu->hw.compute_resource_flags & OPENGPU_NATIVE_SAMPLE_TRANSPORT_PRESENCE) &&
         !(gpu->hw.compute_resource_flags & OPENGPU_NATIVE_GEOMETRY_TRANSPORT_PRESENCE))
         return dev_err_probe(gpu->dev, -EINVAL,

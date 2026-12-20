@@ -142,6 +142,12 @@ static uint32_t lookup(void *opaque, uint32_t address)
         if (words[i].address==address) return words[i].value;
     return 0;
 }
+static bool supported_sample_profile(uint32_t flags)
+{
+    const uint32_t profile = opengpu_native_profile_flags(flags);
+    return profile == OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS || profile == OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+}
+
 int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word *words,
     size_t count, struct opengpu_native_sample_runtime *out)
 {
@@ -152,8 +158,8 @@ int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word
         const uint32_t address=expected[i].address;
         const bool sample_bank=address>=OPENGPU_NATIVE_SAMPLE_TRANSPORT_CAPABILITIES &&
             address<=OPENGPU_NATIVE_SAMPLE_TRANSPORT_REG_SAMPLE_MODES;
-        const bool joint_flags=address==OPENGPU_COMPUTE_RESOURCE_REG_FLAGS &&
-            words[i].value==OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+        const bool resource_flags=address==OPENGPU_COMPUTE_RESOURCE_REG_FLAGS &&
+            supported_sample_profile(words[i].value);
         const bool query_features=address==OPENGPU_QUERY_CAPABILITIES+4u*OPENGPU_QUERY_CAPABILITY_FEATURES_WORD;
         const bool uniform_features=address==OPENGPU_UNIFORM_CAPABILITIES+
             4u*OPENGPU_UNIFORM_CAPABILITY_FEATURES_WORD;
@@ -163,7 +169,7 @@ int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word
                 OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS |
                 OPENGPU_NATIVE_PREFLIGHT_TEXEL_FETCH_BOUNDS : 0u);
         /* The exact sample-bank version and features are checked by the shared probe. */
-        if (words[i].address!=address || (!sample_bank && !joint_flags && observed!=expected[i].value))
+        if (words[i].address!=address || (!sample_bank && !resource_flags && observed!=expected[i].value))
             return -EPROTO;
     }
     for (unsigned i=0;i<5;++i) if(words[112+i].address!=auxiliary[i]) return -EPROTO;
@@ -201,7 +207,7 @@ int opengpu_native_sample_runtime_read(uint64_t bytes,void *context,
     error=read(context,GPU_REG_ID,&id);if(error)return error<0?error:-EIO;
     if ((id&0xffff0000u)!=0x47550000u || (id&0xffffu)<2) return -EPROTO;
     error=read(context,0x368,&flags);if(error)return error<0?error:-EIO;
-    if(flags!=OPENGPU_NATIVE_SAMPLE_RESOURCE_FLAGS && flags!=OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS)return -EPROTO;
+    if(!supported_sample_profile(flags))return -EPROTO;
     error=read(context,GPU_REG_CAPABILITIES,&caps);if(error)return error<0?error:-EIO;
     const uint32_t required=GPU_CAP_UNIFIED_COMMANDS|GPU_CAP_PROTECTED_VM_STATE|
         GPU_CAP_COMPUTE_SCALAR_FPU|GPU_CAP_SHADER_CONFIG_INFO|GPU_CAP_NATIVE_PIXEL_FORMATS;

@@ -11,6 +11,20 @@
 #include "opengpu_native_preflight_features.h"
 #include "opengpu_uniform_abi.h"
 
+/* Compare the native transport profile independently of the two optional
+ * compute policies. Keep unsupported combinations visible to the exact
+ * profile checks. Discovery and GET_PARAM retain the original GCR1 word. */
+static inline u32 opengpu_native_profile_flags(u32 flags)
+{
+    const u32 buffers = OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS |
+        OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS | OPENGPU_COMPUTE_RESOURCE_UNIFORM_COMMANDS;
+    if ((flags & buffers) == buffers)
+        flags &= ~OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1;
+    if (flags & OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS)
+        flags &= ~OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
+    return flags;
+}
+
 struct opengpu_native_source_limits {
     struct opengpu_native_binned_host_caps frame;
     u32 geometry_words[8]; /* Zero for the legacy VS/FS-only source profile. */

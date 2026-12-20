@@ -185,8 +185,13 @@ static void geometry_profile_test(void)
 
     const u32 sample_inputs[] = {0x474a5006u, 0x80ffffu, 0x08100207u, 0x8ce58b2cu};
     memcpy(regs.profile, sample_inputs, sizeof(sample_inputs));
-    assert(opengpu_read_tessellation_joint_geometry_profile(OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS,
-        feedback_caps, 0x610, &native, true, true, &regs, geometry_read, &profile));
+    for (unsigned bounds = 0; bounds < 4; ++bounds) {
+        const u32 combined = 0x1bfe7ffu | (bounds << 25);
+        assert(opengpu_read_tessellation_joint_geometry_profile(combined,
+            feedback_caps, 0x610, &native, true, true, &regs, geometry_read, &profile));
+        assert(!opengpu_read_tessellation_joint_geometry_profile(combined | (1u << 27),
+            feedback_caps, 0x610, &native, true, true, &regs, geometry_read, &profile));
+    }
     assert(profile.version == OPENGPU_JOINT_GEOMETRY_PROFILE_SAMPLE_INPUT_VERSION &&
         profile.sample_inputs && profile.advanced_blend && profile.geometry_pixel_mask &&
         profile.checked_textures && profile.transform_feedback);

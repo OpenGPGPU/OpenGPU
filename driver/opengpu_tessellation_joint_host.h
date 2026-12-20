@@ -204,7 +204,7 @@ static inline bool opengpu_read_tessellation_joint_geometry_profile(u32 flags, u
         GPU_CAP_COMPUTE_SCALAR_FPU | GPU_CAP_SHADER_CONFIG_INFO | GPU_CAP_NATIVE_PIXEL_FORMATS;
     u32 words[OPENGPU_JOINT_GEOMETRY_PROFILE_WORDS], i, version;
     bool advanced_blend, feedback, sample_inputs;
-    const bool combined = flags == OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
+    const bool combined = opengpu_native_profile_flags(flags) == OPENGPU_NATIVE_SAMPLE_JOINT_GEOMETRY_FLAGS;
 
     if (!out)
         return false;
