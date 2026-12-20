@@ -300,3 +300,22 @@ python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
 python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize \
   --build "$(mktemp -d)/textures"
 ```
+
+### GLES context creation from discovery
+
+The resource bounds preflight reads the two compute controls through
+Linux GET_PARAM and the four graphics controls from the joint profile.
+It creates ordinary, robust and ordinary contexts on one screen and
+checks both GLES 3.2 queries and the graphics submission flags each time.
+The stronger buffer behavior extension must remain absent.
+
+Linux ASan/UBSan passed with CPU-constructed bounds profiles. Replacing
+either side with the previous fragment buffer profile independently
+prevented robust context creation. This checks API admission only. To
+repeat with model discovery, build the [resource bounds model](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and run the following with its output directory as `DUT`.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-resource-bounds-preflight
+```

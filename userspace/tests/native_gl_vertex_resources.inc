@@ -1408,6 +1408,14 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--reset-status-preflight"))
         return public_reset_status_preflight(argv[2], false);
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+    if (argc == 4 && !strcmp(argv[1], "--gles32-resource-bounds")) {
+        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        rendered_compute.host = native_rendered_compute_open(argv[3]);
+        native_compute_ioctl = resource_bounds_request;
+        const int result = public_resource_bounds_preflight(argv[2]);
+        assert(!compute_host_destroy(rendered_compute.host));
+        return result;
+    }
     if (argc == 4 && !strcmp(argv[1], "--gles32-robust-api")) {
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
         rendered_compute.host = native_rendered_compute_open(argv[3]);
