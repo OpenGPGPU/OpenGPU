@@ -3,12 +3,15 @@ package opengpu.graphics
 import chisel3._
 import chisel3.util._
 import opengpu.config.GpuConfig
+import opengpu.system.FragmentBufferTasks
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 
 class TypedFragmentImageStateRequest extends Bundle {
   val state = new TypedFragmentStateLookup
 }
-class TypedFragmentImageStateResult(f: FragmentShaderConfig) extends Bundle {
+class TypedFragmentImageStateResult(f: FragmentShaderConfig, fragmentBuffersAvailable: Boolean) extends Bundle {
+  def this(f: FragmentShaderConfig) = this(f, false)
+  val fragmentBuffers = Option.when(fragmentBuffersAvailable)(new FragmentBufferTasks)
   val status = UInt(3.W)
   val stateValid = Bool()
   val state = new TypedFragmentState(f)
@@ -17,9 +20,9 @@ class TypedFragmentImageStateResult(f: FragmentShaderConfig) extends Bundle {
   val stateReadLines = UInt(4.W)
 }
 
-/** Atomically admit a fragment state and its immutable image publication. The publication reference belongs to the
+/** Atomically admit a fragment state and its immutable resource publication. The publication reference belongs to the
   * validated state record. State-cache hits still revalidate the image root. The caller owns physical alias checks and
-  * pins both publications and their VM through all resulting draws; native descriptor admission does not yet use this.
+  * pins both publications and their VM through all resulting draws.
   */
 class TypedFragmentImageStateReader(
     config: GpuConfig = GpuConfig(),
@@ -33,8 +36,38 @@ class TypedFragmentImageStateReader(
     fragmentInterpolationAvailable: Boolean = false,
     rasterSampleMask: Boolean = false,
     rasterCenterCoverage: Boolean = false,
-    orderedDither: Boolean = false
+    orderedDither: Boolean = false,
+    fragmentBuffersAvailable: Boolean = false
 ) extends Module {
+  def this(
+      config: GpuConfig,
+      f: FragmentShaderConfig,
+      g: GraphicsConfig,
+      nativeAdvanced: Boolean,
+      geometryInput: Boolean,
+      sampleShading: Boolean,
+      primitiveIdInput: Boolean,
+      geometryMaskControl: Boolean,
+      fragmentInterpolationAvailable: Boolean,
+      rasterSampleMask: Boolean,
+      rasterCenterCoverage: Boolean,
+      orderedDither: Boolean
+  ) = this(
+    config,
+    f,
+    g,
+    nativeAdvanced,
+    geometryInput,
+    sampleShading,
+    primitiveIdInput,
+    geometryMaskControl,
+    fragmentInterpolationAvailable,
+    rasterSampleMask,
+    rasterCenterCoverage,
+    orderedDither,
+    false
+  )
+
   def this(
       config: GpuConfig,
       f: FragmentShaderConfig,
@@ -61,7 +94,7 @@ class TypedFragmentImageStateReader(
 
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new TypedFragmentImageStateRequest))
-    val out = Decoupled(new TypedFragmentImageStateResult(f))
+    val out = Decoupled(new TypedFragmentImageStateResult(f, fragmentBuffersAvailable))
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 4))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 4)))
     val invalidate = Input(Bool()); val cancel = Input(Bool()); val busy = Output(Bool())
@@ -84,16 +117,41 @@ class TypedFragmentImageStateReader(
       fragmentInterpolationAvailable = fragmentInterpolationAvailable,
       rasterSampleMask = rasterSampleMask,
       rasterCenterCoverage = rasterCenterCoverage,
-      orderedDither = orderedDither
+      orderedDither = orderedDither,
+      fragmentBuffersAvailable = fragmentBuffersAvailable
     )
   )
-  private val imageReader = Module(new ShaderImagePublicationReader(config))
+  private val imageReader = Module(new ShaderImagePublicationReader(config, fragmentBuffersAvailable))
   private val request = Reg(new TypedFragmentImageStateRequest)
   private val state = Reg(new TypedFragmentState(f))
   private val image = Reg(new ShaderImageTask)
+  private val buffers = Option.when(fragmentBuffersAvailable)(Reg(new FragmentBufferTasks))
+
+  // Reject virtual overlap with the state arena or any active engine's writable scratch.
+  private def overlapsState(s: TypedFragmentState, base: UInt, limit: UInt): Bool = {
+    val arena = request.state.arena
+    (base < arena.limit && limit > arena.base) || (0 until TypedFragmentStateLayout.engines)
+      .map { e =>
+        val view = TypedFragmentStateLayout.scratch(s, e)
+        e.U < s.engineCount && base < view.limit && limit > view.base
+      }
+      .reduce(_ || _)
+  }
+  private val aliasRoot = if (fragmentBuffersAvailable) {
+    val s = stateReader.io.result.bits.state
+    s.image.version === 2.U && overlapsState(s, s.image.address, s.image.address +& 64.U)
+  } else false.B
+  private val aliasTables = imageReader.io.out.bits.fragmentBuffers
+    .map { b =>
+      val t = imageReader.io.out.bits.task
+      state.image.version === 2.U && ((t.enabled && overlapsState(state, t.table.base, t.table.limit)) ||
+        (b.storage.enabled && overlapsState(state, b.storage.table.base, b.storage.table.limit)) ||
+        (b.counter.enabled && overlapsState(state, b.counter.table.base, b.counter.table.limit)))
+    }
+    .getOrElse(false.B)
   private val status = RegInit(0.U(3.W)); private val hit = RegInit(false.B); private val lines = RegInit(0.U(4.W))
   private val cancelled = RegInit(false.B)
-  private val result = Reg(new TypedFragmentImageStateResult(f))
+  private val result = Reg(new TypedFragmentImageStateResult(f, fragmentBuffersAvailable))
   private val active = phase =/= State.idle && phase =/= State.complete
   private val stop = cancelled || io.cancel
   when(active && io.cancel) { cancelled := true.B }
@@ -149,6 +207,7 @@ class TypedFragmentImageStateReader(
           .elsewhen(r.state.image.version =/= 0.U && r.state.fragment.earlyDepthSafe) {
             status := 1.U; phase := State.finish
           }
+          .elsewhen(aliasRoot) { status := 2.U; phase := State.finish }
           .otherwise { state := r.state; phase := State.imageOffer }
       }
     }
@@ -157,14 +216,21 @@ class TypedFragmentImageStateReader(
       when(imageReader.io.out.fire) {
         when(stop) { status := 4.U }
           .elsewhen(imageReader.io.out.bits.status =/= 0.U) { status := imageReader.io.out.bits.status }
-          .otherwise { image := imageReader.io.out.bits.task }
+          .elsewhen(aliasTables) { status := 2.U }
+          .otherwise {
+            image := imageReader.io.out.bits.task
+            buffers.foreach(_ := imageReader.io.out.bits.fragmentBuffers.get)
+          }
         phase := State.finish
       }
     }
     is(State.finish) {
       result := 0.U.asTypeOf(result); result.status := Mux(stop && status === 0.U, 4.U, status)
       result.stateReadLines := lines; result.stateHit := hit
-      when(status === 0.U && !stop) { result.stateValid := true.B; result.state := state; result.image := image }
+      when(status === 0.U && !stop) {
+        result.stateValid := true.B; result.state := state; result.image := image;
+        buffers.foreach(result.fragmentBuffers.get := _)
+      }
       phase := State.complete
     }
     is(State.complete) { when(io.out.fire) { phase := State.idle } }

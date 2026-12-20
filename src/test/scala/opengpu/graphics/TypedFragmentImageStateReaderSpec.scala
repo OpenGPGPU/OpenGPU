@@ -7,8 +7,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
   import WindowRecordTest.{zero, Memory}
-  for (abi <- Seq(1, 5, 6, 8, 9, 10))
-    it should s"publish ABI$abi state and its captured image root only after both validate and drain" in {
+  for (abi <- Seq(1, 5, 6, 8, 9, 10); gir <- (if (abi == 1 || abi == 10) Seq(1, 2) else Seq(1)))
+    it should s"publish ABI$abi state and GIR$gir only after both validate and drain" in {
+      val buffers = gir == 2
       val full = abi != 1
       val f = FragmentShaderConfig(if (full) 16 else 2, 4)
       simulate(
@@ -19,7 +20,8 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           sampleShading = abi == 6 || abi == 9,
           primitiveIdInput = abi == 8 || abi == 9,
           geometryInput = abi == 5 || abi == 10,
-          geometryMaskControl = abi == 10
+          geometryMaskControl = abi == 10,
+          fragmentBuffersAvailable = buffers
         )
       ) { d =>
         zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
@@ -64,7 +66,7 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           for (field <- fields) {
             val value = field.name match {
               case "fragment.earlyDepthSafe" if early => BigInt(1)
-              case "image.version" if enabled         => BigInt(1)
+              case "image.version" if enabled         => BigInt(gir)
               case "image.address" if enabled         => BigInt(0x5000)
               case _                                  => values.getOrElse(field.name, BigInt(0))
             }
@@ -76,9 +78,9 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           for (w <- 0 until 16) mem.putWord(0x5000 + 4 * w, 0)
           for (
             (v, w) <- Vector[BigInt](
-              ShaderImagePublicationLayout.magic,
+              if (buffers) ShaderImagePublicationLayout.bufferMagic else ShaderImagePublicationLayout.magic,
               64,
-              1,
+              gir,
               context,
               8,
               9,
@@ -90,6 +92,9 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
             ).zipWithIndex
           )
             mem.putWord(0x5000 + 4 * w, v)
+          if (buffers)
+            for ((v, w) <- Seq(2, 0xa000, 1, 0xa100).zipWithIndex)
+              mem.putWord(0x5000 + (w + 11) * 4, v)
         }
         def begin(): Unit = {
           val q = d.io.in.bits; q.state.arena.version.poke(1.U); q.state.arena.base.poke("h2000".U)
@@ -98,9 +103,24 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
           d.io.in.valid.poke(true.B); until(d.io.in.ready.peek().litToBoolean); tick(); d.io.in.valid.poke(false.B)
           q.state.arena.base.poke("h6000".U)
         }
-        def result(code: Int, hit: Boolean = false, enabled: Boolean = false): Unit = {
+        def result(
+            code: Int,
+            hit: Boolean = false,
+            enabled: Boolean = false,
+            buffersOnly: Boolean = false,
+            storageBase: Int = 0xa000
+        ): Unit = {
           until(d.io.out.valid.peek().litToBoolean); d.io.out.bits.status.expect(code.U)
           d.io.out.bits.stateValid.expect((code == 0).B); d.io.out.bits.image.enabled.expect(enabled.B)
+          d.io.out.bits.fragmentBuffers.foreach { b =>
+            if (enabled || buffersOnly) {
+              b.storage.enabled.expect(true.B); b.counter.enabled.expect(true.B)
+              b.storage.table.base.expect(storageBase.U); b.storage.table.limit.expect((storageBase + 256).U)
+              b.storage.table.identity.generation.expect(9.U); b.storage.table.version.expect(2.U)
+              b.counter.table.base.expect(0xa100.U); b.counter.table.limit.expect(0xa140.U)
+              b.counter.table.identity.pass.expect(8.U); b.counter.table.version.expect(1.U)
+            } else assert(b.peek().litValue == 0)
+          }
           if (code == 0) {
             d.io.out.bits.state.fragment.version.expect(abi.U)
             d.io.out.bits.stateHit.expect(hit.B)
@@ -141,6 +161,36 @@ class TypedFragmentImageStateReaderSpec extends AnyFlatSpec {
         for (_ <- 0 until 4) { tick(); d.io.out.valid.expect(false.B) }
         mem.holdResponses = false; result(4); d.io.cancel.poke(false.B)
         begin(); result(0, enabled = true)
+        def invalidate(): Unit = { d.io.invalidate.poke(true.B); tick(); d.io.invalidate.poke(false.B) }
+        if (buffers) {
+          // Cache hits still check newly supplied buffer tables and all active scratch views.
+          val before = mem.seen.count(_.address == 0x5000)
+          mem.putWord(0x5000 + 12 * 4, 0xb000)
+          begin(); result(0, hit = true, enabled = true, storageBase = 0xb000)
+          for ((word, address) <- Seq(12 -> 0x2000, 14 -> 0x21c0, 12 -> 0x100000, 14 -> 0x10ffc0)) {
+            root()
+            mem.putWord(0x5000 + word * 4, address)
+            begin(); result(2)
+          }
+          root(table = 0x100000); begin(); result(2)
+          root()
+          for (w <- 7 to 10) mem.putWord(0x5000 + 4 * w, 0)
+          begin(); result(0, hit = true, buffersOnly = true)
+          assert(mem.seen.count(_.address == 0x5000) == before + 7)
+          for (address <- Seq(0x21c0, 0x100000)) {
+            invalidate(); install()
+            mem.putWord(0x2000 + 14 * 4, address)
+            val seen = mem.seen.count(_.address == address)
+            begin(); result(2)
+            assert(mem.seen.count(_.address == address) == seen + (if (address == 0x21c0) 1 else 0))
+          }
+        } else {
+          invalidate(); install(); mem.putWord(0x2000 + 13 * 4, 2)
+          val seen = mem.seen.count(_.address == 0x5000)
+          begin(); result(1)
+          assert(mem.seen.count(_.address == 0x5000) == seen)
+        }
+        invalidate(); install(); root(); begin(); result(0, enabled = true)
         if (full) {
           // ABI7 requires both GS provenance and sample planes, even when
           // the pixel-rate GS mask capability is enabled.
