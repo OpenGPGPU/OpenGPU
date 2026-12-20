@@ -167,7 +167,7 @@ static void check_pixel_interpolation(struct pipe_context *pipe,const char *dire
     const struct drm_opengpu_native_program_view *view=&source.programs[1];
     const uint32_t *code=(const void *)(bos[view->handle].data+view->offset);
     assert(opengpu_native_shader_validate_words_primitive_inputs_profile(code,view->bytes/4,90*512,128,1,4,0,16,4,
-        true,false,false,true,false,program_interpolation));
+        true,false,false,true,false,NULL,program_interpolation));
 
     struct pipe_opengpu_screen *screen=opengpu_screen_gpu(pipe->screen);
     const unsigned scratch_bytes=75*128*4;
@@ -420,9 +420,9 @@ static void check_explicit_sample_offset(struct pipe_context *pipe,const char *d
         const uint32_t *code=(const void *)(bos[view->handle].data+view->offset);
         const unsigned words=view->bytes/4, bytes=(sampled?93:90)*512;
         assert(opengpu_native_shader_validate_words_primitive_inputs_profile(code,words,bytes,128,1,version,
-            0,16,4,true,true,false,true,false,true));
+            0,16,4,true,true,false,true,false,NULL,true));
         assert(!opengpu_native_shader_validate_words_primitive_inputs_profile(code,words,bytes,128,1,version,
-            0,16,4,true,true,false,true,false,false));
+            0,16,4,true,true,false,true,false,NULL,false));
         unsigned modes[4]={0};
         for(unsigned i=0;i<words;i++){
             if((code[i]&0xfc00007f)!=0x8800002b)continue;
@@ -660,7 +660,7 @@ int main(int argc,char **argv)
             graphics_uniform_defaults(linked,pipe,0,defaults,1024);memset(defaults,0x77,sizeof(defaults));
         }
         assert(!opengpu_native_sample_program_sources(pipe,program,0,&sources));
-        assert(sources.programs[0].bytes==308*4 && sources.programs[1].bytes==301*4);
+        assert(sources.programs[0].bytes==294*4 && sources.programs[1].bytes==286*4);
         if(!index)first=sources;else assert(!memcmp(first.programs,sources.programs,sizeof(first.programs)));
         for(unsigned stage=0;stage<2;stage++){
             assert(sources.uniforms[stage].active_mask==4095 && sources.uniforms[stage].defaults.bytes==4096);

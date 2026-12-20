@@ -50,7 +50,7 @@ int main(int argc,char **argv)
     struct opengpu_native_sample_runtime runtime;assert(!opengpu_native_sample_runtime_decode(profile,117,&runtime));
     struct native_kernel_session *s=graphics_sample_session_create(17,&runtime);assert(s);test_next_handle=0;
     struct opengpu_native_frame_gem code[2]={test_gem(s,4096),test_gem(s,4096)};
-    struct drm_opengpu_native_program_view programs[2];unsigned words[2]={308,301};
+    struct drm_opengpu_native_program_view programs[2];const unsigned words[2]={294,286};
     for(unsigned stage=0;stage<2;stage++){
         u32 *p=original_handle(s,code[stage].handle)->gem.vaddr;
         for(unsigned n=0;n<words[stage];n++)p[n]=OPENGPU_SHADER_CEASE;

@@ -20,7 +20,7 @@ int main(int argc,char **argv)
     assert(argc==2);struct opengpu_native_sample_runtime runtime;assert(!opengpu_native_sample_runtime_decode(profile,117,&runtime));
     struct native_kernel_session *s=graphics_sample_session_create(17,&runtime);assert(s);test_next_handle=0;
     struct opengpu_native_frame_gem code[2]={test_gem(s,4096),test_gem(s,4096)};
-    unsigned words[2]={308,301};
+    const unsigned words[2]={294,286};
     for(unsigned stage=0;stage<2;stage++){
         u32 *p=original_handle(s,code[stage].handle)->gem.vaddr;
         for(unsigned i=0;i<words[stage];i++)p[i]=OPENGPU_SHADER_CEASE;
@@ -40,8 +40,8 @@ int main(int argc,char **argv)
             for(unsigned slot=0;slot<12;slot++)if(bindings[1][slot]==35)uniform[1][slot+1]=input_uniform(s,35,1);}
         struct native_test_record r;test_record_init(s,&r,code[0].handle,uniform[0][0].handle);
         struct graphics_sample_source_plan plan={0};plan.draw=r.plan;
-        plan.draw.vertex_program=(struct drm_opengpu_native_program_view){.handle=code[0].handle,.bytes=308*4};
-        plan.draw.fragment_program=(struct drm_opengpu_native_program_view){.handle=code[1].handle,.bytes=301*4};
+        plan.draw.vertex_program=(struct drm_opengpu_native_program_view){.handle=code[0].handle,.bytes=words[0]*4};
+        plan.draw.fragment_program=(struct drm_opengpu_native_program_view){.handle=code[1].handle,.bytes=words[1]*4};
         memcpy(plan.bindings,bindings,sizeof(bindings));
         unsigned layouts[2][5]={{0,128,1,1,0},{1,128,0,1,1}};memcpy(plan.layout,layouts,sizeof(layouts));
         for(unsigned stage=0;stage<2;stage++){

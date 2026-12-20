@@ -193,7 +193,7 @@ def _sources(memory, d, programs, reflection):
             'wrong ordinary graphics recipe')
     binding_order = reflection_bindings(reflection)
     require(len(programs) == 2 and all(type(p) is bytes for p in programs) and
-            [len(p) for p in programs] == [308 * 4, 301 * 4], 'missing original compiler words')
+            [len(p) for p in programs] == [294 * 4, 286 * 4], 'missing original compiler words')
     require(len(d['programs']) == 2 and len(d['uniforms']) == 26, 'incomplete two-stage source inventory')
     space, seen = Space(memory, d), {}
     require({p['va'] for p in d['privateSegments'] if p.get('executable')} ==
