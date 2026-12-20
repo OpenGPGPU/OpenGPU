@@ -681,6 +681,58 @@ for variant in resources indexed split msaa; do
 done
 ```
 
+### Default GLES version and storage reporting
+
+The combined two-CU GSS6/GJP6 screen negotiated GLES 3.1 and ESSL 3.10
+without a version override. A request for 3.2 failed with
+`ST_CONTEXT_ERROR_BAD_VERSION` and left the original context current.
+The indexed extension list included OES geometry and tessellation,
+excluded the Android extension pack and robust buffer access behavior,
+and rejected the first index past the list with `GL_INVALID_VALUE`.
+
+The preflight compared 24 public queries with Gallium. The pinned Mesa
+overlay lets ES 3.1 query storage limits for its OES geometry and
+tessellation stages. Each of those queries previously used a desktop
+feature check that could reject a supported query with `GL_INVALID_ENUM`.
+
+| Stage | Shader storage blocks | Image uniforms | Atomic counters | Counter buffers |
+| --- | ---: | ---: | ---: | ---: |
+| Vertex, tessellation control, tessellation evaluation, geometry and fragment, each | 0 | 0 | 0 | 0 |
+| Compute | 4 | 4 | 8 | 1 |
+
+Three fragment programs separately read a storage block, image or
+atomic counter. Each failed to link with the corresponding limit
+diagnostic. A compute shader using all three linked successfully.
+GLES 3.2 fragment storage, images and counters still require a protected
+execution path and result checks.
+
+The default context also reported attachmentless framebuffer limits of
+2048 per axis, 256 layers and four samples. Negative and one-past-limit
+parameters returned `GL_INVALID_VALUE` without changing the last valid
+value. The axis limits were metadata checks. A 4×4 framebuffer was
+complete for each combination of 1, 2 or 256 layers with 0, 2 or 4
+requested samples. The zero setting selects ordinary single sampling.
+[Two-layer query draws](VISIBILITY_QUERIES.md#public-query-and-fence-ordering)
+exercise the device separately.
+
+On the same model the default GLES 3.1 context ran an ESSL 3.10 runtime
+gather and four independent offsets. All four output pixels were
+`(40,46,40,26)`. A separate `sampler2DMS` draw selected samples 0–3
+of one seeded texel and returned red values 21, 32, 43 and 54. Both
+checked the protected allocations, device results, public readback,
+retirement and context cleanup. The sample values were seeded in the
+original texture allocation.
+
+Use the [shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+and pinned Mesa environment with `OPENGPU_ES32_VERSION` unset.
+
+```sh
+for mode in resource-limits-preflight runtime-gather multisample-texture-fetch; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles31-$mode" || exit
+done
+```
+
 ### Public GLES 3.1 resource limits and stage interfaces
 
 The default GLES 3.1 context on the shared GSS6/GJP6 profile asserts the
