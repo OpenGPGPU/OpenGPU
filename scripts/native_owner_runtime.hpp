@@ -558,7 +558,7 @@ inline uint64_t joint_read_line(std::istream &plan,const Capture &capture) {
 template<class Sim,class CaptureType>
 void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const CaptureType &capture,const std::filesystem::path &output,const std::filesystem::path &session,
-    uint64_t index,std::chrono::milliseconds timeout,uint64_t companion_line=0) {
+    uint64_t index,std::chrono::milliseconds timeout,uint64_t companion_line,bool watchdog) {
   const auto stem="record-"+std::to_string(index);
   const auto reset_stem=stem+".reset.";
   const auto plan_path=session/(reset_stem+"plan");
@@ -639,7 +639,7 @@ void cancel_joint_read(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const auto trace=OwnerResetTrace::read(path,phase,capture.command_id);
     for(const auto &a:trace.actions)bus.action(a);
   };
-  replay("request",ResetPhase::request_with_irq);
+  replay("request",watchdog?ResetPhase::watchdog_request:ResetPhase::request_with_irq);
   const auto before_reset_hold=held_cycles();
   const auto before_companion_hold=agent.held_companion_cycles();
   auto check_waiting_reset=[&] {
@@ -1091,7 +1091,7 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     const std::filesystem::path &output,const std::filesystem::path &session,
     const CaptureType &first,uint64_t count,std::ostream &report=std::cout,
     std::chrono::milliseconds response_timeout=std::chrono::minutes(5),PtePages *pte=nullptr,
-    bool continuation=false) {
+    bool continuation=false,bool watchdog=false) {
   ProfileObservation profile;
   if constexpr(CaptureType::geometry_completion)(void)probe_joint_geometry_profile(sim,agent,bus);
   else if constexpr(!CaptureType::joint_completion)profile=probe_profile(sim,agent,bus);
@@ -1149,7 +1149,7 @@ std::pair<uint64_t,uint64_t> active_records(Sim &sim,Agent &agent,ReplayBus<Sim>
     if constexpr(CaptureType::joint_completion) {
       if(capture.cancel_read) {
         cancel_joint_read(sim,agent,bus,memory,capture,output,session,n,response_timeout,
-          pair ? pair->companion_line : 0);
+          pair ? pair->companion_line : 0,watchdog);
         continue;
       }
       if(bool(capture.uniform_read_fault)) {
