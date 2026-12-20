@@ -532,3 +532,41 @@ synthesis screen passes at 1,000 ps with 25% I/O delay: +90.038 ps core and
 invoked four-CU qualification, with no failures or skips. This component
 synthesis result does not establish routed or whole-GPU timing, product frame
 rate or H7 completion.
+
+## Native fragment buffer submission
+
+`NativeBinnedGraphicsConfig.fragmentBuffers` defaults to false. The opt-in
+host requires the native fragment image reader, storage and counter services.
+It checks every draw's typed state and referenced GIR2 root before launching
+the frame. For each draw, command records, completion, vertex and tile
+scratch, bins and the producer arena must be disjoint from the root and its
+tables. Virtual attachment intervals are checked when image translation is
+enabled. The publisher must still keep all tables immutable, validate their
+contents, exclude physical aliases across mappings and draws, and retain
+the backing allocations through drain.
+
+On a 17×9 two-CU host, two draws shared a frame and used separate roots,
+tables and data within one Sv32 address space. A reserved word in the second
+root and a second storage table overlapping the job returned status 1 and
+2 respectively. Neither submission wrote memory. On retry, each fragment
+loaded its draw's storage value, added it atomically to a different word and
+incremented counter 3. The test checked the expected passing sample count,
+all 192 bytes per allocation, table traffic, write addresses and frame
+contents. The original image-only store also passed with the option off.
+
+Both ordinary and layered datapaths elaborated. The geometry router grants
+buffers only to its fragment client. The tessellation router passes the
+native client's grants and clears the separate patch owner's grants.
+The layered path has router and preflight coverage. The end-to-end buffer
+draw used the ordinary path. Linux publication, compiler lowering and public
+API limits remain separate work.
+
+```sh
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
+  -Dopengpu.simHierarchy=GpuComputeUnit,Fp32PrimitiveRasterEngine,Rgba8BlendFmaEngine \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 \
+  -Dopengpu.simReleaseHeap=1 'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.GeometryFragmentShaderRouterSpec opengpu.graphics.GeometryFragmentTessellationRouterSpec opengpu.system.TessellationHostShaderRouterSpec opengpu.graphics.TypedBinnedFragmentImageElaborationSpec' \
+  'testOnly opengpu.graphics.NativeBinnedGraphicsJobReaderSpec opengpu.graphics.NativeLayeredGraphicsJobReaderSpec' \
+  'testOnly opengpu.graphics.NativeBinnedGraphicsHostAxiSpec -- -z "preflight GIR2" -z "execute a fragment image store"'
+```
