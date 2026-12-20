@@ -355,6 +355,58 @@ static void layered_buffer_submit(struct native_kernel_session *s,struct native_
     s->gpu.hw.native_sources.fragment_buffers=false;
 }
 
+static void layered_image_submit(struct native_kernel_session *s,struct native_test_record *r,u32 completion)
+{
+    struct drm_opengpu_submit_native_binned args=r->submit;
+    u32 data=test_gem(s,8192).handle;
+    struct drm_opengpu_native_fragment_resources res={
+        .buffers={.counter={.handle=data,.offset=128,.bytes=32},
+                  .readable=1,.storage={{.handle=data,.offset=256,.bytes=64}}},
+        .images={[2]={.slot=data,.flags=OPENGPU_COMPUTE_IMAGE_READ|OPENGPU_COMPUTE_IMAGE_WRITE,
+            .offset=4096,.target=OPENGPU_TEXTURE_BUFFER_TARGET,
+            .storage_format=14,.image_format=14,.buffer_bytes=4096,.buffer_texels=1024,
+            .height=1,.depth=1,.layers=1}}};
+    struct drm_opengpu_compute_image_view *v=&res.images[2];
+    args.version=8;
+    args.reserved[1]=(uintptr_t)&res;
+    args.flags=OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EOPNOTSUPP);
+    s->gpu.hw.native_sources.fragment_buffers=true;
+    v->slot=completion;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    v->slot=data;
+    v->offset=128;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    v->offset=256;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    v->offset=4096;
+    v->buffer_texels--;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EINVAL);
+    v->buffer_texels++;
+    word(original_handle(s,data)->gem.vaddr,128,21);
+    word(original_handle(s,data)->gem.vaddr,256,34);
+    word(original_handle(s,data)->gem.vaddr,8188,55);
+    assert(!s->count && args.fence_seqno==0xfeed);
+    assert(!native_kernel_submit(s,&args,NULL,NULL) && s->count==1 && args.fence_seqno!=0xfeed);
+    assert(!native_kernel_original_close(s,data) && native_kernel_original_refcount(s,data)==1);
+    struct opengpu_sched_job *job=native_record(s,0);
+    u32 va;
+    assert(!opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
+    u32 frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+    u32 root=test_read_va(s,state+14*4),table=test_read_va(s,root+8*4);
+    u32 storage=test_read_va(s,root+12*4),counter=test_read_va(s,root+14*4);
+    assert(test_read_va(s,state+13*4)==2 && test_read_va(s,root)==0x47495202);
+    assert(test_read_va(s,root+7*4)==1 && test_read_va(s,root+9*4)==table+1024);
+    assert(test_read_va(s,root+11*4)==2 && test_read_va(s,root+13*4)==2);
+    assert(test_read_va(s,test_read_va(s,storage+40))==34);
+    assert(test_read_va(s,test_read_va(s,counter+40))==21);
+    assert(test_read_va(s,table+512+38*4)==1024);
+    assert(test_read_va(s,test_read_va(s,table+512+25*4)+4092)==55);
+    assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
+    assert(!native_kernel_original_refcount(s,data));
+    s->gpu.hw.native_sources.fragment_buffers=false;
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==1 || argc==5);
@@ -392,6 +444,7 @@ int main(int argc,char **argv)
     assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && !s->count && r->submit.fence_seqno==seqno);
     layered_compat=false;
     layered_buffer_submit(s,r,plan,output.handle);
+    layered_image_submit(s,r,output.handle);
     view.reserved[1]=1;
     assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL && s->count==0 && r->submit.fence_seqno==seqno);view.reserved[1]=0;
     r->submit.plan_stride=792;

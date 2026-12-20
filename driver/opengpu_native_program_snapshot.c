@@ -25,9 +25,11 @@ int opengpu_native_program_snapshot_append(struct opengpu_private_snapshot *owne
     bool checked_textures = profile->texture_units[0] || profile->texture_units[1] || profile->texture_units[2];
     const struct opengpu_shader_fragment_buffers buffers={
         .readable=profile->fragment_readable, .writable=profile->fragment_writable,
-        .counter=profile->fragment_counter
+        .counter=profile->fragment_counter,
+        .image_readable=profile->fragment_image_readable, .image_writable=profile->fragment_image_writable
     };
-    bool has_buffers=buffers.readable || buffers.writable || buffers.counter;
+    bool has_buffers=buffers.readable || buffers.writable || buffers.counter ||
+        buffers.image_readable || buffers.image_writable;
     if(!view->handle || view->pad ||
         (has_buffers && profile->stage!=1) ||
         !view->bytes || view->bytes>4u*OPENGPU_SHADER_MAX_INSTRUCTIONS ||

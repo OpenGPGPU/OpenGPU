@@ -2460,7 +2460,7 @@ static int sample_preflight_parameter(unsigned param, uint64_t *value)
     if (param >= OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
         param < OPENGPU_PARAM_NATIVE_SAMPLE_BASE + OPENGPU_PARAM_NATIVE_SAMPLE_WORDS)
         *value = sample_profile.observed[param - OPENGPU_PARAM_NATIVE_SAMPLE_BASE].value;
-    else if (param == OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS)
+    else if (param == OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS || param == OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES)
         *value = sample_profile.limits.fragment_buffers;
     else if (param == OPENGPU_PARAM_CAPABILITIES)
         *value = sample_profile.capabilities;

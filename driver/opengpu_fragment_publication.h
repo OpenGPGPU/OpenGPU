@@ -18,8 +18,9 @@ struct opengpu_fragment_publication_desc {
     u32 counter_version, counter_base;
 };
 
-/* Only GIR2 uses this encoder. Leave the destination untouched on failure. */
-static inline bool opengpu_encode_fragment_publication(
+/* GIR1 and GIR2 share words 1 and 3 through 10. Validate all table spans
+ * before publishing the record, including the image-only GIR1 case. */
+static inline bool opengpu_encode_fragment_root(
     struct opengpu_fragment_publication *out, u32 address,
     const struct opengpu_fragment_publication_desc *d)
 {
@@ -28,7 +29,7 @@ static inline bool opengpu_encode_fragment_publication(
     struct span { u32 base; unsigned long long limit; } ranges[4];
     unsigned count = 0, i, j;
 
-    if (!d || !out || (!d->storage_version && !d->counter_version) ||
+    if (!d || !out || (!d->image_version && !d->storage_version && !d->counter_version) ||
         d->storage_version > 2 || d->counter_version > 2 ||
         (!d->storage_version && d->storage_base) ||
         (!d->counter_version && d->counter_base))
@@ -58,9 +59,10 @@ static inline bool opengpu_encode_fragment_publication(
                 return false;
     }
 
-    record.words[0] = OPENGPU_FRAGMENT_PUBLICATION_MAGIC;
+    const bool buffers = d->storage_version || d->counter_version;
+    record.words[0] = buffers ? OPENGPU_FRAGMENT_PUBLICATION_MAGIC : 0x47495201u;
     record.words[1] = OPENGPU_FRAGMENT_PUBLICATION_BYTES;
-    record.words[2] = OPENGPU_FRAGMENT_PUBLICATION_VERSION;
+    record.words[2] = buffers ? OPENGPU_FRAGMENT_PUBLICATION_VERSION : 1u;
     record.words[OPENGPU_FRAGMENT_PUBLICATION_IDENTITY_CONTEXT_WORD] = d->context;
     record.words[OPENGPU_FRAGMENT_PUBLICATION_IDENTITY_PASS_WORD] = d->pass;
     record.words[OPENGPU_FRAGMENT_PUBLICATION_IDENTITY_GENERATION_WORD] = d->generation;
@@ -75,5 +77,14 @@ static inline bool opengpu_encode_fragment_publication(
     record.words[OPENGPU_FRAGMENT_PUBLICATION_COUNTER_BASE_WORD] = d->counter_base;
     *out = record;
     return true;
+}
+
+/* Keep the original GIR2 entry point strict. */
+static inline bool opengpu_encode_fragment_publication(
+    struct opengpu_fragment_publication *out, u32 address,
+    const struct opengpu_fragment_publication_desc *d)
+{
+    return d && (d->storage_version || d->counter_version) &&
+        opengpu_encode_fragment_root(out, address, d);
 }
 #endif

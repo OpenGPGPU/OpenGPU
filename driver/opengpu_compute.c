@@ -25,7 +25,7 @@
 #include "opengpu_compute_uniform_records.h"
 #include "opengpu_compute_counter_source.h"
 #include "opengpu_compute_indirect_source.h"
-#include "opengpu_compute_image_descriptor.h"
+#include "opengpu_image_view_descriptor.h"
 #include "opengpu_native_sample_transport_features.h"
 #include "opengpu_storage_descriptor.h"
 #include "opengpu_storage_slot.h"
@@ -457,6 +457,7 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
             gpu->hw.compute_storage_transport, gpu->hw.compute_counter_transport,
             gpu->hw.compute_uniform_transport);
         break;
+    case OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES:
     case OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS:
         args->value = opengpu_native_fragment_buffers_supported(&gpu->hw.native_sources,
             gpu->hw.native_descriptor_preflight, gpu->mmu.enabled);
@@ -4103,11 +4104,9 @@ static int opengpu_compute_prepare_images(
     p->range_objects[0] = kernarg->object; p->range_count = 1;
     for (i = 0; i < OPENGPU_COMPUTE_IMAGE_UNITS; ++i) {
         const struct drm_opengpu_compute_image_view *v = &p->views[i];
-        struct opengpu_compute_image_descriptor d = {0};
         struct opengpu_resource_binding *b;
         struct opengpu_staging_range range;
         bool write, buffer = v->target == OPENGPU_TEXTURE_BUFFER_TARGET;
-        u32 buffer_count = 0;
 
         if (!v->slot) {
             if (memchr_inv(v, 0, sizeof(*v))) return -EINVAL;
@@ -4119,21 +4118,16 @@ static int opengpu_compute_prepare_images(
                 gpu->hw.compute_resource_flags, gpu->hw.capabilities,
                 gpu->hw.compute_image_transport))
             return -EOPNOTSUPP;
-        if (v->slot > OPENGPU_MAX_RESOURCE_BINDINGS || v->pad ||
-            (v->flags & ~(OPENGPU_COMPUTE_IMAGE_READ | OPENGPU_COMPUTE_IMAGE_WRITE |
-                          OPENGPU_COMPUTE_IMAGE_BY_SIZE | OPENGPU_COMPUTE_IMAGE_LAYERED)) ||
-            !(v->flags & (OPENGPU_COMPUTE_IMAGE_READ | OPENGPU_COMPUTE_IMAGE_WRITE)) ||
-            v->offset > U32_MAX)
-            return -EINVAL;
+        if (v->slot > OPENGPU_MAX_RESOURCE_BINDINGS) return -EINVAL;
         if (v->slot >= 39 &&
             !opengpu_compute_image_backings_supported(gpu->hw.capabilities,
                 gpu->hw.compute_storage_transport, gpu->hw.compute_image_transport))
             return -EOPNOTSUPP;
         b = opengpu_image_binding_lookup(context, v->slot);
         if (!b || !b->va || upper_32_bits(b->va)) return -EINVAL;
-        if (buffer && (!opengpu_buffer_view_count(b->va, b->size, v->offset, v->buffer_bytes,
-                opengpu_texture_buffer_format_bytes(v->storage_format), &buffer_count) ||
-            v->buffer_texels != buffer_count)) return -EINVAL;
+        if (!opengpu_build_image_view_descriptor(p->records[i], v, context_id, 0, 0,
+                OPENGPU_COMPUTE_TEXTURE_STAGE, i, (u32)b->va, b->size, NULL))
+            return -EINVAL;
         ret = opengpu_gem_backings_proven_disjoint(shader->object, b->object);
         if (ret) return ret;
         range = (struct opengpu_staging_range) { b->dma, b->size };
@@ -4142,23 +4136,7 @@ static int opengpu_compute_prepare_images(
         ret = opengpu_compute_record_range(b->object, &range, p->range_objects,
                                            p->ranges, &p->range_count, false);
         if (ret) return ret;
-        d.context=context_id; d.unit=i;
-        d.storage_format=v->storage_format; d.image_format=v->image_format;
-        d.level=d.base_level=d.max_level=v->level; d.layer=v->layer;
-        d.readable=!!(v->flags & OPENGPU_COMPUTE_IMAGE_READ);
-        d.writable=!!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE);
-        d.compatible_by_size=!!(v->flags & OPENGPU_COMPUTE_IMAGE_BY_SIZE);
-        d.layered=!!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED);
-        d.view.target=v->target; d.view.level=v->level; d.view.base=(u32)v->offset;
-        d.view.width=buffer ? 1u : v->width; d.view.height=v->height; d.view.depth=v->depth;
-        d.view.layers=v->layers; d.view.row_pitch=buffer ? 0u : v->row_pitch;
-        d.view.slice_pitch=v->slice_pitch; d.view.layer_pitch=v->layer_pitch;
-        d.view.block_bytes=buffer ? opengpu_texture_buffer_format_bytes(v->storage_format) :
-            opengpu_compute_image_format_bytes(v->storage_format);
-        if (buffer) { d.view.buffer_texels=buffer_count; d.view.buffer_bytes=v->buffer_bytes; }
-        if (!opengpu_build_compute_image_descriptor(p->records[i], &d, (u32)b->va, b->size))
-            return -EINVAL;
-        write=d.writable;
+        write=!!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE);
         opengpu_compute_add_dep(p->deps, &p->dep_count, b->object, write);
     }
     return 0;

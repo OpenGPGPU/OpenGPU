@@ -39,9 +39,23 @@ struct opengpu_native_job_source {
     bool fragment_sampler_arrays;
     const struct opengpu_native_feedback_source *feedback;
     const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
+    const struct drm_opengpu_native_fragment_resources *fragment_resources;
     u32 fragment_buffer_count;
     bool fragment_buffer_bounds;
 };
+static inline const struct drm_opengpu_native_fragment_buffers *
+opengpu_native_job_fragment_buffers(const struct opengpu_native_job_source *s,u32 i)
+{
+    return s->fragment_resources ? &s->fragment_resources[i].buffers : &s->fragment_buffers[i];
+}
+static inline u32 opengpu_native_job_image_mask(const struct opengpu_native_job_source *s,u32 i,u32 access)
+{
+    u32 mask=0;
+    if(s->fragment_resources)
+        for(unsigned j=0;j<4;j++)
+            if(s->fragment_resources[i].images[j].flags & access)mask|=1u<<j;
+    return mask;
+}
 static inline const struct drm_opengpu_native_draw_plan *
 opengpu_native_job_draw_plan(const struct opengpu_native_job_source *s,u32 i)
 {

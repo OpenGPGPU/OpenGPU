@@ -1355,11 +1355,12 @@ static inline bool opengpu_shader_shared_profile_valid(
         kernarg_writable && !fragment_ops);
 }
 
-/* Per-state GIR2 grants are separate from compute permissions. The descriptor
+/* Per-state GIR1/GIR2 grants are separate from compute permissions. The descriptor
  * service checks each lane's actual slot, offset and access at execution. */
 struct opengpu_shader_fragment_buffers {
     opengpu_shader_u32 readable, writable;
     bool counter;
+    opengpu_shader_u32 image_readable, image_writable;
 };
 
 static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer_images_proofs(
@@ -1422,8 +1423,10 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
         image_atomics_enabled || storage_atomics_enabled || counter_enabled ||
         shared_base || shared_bytes || shared_lanes || buffer_image_size_enabled || shared_atomics_enabled))
         return false;
-    if (buffers && (((buffers->readable | buffers->writable) & ~15u) ||
-        !(buffers->readable || buffers->writable || buffers->counter)))
+    const bool fragment_images = buffers && (buffers->image_readable || buffers->image_writable);
+    if (buffers && (((buffers->readable | buffers->writable |
+                      buffers->image_readable | buffers->image_writable) & ~15u) ||
+        !(buffers->readable || buffers->writable || buffers->counter || fragment_images)))
         return false;
     if (checked_texture && !native_graphics_profile &&
         !(all_kernarg_writable && texture_enabled && !fragment_ops_enabled))
@@ -2377,7 +2380,8 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (function == 23u) {
                 /* Atomic operands and compare value are captured in pair 2;
                  * the image service checks format, bounds and permissions. */
-                if (!image_enabled || !image_atomics_enabled || !unmasked ||
+                if (!((image_enabled && image_atomics_enabled) ||
+                      (buffers && (buffers->image_readable & buffers->image_writable))) || !unmasked ||
                     !state.vector_length || !vector_defined[rs1] ||
                     !vector_defined[rs2] || (state.image_parameter_pairs & 7u) != 7u)
                     return false;
@@ -2391,7 +2395,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (function == 27u) {
                 /* A metadata-only buffer size query takes direct operands;
                  * it neither consumes parameter nor grants load-result credit. */
-                if (!image_enabled || !buffer_image_size_enabled ||
+                if (!((image_enabled && buffer_image_size_enabled) || fragment_images) ||
                     !unmasked || funct3 || !state.vector_length ||
                     !vector_defined[rs1] || !vector_defined[rs2]) return false;
                 vector_defined[rd] = true;
@@ -2402,7 +2406,11 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 break;
             }
             if (function >= 8u && function <= 11u) {
-                if (!image_enabled || !unmasked || !state.vector_length)
+                /* Unit indices may vary per lane. GIU1 checks the selected
+                 * unit's access when the operation reaches the service. */
+                const bool permitted = fragment_images && (function == 8u ||
+                    (function == 10u ? buffers->image_writable : buffers->image_readable));
+                if (!(image_enabled || permitted) || !unmasked || !state.vector_length)
                     return false;
                 if (function == 8u) {
                     if (rd || funct3 >= 4u || !vector_defined[rs1] ||

@@ -2,7 +2,9 @@
 #include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+#include <linux/string.h>
 #include "opengpu_native_graph_alias.h"
+#include "opengpu_image_view_descriptor.h"
 #include "opengpu_six_stage_texture_snapshot.h"
 #include "opengpu_protected_feedback.h"
 
@@ -79,8 +81,8 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     int ret=0;
     if(!s || !resolve || (s->plan_count && (s->layered ? !s->layered_plans : !s->plans)) ||
        (s->resource_count && !s->resources))return -EINVAL;
-    const bool buffers=s->fragment_buffers!=NULL;
-    if(buffers!=!!s->fragment_buffer_count ||
+    const bool buffers=s->fragment_buffers || s->fragment_resources;
+    if((s->fragment_buffers && s->fragment_resources) || buffers!=!!s->fragment_buffer_count ||
        (buffers && (!s->plan_count || (u64)s->fragment_buffer_count*512u!=s->states_bytes)) ||
        (!buffers && s->fragment_buffer_bounds))return -EINVAL;
     const struct opengpu_six_stage_texture_source *textures=s->direct_textures;
@@ -97,7 +99,7 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
     }
     if(feedback && !opengpu_feedback_layout_valid(feedback))return -EINVAL;
     maximum=(u64)s->plan_count*19u+s->resource_count+texture_count+
-        ((textures || feedback || buffers)?1u:0u)+(u64)s->fragment_buffer_count*5u;
+        ((textures || feedback || buffers)?1u:0u)+(u64)s->fragment_buffer_count*(s->fragment_resources?9u:5u);
     const u32 stages=buffers && s->layered?3u:2u;
     if(feedback)maximum+=feedback->buffers;
     if(feedback || buffers)maximum+=(u64)s->plan_count*stages*(OPENGPU_NATIVE_UNIFORM_BLOCKS+2u);
@@ -162,13 +164,30 @@ int opengpu_native_graph_alias_check(const struct opengpu_native_job_source *s,
         }
     }
     for(i=0;i<s->fragment_buffer_count;i++){
-        const struct drm_opengpu_native_fragment_buffers *b=&s->fragment_buffers[i];
+        const struct drm_opengpu_native_fragment_buffers *b=opengpu_native_job_fragment_buffers(s,i);
         if((b->readable|b->writable)&~15u){ret=-EINVAL;goto done;}
         for(j=0;j<5;j++){
             const struct drm_opengpu_compute_uniform_view *v=j==4?&b->counter:&b->storage[j];
             if(j<4 && !!v->handle!=!!((b->readable|b->writable)&(1u<<j))){ret=-EINVAL;goto done;}
             ret=alias_view(spans,&count,v->handle,v->offset,v->bytes,
                 (j==4 || (b->writable&(1u<<j)))?ALIAS_FRAGMENT_WRITE:ALIAS_FRAGMENT_READ,resolve,context);
+            if(ret)goto done;
+        }
+        if(s->fragment_resources)for(j=0;j<OPENGPU_COMPUTE_IMAGE_UNITS;j++){
+            const struct drm_opengpu_compute_image_view *v=&s->fragment_resources[i].images[j];
+            const struct drm_opengpu_compute_image_view empty={0};
+            unsigned long long limit;
+            u32 words[OPENGPU_COMPUTE_IMAGE_DESCRIPTOR_WORDS];
+            if(!v->slot){
+                if(memcmp(v,&empty,sizeof(*v))){ret=-EINVAL;goto done;}
+                continue;
+            }
+            /* Prove the full pitched span before comparing physical cache
+             * lines. alias_view checks the actual retained GEM envelope. */
+            if(!opengpu_build_image_view_descriptor(words,v,s->context,s->pass,s->generation,
+                   1,j,0,1ULL<<32,&limit)){ret=-EINVAL;goto done;}
+            ret=alias_view(spans,&count,v->slot,v->offset,limit-v->offset,
+                (v->flags&OPENGPU_COMPUTE_IMAGE_WRITE)?ALIAS_FRAGMENT_WRITE:ALIAS_FRAGMENT_READ,resolve,context);
             if(ret)goto done;
         }
     }
