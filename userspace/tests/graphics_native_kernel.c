@@ -16,7 +16,7 @@ void graphics_native_test_fragment_capability(struct native_kernel_session *s)
 }
 
 void graphics_native_check_fragment_sources(struct native_kernel_session *s, const uint32_t *code,
-                                            unsigned words, unsigned version)
+                                            unsigned words, unsigned version, unsigned counter_bytes)
 {
     assert(s && !s->profile && s->count == 1);
     struct opengpu_sched_job *job = native_record(s, 0);
@@ -35,7 +35,9 @@ void graphics_native_check_fragment_sources(struct native_kernel_session *s, con
         assert(test_read_va(s, address) == (i ? 101 : 3));
     }
     u32 count = test_read_va(s, counters + 40);
-    assert(test_read_va(s, count + 12) == 0 && test_read_va(s, count + 16) == 0x12345678);
+    assert((count & 4095) == 4080 && test_read_va(s, counters + 44) == count + counter_bytes);
+    assert(!test_read_va(s, counters + 48) && test_read_va(s, count + 12) == 0);
+    if (counter_bytes > 16) assert(test_read_va(s, count + 16) == 0x12345678);
     for (unsigned i = 0; i < words; ++i) assert(test_read_va(s, pc + i*4) == code[i]);
 }
 

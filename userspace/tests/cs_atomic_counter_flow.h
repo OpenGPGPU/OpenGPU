@@ -68,6 +68,69 @@ static void counter_feature_gates(const struct pipe_compute_state *state)
         assert(resource_request_attempts==attempts);pipe->destroy(pipe);screen->destroy(screen);features=saved;
     }
 }
+/* Run a shortened, nonempty binding through the real source ioctl. The
+ * static shader selects word seven just past the end. The dynamic shader
+ * leaves two valid lanes and two misses in the same invocation group. */
+static void short_counter_view(struct pipe_context *p, const struct pipe_grid_info *grid,
+    void *front, struct pipe_resource *counter, struct pipe_resource **outputs,
+    unsigned offset, unsigned operation, bool dynamic)
+{
+    const unsigned count = dynamic ? 2 : 7;
+    uint32_t *data = pipe_opengpu_resource_map(opengpu_resource(counter)->gpu);
+    uint32_t expected[8192 / 4];
+    for (unsigned i = 0; i < 8192 / 4; ++i) data[i] = expected[i] = 0x73500000u + i;
+    for (unsigned i = 0; i < 4; ++i)
+        memset(pipe_opengpu_resource_map(opengpu_resource(outputs[i])->gpu), 0xa5, 512);
+    cs_frontend_counters(front, p, counter, offset, count * 4);
+    unsigned before = buffer_submissions, attempts = resource_request_attempts;
+    p->launch_grid(p, grid);
+    assert(buffer_submissions == before && resource_request_attempts == attempts);
+
+    compute_bounds_reply = 1;
+    assert(!opengpu_pipe_set_compute_buffer_bounds(p, 1));
+    expected_compute_flags = OPENGPU_COMPUTE_BUFFER_BOUNDS;
+    cs_frontend_counters(front, p, NULL, 0, 0);
+    p->launch_grid(p, grid);
+    const struct pipe_shader_buffer invalid = {
+        .buffer = counter, .buffer_offset = offset, .buffer_size = count * 4 - 1
+    };
+    p->set_hw_atomic_buffers(p, 0, 1, &invalid);
+    p->launch_grid(p, grid);
+    assert(buffer_submissions == before && resource_request_attempts == attempts);
+    cs_frontend_counters(front, p, counter, offset, count * 4);
+    wait_error = 1;
+    p->launch_grid(p, grid);
+    assert(buffer_submissions == before + 1 && jobs[next_sync-1].live);
+    unsigned sync = next_sync - 1;
+    struct buffer_job *j = &buffer_jobs[sync];
+    const struct drm_opengpu_compute_counter_source *source = &j->input->counter_source.source;
+    assert(source->count == count && source->offset == offset &&
+           source->handle == pipe_opengpu_resource_handle(opengpu_resource(counter)->gpu));
+    assert(j->records.counter_bytes == 64 && get64(j->records.counters, 11) ==
+           (uint64_t)get32(j->records.counters, 10) + count * 4);
+    /* The queued descriptor and table version survive a policy change. */
+    assert(!opengpu_pipe_set_compute_buffer_bounds(p, 0));
+    expected_compute_flags = 0;
+    wait_error = 0;
+    p->memory_barrier(p, PIPE_BARRIER_ALL);
+    assert(!jobs[sync].live);
+    uint32_t result[4] = {0};
+    if (dynamic) for (unsigned lane = 0; lane < count; ++lane) {
+        uint32_t *word = &expected[offset/4 + lane];
+        result[lane] = operation == 0 ? (*word)++ : operation == 1 ? --*word : *word;
+    }
+    assert(!memcmp(data, expected, sizeof(expected)));
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t *out = pipe_opengpu_resource_map(opengpu_resource(outputs[i])->gpu);
+        for (unsigned w = 0; w < 128; ++w)
+            assert(out[w] == (w < 4 ? result[w] : 0xa5a5a5a5u));
+    }
+    attempts = resource_request_attempts;
+    p->launch_grid(p, grid);
+    assert(buffer_submissions == before + 1 && resource_request_attempts == attempts);
+    compute_bounds_reply = 0;
+}
+
 static void atomic_counter_flow(const char *directory)
 {
     counter_negative_tokens();
@@ -150,6 +213,10 @@ static void atomic_counter_flow(const char *directory)
         p->launch_grid(p,&grid);assert(buffer_submissions==submissions);
         cs_frontend_counters(front,p,counter,offset,bytes-4);
         p->launch_grid(p,&grid);assert(buffer_submissions==submissions);
+        if (test < 6) {
+            short_counter_view(p, &grid, front, counter, outputs, offset, operation, dynamic);
+            submissions = buffer_submissions;
+        }
         /* Invalid callback ranges poison the active binding until a valid
          * bind, and active resource aliases fail before the source ioctl. */
         const struct pipe_shader_buffer bad[]={
@@ -181,5 +248,5 @@ static void atomic_counter_flow(const char *directory)
     for(unsigned i=0;i<4;i++){pipe_resource_reference(&outputs[i],NULL);pipe_resource_reference(&images[i],NULL);}
     pipe_resource_reference(&ubo,NULL);
     pipe_resource_reference(&counter,NULL);p->destroy(p);s->destroy(s);no_leaks();
-    puts("ATOMIC_COUNTER_CPU_PASS realMesaHwAtomic=true operations=3 programs=8 returnedWords=128 nineWriteOwners=true dynamicIndex=true retainedRebind=true allFourSsbo=true independentOriginalGEM=true crossPageWindow=true wraparound=true noGPU=true");
+    puts("ATOMIC_COUNTER_CPU_PASS realMesaHwAtomic=true operations=3 programs=8 returnedWords=128 shortCounterViews=6 boundedReturnedWords=96 nineWriteOwners=true dynamicIndex=true retainedRebind=true allFourSsbo=true independentOriginalGEM=true crossPageWindow=true wraparound=true noGPU=true");
 }

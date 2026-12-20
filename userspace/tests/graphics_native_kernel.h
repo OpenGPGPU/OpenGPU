@@ -13,7 +13,8 @@
 struct native_kernel_profile *graphics_native_profile_read(const char *path);
 #ifndef OPENGPU_NATIVE_MMIO
 void graphics_native_test_fragment_capability(struct native_kernel_session *);
-void graphics_native_check_fragment_sources(struct native_kernel_session *, const uint32_t *, unsigned, unsigned);
+void graphics_native_check_fragment_sources(struct native_kernel_session *, const uint32_t *,
+                                            unsigned words, unsigned version, unsigned counter_bytes);
 void graphics_native_test_uniform_capability(struct native_kernel_session *);
 void graphics_native_check_uniform_policies(struct native_kernel_session *);
 #else
