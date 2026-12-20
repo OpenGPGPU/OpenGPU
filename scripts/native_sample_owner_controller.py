@@ -725,6 +725,20 @@ def verify_cancelled_geometry(before, after):
                 'cancelled geometry changed protected memory')
 
 
+def check_timeout_peer(packet, memory, context, satp, writable):
+    require(len(packet) == 24 and packet[:8] == b'OGJVM001', 'invalid timeout peer packet')
+    owner, peer, active, idle = struct.unpack_from('<4I', packet, 8)
+    root = (idle & 0x3fffff) << 12
+    asid = (idle >> 22) & 511
+    require(owner == context and peer and peer != owner and active == satp and
+            idle & 0x80000000 and asid and asid != (active >> 22) & 511 and
+            root != (active & 0x3fffff) << 12 and root + 4096 <= 1 << 32,
+            'timeout peer context or SATP is not isolated')
+    require(any(start == root and end == root + 4096 for start, end, _ in memory.ranges) and
+            all(end <= root or start >= root + 4096 for start, end in writable) and
+            memory.read(root, 4096) == bytes(4096), 'timeout peer lacks an isolated empty root')
+
+
 def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
     """Public-entrypoint GS draw replay through the joint exchange.
 
@@ -827,14 +841,21 @@ def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
                 wait_file(path, bridge, None, args.timeout)
             code = [regular(path).read_bytes() for path in code_paths]
             identities.update({path: joint_digest(path) for path in code_paths})
-            running = subprocess.Popen([executor, '--active-joint-geometry-owner-series',
-                                        str(memory), str(results), str(session), '1'],
-                                       stdout=output, stderr=subprocess.STDOUT, env=env,
-                                       start_new_session=True)
             command_id, regs, writable, fault = capture(first.read_bytes(), discovery.discovery,
                                                         context, row, mode='cancel' if cancel else 'normal')
             require(not fault, 'geometry draw capture reported a fault')
             owned_writable(rows, row, writable)
+            mode = '--active-joint-geometry-owner-series'
+            if timed_out:
+                require(es32 and cancel, 'timeout replay requires a cancelled ES 3.2 draw')
+                peer = regular(session / 'timeout-peer.vm')
+                identities[peer] = joint_digest(peer)
+                with SparseMemory(memory) as initial:
+                    check_timeout_peer(peer.read_bytes(), initial, context, regs[0x14c], writable)
+                mode = '--active-joint-geometry-timeout-peer'
+            running = subprocess.Popen([executor, mode, str(memory), str(results), str(session), '1'],
+                                       stdout=output, stderr=subprocess.STDOUT, env=env,
+                                       start_new_session=True)
             # Structure checks that are independent of the producer's
             # vertex-payload conventions (the shared protected graph
             # walk encodes the Mesa producer's patch layout).

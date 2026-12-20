@@ -30,6 +30,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReplayCleanupTests(unittest.TestCase):
+    def test_idle_timeout_peer_requires_original_empty_vm(self):
+        active, idle = 0x80400001, 0x80800002
+        memory = Mock(ranges=[(8192, 12288, 0)])
+        memory.read.return_value = bytes(4096)
+
+        def check(owner=7, peer=8, satp=active, other=idle, writable=(), extra=b''):
+            packet = b'OGJVM001' + struct.pack('<4I', owner, peer, satp, other) + extra
+            controller.check_timeout_peer(packet, memory, 7, active, writable)
+
+        check(writable=[(4096, 8192), (12288, 16384)])
+        for case in (dict(owner=6), dict(peer=0), dict(peer=7), dict(satp=idle),
+                     dict(other=0x00800002), dict(other=0x80000002), dict(other=0x80400002),
+                     dict(other=0x80800001), dict(other=0x80800003), dict(extra=b'x'),
+                     dict(writable=[(12287, 12289)])):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check(**case)
+        memory.read.return_value = bytes(4095) + b'\x01'
+        with self.assertRaises(ValueError):
+            check()
+
     def test_cancelled_geometry_preserves_every_original_byte(self):
         before, after = Mock(), Mock()
         before.ranges = after.ranges = [(4096, 4160, 0), (8192, 8256, 0xa5)]

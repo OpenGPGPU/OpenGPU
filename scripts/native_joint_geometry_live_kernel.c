@@ -1553,6 +1553,32 @@ int joint_geometry_context_reset(struct native_kernel_session *session, struct d
     return native_mmio_context_reset_ioctl(&session->drm, query, &session->file);
 }
 
+/* An idle context never publishes SATP through a doorbell. Capture its
+ * original VM before dispatch so cleanup can check its ASID separately. */
+static void live_export_timeout_peer(struct native_kernel_session *session)
+{
+    const struct opengpu_vm *active = &session->context.vm;
+    const struct opengpu_vm *idle = &session->alternate_context.vm;
+    live_require(session->alternate_context.id && idle->enabled && idle->asid &&
+                 idle->asid <= GPU_SATP_ASID_MASK && idle->asid != active->asid &&
+                 idle->owner_cookie && idle->owner_cookie != active->owner_cookie &&
+                 !idle->reset_lost && !idle->l1_count && idle->root.cpu && idle->root.size == 4096 &&
+                 !(idle->root.dma & 4095) && idle->root.dma <= (1ull << 32) - 4096 &&
+                 idle->root.dma != active->root.dma, "missing original idle VM");
+    for (unsigned word = 0; word < 1024; ++word)
+        live_require(!((const u32 *)idle->root.cpu)[word], "idle peer has a mapped page");
+    char path[4096], *temporary = NULL;
+    live_path(path, "timeout-peer.vm");
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f != NULL, "timeout peer capture");
+    fwrite("OGJVM001", 1, 8, f);
+    native_mmio_le(f, session->context.id, 4);
+    native_mmio_le(f, session->alternate_context.id, 4);
+    native_mmio_le(f, GPU_SATP_ENABLE | (active->asid << GPU_SATP_ASID_SHIFT) | (active->root.dma >> 12), 4);
+    native_mmio_le(f, GPU_SATP_ENABLE | (idle->asid << GPU_SATP_ASID_SHIFT) | (idle->root.dma >> 12), 4);
+    live_require(!native_mmio_close(f, path, temporary), "timeout peer publication");
+}
+
 void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
     unsigned index, enum joint_continuation_mode mode)
 {
@@ -1565,6 +1591,8 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
     snprintf(name, sizeof(name), "record-%u.capture", index);
     live_path(path, name);
     if (cancel) {
+        if (timeout)
+            live_export_timeout_peer(session);
         struct drm_opengpu_context_reset query = {.context_id = session->context.id};
         live_require(!joint_geometry_context_reset(session, &query) &&
             query.status == OPENGPU_CONTEXT_RESET_NONE && !session->context.vm.reset_lost,
