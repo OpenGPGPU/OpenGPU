@@ -94,6 +94,7 @@ int opengpu_native_uniform_snapshot_append(struct opengpu_private_snapshot *owne
     for(u32 stage=0;stage<2 && !ret;++stage){
         u32 base=stage*ROOT_BYTES,low=0,high=0;
         identity(data,base,OPENGPU_UNIFORM_ROOT_MAGIC,context,pass,generation);
+        opengpu_private_snapshot_uniform_root(owner,data+base,stages[stage].active_mask);
         word(data,base+4*OPENGPU_UNIFORM_ROOT_STAGE_WORD,stage);
         word(data,base+4*OPENGPU_UNIFORM_ROOT_ACTIVEMASK_WORD,stages[stage].active_mask);
         for(u32 block=0;block<OPENGPU_UNIFORM_BLOCKS_PER_STAGE;++block){

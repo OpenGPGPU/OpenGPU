@@ -54,7 +54,7 @@ static bool tc_same(const struct drm_opengpu_compute_uniform_view *a,const struc
  * against disjoint aligned private payload intervals, then compare EVERY byte
  * including inactive roots/table slots/defaults/line padding. No encoder macros. */
 static bool tc_oracle(const u8 *raw,size_t bytes,u32 va,
-    const struct drm_opengpu_native_uniform_stage s[2])
+    const struct drm_opengpu_native_uniform_stage s[2],bool bounded)
 {
     struct drm_opengpu_compute_uniform_view unique[24]={0};
     unsigned maps[2][12]={{0}},masks[24]={0},count=0;
@@ -68,7 +68,8 @@ static bool tc_oracle(const u8 *raw,size_t bytes,u32 va,
     for(unsigned stage=0;stage<2;stage++){
         if(!s[stage].active_mask && !s[stage].defaults.bytes)continue;
         u8 *root=expected+stage*64;
-        tc_put(root,0,0x47555203);tc_put(root,1,64);tc_put(root,2,3);
+        u32 flag=bounded && s[stage].active_mask ? 0x80u : 0;
+        tc_put(root,0,0x47555203|flag);tc_put(root,1,64);tc_put(root,2,3|flag);
         tc_put(root,3,7);tc_put(root,4,8);tc_put(root,5,9);
         tc_put(root,6,stage+4);tc_put(root,7,s[stage].active_mask);
         u32 lo=0,hi=0;
@@ -110,10 +111,11 @@ static void tc_reject(struct opengpu_private_snapshot *o,
 }
 static struct opengpu_private_snapshot *tc_build(struct opengpu_device *gpu,
     struct opengpu_render_context *ctx,struct drm_opengpu_native_uniform_stage s[2],
-    unsigned copies,bool mutate,struct opengpu_tessellation_uniform_roots *out)
+    unsigned copies,bool mutate,struct opengpu_tessellation_uniform_roots *out,bool bounded)
 {
     struct drm_opengpu_native_uniform_stage captured[2];memcpy(captured,s,sizeof(captured));
     tc_init();struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(gpu,ctx);assert(!IS_ERR(o));
+    if(bounded)assert(!opengpu_private_snapshot_enable_uniform_bounds(o));
     if(mutate)tc_mutate_plan=s;
     assert(!opengpu_tessellation_uniform_snapshot_append(o,s,7,8,9,tc_copy,tc_sources,out));
     assert(tc_copies==copies);
@@ -129,7 +131,7 @@ static struct opengpu_private_snapshot *tc_build(struct opengpu_device *gpu,
         u32 va;assert(!opengpu_private_snapshot_address(o,out->segment,&va));
         struct snapshot_segment *seg=o->segments;
         assert(seg && !seg->next && seg->id==out->segment && !seg->executable && !seg->lease.executable);
-        assert(tc_oracle(seg->backing.cpu,seg->bytes,va,captured));
+        assert(tc_oracle(seg->backing.cpu,seg->bytes,va,captured,bounded));
         for(u64 a=va;a<(u64)va+seg->bytes;a+=4096){
             const struct opengpu_buffer *l1=vm_live_l1(&ctx->vm,a/MMU_SUPERPAGE_SIZE);assert(l1);
             u32 leaf=((u32 *)l1->cpu)[(a%MMU_SUPERPAGE_SIZE)/MMU_PAGE_SIZE];
@@ -139,9 +141,9 @@ static struct opengpu_private_snapshot *tc_build(struct opengpu_device *gpu,
          * This catches wrong-stage/version/limit33/reserved/map/mask encoders. */
         u8 *raw=seg->backing.cpu;
         for(unsigned w=0;w<448;w++){
-            raw[w*4]^=1;assert(!tc_oracle(raw,seg->bytes,va,captured));raw[w*4]^=1;
+            raw[w*4]^=1;assert(!tc_oracle(raw,seg->bytes,va,captured,bounded));raw[w*4]^=1;
         }
-        raw[seg->bytes-1]^=1;assert(!tc_oracle(raw,seg->bytes,va,captured));raw[seg->bytes-1]^=1;
+        raw[seg->bytes-1]^=1;assert(!tc_oracle(raw,seg->bytes,va,captured,bounded));raw[seg->bytes-1]^=1;
     }else assert(!o->segments);
     return o;
 }
@@ -149,7 +151,7 @@ static void tc_accept(struct opengpu_device *gpu,struct opengpu_render_context *
     struct drm_opengpu_native_uniform_stage s[2],unsigned copies,bool mutate)
 {
     struct opengpu_tessellation_uniform_roots out;
-    struct opengpu_private_snapshot *o=tc_build(gpu,ctx,s,copies,mutate,&out);
+    struct opengpu_private_snapshot *o=tc_build(gpu,ctx,s,copies,mutate,&out,false);
     assert(!opengpu_private_snapshot_retire(o));assert(ctx->references==1);
 }
 int main(void)
@@ -198,6 +200,10 @@ int main(void)
     }
     assert(reached>100 && reached<160);
     tc_accept(&gpu,&ctx,s,26,true);tc_stages(s);
+    struct opengpu_tessellation_uniform_roots bounded;
+    o=tc_build(&gpu,&ctx,s,26,false,&bounded,true);
+    assert(opengpu_private_snapshot_enable_uniform_bounds(o)==-EINVAL);
+    assert(!opengpu_private_snapshot_retire(o));tc_stages(s);
     for(unsigned b=0;b<12;b++)s[1].blocks[b]=s[0].blocks[11-b];
     /* Defaults remain separate even if their original view is identical. */
     s[1].defaults=s[0].defaults;tc_accept(&gpu,&ctx,s,14,false);
@@ -219,7 +225,7 @@ int main(void)
     memset(s,0,sizeof(s));tc_accept(&gpu,&ctx,s,0,false);
     /* Real PA lease exclusion, R-NX proof, retirement failure quarantine. */
     tc_stages(s);struct opengpu_tessellation_uniform_roots out;
-    o=tc_build(&gpu,&ctx,s,26,false,&out);struct snapshot_segment *seg=o->segments;
+    o=tc_build(&gpu,&ctx,s,26,false,&out,false);struct snapshot_segment *seg=o->segments;
     struct opengpu_vm attacker={0};assert(!opengpu_mmu_vm_create(&gpu,&attacker));
     assert(opengpu_mmu_vm_map(&gpu,&attacker,0x50000000,seg->backing.dma,4096,2)==-EACCES);
     assert(opengpu_mmu_vm_map_code_snapshot(&gpu,&attacker,0x50000000,seg->backing.dma,4096,2)==-EACCES);

@@ -30,6 +30,11 @@ int opengpu_private_snapshot_resource_map(struct opengpu_private_snapshot *owner
  * there is no fixed draw/state/resource count smaller than the native ABI. */
 struct opengpu_private_snapshot *opengpu_private_snapshot_create(
     struct opengpu_device *gpu, struct opengpu_render_context *context);
+/* Select only on a fresh owner when all intended graphics providers support
+ * bounded uniform blocks. This private choice never enables compute bounds. */
+int opengpu_private_snapshot_enable_uniform_bounds(struct opengpu_private_snapshot *owner);
+void opengpu_private_snapshot_uniform_root(const struct opengpu_private_snapshot *owner,
+    unsigned char *root, u32 active_mask);
 /* Typed builders may only append for their accepted context in BUILD. */
 int opengpu_private_snapshot_build_context(const struct opengpu_private_snapshot *owner,u32 context);
 int opengpu_private_snapshot_append(struct opengpu_private_snapshot *owner,

@@ -209,12 +209,15 @@ static void uniform_snapshot_test(struct opengpu_device *gpu,struct opengpu_rend
     uniform_copy_failure=0;uniform_copies=0;
     assert(!opengpu_native_uniform_snapshot_append(owner,stages,7,8,9,copy_uniform,uniform_sources,&roots));
     assert(uniform_copies==26 && roots.present[0] && roots.present[1] && roots.root_offset[0]==0 && roots.root_offset[1]==64);
+    assert(opengpu_private_snapshot_enable_uniform_bounds(NULL)==-EINVAL);
+    assert(opengpu_private_snapshot_enable_uniform_bounds(owner)==-EINVAL);
     assert(owner->segments && !owner->segments->next && owner->segments->bytes>=24*16384+2*4096);
     assert(!opengpu_private_snapshot_prepare(owner));assert(!opengpu_private_snapshot_publish(owner));
     assert(!opengpu_private_snapshot_address(owner,roots.segment,&address));
     for(unsigned stage=0;stage<2;++stage){
         unsigned root=stage*64;
         assert(read_word(owner,roots.segment,root)==0x47555201);
+        assert(read_word(owner,roots.segment,root+8)==1);
         assert(read_word(owner,roots.segment,root+12)==7 && read_word(owner,roots.segment,root+16)==8 && read_word(owner,roots.segment,root+20)==9);
         assert(read_word(owner,roots.segment,root+24)==stage && read_word(owner,roots.segment,root+28)==0xfff);
         assert(read_word(owner,roots.segment,root+40)==address+128);
@@ -245,8 +248,18 @@ static void uniform_snapshot_test(struct opengpu_device *gpu,struct opengpu_rend
     for(unsigned block=0;block<12;++block)stages[1].blocks[block]=stages[0].blocks[11-block];
     stages[1].defaults=stages[0].defaults;
     owner=opengpu_private_snapshot_create(gpu,context);assert(!IS_ERR(owner));uniform_copies=0;
+    assert(!opengpu_private_snapshot_enable_uniform_bounds(owner));
     assert(!opengpu_native_uniform_snapshot_append(owner,stages,7,8,9,copy_uniform,uniform_sources,&roots));
     assert(uniform_copies==14);assert(!opengpu_private_snapshot_prepare(owner));
+    assert(opengpu_private_snapshot_enable_uniform_bounds(owner)==-EINVAL);
+    for(unsigned stage=0;stage<2;++stage){
+        assert(read_word(owner,roots.segment,stage*64)==0x47555281);
+        assert(read_word(owner,roots.segment,stage*64+8)==129);
+    }
+    for(unsigned slot=0;slot<12;++slot){
+        assert(read_word(owner,roots.segment,128+slot*64)==0x47554201);
+        assert(read_word(owner,roots.segment,128+slot*64+8)==1);
+    }
     for(unsigned slot=0;slot<12;++slot)assert(read_word(owner,roots.segment,128+slot*64+28)==3);
     assert(read_word(owner,roots.segment,64+32)==((11u)|(10u<<5)|(9u<<10)|(8u<<15)|(7u<<20)|(6u<<25)));
     assert(read_word(owner,roots.segment,64+36)==((5u)|(4u<<5)|(3u<<10)|(2u<<15)|(1u<<20)));

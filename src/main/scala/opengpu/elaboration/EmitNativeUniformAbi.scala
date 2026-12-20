@@ -34,6 +34,7 @@ object EmitNativeUniformAbi {
     for (
       (name, value) <- Seq(
         "VERSION" -> 1,
+        "GRAPHICS_BLOCK_BOUNDS" -> ShaderUniformRootLayout.boundedBlocks,
         "BLOCKS_PER_STAGE" -> ShaderUniformLimits.blocksPerStage,
         "BINDINGS" -> ShaderUniformLimits.bindings,
         "BLOCK_BYTES" -> ShaderUniformLimits.blockBytes,
@@ -78,7 +79,7 @@ object EmitNativeUniformAbi {
       .mkString(",\n")
     val defaults = ShaderUniformLimits.defaultComponents.take(2).mkString(",")
     val json =
-      s"{\n  \"version\":1,\"blocksPerStage\":12,\"bindings\":24,\"blockBytes\":16384,\"offsetAlignment\":256,\"defaultComponents\":[$defaults],\n  \"layouts\":[\n$bodies\n  ]\n}\n"
+      s"{\n  \"version\":1,\"graphicsBlockBounds\":${ShaderUniformRootLayout.boundedBlocks},\"blocksPerStage\":12,\"bindings\":24,\"blockBytes\":16384,\"offsetAlignment\":256,\"defaultComponents\":[$defaults],\n  \"layouts\":[\n$bodies\n  ]\n}\n"
     EmitCommandAbi.writeOrCheck(
       checking,
       Seq(
