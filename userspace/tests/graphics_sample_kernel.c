@@ -19,12 +19,48 @@ static void sample_cpu_cleanup(struct opengpu_device *,const char *,unsigned);
 #include "opengpu_native_submit_fixture.c"
 #undef OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN
 #include "graphics_sample_kernel.h"
+#include "opengpu_fragment_publication_abi.h"
+#include "opengpu_storage_descriptor_abi.h"
 /* Test control peer only. Read production cleanup trace and acknowledge its
  * exact sequence; neither this ACK nor the synthetic coarse result proves
  * shader execution, GNY2 publication or image correctness. */
 static void sample_path(char *path,size_t bytes,const char *directory,const char *name)
 {int n=snprintf(path,bytes,"%s/%s",directory,name);assert(n>0 && (size_t)n<bytes);}
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+void graphics_sample_check_buffers(struct native_kernel_session *s,
+    const struct drm_opengpu_native_fragment_buffers *views, unsigned version)
+{
+    struct opengpu_sched_job *j = native_record(s, 0);
+    u32 job;
+    assert(j && !opengpu_private_snapshot_native_layered_job_address(j->native_owner, j->native_job_segment, &job));
+    u32 frame = test_read_va(s, job + 4 * OPENGPU_NATIVE_BINNED_JOB_JOB_FRAMEBASE_WORD);
+    u32 state = test_read_va(s, frame + 4 * OPENGPU_NATIVE_BINNED_FRAME_FRAME_STATES_BASE_WORD);
+    assert(test_read_va(s, state + 4 * OPENGPU_TYPED_FRAGMENT_STATE_IMAGE_VERSION_WORD) == 2);
+    u32 root = test_read_va(s, state + 4 * OPENGPU_TYPED_FRAGMENT_STATE_IMAGE_ADDRESS_WORD);
+    assert(test_read_va(s, root) == OPENGPU_FRAGMENT_PUBLICATION_MAGIC);
+    assert(test_read_va(s, root + 4 * OPENGPU_FRAGMENT_PUBLICATION_STORAGE_VERSION_WORD) == version);
+    assert(test_read_va(s, root + 4 * OPENGPU_FRAGMENT_PUBLICATION_COUNTER_VERSION_WORD) == version);
+    u32 table = test_read_va(s, root + 4 * OPENGPU_FRAGMENT_PUBLICATION_STORAGE_BASE_WORD);
+    u32 counter = test_read_va(s, root + 4 * OPENGPU_FRAGMENT_PUBLICATION_COUNTER_BASE_WORD);
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct drm_opengpu_compute_uniform_view *v = i < 2 ? &views->storage[i] : &views->counter;
+        struct native_original *original = original_handle(s, v->handle);
+        assert(original && original->refs > 1);
+        u32 d = i < 2 ? table + 4 * OPENGPU_STORAGE_DESCRIPTOR_WORDS * i : counter;
+        assert(test_read_va(s, d) == OPENGPU_STORAGE_DESCRIPTOR_MAGIC);
+        assert(test_read_va(s, d + 4 * OPENGPU_STORAGE_DESCRIPTOR_BINDING_WORD) == (i == 1));
+        assert(test_read_va(s, d + 4 * OPENGPU_STORAGE_DESCRIPTOR_READABLE_WORD) == 1);
+        assert(test_read_va(s, d + 4 * OPENGPU_STORAGE_DESCRIPTOR_WRITABLE_WORD) == (i != 0));
+        u32 start = test_read_va(s, d + 4 * OPENGPU_STORAGE_DESCRIPTOR_BASE_WORD);
+        assert(test_read_va(s, d + 4 * OPENGPU_STORAGE_DESCRIPTOR_LIMIT_WORD) == start + v->bytes);
+        for (unsigned offset = 0; offset < v->bytes; offset += 4) {
+            u32 expected;
+            memcpy(&expected, (u8 *)original->gem.vaddr + v->offset + offset, 4);
+            assert(test_read_va(s, start + offset) == expected);
+        }
+    }
+}
+
 static void sample_cpu_cleanup(struct opengpu_device *gpu,const char *directory,unsigned sequence)
 {
     (void)gpu;char path[4096],name[64];snprintf(name,sizeof(name),"cleanup-%u.trace",sequence);

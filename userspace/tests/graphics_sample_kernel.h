@@ -17,6 +17,8 @@ struct native_kernel_session *graphics_sample_session_create(unsigned,const stru
 /* Explicit CPU modeled control peer. Produces diagnostic captures, performs no
  * shader execution and cannot supply a held/retired GPU qualification receipt. */
 #ifndef OPENGPU_NATIVE_SAMPLE_GRAPHICS_LIVE
+void graphics_sample_check_buffers(struct native_kernel_session *,
+    const struct drm_opengpu_native_fragment_buffers *, unsigned version);
 int graphics_sample_cpu_capture(struct native_kernel_session *,const char *,struct native_graphics_source_record [2]);
 #else
 /* Explicit ordinary112 external transport only. Caller prepares exactly two

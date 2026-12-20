@@ -11,6 +11,8 @@ int opengpu_native_sample_context_runtime(struct pipe_context *,struct opengpu_n
 struct opengpu_native_sample_program;
 struct opengpu_native_tess_texture_link;
 struct opengpu_native_sample_program *opengpu_native_sample_program_create(struct pipe_context *,const void *,const void *);
+struct opengpu_native_sample_program *opengpu_native_sample_program_create_buffers(
+    struct pipe_context *,const void *,const void *);
 struct opengpu_native_sample_program *opengpu_native_sample_program_create_textured(struct pipe_context *,
     const void *,const void *,const struct opengpu_native_tess_texture_link *, bool allow_vertex_textures);
 void opengpu_native_sample_program_destroy(struct opengpu_native_sample_program *);
@@ -31,6 +33,8 @@ struct opengpu_native_sample_submit_sources {
     const struct drm_opengpu_joint_texture_bindings *textures;
     unsigned draw_count,state_count,in_syncobj,out_syncobj;
     unsigned feedback_id, feedback_flags;
+    const struct drm_opengpu_native_fragment_buffers *fragment_buffers;
+    bool fragment_buffer_bounds;
 };
 int opengpu_native_sample_graphics_submit(struct pipe_context *,const struct opengpu_native_sample_submit_sources *,uint64_t *);
 #endif
