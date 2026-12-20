@@ -520,6 +520,59 @@ python3 -B scripts/test_native_sample_graphics.py
 Run `python3 -B scripts/test_native_layered_submit.py` on macOS with
 Clang or Linux with a compiler supporting both native and `-m32` layouts.
 
+## Linked fragment buffer programs
+
+The private `opengpu_native_fragment_uniform_compile_buffers` entry accepts
+ordinary fragment ABI versions 4, 6 and 8. It returns the statically used
+native storage slots for reads, writes and atomics, and the counter indices
+read and updated. The program's linked storage block bindings map the slots
+to application views. These masks never authorize a memory access.
+
+The supported straight-line subset includes word and vector loads and
+stores, ten integer word atomics, and direct counter reads, increments
+and decrements. Component addressing prevents wraparound into a valid
+view. Counter decrement converts the hardware result to TGSI's old
+value. Discard, indirect resource selection, texture combinations and
+unsupported memory qualifiers are rejected. Legacy entry points do not
+enable buffer operations.
+
+The Linux Mesa tests checked 12 programs on each ABI with and without
+resource grants. They also checked malformed packets, counter indices,
+undeclared slots and untouched outputs on failure. A linked ESSL 3.10
+fragment shader read storage binding 3, added the value atomically to
+binding 1 and used counter 3 to select a distinct output word per lane.
+Mesa assigned slots 0 and 1 to those bindings. The two-CU test executed
+the complete 68-word ABI4 program with four invocations per CU at a
+physical capacity of 128 threads per CU. Each task had its own tables
+and original data. The test checked the sums, all old values, counter
+indices, indexed stores, color and control arrays and guard bytes.
+A wrong binding identity trapped before any write.
+
+These checks cover a compiler-only Mesa profile and routed RTL tasks.
+They do not submit the linked shader through a public graphics context.
+Public limits and the default compiler remain unchanged.
+
+Use the Mesa environment in [local qualification](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+Run the first commands in Linux with the output directory shared with
+the RTL checkout. The optional property supplies the unmodified program.
+
+```sh
+out="$PWD/.artifacts/linked-fs"
+python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \
+  --native-kernel-root "$PWD" --build "$out"
+python3 -B scripts/test_gallium_compute_atomics.py --sanitize --build "$out-compute"
+python3 -B scripts/test_prepare_owner_executor.py
+```
+
+```sh
+sbt -J-Xmx7G -J-Xss6M -Dopengpu.simJobs=4 -Dopengpu.simLowMem=1 \
+  -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  -Dopengpu.simHierarchy=GpuComputeUnit,Fp32PrimitiveRasterEngine,Rgba8BlendFmaEngine \
+  -Dopengpu.linkedFragmentBufferWords="$PWD/.artifacts/linked-fs/glsl/buffers.words" \
+  'testOnly opengpu.system.GpuSystemFragmentBuffersSpec'
+sbt 'testOnly opengpu.system.GpuSystemFragmentBuffersSpec'
+```
+
 ## Cached image-store publication
 
 A private-cache reader that joins an already-published L2 miss must still be
@@ -617,8 +670,8 @@ buffers only to its fragment client. The tessellation router passes the
 native client's grants and clears the separate patch owner's grants.
 The layered path has router and preflight coverage. The end-to-end buffer
 draw used the ordinary path. The [Linux snapshot checks](#private-linux-fragment-buffer-snapshots)
-cover publication separately. Compiler lowering and public API limits
-remain open.
+cover publication separately. [Linked fragment programs](#linked-fragment-buffer-programs)
+exercise the private compiler. Public API limits remain unchanged.
 
 ```sh
 sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
