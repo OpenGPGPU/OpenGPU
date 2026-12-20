@@ -1502,7 +1502,7 @@ int opengpu_native_fragment_emit_metadata(const void *tokens,unsigned token_word
 
 static int compile_ordinary_fragment(const void *tokens,unsigned token_words,unsigned version,
     bool fragment_interpolation,uint64_t center_inputs,const struct opengpu_native_tess_texture_link *textures,
-    struct opengpu_native_ordinary_fragment *out,struct opengpu_native_fragment_buffer_usage *usage)
+    struct opengpu_native_ordinary_fragment *out,bool buffers)
 {
     struct tgsi_header header;
     const bool per_sample=version==OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_SAMPLE;
@@ -1525,7 +1525,8 @@ static int compile_ordinary_fragment(const void *tokens,unsigned token_words,uns
         .requires_sample_owner=per_sample,.thread_capacity=sample.capacity,
         .varying_slots=layout.varyings,.color_slots=layout.colors}};
     struct opengpu_native_uniform_program program;
-    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0,NULL,false,usage))return -1;
+    if(emit_mode(tokens,&layout,&program,0,&compiled.program.metadata,textures,fragment_interpolation,&compiled,0,NULL,false,
+        buffers ? &compiled.buffers : NULL))return -1;
     if(center_inputs&~compiled.center_varyings)return -1;
     compiled.program.metadata.flat_mask&=program.varying_mask;
     compiled.program.metadata.centroid_mask&=program.varying_mask;
@@ -1535,20 +1536,15 @@ static int compile_ordinary_fragment(const void *tokens,unsigned token_words,uns
     return 0;
 }
 int opengpu_native_fragment_uniform_compile_buffers(const void *tokens,unsigned token_words,unsigned version,
-    bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out,
-    struct opengpu_native_fragment_buffer_usage *usage)
+    bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out)
 {
-    struct opengpu_native_fragment_buffer_usage captured;
-    if (!usage || compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,
-        center_inputs,NULL,out,&captured)) return -1;
-    *usage = captured;
-    return 0;
+    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,NULL,out,true);
 }
 
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
     bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *out)
 {
-    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,NULL,out,NULL);
+    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,NULL,out,false);
 }
 
 static struct opengpu_native_tess_texture_link direct_texture_slots(const struct opengpu_native_tess_texture_link *linked)
@@ -1569,7 +1565,7 @@ int opengpu_native_fragment_uniform_compile_direct_textures(const void *tokens,u
     const struct opengpu_native_tess_texture_link *linked,struct opengpu_native_ordinary_fragment *out)
 {
     const struct opengpu_native_tess_texture_link textures = direct_texture_slots(linked);
-    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,&textures,out,NULL);
+    return compile_ordinary_fragment(tokens,token_words,version,fragment_interpolation,center_inputs,&textures,out,false);
 }
 int opengpu_native_fragment_uniform_compile_v2(const void *tokens,unsigned token_words,
     const struct opengpu_native_fragment_reflection_v2 *r,const struct opengpu_native_fragment_config_v2 *c,

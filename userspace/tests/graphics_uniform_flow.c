@@ -1010,9 +1010,9 @@ static void linked_fragment_buffers(const char *directory)
     assert(p);
     const struct tgsi_token *tokens = graphics_uniform_tokens(p, 1);
     struct opengpu_native_ordinary_fragment f;
-    struct opengpu_native_fragment_buffer_usage u;
     assert(!opengpu_native_fragment_uniform_compile_buffers(
-        tokens, tgsi_num_tokens(tokens), 4, false, 0, &f, &u));
+        tokens, tgsi_num_tokens(tokens), 4, false, 0, &f));
+    const struct opengpu_native_fragment_buffer_usage u = f.buffers;
     assert(u.reads == 3 && u.writes == 2 && u.atomics == u.writes);
     assert(u.counter_reads == 8 && u.counter_writes == 8);
     assert(graphics_fragment_storage_binding(p, 0) == 3);
@@ -1038,14 +1038,11 @@ static void linked_fragment_buffers(const char *directory)
 static void reject_fragment_buffers(const struct tgsi_token *tokens, unsigned n)
 {
     struct opengpu_native_ordinary_fragment f;
-    struct opengpu_native_fragment_buffer_usage u;
     memset(&f, 0x5a, sizeof f);
-    memset(&u, 0x3c, sizeof u);
-    unsigned char before[sizeof f], masks[sizeof u];
+    unsigned char before[sizeof f];
     memcpy(before, &f, sizeof f);
-    memcpy(masks, &u, sizeof u);
-    assert(opengpu_native_fragment_uniform_compile_buffers(tokens, n, 4, false, 0, &f, &u));
-    assert(!memcmp(before, &f, sizeof f) && !memcmp(masks, &u, sizeof u));
+    assert(opengpu_native_fragment_uniform_compile_buffers(tokens, n, 4, false, 0, &f));
+    assert(!memcmp(before, &f, sizeof f));
 }
 
 static void native_fragment_buffer_programs(void)
@@ -1067,7 +1064,6 @@ static void native_fragment_buffer_programs(void)
     };
     struct tgsi_token tokens[256];
     struct opengpu_native_ordinary_fragment f;
-    struct opengpu_native_fragment_buffer_usage u;
     for (unsigned test = 0; test < 12; ++test) {
         char program[256];
         if (test >= 2)
@@ -1080,7 +1076,8 @@ static void native_fragment_buffer_programs(void)
         assert(opengpu_native_fragment_uniform_compile_ordinary(tokens, n, 4, false, 0, &f));
         reject_fragment_buffers(tokens, n - 1);
         for (unsigned v = 4; v <= 8; v += 2) {
-            assert(!opengpu_native_fragment_uniform_compile_buffers(tokens, n, v, false, 0, &f, &u));
+            assert(!opengpu_native_fragment_uniform_compile_buffers(tokens, n, v, false, 0, &f));
+            const struct opengpu_native_fragment_buffer_usage u = f.buffers;
             assert(u.reads == (test == 0 ? 1u : test == 1 ? 0u : 8u));
             assert(u.writes == (test == 0 ? 4u : test == 1 ? 0u : 8u));
             assert(u.atomics == (test >= 2 ? 8u : 0u));

@@ -63,6 +63,7 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_c
             program->shader[1].varying_mask=metadata->varying_mask;
             program->shader[1].color_mask=metadata->output_color_mask;
             program->shader[1].samplers=ordinary->samplers;
+            program->buffers=ordinary->buffers;
             program->fragment_version=metadata->abi_version;
             program->fragment_writes_depth=metadata->writes_depth;
             program->fragment_centroid_mask=metadata->centroid_mask;
@@ -148,21 +149,17 @@ struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_b
 {
     struct opengpu_native_runtime runtime;
     struct opengpu_native_ordinary_fragment fragment;
-    struct opengpu_native_fragment_buffer_usage usage;
     if (!pipe || !vs || !fs || !words) { errno = EINVAL; return NULL; }
     int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
     if (!opengpu_has_native_fragment_buffers(fd)) { errno = EOPNOTSUPP; return NULL; }
     if (opengpu_native_runtime_query(fd, &runtime)) return NULL;
     if (opengpu_native_fragment_uniform_compile_buffers(fs, words,
             OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,
-            false, 0, &fragment, &usage)) {
+            false, 0, &fragment)) {
         errno = ENOTSUP;
         return NULL;
     }
-    struct opengpu_native_graphics_program *program =
-        opengpu_native_graphics_program_create_checked(pipe, vs, fs, &runtime, &fragment, false);
-    if (program) program->buffers = usage;
-    return program;
+    return opengpu_native_graphics_program_create_checked(pipe, vs, fs, &runtime, &fragment, false);
 }
 
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create(
