@@ -90,7 +90,7 @@ class StorageAtomicVectorCuServiceSpec extends AnyFlatSpec {
           }
           d.clock.step(); cycle += 1
         }
-        def issue(fn: Int): Unit = {
+        def issue(fn: Int, offsets: Seq[BigInt] = Seq.fill(4)(BigInt(12))): Unit = {
           val q = d.io.in.bits; q.poke(0.U.asTypeOf(q))
           q.issued.decode.instruction.poke(
             ((BigInt(fn) << 26) | (BigInt(1) << 25) | (if (fn == 24) BigInt(0)
@@ -99,7 +99,8 @@ class StorageAtomicVectorCuServiceSpec extends AnyFlatSpec {
           q.issued.decode.warpId.poke(1.U); q.issued.decode.pc.poke(0x100.U); q.issued.decode.activeMask.poke(15.U)
           q.executionMask.poke(15.U); q.sideEffectMask.poke(15.U)
           for (i <- 0 until 4) {
-            q.issued.vs1Data(i).poke((if (fn == 24) 1 else 0).U); q.issued.vs2Data(i).poke((if (fn == 24) 0 else 12).U);
+            q.issued.vs1Data(i).poke((if (fn == 24) 1 else 0).U)
+            q.issued.vs2Data(i).poke((if (fn == 24) BigInt(0) else offsets(i)).U)
             q.issued.oldVdData(i).poke((100 + i).U)
           }
           d.io.in.valid.poke(true.B); assert(d.io.in.ready.peek().litToBoolean); tick(); d.io.in.valid.poke(false.B)
@@ -120,11 +121,14 @@ class StorageAtomicVectorCuServiceSpec extends AnyFlatSpec {
           }
           d.io.commit.ready.poke(true.B); tick(); d.io.commit.ready.poke(false.B)
         }
-        issue(24)
-        var setup = 0; while (!d.io.commit.valid.peek().litToBoolean && setup < 100) { tick(); setup += 1 };
-        d.io.commit.valid.expect(true.B)
-        d.io.commit.bits.writesScalar.expect(true.B); d.io.commit.ready.poke(true.B); tick();
-        d.io.commit.ready.poke(false.B)
+        def setupOperands(): Unit = {
+          issue(24)
+          var setup = 0; while (!d.io.commit.valid.peek().litToBoolean && setup < 100) { tick(); setup += 1 }
+          d.io.commit.valid.expect(true.B)
+          d.io.commit.bits.writesScalar.expect(true.B); d.io.commit.ready.poke(true.B); tick()
+          d.io.commit.ready.poke(false.B)
+        }
+        setupOperands()
         issue(25)
         val faulted = denied || walkFault || dataFault
         if (faulted) complete(Seq.empty, fault = true)
@@ -137,6 +141,16 @@ class StorageAtomicVectorCuServiceSpec extends AnyFlatSpec {
                                                                                                               ) 0
                                                                                                               else 4)
         )
+        d.io.kernelCompletion.poke(true.B); tick(); d.io.kernelCompletion.poke(false.B); d.io.busy.expect(false.B)
+        task.enabled.poke(true.B); task.table.base.poke(0x8000.U); task.table.version.poke(2.U)
+        d.io.satp.poke(satp.U); d.io.kernelStart.poke(true.B); tick(); d.io.kernelStart.poke(false.B)
+        task.table.version.poke(1.U); d.io.satp.poke(0.U)
+        setupOperands()
+        issue(25, Seq(32, 12, BigInt("fffffffc", 16), 12))
+        if (faulted) complete(Seq.empty, fault = true)
+        else complete(Seq(0, 4, 0, 5))
+        assert(atomics == (if (faulted) 0 else 6) && counters(3) == atomics)
+        assert(replies.isEmpty && atomicReplies.isEmpty)
         d.io.kernelCompletion.poke(true.B); tick(); d.io.kernelCompletion.poke(false.B); d.io.busy.expect(false.B)
       }
     }

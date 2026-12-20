@@ -115,27 +115,40 @@ class StorageVectorCuServiceSpec extends AnyFlatSpec {
       def until(label: String)(f: => Boolean): Unit = {
         var n = 0; while (!f && n < 1000) { tick(); n += 1 }; assert(f, s"$label timed out")
       }
-      def issue(fn: Int): Unit = {
+      def issue(fn: Int, offsets: Seq[Int] = Seq(0, 4), firstValue: Int = 11): Unit = {
         val q = d.io.in.bits; q.poke(0.U.asTypeOf(q))
         q.issued.decode.instruction
           .poke(((BigInt(fn) << 26) | (BigInt(1) << 25) | 0x2b | (if (fn == 15) 5 << 7 else 0)).U)
         q.issued.decode.warpId.poke(0.U); q.issued.decode.pc.poke(0x100.U); q.issued.decode.activeMask.poke(3.U)
         q.executionMask.poke(3.U); q.sideEffectMask.poke(3.U)
         for (i <- 0 until 2) {
-          q.issued.vs1Data(i).poke((if (fn == 14) 11 + i else i).U); q.issued.vs2Data(i).poke((4 * i).U)
+          q.issued.vs1Data(i).poke((if (fn == 14) firstValue + i else i).U)
+          q.issued.vs2Data(i).poke(offsets(i).U); q.issued.oldVdData(i).poke("hdeadbeef".U)
         }
         d.io.in.valid.poke(true.B); until("instruction admission")(d.io.in.ready.peek().litToBoolean); tick();
         d.io.in.valid.poke(false.B)
       }
-      def commit(load: Boolean): Unit = {
+      def commit(load: Boolean, values: Seq[Int] = Seq(11, 12)): Unit = {
         until("commit")(d.io.commit.valid.peek().litToBoolean); d.io.fault.valid.expect(false.B)
         d.io.commit.bits.writesVd.expect(load.B); d.io.commit.bits.writesScalar.expect((!load).B)
-        if (load) { d.io.commit.bits.writeback.data(0).expect(11.U); d.io.commit.bits.writeback.data(1).expect(12.U) }
+        if (load) values.indices.foreach(i => d.io.commit.bits.writeback.data(i).expect(values(i).U))
         val held = d.io.commit.bits.peek().litValue; tick(); assert(d.io.commit.bits.peek().litValue == held)
         d.io.commit.ready.poke(true.B); tick(); d.io.commit.ready.poke(false.B)
       }
       issue(14); commit(load = false); issue(16); commit(load = false); issue(15); commit(load = true)
       assert(descriptors == 4 && stores == 2 && loads == 2 && pending.isEmpty)
+      d.io.kernelCompletion.poke(true.B); tick(); d.io.kernelCompletion.poke(false.B)
+      d.io.task.table.version.poke(2.U); d.io.kernelStart.poke(true.B); tick(); d.io.kernelStart.poke(false.B)
+      d.io.task.table.version.poke(1.U)
+      // Either lane may miss its view. A rejected first lane must not
+      // suppress the second, and no lane can inherit old register data.
+      issue(14, firstValue = 21); commit(load = false)
+      issue(16, Seq(256, 4)); commit(load = false)
+      issue(15, Seq(256, 4)); commit(load = true, values = Seq(0, 22))
+      issue(15, Seq(0, 256)); commit(load = true, values = Seq(11, 0))
+      issue(15, Seq(256, 256)); commit(load = true, values = Seq(0, 0))
+      assert(descriptors == 12 && stores == 3 && loads == 4 && pending.isEmpty)
+      assert(bytes.size == 8 && bytes(0x10000) == 11 && bytes(0x11004) == 22)
       failLane1 = true; issue(15)
       until("fault commit")(d.io.commit.valid.peek().litToBoolean)
       for (_ <- 0 until 3) {
