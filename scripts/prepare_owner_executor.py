@@ -148,6 +148,7 @@ SAMPLE_CHECKERS = (
     'userspace/gallium/opengpu_native_fs_emit.c', 'userspace/gallium/opengpu_native_fs_emit.h',
     'userspace/gallium/opengpu_native_uniform_emit.c', 'userspace/gallium/opengpu_native_uniform_emit.h',
     'userspace/gallium/opengpu_native_tess_uniform_emit.h', 'userspace/gallium/opengpu_native_texture_tgsi.h',
+    'userspace/gallium/opengpu_buffer_tgsi.h',
     'userspace/gallium/opengpu_native_fragment_emit_internal.h',
     'userspace/gallium/opengpu_native_fragment_v2.c', 'userspace/gallium/opengpu_native_fragment_v2.h',
     'userspace/gallium/opengpu_native_fragment_reflection_v2.h',
