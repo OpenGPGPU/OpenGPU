@@ -412,6 +412,56 @@ sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
   'testOnly opengpu.system.GpuSystemStorageSpec opengpu.system.GpuSystemAtomicCounterSpec opengpu.system.GpuSystemStorageAtomicSpec'
 ```
 
+## GIR2 fragment publication
+
+With `fragmentBuffersAvailable`, GFS1 words 13 and 14 select a version 2
+publication and its 64-byte aligned address. The 64-byte GIR2 root has magic
+`0x47495202` and version 2. Words 3–6 retain the GIR1 identity and fragment
+stage. The reference and root versions must match. GIR1 still requires all of
+words 11–15 to be zero, and a reader with the option disabled rejects a GIR2
+reference before fetching the root.
+
+| Words | Meaning |
+| --- | --- |
+| 7–10 | Optional image table with the GIR1 version, base and exclusive limit. All zeros disable it. |
+| 11–12 | Storage table version and base for four 64-byte GSB1 slots. |
+| 13–14 | Counter table version and base for one 64-byte GSB1 slot. |
+| 15 | Reserved zero. |
+
+At least one buffer table must be present. Version 0 requires a zero base,
+version 1 selects strict access and version 2 selects bounded shader offsets.
+The independent table versions never relax descriptor or address checks.
+The reader computes the exclusive limits in 33 bits, requires aligned,
+disjoint root and table intervals and checks the identity and stage before
+publishing any task. The state reader checks the state arena, every active
+scratch view and the early-depth promise. It re-reads the root on cache hits.
+The replay owner retains all grants alongside the selected primitive state.
+The C encoder leaves its destination unchanged on failure.
+
+All 38 cases in the four suites below passed. They cover exact 4 GiB ends,
+wrap, overlap, canonical encoding, versions, stage and generation mismatch,
+cache hits, read failures, cancellation, drain and reuse. A 4×4 replay rejected
+a stale root before render and held a valid image and both buffer tables
+unchanged at a stalled CU offer even after the backing root changed. The
+Linux C fixture passed ASan and UBSan. These checks end at the launch
+interface. The publisher still owns descriptor contents, allocation
+provenance, physical alias checks and VM retention through completion.
+Public context versions and resource limits are unchanged.
+
+```sh
+sbt -J-Xmx6G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+  -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 \
+  -Dopengpu.simReleaseHeap=1 'set Test / parallelExecution := false' \
+  'runMain opengpu.elaboration.EmitTypedFragmentStateAbi --check' \
+  'runMain opengpu.elaboration.EmitShaderImagePublicationAbi --check' \
+  'runMain opengpu.elaboration.EmitShaderImagePublicationAbi --fragment-buffers --check' \
+  'testOnly opengpu.graphics.ShaderImagePublicationReaderSpec opengpu.graphics.TypedFragmentImageStateReaderSpec opengpu.graphics.TypedFragmentStateReaderSpec opengpu.graphics.TypedReplayFragmentImageElaborationSpec'
+docker run --rm --network none -v "$PWD/driver:/src/driver:ro" -w /src \
+  gpu-gtk-ci-check-full sh -ec 'cc -std=c11 -Wall -Wextra -Werror -pedantic \
+  -fsanitize=address,undefined -fno-sanitize-recover=all \
+  driver/tests/opengpu_fragment_image_publication_abi_test.c -o /tmp/gir-test && /tmp/gir-test'
+```
+
 ## Cached image-store publication
 
 A private-cache reader that joins an already-published L2 miss must still be
