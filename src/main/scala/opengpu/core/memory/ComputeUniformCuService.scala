@@ -11,6 +11,7 @@ import opengpu.graphics.{GraphicsWorkIdentity, ShaderUniformExecuteUnit, ShaderU
 /** Immutable compute uniform publication, retained through task completion. */
 class ComputeUniformTask extends Bundle {
   val enabled = Bool()
+  val robustBlocks = Bool()
   val resources = new ShaderUniformResources
   val identity = new GraphicsWorkIdentity
   val privateBase = UInt(32.W)
@@ -45,7 +46,7 @@ class ComputeUniformCuService(config: GpuConfig = GpuConfig()) extends Module {
   })
   private val task = RegInit(0.U.asTypeOf(new ComputeUniformTask))
   private val satp = RegInit(0.U(32.W))
-  private val execute = Module(new ShaderUniformExecuteUnit(config, 2))
+  private val execute = Module(new ShaderUniformExecuteUnit(config, 2, allowRobustBlocks = true))
   private val translation = Module(new TranslatedLineClient(config, 1, preserveCachePolicy = true))
   private val translationPageFault = RegInit(false.B)
   when(io.kernelStart) {
@@ -65,6 +66,7 @@ class ComputeUniformCuService(config: GpuConfig = GpuConfig()) extends Module {
   io.vectorIn.ready := execute.io.vectorIn.ready && !io.kernelStart
   io.commit <> execute.io.commit; io.vectorCommit <> execute.io.vectorCommit
   execute.io.resources := task.resources
+  execute.io.robustBlocks.get := task.enabled && task.robustBlocks
   when(!task.enabled) { execute.io.resources.version := 0.U; execute.io.resources.address := 0.U }
   execute.io.identity := task.identity
   execute.io.privateBase := task.privateBase; execute.io.privateLimit := task.privateLimit

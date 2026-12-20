@@ -143,7 +143,8 @@ object ComputeUniformCommandMmioRegs {
   val MAGIC = base + 32
   val end = base + 36
   val magic = BigInt("47554d01", 16)
-  val controlMask = BigInt("00000301", 16)
+  val robustBlocksBit = 10
+  val controlMask = BigInt("00000301", 16).setBit(robustBlocksBit)
 }
 
 /** Internal compute texture publication staging; not an API capability. */
@@ -469,6 +470,7 @@ class GpuCommandMmio(
     uniform.enabled := words(0)(0) && (opcode === opengpu.command.GpuCommandOpcode.kernel ||
       opcode === opengpu.command.GpuCommandOpcode.kernelIndirect)
     uniform.resources.version := words(0)(9, 8)
+    uniform.robustBlocks := uniform.enabled && words(0)(ComputeUniformCommandMmioRegs.robustBlocksBit)
     uniform.resources.address := words(1)
     uniform.identity.context := words(2)
     uniform.identity.pass := words(3)

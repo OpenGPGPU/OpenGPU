@@ -24,7 +24,8 @@ class ShaderUniformExecuteUnit(
     config: GpuConfig = GpuConfig(),
     stage: Int = 0,
     geometryAvailable: Boolean = false,
-    tessellationAvailable: Boolean = false
+    tessellationAvailable: Boolean = false,
+    allowRobustBlocks: Boolean = false
 ) extends Module {
   require(
     stage >= 0 && (stage <= 2 || stage == GeometryUniformResources.stage && geometryAvailable || TessellationUniformResources
@@ -37,6 +38,7 @@ class ShaderUniformExecuteUnit(
     val commit = Decoupled(new ScalarCommitRequest(config))
     val vectorCommit = Decoupled(new VectorCommitRequest(config))
     val resources = Input(new ShaderUniformResources); val identity = Input(new GraphicsWorkIdentity)
+    val robustBlocks = if (allowRobustBlocks) Some(Input(Bool())) else None
     val privateBase = Input(UInt(32.W)); val privateLimit = Input(UInt(33.W))
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
@@ -47,7 +49,7 @@ class ShaderUniformExecuteUnit(
   private object State extends ChiselEnum { val idle, next, offer, waitResult, commit = Value }
   private val phase = RegInit(State.idle); private val vector = RegInit(false.B);
   private val preferVector = RegInit(true.B)
-  private val request = Reg(new ShaderUniformLoadRequest)
+  private val request = Reg(new ShaderUniformLoadRequest(allowRobustBlocks))
   private val warp = Reg(UInt(config.warpIdWidth.W)); private val rd = Reg(UInt(5.W)); private val pc = Reg(UInt(32.W))
   private val active = Reg(UInt(config.lanes.W)); private val remaining = Reg(UInt(config.lanes.W))
   private val lane = Reg(UInt(math.max(1, log2Ceil(config.lanes)).W))
@@ -57,7 +59,9 @@ class ShaderUniformExecuteUnit(
   private val faultValid = RegInit(false.B); private val faultAddress = Reg(UInt(32.W));
   private val started = RegInit(false.B)
   private val faultMask = RegInit(0.U(config.lanes.W))
-  private val load = Module(new ShaderUniformLoadUnit(config, stage, geometryAvailable, tessellationAvailable))
+  private val load = Module(
+    new ShaderUniformLoadUnit(config, stage, geometryAvailable, tessellationAvailable, allowRobustBlocks)
+  )
   io.memoryRequest <> load.io.memoryRequest; load.io.memoryResponse <> io.memoryResponse
   private val chooseVector = io.vectorIn.valid && (!io.in.valid || preferVector)
   io.in.ready := phase === State.idle && !io.cancel && !chooseVector
@@ -89,6 +93,7 @@ class ShaderUniformExecuteUnit(
       when(io.in.fire || io.vectorIn.fire) {
         assert(!load.io.busy, "uniform instruction abandoned a load owner")
         request := 0.U.asTypeOf(request); request.resources := io.resources; request.identity := io.identity
+        request.robustBlocks.foreach(_ := io.robustBlocks.get)
         request.privateBase := io.privateBase; request.privateLimit := io.privateLimit
         status := 0.U; source := 0.U; faultValid := false.B; faultAddress := 0.U; scalarData := 0.U; started := false.B;
         phase := State.next

@@ -38,17 +38,21 @@ class GpuCommandMmioComputeUniformSpec extends AnyFlatSpec {
           GpuCommandMmioRegs.OPCODE,
           if (id == 1) GpuCommandOpcode.kernel.litValue else GpuCommandOpcode.kernelIndirect.litValue
         )
-        access(d, R.CONTROL, 0x101); access(d, R.ROOT, id * 0x1000); access(d, R.CONTEXT, 7 + id)
+        access(d, R.CONTROL, if (id == 1) 0x101 else 0x501); access(d, R.ROOT, id * 0x1000);
+        access(d, R.CONTEXT, 7 + id)
         access(d, R.PASS, 11 + id); access(d, R.GENERATION, 13 + id); access(d, R.PRIVATE_BASE, id * 0x1000 + 0x400)
         access(d, R.PRIVATE_LIMIT_LO, if (id == 1) 0 else id * 0x1000 + 0x800);
         access(d, R.PRIVATE_LIMIT_HI, if (id == 1) 1 else 0)
         access(d, GpuCommandMmioRegs.SUBMIT, 1)
       }
       stage(1); stage(2); access(d, R.ROOT, 0x9000); access(d, R.CONTROL, 0x103, ok = false)
+      access(d, R.CONTROL, 0x901, ok = false)
+      assert(access(d, R.CONTROL, write = false) == 0x501)
       access(d, R.PRIVATE_LIMIT_HI, 2, ok = false); access(d, R.MAGIC, 0, ok = false)
       for (id <- 1 to 2) {
         d.io.command.valid.expect(true.B); val u = d.io.command.bits.computeUniform.get
         u.enabled.expect(true.B); u.resources.version.expect(1.U); u.resources.address.expect((id * 0x1000).U)
+        u.robustBlocks.expect((id == 2).B)
         u.identity.context.expect((7 + id).U); u.identity.pass.expect((11 + id).U);
         u.identity.generation.expect((13 + id).U)
         u.privateBase.expect((id * 0x1000 + 0x400).U)
@@ -57,7 +61,7 @@ class GpuCommandMmioComputeUniformSpec extends AnyFlatSpec {
         access(d, GpuCommandMmioRegs.VECTOR_SATP, 0x80000001L, ok = false)
         d.io.command.ready.poke(true.B); d.clock.step(); d.io.command.ready.poke(false.B)
       }
-      access(d, R.CONTROL, 0x101); access(d, GpuCommandMmioRegs.RESET, 1)
+      access(d, R.CONTROL, 0x501); access(d, GpuCommandMmioRegs.RESET, 1)
       assert(access(d, R.CONTROL, write = false) == 0)
     }
   }

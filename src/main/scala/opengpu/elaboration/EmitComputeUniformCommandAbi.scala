@@ -6,7 +6,7 @@ object EmitComputeUniformCommandAbi {
   def main(args: Array[String]): Unit = {
     require(args.isEmpty || args.toSeq == Seq("--check"))
     val r = ComputeUniformCommandMmioRegs
-    require(r.controlMask == BigInt("301", 16))
+    require(r.controlMask == BigInt("701", 16))
     val fields = Seq(
       "CONTROL",
       "ROOT",
@@ -26,7 +26,8 @@ object EmitComputeUniformCommandAbi {
       base = r.base,
       end = r.end,
       magic = r.magic,
-      fields = fields
+      fields = fields,
+      controlBits = Seq("ROBUST_BLOCKS" -> r.robustBlocksBit)
     )
     EmitCommandAbi.emit(args, "driver/opengpu_compute_uniform_command_abi.h", header)
   }

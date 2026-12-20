@@ -6,8 +6,9 @@ import opengpu.config.{CachePolicy, GpuConfig}
 import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse}
 import opengpu.util.BlockPrefixAdder
 
-class ShaderUniformLoadRequest extends Bundle {
+class ShaderUniformLoadRequest(allowRobustBlocks: Boolean = false) extends Bundle {
   val resources = new ShaderUniformResources; val identity = new GraphicsWorkIdentity
+  val robustBlocks = if (allowRobustBlocks) Some(Bool()) else None
   val block = UInt(32.W); val offset = UInt(32.W); val tag = UInt(32.W)
 
   /** Empty is canonically (0,0); otherwise forbid visible resource overlap with this task's private input/output
@@ -31,8 +32,10 @@ class ShaderUniformLoadUnit(
     config: GpuConfig = GpuConfig(),
     stage: Int = 0,
     geometryAvailable: Boolean = false,
-    tessellationAvailable: Boolean = false
+    tessellationAvailable: Boolean = false,
+    allowRobustBlocks: Boolean = false
 ) extends Module {
+  require(!allowRobustBlocks || stage == 2, "only GUM1 publishes a compute block bounds policy")
   require(
     stage >= 0 && (stage <= 2 || stage == GeometryUniformResources.stage && geometryAvailable || TessellationUniformResources
       .isStage(stage) && tessellationAvailable),
@@ -43,7 +46,8 @@ class ShaderUniformLoadUnit(
   private val resourceVersion =
     if (tessellation) TessellationUniformResources.version else if (geometry) GeometryUniformResources.version else 1
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new ShaderUniformLoadRequest)); val out = Decoupled(new ShaderUniformLoadResult)
+    val in = Flipped(Decoupled(new ShaderUniformLoadRequest(allowRobustBlocks)));
+    val out = Decoupled(new ShaderUniformLoadResult)
     val memoryRequest = Decoupled(new ComputeMemoryRequest(config, 64, 1))
     val memoryResponse = Flipped(Decoupled(new ComputeMemoryResponse(64, 1)))
     val cancel = Input(Bool()); val busy = Output(Bool())
@@ -52,7 +56,7 @@ class ShaderUniformLoadUnit(
     val idle, check, readRoot, verifyRoot, readBinding, verifyBinding, address, checkAddress, readData, finish,
         complete = Value
   }
-  private val phase = RegInit(State.idle); private val request = Reg(new ShaderUniformLoadRequest)
+  private val phase = RegInit(State.idle); private val request = Reg(new ShaderUniformLoadRequest(allowRobustBlocks))
   private val root = Reg(new ShaderUniformRootRecord(if (tessellation) 3 else if (stage >= 2) 2 else 1))
   private val binding = Reg(
     new ShaderUniformBindingRecord(if (tessellation) 6 else if (geometry) 4 else if (stage == 2) 3 else 2)
@@ -235,10 +239,15 @@ class ShaderUniformLoadUnit(
     is(State.address) { wideAddress := addressSum.io.sum; phase := State.checkAddress }
     is(State.checkAddress) {
       when(stop) { phase := State.finish }
-        .elsewhen(
-          wideAddress >= (BigInt(1) << 32).U || endSum.io.sum > binding.limit ||
-            dataLine < binding.allocationBase || dataLine.pad(33) + 64.U > binding.allocationLimit
-        ) { fail(2.U, 3.U); phase := State.finish }
+        .elsewhen(wideAddress >= (BigInt(1) << 32).U || endSum.io.sum > binding.limit) {
+          // A validated uniform block may opt into zero on a logical miss.
+          // The default-uniform view and physical line protection stay strict.
+          when(isDefault || !request.robustBlocks.getOrElse(false.B)) { fail(2.U, 3.U) }
+          phase := State.finish
+        }
+        .elsewhen(dataLine < binding.allocationBase || dataLine.pad(33) + 64.U > binding.allocationLimit) {
+          fail(2.U, 3.U); phase := State.finish
+        }
         .otherwise { beginRead(dataLine, State.readData) }
     }
     is(State.readData) { when((stop || issued) && !offered && !pending) { phase := State.finish } }
