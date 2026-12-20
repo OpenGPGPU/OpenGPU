@@ -8,33 +8,39 @@ from native_sample_owner_oracle import (GALLIUM_SAMPLE_IDENTITY, ROOT, catalog_f
 from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE
 
 
-def fragment_buffer_views(initial, space, writable, root, views):
-    """Walk the read-only GIR2 publication and all three original storage windows."""
+def fragment_buffer_views(initial, space, writable, root, buffers):
+    """Walk the read-only GIR2 publication and all five original buffer views."""
     ident = GALLIUM_SAMPLE_IDENTITY
-    require(root and root % 64 == 0 and len(views) == 3, 'missing GLES fragment buffer views')
+    bindings, views = buffers['bindings'], buffers['views']
+    require(root and root % 64 == 0 and len(views) == 5 and all(type(i) is int for i in bindings) and
+            sorted(bindings) == [0, 1, 2, 3], 'missing GLES fragment buffer views or linked block indices')
     publication = struct.unpack('<16I', space.read(root, 64))
     storage, counter = publication[12], publication[14]
-    require(publication == (0x47495202, 64, 2, *ident, 1, 0, 0, 0, 0, 1, root + 64, 1, root + 320, 0)
-            and not any(space.read(storage + 128, 128)), 'invalid GIR2 root or nonempty unused SSBO descriptor')
+    require(publication == (0x47495202, 64, 2, *ident, 1, 0, 0, 0, 0, 1, root + 64, 1, root + 320, 0),
+            'invalid GLES fragment GIR2 publication')
     private = space.physical(root, 384)
     require(all(end <= private or start >= private + 384 for start, end in writable),
             'GIR2 must be private read-only memory')
     bases = []
     pages = set()
-    # Mesa indexes the shader's active blocks in declaration order. GL SSBO
-    # bindings 3 and 1 become device slots 0 and 1. The counter has its own table.
-    for index, (address, offset, length, seed, relative) in enumerate((
-            (storage, 256, 16, 7, 0), (storage + 64, 256, 32, 11, 0), (counter, 16, 32, 0, 12))):
+    # Device slots follow the linked resource index, independent of the
+    # source declaration order and of the application's GL binding points.
+    seeds = ((5,), (11,), (2,), (7,), (1, 9, 11, 3, 14, 6, 12, 0))
+    for index, binding in enumerate([*bindings, 4]):
+        seed = seeds[binding]
+        address = counter if index == 4 else storage + 64 * index
+        offset = 16 if index == 4 else 256
+        length = 32 if binding in (1, 4) else 16
         view = views[index]
         page, size = original_gem(initial, view['allocation'])
-        write = index != 0
+        write = binding in (1, 4)
         require(view['offset'] == offset and view['bytes'] == length and size == 4096 and page not in pages,
                 'changed or aliased fragment storage view')
         pages.add(page)
         record = struct.unpack('<16I', space.read(address, 64))
         base = record[10]
         line = base & ~63
-        require(record == (0x47534201, 64, 1, *ident, int(index == 1), 1, 1, int(write), base,
+        require(record == (0x47534201, 64, 1, *ident, index % 4, 1, 1, int(write), base,
                            base + length, 0, line, line + 64, 0) and
                 space.physical(base, length, writable=write) == page + offset,
                 'wrong original fragment binding, permissions or descriptor bounds')
@@ -44,20 +50,28 @@ def fragment_buffer_views(initial, space, writable, root, views):
             require(all(end <= page or start >= page + size for start, end in writable),
                     'read-only SSBO has write authority')
         expected = bytearray(b'\xa5' * 320)
-        struct.pack_into('<I', expected, offset + relative, seed)
+        struct.pack_into(f'<{len(seed)}I', expected, offset, *seed)
         require(initial.read(page, 320) == expected, 'wrong original GLES fragment buffer contents')
-        bases.append(page + offset + relative)
-    return bases[1:]
+        bases.append(page + offset)
+    return bases[bindings.index(1)], bases[4]
 
 
 def check_fragment_results(pixels, output, counter):
     # The storage unit and the counter arbitrate independently. Neither the
     # raster order nor a common permutation across the two units is required.
-    require(len(pixels) == 4 and all(p[0] == 7 and p[3] == 1 for p in pixels) and
-            sorted(p[1] for p in pixels) == [11, 18, 25, 32] and sorted(p[2] for p in pixels) == [0, 1, 2, 3],
+    require(len(pixels) == 4 and all(p[0] == 0x257 for p in pixels) and
+            sorted(p[1] for p in pixels) == [11, 610, 1209, 1808] and sorted(p[2] for p in pixels) == [0, 1, 2, 3],
             'wrong SSBO load or duplicate/missing fragment atomic result')
-    require(counter == 4 and output[0] == 39 and all(output[1 + p[2]] == p[1] for p in pixels),
-            'fragment SSBO stores or counter disagree with RGBA32UI results')
+    # Check the return values separately. Increments return the prior value,
+    # decrements the new value and read-only counter words must remain intact.
+    expected = ([1, 2, 3, 4], [5, 6, 7, 8], [11] * 4, [3, 4, 5, 6], [10, 11, 12, 13], [6] * 4, [12, 13, 14, 15])
+    for index, values in enumerate(expected):
+        require(sorted((p[3] >> (4 * index)) & 15 for p in pixels) == values,
+                f'wrong return values from fragment counter {index}')
+    require(all(p[3] >> 28 == 0 for p in pixels) and counter == (5, 5, 11, 7, 10, 6, 16, 4),
+            'wrong fragment atomic counter result')
+    require(output[0] == 2407 and all(output[1 + p[2]] == p[1] for p in pixels),
+            'fragment SSBO stores disagree with RGBA32UI results')
 
 
 def verify_fragment_buffers(initial, returned, description, programs, capture_data, observed_profile):
@@ -94,8 +108,9 @@ def verify_fragment_buffers(initial, returned, description, programs, capture_da
     if returned is not None:
         pixels = [struct.unpack('<4I', returned.read(color + offset, 16)) for offset in (0, 16, 64, 80)]
         check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
-                               struct.unpack('<I', returned.read(counter, 4))[0])
-    # Neither row padding nor the other seven counter words are shader outputs.
-    allowed = [(color, color + 32), (color + 64, color + 96), (result, result + 20), (counter, counter + 4)]
+                               struct.unpack('<8I', returned.read(counter, 32)))
+    # Neither row padding nor the two read-only counter words are shader outputs.
+    allowed = [(color, color + 32), (color + 64, color + 96), (result, result + 20),
+               (counter, counter + 8), (counter + 12, counter + 20), (counter + 24, counter + 32)]
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command

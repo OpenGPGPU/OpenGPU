@@ -2,6 +2,7 @@
 /* The two independently arbitrated atomics may return different orders.
  * Correlate each pixel's pair with its counter-indexed SSBO store. */
 static struct drm_opengpu_native_fragment_buffers public_fragment_views;
+static unsigned public_fragment_bindings[4];
 
 static int submit_public_fragment_buffers(unsigned long request, void *argument)
 {
@@ -10,13 +11,17 @@ static int submit_public_fragment_buffers(unsigned long request, void *argument)
     assert(draw->version == OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION && !draw->flags &&
            draw->plan_count == 1 && draw->reserved[1]);
     const struct drm_opengpu_native_fragment_buffers *views = (const void *)(uintptr_t)draw->reserved[1];
-    assert(views->readable == 3 && views->writable == 2);
-    assert(views->storage[0].offset == 256 && views->storage[0].bytes == 16);
-    assert(views->storage[1].offset == 256 && views->storage[1].bytes == 32);
-    assert(views->counter.offset == 16 && views->counter.bytes == 32);
-    assert(views->storage[0].handle && views->storage[1].handle && views->counter.handle &&
-           views->storage[0].handle != views->storage[1].handle &&
-           views->storage[0].handle != views->counter.handle && views->storage[1].handle != views->counter.handle);
+    assert(views->readable == 15);
+    assert(views->counter.handle && views->counter.offset == 16 && views->counter.bytes == 32);
+    for (unsigned i = 0; i < 4; ++i) {
+        const struct drm_opengpu_compute_uniform_view *view = &views->storage[i];
+        const bool output = public_fragment_bindings[i] == 1;
+        assert(!!(views->writable & (1u << i)) == output);
+        assert(view->handle && view->handle != views->counter.handle &&
+               view->offset == 256 && view->bytes == (output ? 32 : 16));
+        for (unsigned j = 0; j < i; ++j)
+            assert(view->handle != views->storage[j].handle);
+    }
     public_fragment_views = *views;
     return submit_public_textured_draw(argument);
 }
@@ -27,11 +32,54 @@ static int wait_public_fragment_buffers(unsigned handle, int *status)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
     native_sample_gl_buffers_live(session, sample_live_directory, &sample_live_plan, public_texture_color,
-                                  &public_fragment_views);
+                                  &public_fragment_views, public_fragment_bindings);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     ++sample_expected.waits;
     return 0;
+}
+
+static int missing_fragment_buffer_parameter(unsigned param, uint64_t *value)
+{
+    return param == OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS ? -EINVAL : sample_preflight_parameter(param, value);
+}
+
+static void check_fragment_buffer_boundaries(struct pipe_screen *screen)
+{
+    /* A legacy kernel cannot supply the protected task even if the hardware
+     * reports GNP1 support. Keep independent compute resources available. */
+    native_parameter_query = missing_fragment_buffer_parameter;
+    const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS,
+        PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS};
+    const unsigned limits[] = {4, 8, 1};
+    for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) {
+        assert(!screen->get_shader_param(screen, PIPE_SHADER_FRAGMENT, caps[i]));
+        assert(screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, caps[i]) == (int)limits[i]);
+    }
+    native_parameter_query = sample_preflight_parameter;
+
+    /* Sharing the last binding keeps all five SSBOs individually legal
+     * while exceeding the active block limit at link time. */
+    const struct { const char *source, *diagnostic; } invalid[] = {
+        {"layout(std430,binding=0) readonly buffer A {uint a;};"
+         "layout(std430,binding=1) readonly buffer B {uint b;};"
+         "layout(std430,binding=2) readonly buffer C {uint c;};"
+         "layout(std430,binding=3) readonly buffer D {uint d;};"
+         "layout(std430,binding=3) readonly buffer E {uint e;};"
+         "void main(){result=a+b+c+d+e;}", "fragment shader storage blocks"},
+        {"layout(binding=0,offset=0) uniform highp atomic_uint c[9];"
+         "void main(){result=atomicCounter(c[8]);}", "fragment shader atomic counters"},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(invalid); ++i) {
+        char text[GL_BLOCK_SHADER_BYTES];
+        append_block_source(text, 0, "#version 310 es\nprecision highp int; layout(location=0) out uint result; %s",
+                            invalid[i].source);
+        const GLuint pair[] = {
+            compile_gl_shader(GL_VERTEX_SHADER, "#version 310 es\nvoid main(){gl_Position=vec4(0.0);}"),
+            compile_gl_shader(GL_FRAGMENT_SHADER, text),
+        };
+        check_stage_output_program(pair, ARRAY_SIZE(pair), invalid[i].diagnostic);
+    }
 }
 
 static int public_es31_fragment_buffers(const char *graphics_profile, const char *compute_profile,
@@ -44,6 +92,7 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
                                                              submit_public_fragment_buffers, false);
     native_sync_wait = wait_public_fragment_buffers;
     check_default_es31_version(&manager);
+    check_fragment_buffer_boundaries(manager.screen);
     check_graphics_storage_limits(&manager, true);
     gl_require_integer(GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS, 4);
     gl_require_integer(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 4);
@@ -52,7 +101,7 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
     gl_require_integer(GL_MAX_COMBINED_ATOMIC_COUNTER_BUFFERS, 1);
     gl_require_integer(GL_MAX_ATOMIC_COUNTER_BUFFER_SIZE, 32);
 
-    GLuint framebuffer, buffers[3];
+    GLuint framebuffer, buffers[5];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
@@ -62,25 +111,31 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
     const GLuint vertex = bind_gl_triangle();
     glViewport(0, 0, 2, 2);
 
-    const GLenum targets[] = {GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER, GL_ATOMIC_COUNTER_BUFFER};
-    const GLuint bindings[] = {3, 1, 0};
-    const GLintptr offsets[] = {256, 256, 16};
-    const GLsizeiptr sizes[] = {16, 32, 32};
-    GLuint words[3][80];
+    const GLenum targets[] = {GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER,
+                              GL_SHADER_STORAGE_BUFFER, GL_ATOMIC_COUNTER_BUFFER};
+    const GLuint bindings[] = {3, 1, 0, 2, 0};
+    const GLintptr offsets[] = {256, 256, 256, 256, 16};
+    const GLsizeiptr sizes[] = {16, 32, 16, 16, 32};
+    GLuint words[5][80];
     memset(words, 0xa5, sizeof(words));
     words[0][64] = 7;
     words[1][64] = 11;
-    words[2][7] = 0;
-    glGenBuffers(3, buffers);
+    words[2][64] = 5;
+    words[3][64] = 2;
+    const GLuint initial[] = {1, 9, 11, 3, 14, 6, 12, 0};
+    memcpy(&words[4][4], initial, sizeof(initial));
+    glGenBuffers(ARRAY_SIZE(buffers), buffers);
     for (unsigned i = 0; i < ARRAY_SIZE(buffers); ++i) {
         glBindBuffer(targets[i], buffers[i]);
         glBufferData(targets[i], sizeof(words[i]), words[i], GL_DYNAMIC_COPY);
         glBindBufferRange(targets[i], bindings[i], buffers[i], offsets[i], sizes[i]);
     }
     assert(glGetError() == GL_NO_ERROR);
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 3, buffers[0], 4, 16);
+    assert(glGetError() == GL_INVALID_VALUE);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, buffers[0]);
     assert(glGetError() == GL_INVALID_VALUE);
-    glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, 1, buffers[2]);
+    glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, 1, buffers[4]);
     assert(glGetError() == GL_INVALID_VALUE);
 
     const GLuint program = link_gl_program(
@@ -88,11 +143,37 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
         "#version 310 es\nprecision highp int;"
         "layout(std430,binding=3) readonly buffer InputBlock {uint x;} src;"
         "layout(std430,binding=1) buffer ResultBlock {uint sum; uint old[4];} dst;"
-        "layout(binding=0,offset=12) uniform highp atomic_uint counter;"
+        "layout(std430,binding=0) readonly buffer ExtraBlock {uint y;} extra;"
+        "layout(std430,binding=2) readonly buffer ScaleBlock {uint z;} scale;"
+        "layout(binding=0,offset=0) uniform highp atomic_uint c[8];"
         "layout(location=0) out uvec4 color;"
-        "void main(){uint value=src.x; uint old=atomicAdd(dst.sum,value);"
-        "uint prior=atomicCounterIncrement(counter); dst.old[prior]=old;"
-        "color=uvec4(value,old,prior,1u);}", 1, NULL);
+        "void main(){uint stamp=atomicCounterIncrement(c[0]);"
+        "stamp|=atomicCounterDecrement(c[1])<<4; stamp|=atomicCounter(c[2])<<8;"
+        "stamp|=atomicCounterIncrement(c[3])<<12; stamp|=atomicCounterDecrement(c[4])<<16;"
+        "stamp|=atomicCounter(c[5])<<20; stamp|=atomicCounterIncrement(c[6])<<24;"
+        "uint value=src.x|(extra.y<<4)|(scale.z<<8); uint old=atomicAdd(dst.sum,value);"
+        "uint prior=atomicCounterIncrement(c[7]); dst.old[prior]=old;"
+        "color=uvec4(value,old,prior,stamp);}", 1, NULL);
+    const PFNGLGETPROGRAMRESOURCEINDEXPROC get_index =
+        (PFNGLGETPROGRAMRESOURCEINDEXPROC)_glapi_get_proc_address("glGetProgramResourceIndex");
+    const PFNGLGETPROGRAMRESOURCEIVPROC get_properties =
+        (PFNGLGETPROGRAMRESOURCEIVPROC)_glapi_get_proc_address("glGetProgramResourceiv");
+    assert(get_index && get_properties);
+    const char *blocks[] = {"InputBlock", "ResultBlock", "ExtraBlock", "ScaleBlock"};
+    const GLenum props[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_REFERENCED_BY_FRAGMENT_SHADER};
+    unsigned mask = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(blocks); ++i) {
+        const GLuint slot = public_es31_find_program_resource(get_index, program, GL_SHADER_STORAGE_BLOCK,
+                                                             blocks[i], ARRAY_SIZE(blocks));
+        const GLint expected[] = {(GLint)bindings[i], (GLint)sizes[i], GL_TRUE};
+        public_es31_check_resource_properties(get_properties, program, GL_SHADER_STORAGE_BLOCK, slot,
+                                               props, expected, ARRAY_SIZE(props));
+        public_fragment_bindings[slot] = bindings[i];
+        mask |= 1u << slot;
+    }
+    assert(mask == 15);
+    public_es31_check_resource_properties(get_properties, program, GL_ATOMIC_COUNTER_BUFFER, 0, props,
+                                           (GLint[]){0, 32, GL_TRUE}, ARRAY_SIZE(props));
     glUseProgram(program);
     assert(glGetError() == GL_NO_ERROR);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -105,18 +186,25 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
         GLuint pixels[4][4];
         glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        unsigned counters = 0, sums = 0;
+        const GLuint delta = 0x257;
+        unsigned counters = 0, sums = 0, stamps[7] = {0};
         for (unsigned i = 0; i < ARRAY_SIZE(pixels); ++i) {
             const GLuint old = pixels[i][1], prior = pixels[i][2];
-            assert(pixels[i][0] == 7 && pixels[i][3] == 1 && prior < 4);
-            assert(old >= 11 && old <= 32 && (old - 11) % 7 == 0);
+            assert(pixels[i][0] == delta && prior < 4 && !(pixels[i][3] >> 28));
+            assert(old >= 11 && old <= 11 + 3 * delta && (old - 11) % delta == 0);
             counters |= 1u << prior;
-            sums |= 1u << ((old - 11) / 7);
+            sums |= 1u << ((old - 11) / delta);
+            for (unsigned j = 0; j < ARRAY_SIZE(stamps); ++j)
+                stamps[j] |= 1u << ((pixels[i][3] >> (4 * j)) & 15);
             words[1][65 + prior] = old;
         }
-        assert(counters == 15 && sums == 15);
-        words[1][64] = 39;
-        words[2][7] = 4;
+        /* Increment returns old, decrement returns new. Each counter may
+         * independently assign its four results to the four pixels. */
+        const unsigned expected[] = {15u << 1, 15u << 5, 1u << 11, 15u << 3, 15u << 10, 1u << 6, 15u << 12};
+        assert(counters == 15 && sums == 15 && !memcmp(stamps, expected, sizeof(expected)));
+        words[1][64] = 11 + 4 * delta;
+        const GLuint final[] = {5, 5, 11, 7, 10, 6, 16, 4};
+        memcpy(&words[4][4], final, sizeof(final));
         for (unsigned i = 0; i < ARRAY_SIZE(buffers); ++i) {
             glBindBuffer(targets[i], buffers[i]);
             const void *mapped = glMapBufferRange(targets[i], 0, sizeof(words[i]), GL_MAP_READ_BIT);
@@ -127,7 +215,7 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
 
     glUseProgram(0);
     glDeleteProgram(program);
-    glDeleteBuffers(3, buffers);
+    glDeleteBuffers(ARRAY_SIZE(buffers), buffers);
     glDeleteBuffers(1, &vertex);
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteRenderbuffers(1, &color);

@@ -348,19 +348,22 @@ void native_sample_gl_resolve_live(struct native_kernel_session *session, const 
 }
 
 static void publish_gl_buffer_views(struct native_kernel_session *session, const char *name,
-    const struct drm_opengpu_compute_uniform_view *views, unsigned count)
+    const struct drm_opengpu_compute_uniform_view *views, unsigned count, const unsigned *bindings)
 {
     char path[4096], *temporary;
     live_path(path, name);
     FILE *file = native_mmio_file(path, &temporary);
     live_require(file != NULL, "GL fragment view publication");
+    if (bindings)
+        fprintf(file, "{\"bindings\":[%u,%u,%u,%u],\"views\":",
+                bindings[0], bindings[1], bindings[2], bindings[3]);
     fputc('[', file);
     for (unsigned i = 0; i < count; ++i) {
         if (i)
             fputc(',', file);
         sample_buffer_view(file, session, &views[i]);
     }
-    fputs("]\n", file);
+    fputs(bindings ? "]}\n" : "]\n", file);
     live_require(!native_mmio_close(file, path, temporary), "GL fragment view publication");
 }
 
@@ -368,7 +371,7 @@ void native_sample_gl_textures_live(struct native_kernel_session *session, const
     const struct drm_opengpu_compute_uniform_view *views, unsigned count)
 {
     live_set_directory(directory);
-    publish_gl_buffer_views(session, "gl-fragment-textures.json", views, count);
+    publish_gl_buffer_views(session, "gl-fragment-textures.json", views, count, NULL);
 }
 
 static void publish_sample_gl_draw(struct native_kernel_session *session, unsigned index,
@@ -546,17 +549,18 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
 
 void native_sample_gl_buffers_live(struct native_kernel_session *session, const char *directory,
     const struct drm_opengpu_native_draw_plan *plan, unsigned color,
-    const struct drm_opengpu_native_fragment_buffers *buffers)
+    const struct drm_opengpu_native_fragment_buffers *buffers, const unsigned bindings[4])
 {
     const struct drm_opengpu_compute_uniform_view views[] = {
-        buffers->storage[0], buffers->storage[1], buffers->counter,
+        buffers->storage[0], buffers->storage[1], buffers->storage[2], buffers->storage[3], buffers->counter,
     };
-    const unsigned handles[] = {color, views[0].handle, views[1].handle, views[2].handle};
+    const unsigned handles[] = {color, views[0].handle, views[1].handle, views[2].handle,
+                                views[3].handle, views[4].handle};
     live_set_directory(directory);
-    publish_gl_buffer_views(session, "gl-fragment-buffers.json", views, 3);
+    publish_gl_buffer_views(session, "gl-fragment-buffers.json", views, 5, bindings);
     publish_sample_gl_draw(session, 0, plan, 1, &color, 1, NULL, NULL);
     live_run_record(session);
-    sample_gl_readback(session, handles, 4);
+    sample_gl_readback(session, handles, 6);
 }
 
 void native_sample_gl_continue_draw_live(struct native_kernel_session *session, const char *directory,

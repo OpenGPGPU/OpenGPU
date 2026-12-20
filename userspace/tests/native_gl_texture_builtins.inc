@@ -2943,13 +2943,14 @@ static void check_graphics_storage_limits(struct st_manager *manager, bool fragm
     }
     const struct {
         const char *declaration, *read, *error;
+        bool needs_buffers;
     } cases[] = {
         {"layout(std430,binding=0) readonly buffer Data { uint value; };", "value",
-         "fragment shader storage blocks"},
+         "fragment shader storage blocks", true},
         {"layout(r32ui,binding=0) readonly uniform highp uimage2D inputImage;",
-         "imageLoad(inputImage,ivec2(0)).x", "fragment shader image uniforms"},
+         "imageLoad(inputImage,ivec2(0)).x", "fragment shader image uniforms", false},
         {"layout(binding=0,offset=0) uniform highp atomic_uint counter;",
-         "atomicCounter(counter)", "fragment shader atomic counters"},
+         "atomicCounter(counter)", "fragment shader atomic counters", true},
     };
     for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
         char text[GL_BLOCK_SHADER_BYTES];
@@ -2960,7 +2961,7 @@ static void check_graphics_storage_limits(struct st_manager *manager, bool fragm
             compile_gl_shader(GL_FRAGMENT_SHADER, text),
         };
         check_stage_output_program(pair, ARRAY_SIZE(pair),
-            fragment_buffers && i != 1 ? NULL : cases[i].error);
+            fragment_buffers && cases[i].needs_buffers ? NULL : cases[i].error);
     }
     const GLuint cs = compile_gl_shader(GL_COMPUTE_SHADER,
         "#version 310 es\nlayout(local_size_x=1) in;"
