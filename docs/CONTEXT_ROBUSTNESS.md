@@ -162,8 +162,14 @@ reached the Linux ioctl and returned `GL_NO_ERROR`. Query availability
 and sync status then returned ready and signalled with `GL_CONTEXT_LOST`.
 The no-notification context skipped the ioctl and remained usable.
 
-These Linux ASan/UBSan checks use modeled reset events. They do not
-qualify shader resource bounds or enable robustness in default GLES.
+The screen supports reset queries independently of robust buffer
+access. It rejects a robust pipe context with `EOPNOTSUPP`. The pinned
+state tracker rejects the corresponding flag with
+`ST_CONTEXT_ERROR_BAD_FLAG`. The explicit GLES 3.2 context exposes
+`GL_KHR_robustness`, leaves the robust-access bit clear, reports false
+for `GL_CONTEXT_ROBUST_ACCESS_KHR` and omits
+`GL_KHR_robust_buffer_access_behavior`. These Linux ASan/UBSan checks
+use modeled reset events. Shader resource bounds remain a separate gate.
 Use a [shared two-CU model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
 for capability discovery and run the overlay test in the pinned Linux
 environment with a fresh output directory.
@@ -195,16 +201,34 @@ raised `GL_CONTEXT_LOST` and left its destination untouched. The
 controller checked owner retirement and acknowledged context teardown.
 The uncancelled control preserved its four cleared multisample targets.
 
-The replay uses the opt-in GLES 3.2 context, the original Linux handler
-in the test harness and an administrative abort. The guilty and innocent
-causes use the Linux preflight above. The control checks device memory
-directly because the attachments are multisampled.
+The second fault case dispatched the original Linux
+`opengpu_timeout_work` callback while the same read was held. The fixture
+checked the timeout was armed before the doorbell, modeled expiry and
+rejected a disarmed timeout. The worker identified the original owner,
+failed its fence with `-ETIMEDOUT` and issued the reset. Its MMIO trace
+contains only reset and IRQ enable. The administrative abort additionally
+masks IRQs and polls the completion status first. Replaying the wrong
+sequence, swapping writes or introducing a completion pop failed validation.
+
+The issuer received `GL_GUILTY_CONTEXT_RESET` once. Its second poll
+returned `GL_NO_ERROR` before the independent idle context polled
+`GL_INNOCENT_CONTEXT_RESET` and then `GL_NO_ERROR`. Both contexts
+rejected ordinary queries without overwriting the destination. The
+executor verified the peer's original empty 4 KiB page table, separate
+ASID, exclusion from all active mappings and acknowledged shootdown.
+
+Both cases use opt-in GLES 3.2, the production Linux functions in a
+host fixture and a two-CU Verilator device. Workqueue scheduling and
+wall-clock expiry are modeled. The healthy control checks the cleared
+multisample attachments directly in device memory.
 
 ```sh
-for mode in reset geometry; do
+for mode in reset timeout geometry; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-$mode-draw" || exit
 done
 python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
+python3 -B scripts/test_unified_completion_race.py
 ```

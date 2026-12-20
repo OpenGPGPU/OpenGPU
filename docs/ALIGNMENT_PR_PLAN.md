@@ -69,7 +69,7 @@
   P28 的帧缓冲与传输验收随 [#1374](https://github.com/OpenGPGPU/OpenGPU/pull/1374)
   受保护合入，合计 **30/40（75%）**。P29 的资源隔离、复位与生命周期验收随
   [#1375](https://github.com/OpenGPGPU/OpenGPU/pull/1375) 受保护合入，合计 **31/40（77.5%）**。
-  P30 的查询与跨上下文同步验收随本收尾 PR 受保护合入生效。
+  P30 的查询与跨上下文同步验收随 [#1376](https://github.com/OpenGPGPU/OpenGPU/pull/1376) 受保护合入。
   合入后 P01–P30、P39、P40 共完成 **32/40（80%）**，剩余 P31–P38 共 **8 项**。
 - P15 的 checked-uniform 源码和正常回放分别随 #822 与 #939 合入。完整双 CU FlashSim
   的三域收尾覆盖 24 个描述符拒绝、六次物理 AXI 读故障、六次取消排空和同一 DUT 与 RAM 的健康复用。
@@ -660,8 +660,8 @@ texture units 是不同的合同，不能靠扩大同一个数组或复用可信
 | P27 | GLES3.0 texture/sampler/mip 全路径 | 原描述符/绑定、维度/layer/mip、wrap/LOD/filter/shadow、格式、size/projective、上传/转移与实际各stage采样；来源、fault和visibility均闭合 | P04、P19、P23 | 完成。收尾验收随 [#1366](https://github.com/OpenGPGPU/OpenGPU/pull/1366) 受保护合入。沿用 P19 的六阶段绑定、P22 的特殊目标、P23 的压缩格式与 P25 的容量边界。[#1364](https://github.com/OpenGPGPU/OpenGPU/pull/1364) 覆盖[五阶段投影采样与公开三级上传](TEXTURE_PROJECTIVE_EXECUTION.md#linked-gallium-projective-sampling)。[#1365](https://github.com/OpenGPGPU/OpenGPU/pull/1365) 验证[有符号偏移、三线性采样器、片元读故障与同设备复用](TEXTURE_OFFSETS.md#linked-texture-offsets)。双 CU GSS6/GJP6 通过[54 种非压缩上传](TEXTURE_IMAGE_FORMATS.md#public-uncompressed-uploads)、[不可变纹理的 mip 重新生成](TEXTURE_IMAGE_FORMATS.md#immutable-mip-updates)及[渲染后采样 D16/D24](SAMPLE_RATE_SHADING.md#gles-depth-mip-visibility)。211 组布局单独通过 Gallium 预检。吞吐率由 P33 验收。 |
 | P28 | Framebuffer状态、copy/transfer 与完整格式覆盖 | typed/float附件、MRT、depth/stencil、mask/dither、MSAA、scissor/clear、缩放/格式/region copies和pixel layout组合；实际结果/尾部/alias/可见性验证 | P06、P20、P21、P27 | 完成。收尾验收随 [#1374](https://github.com/OpenGPGPU/OpenGPU/pull/1374) 受保护合入。双 CU GSS4 的[公开 OpenGL 双面模板](SAMPLE_RATE_SHADING.md#public-opengl-two-sided-stencil)覆盖 4× D24S8、四个 RGBA8 附件、深度与模板清除、掩码、逐样本读回和带 scissor 的 resolve。[#1367](https://github.com/OpenGPGPU/OpenGPU/pull/1367) 的双 CU GSS6/GJP6 [Gallium resolve](SAMPLE_RATE_SHADING.md#gallium-typed-color-resolves)通过 36 种颜色格式的 4× 裁剪回放，核对 sRGB 线性光平均、整数原样选择、窄字边界及无填充 RGB 相邻列。36 种格式的 2×/4× 样本零请求均通过受保护准入。[公开 GLES 像素缓冲区](SAMPLE_RATE_SHADING.md#gles-pixel-buffer-layouts)通过三级上传、带跳行和偏移的子区域读回及越界与映射拒绝。[#1368](https://github.com/OpenGPGPU/OpenGPU/pull/1368) 的[有序抖动](COLOR_DITHERING.md#typed-color-writes)通过双 CU 4×4 混合附件的 1×/2×/4× 绘制，覆盖串行、并行和原生采样写回。[#1369](https://github.com/OpenGPGPU/OpenGPU/pull/1369) 的[受保护绘制状态](COLOR_DITHERING.md#protected-draw-state)通过 GSS7 版本与覆盖率组合、旧配置拒绝和双 CU 16×8 图像回放。[#1370](https://github.com/OpenGPGPU/OpenGPU/pull/1370) 的双 CU GSS7/GJP6 [公开 GLES 读回](COLOR_DITHERING.md#public-gles-readback)和[五阶段 Multiply 绘制](COLOR_DITHERING.md#joint-geometry-draws)已分别核对抖动开启与关闭时的样本和分配边界。[#1371](https://github.com/OpenGPGPU/OpenGPU/pull/1371) 的双 CU GSS6/GJP6 [混合 MRT](SAMPLE_RATE_SHADING.md#mixed-color-draws)以十组 GLES 绘制和一次原 Gallium 索引绘制覆盖 36 种颜色格式，包括无填充 RGB。GSS7/GJP6 [五阶段绘制](SAMPLE_RATE_SHADING.md#five-stage-signed-and-unsigned-outputs)核对同一 4× 帧的浮点、sRGB、有符号与无符号整数输出及独立掩码。[#1372](https://github.com/OpenGPGPU/OpenGPU/pull/1372) 的公开 GLES 3.2 [分层、压缩及多采样区域复制](TEXTURE_IMAGE_REGION_COPY.md#gallium-and-gles-region-transfers)与[带缩放和翻转的格式转换](TEXTURE_IMAGE_REGION_COPY.md#scaling-and-format-conversion)在原映射上执行，已核对双 CU GSS6/GJP6 绘制消费、API 读回与退役。P06 另覆盖 43 个设备 blit 包。[#1373](https://github.com/OpenGPGPU/OpenGPU/pull/1373) 的双 CU GSS6/GJP6 [深度和模板解析](SAMPLE_RATE_SHADING.md#depth-and-stencil-resolves)核对 D16、D24X8、D24S8、D32F、D32FS8 和单独 S8 的样本零、写入边界与退役。单分量更新走同步映射，保留另一分量和填充位。双 CU GSS6/GJP6 的[五阶段 alpha-to-coverage](COLOR_DITHERING.md#joint-geometry-draws)与着色器掩码取交集，4× RGBA32F 的 64 个样本中仅三个位置的样本零发生变化，保护区、退役和清理通过。五阶段同时开启抖动和覆盖率已验证受保护准入，GSS7 在准备好的回放和公开 GLES 路径验证两者同时开启的写回。 |
 | P29 | 全资源 robustness、reset 与对象生命周期 | 各owner越界/权限/上下文隔离、原GEM删除/重绑、fault来源、quarantine、reset/cancel/drain及健康复用；不能提前释放活动输入或伪造ACK | P11、P12、P16、P28 | 完成。收尾验收随 [#1375](https://github.com/OpenGPGPU/OpenGPU/pull/1375) 受保护合入。[按资源分类的验收与复现](NATIVE_PROTECTED_SUBMISSION.md#resource-isolation-and-recovery-coverage)覆盖地址与权限、上下文和原始分配的隔离。双 CU GSS6/GJP6 的 4× Gallium resolve 在提交后关闭并复用源句柄，设备只读原 GEM，清理确认后才释放。五阶段原 Gallium 绘制在精确算术输入、3D mip 和压缩纹理读响应被挂起时取消，核对 Linux 故障归属、复位通知、排空与附件保护，随后在同一 DUT、RAM、页表根和 ASID 上健康重试。物理读故障对照也通过。Linux 主机用例验证回滚失败保留原引用，复位未结束、错误确认或执行器报错均不能授权释放。[查询对象](VISIBILITY_QUERIES.md#query-object-ownership)拒绝跨上下文操作。着色器逐资源越界返回值和公开 API 的健壮访问能力仍由 P31/P32 单独验收。 |
-| P30 | Visibility/primitive queries 与通用 fence 合同 | 实际query结果、scope/ordering/overflow、completion/fence跨资源/上下文、timeout/error/reset与对象寿命；原API路径及完整host证据 | P11、P29 | 验收通过，随本收尾 PR 受保护合入时结项。双 CU GSS6/GJP6 [公开 OpenGL 可见性查询与共享同步](VISIBILITY_QUERIES.md#public-query-and-fence-ordering)在两层无附件帧的 1×、2×、4× 下分别读回 16、32、64 个通过样本。原始提交上下文销毁后，共享上下文仍能等待、查询并释放同步对象。[公开 GLES 变换反馈](PRIMITIVE_QUERIES.md#public-gles-transform-feedback-query)核对交错与分离布局、暂停与继续、光栅丢弃、延迟写确认、原缓冲区和两次提交的图元计数。API 计数来自 GTF1 已确认写入。专用 GQP1 与可见性 RTL 另测饱和、作用域、权限故障及复位复用。Linux 主机验证等待超时、中断重试、失败隔离与查询归属，P11/P29 另覆盖跨资源发布、配对命令及取消排空。 |
-| P31 | Debug/object API 与 reset/robust 状态交付 | message过滤、标签/group/callback、对象诊断、readn边界与reset cause交付；真实API调用到原driver状态及顺序/溢出/生命周期检查 | P29、P30 | 待补齐 |
+| P30 | Visibility/primitive queries 与通用 fence 合同 | 实际query结果、scope/ordering/overflow、completion/fence跨资源/上下文、timeout/error/reset与对象寿命；原API路径及完整host证据 | P11、P29 | 完成。收尾验收随 [#1376](https://github.com/OpenGPGPU/OpenGPU/pull/1376) 受保护合入。双 CU GSS6/GJP6 [公开 OpenGL 可见性查询与共享同步](VISIBILITY_QUERIES.md#public-query-and-fence-ordering)在两层无附件帧的 1×、2×、4× 下分别读回 16、32、64 个通过样本。原始提交上下文销毁后，共享上下文仍能等待、查询并释放同步对象。[公开 GLES 变换反馈](PRIMITIVE_QUERIES.md#public-gles-transform-feedback-query)核对交错与分离布局、暂停与继续、光栅丢弃、延迟写确认、原缓冲区和两次提交的图元计数。API 计数来自 GTF1 已确认写入。专用 GQP1 与可见性 RTL 另测饱和、作用域、权限故障及复位复用。Linux 主机验证等待超时、中断重试、失败隔离与查询归属，P11/P29 另覆盖跨资源发布、配对命令及取消排空。 |
+| P31 | Debug/object API 与 reset/robust 状态交付 | message过滤、标签/group/callback、对象诊断、readn边界与reset cause交付；真实API调用到原driver状态及顺序/溢出/生命周期检查 | P29、P30 | 调试、对象和复位状态交付已验证。[日志与回调](DEBUG_MESSAGE_LOG.md#public-debug-log)覆盖过滤、分组、顺序、溢出、短读和复用，[对象标签](DEBUG_LABELS_GROUPS.md#public-object-lifetimes)覆盖删除与故障后的生命周期。桌面 GL 和显式 GLES 3.2 通过[有界读取与复位轮询](CONTEXT_ROBUSTNESS.md#gles-bounded-getters-and-reset-polling)。双 CU GSS6/GJP6 [原始绘制回放](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch)中，Linux 看门狗向提交和空闲上下文各交付一次有责和无责复位，管理取消报告未知原因。逐资源着色器健壮访问仍待验收。 |
 | P32 | 编译器/驱动/API 联合入口和真实能力报告 | 原应用/GL/ESSL入口覆盖前述功能，资源/版本/扩展查询只报告已满足的合同；缺callback/lowering/validator接线逐项补齐并用真实调用验收 | P13–P31、P39、P40 | 待闭合 |
 
 各功能 PR 应包含其实际 compiler/driver/API 接线与限定范围测试。P32负责
@@ -711,27 +711,16 @@ Mesa 将无附件帧缓冲的层数上限取自屏幕的纹理数组层数，当
 保护区和退役清理。原始顶点和片元着色器通过保护提交预检。
 [结果与复现](GALLIUM_COMPUTE.md#protected-signed-integer-absolute-value-and-sign)
 
-P31 的默认 Mesa GLES 公开 API 预检已覆盖 `KHR_debug` 的同步 callback、ID 过滤、
-debug group 过滤作用域、日志容量及短缓冲区读回。原 Gallium buffer 的标签通过了
-读取、截断、清除和删除后拒绝检查。Linux 预检从原 GLES 实例绘制发起受保护提交，
-在 ioctl 边界注入 EIO，验证 Gallium 通过 Mesa 发送 API 错误回调，并检查关闭
-`GL_DEBUG_OUTPUT` 后的回调计数。桌面 OpenGL 预检已验证有界读取和 Linux DRM 的
-逐上下文 reset cause，见[复位与读取边界](CONTEXT_ROBUSTNESS.md)。设备触发复位和
-着色器资源级 robustness 仍待验证。用[浮点深度预检](SAMPLE_RATE_SHADING.md#public-opengl-floating-point-depth-attachments)
-的 Mesa producer 和 `float-depth.bin` 复现。
+P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应用消息，原始驱动错误
+进入同步回调，RTL 消息及标签存储单独检查。像素读回覆盖行长、跳行与跳像素，
+51 字节被拒绝，52 字节只写两个像素行。四分量 uniform 在 15 字节时被拒绝，
+16 字节时按实际类型读回。两类短缓冲区均保持原样。
 
-```sh
-"$OUT/producer/native-gl-vertex" --debug-object-preflight "$OUT/float-depth.bin"
-```
-
-默认桌面 OpenGL 的 `glReadnPixelsARB` 预检也已通过。2×2 RGBA8 读回带有行长、
-跳行和跳像素设置。51 字节目标被拒绝且保持原样，52 字节目标只写入两个正确的像素行，
-行间填充和前后保护区均保持原样。该结果覆盖桌面 ARB 入口的主机读回边界。公开 GLES
-robustness 仍按 P31 和 P32 的原有验收条件验证。
-
-```sh
-"$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/float-depth.bin"
-```
+显式 GLES 3.2 的真实补丁绘制挂起首个受保护读响应。测试环境模拟定时器到期，
+执行原 Linux 看门狗回调，核对两条复位写入和原始所有者。管理取消单独核对屏蔽
+中断与读取状态。两条路径均检查设备排空、原分配逐字节保持、独立状态轮询、
+丢失上下文的后续调用与清理。未启用健壮缓冲区访问，驱动拒绝该上下文标志。
+[复现命令及限制](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch)
 
 ## 性能、物理与最终验收
 
