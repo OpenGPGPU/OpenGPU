@@ -131,7 +131,10 @@ class CheckedAtomicCounter(config: GpuConfig = GpuConfig(), cacheDescriptor: Boo
     }
     is(State.validate) {
       when(io.cancel || cancelled) { result.status := AtomicCounterStatus.cancelled.U; state := State.complete }
-        .elsewhen(request.counter >= 8.U || request.operation > AtomicCounterOperation.decrement.U) {
+        .elsewhen(
+          (!request.table.robustOffsets && request.counter >= 8.U) ||
+            request.operation > AtomicCounterOperation.decrement.U
+        ) {
           result.status := AtomicCounterStatus.invalid.U; state := State.complete
         }
         .elsewhen(cacheHit) {
@@ -162,7 +165,12 @@ class CheckedAtomicCounter(config: GpuConfig = GpuConfig(), cacheDescriptor: Boo
     is(State.checkView) {
       when(io.cancel || cancelled) { result.status := AtomicCounterStatus.cancelled.U; state := State.complete }
         .elsewhen(!legalView) { result.status := AtomicCounterStatus.invalid.U; state := State.complete }
-        .elsewhen(!legalAddress) { result.status := AtomicCounterStatus.bounds.U; state := State.complete }
+        // The shader supplies a full-width index. Even a miss outside the eight
+        // counter slots must validate the descriptor before returning zero.
+        .elsewhen(request.counter >= 8.U || !legalAddress) {
+          when(!request.table.robustOffsets) { result.status := AtomicCounterStatus.bounds.U }
+          state := State.complete
+        }
         .otherwise {
           if (cacheDescriptor) {
             when(descriptorFetched.get && fillPermitted.get) {

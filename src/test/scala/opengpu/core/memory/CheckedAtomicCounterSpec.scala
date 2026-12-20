@@ -253,6 +253,38 @@ class CheckedAtomicCounterSpec extends AnyFlatSpec {
       submit(0, 1, 38); descriptor(record()); atomic(0x2000, 1, 9, cancel = true);
       result(AtomicCounterStatus.cancelled, 38)
       submit(0, 0, 39); descriptor(record()); atomic(0x2000, 0, 10); result(AtomicCounterStatus.ok, 39, Some(10))
+
+      // A miss cannot be sent to the atomic port: ready stays low until a
+      // successful in-range operation. The default result must include no fault.
+      q.table.version.poke(2.U)
+      for (op <- 0 to 2; (index, limit) <- Seq(7L -> 0x201f, 8L -> 0x2040, 0xffffffffL -> 0x2040)) {
+        submit(index, op, 40 + op); descriptor(record(limit = limit))
+        until("suppressed counter")(d.io.out.valid.peek().litToBoolean)
+        d.io.out.bits.faultAddressValid.expect(false.B); d.io.out.bits.pageFault.expect(false.B)
+        result(AtomicCounterStatus.ok, 40 + op, Some(0))
+      }
+      submit(1, 1, 43)
+      descriptor(
+        record(
+          base = 0xfffffffcL,
+          limit = BigInt(1) << 32,
+          allocationBase = 0xffffffc0L,
+          allocationLimit = BigInt(1) << 32
+        )
+      )
+      result(AtomicCounterStatus.ok, 43, Some(0))
+      submit(8, 3, 44); result(AtomicCounterStatus.invalid, 44)
+      submit(8, 0, 45); descriptor(record(readable = 0)); result(AtomicCounterStatus.invalid, 45)
+      submit(8, 1, 46); descriptor(record(writable = 0)); result(AtomicCounterStatus.invalid, 46)
+      submit(8, 2, 47); descriptor(record(identity = 8)); result(AtomicCounterStatus.identity, 47)
+      submit(8, 1, 48); descriptor(record(), fault = true); result(AtomicCounterStatus.memoryFault, 48)
+      submit(7, 1, 49); descriptor(record()); atomic(0x201c, 1, 5, fault = true)
+      result(AtomicCounterStatus.memoryFault, 49)
+      submit(7, 1, 50); descriptor(record()); atomic(0x201c, 1, 5, cancel = true)
+      result(AtomicCounterStatus.cancelled, 50)
+      submit(7, 1, 51); descriptor(record()); atomic(0x201c, 1, 5); result(AtomicCounterStatus.ok, 51, Some(5))
+      q.table.version.poke(3.U)
+      submit(0, 0, 52); result(AtomicCounterStatus.invalid, 52)
     }
   }
 }

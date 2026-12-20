@@ -93,6 +93,7 @@ class AtomicCounterVectorCuServiceSpec extends AnyFlatSpec {
   }
 
   for (
+    robust <- Seq(false, true);
     (translated, denied, walkFault, dataFault) <- Seq(
       (false, false, false, false),
       (true, false, false, false),
@@ -101,7 +102,7 @@ class AtomicCounterVectorCuServiceSpec extends AnyFlatSpec {
       (false, false, false, true)
     )
   ) {
-    it should s"execute contended counter lanes with a captured descriptor translated=$translated denied=$denied walkFault=$walkFault dataFault=$dataFault" in {
+    it should s"execute contended counter lanes with a captured descriptor translated=$translated denied=$denied walkFault=$walkFault dataFault=$dataFault robust=$robust" in {
       simulate(new AtomicCounterVectorCuService(GpuConfig(lanes = 4, warps = 2))) { d =>
         d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
         d.io.kernelStart.poke(false.B); d.io.kernelCompletion.poke(false.B); d.io.cancel.poke(false.B)
@@ -110,13 +111,15 @@ class AtomicCounterVectorCuServiceSpec extends AnyFlatSpec {
         d.io.memoryResponse.valid.poke(false.B); d.io.memoryResponse.bits.poke(0.U.asTypeOf(d.io.memoryResponse.bits))
         d.io.atomicRequest.ready.poke(false.B); d.io.atomicResponse.valid.poke(false.B)
         d.io.atomicResponse.bits.poke(0.U.asTypeOf(d.io.atomicResponse.bits))
-        val task = d.io.task; task.enabled.poke(true.B); task.table.version.poke(1.U); task.table.base.poke(0x8000.U);
+        val task = d.io.task; task.enabled.poke(true.B)
+        task.table.version.poke((if (robust) 2 else 1).U); task.table.base.poke(0x8000.U)
         task.table.limit.poke(0x8040.U)
         task.table.identity.context.poke(7.U); task.table.identity.pass.poke(11.U);
         task.table.identity.generation.poke(13.U)
         val satp = if (translated) BigInt("80000090", 16) else BigInt(0)
         d.io.satp.poke(satp.U); d.io.kernelStart.poke(true.B); d.clock.step(); d.io.kernelStart.poke(false.B)
-        task.enabled.poke(false.B); task.table.base.poke(0xdead0000L.U); d.io.satp.poke(0.U)
+        task.enabled.poke(false.B); task.table.version.poke(3.U); task.table.base.poke(0xdead0000L.U);
+        d.io.satp.poke(0.U)
         d.io.enabled.expect(true.B); d.io.atomicSatp.expect(satp.U)
         val words = Array.fill[BigInt](16)(0)
         for (
@@ -132,7 +135,7 @@ class AtomicCounterVectorCuServiceSpec extends AnyFlatSpec {
             8 -> 1,
             9 -> 1,
             10 -> 0x2000,
-            11 -> 0x2020,
+            11 -> (if (robust) BigInt(0x2010) else BigInt(0x2020)),
             13 -> 0x2000,
             14 -> 0x2040
           )
@@ -174,12 +177,17 @@ class AtomicCounterVectorCuServiceSpec extends AnyFlatSpec {
           }
           d.clock.step(); cycle += 1
         }
+        val faulted = denied || walkFault || dataFault
+        val indices =
+          if (!robust) Seq.fill(4)(3L)
+          else if (faulted) Seq(0xffffffffL, 3L, 7L, 3L)
+          else Seq(3L, 7L, 0xffffffffL, 3L)
         def issue(fn: Int): Unit = {
           val q = d.io.in.bits; q.poke(0.U.asTypeOf(q))
           q.issued.decode.instruction.poke(((BigInt(fn) << 26) | (BigInt(1) << 25) | (BigInt(5) << 7) | 0x2b).U)
           q.issued.decode.warpId.poke(1.U); q.issued.decode.pc.poke(0x100.U); q.issued.decode.activeMask.poke(15.U)
           q.executionMask.poke(15.U); q.sideEffectMask.poke(15.U)
-          for (i <- 0 until 4) { q.issued.vs1Data(i).poke(3.U); q.issued.oldVdData(i).poke((100 + i).U) }
+          for (i <- 0 until 4) { q.issued.vs1Data(i).poke(indices(i).U); q.issued.oldVdData(i).poke((100 + i).U) }
           d.io.in.valid.poke(true.B); assert(d.io.in.ready.peek().litToBoolean); tick(); d.io.in.valid.poke(false.B)
         }
         def complete(expected: Seq[Int], fault: Boolean = false): Unit = {
@@ -199,12 +207,16 @@ class AtomicCounterVectorCuServiceSpec extends AnyFlatSpec {
           d.io.commit.ready.poke(true.B); tick(); d.io.commit.ready.poke(false.B)
         }
         issue(18)
-        val faulted = denied || walkFault || dataFault
         if (faulted) complete(Seq.empty, fault = true)
-        else { complete(Seq(0, 1, 2, 3)); issue(19); complete(Seq(3, 2, 1, 0)); issue(17); complete(Seq(0, 0, 0, 0)) }
+        else if (robust) {
+          complete(Seq(0, 0, 0, 1))
+          issue(17); complete(Seq(2, 0, 0, 2))
+          issue(19); complete(Seq(1, 0, 0, 0))
+        } else { complete(Seq(0, 1, 2, 3)); issue(19); complete(Seq(3, 2, 1, 0)); issue(17); complete(Seq(0, 0, 0, 0)) }
         assert(
           (if (translated) walks > 0 else walks == 0) && descriptors == (if (denied || walkFault) 0 else 1) &&
-            atomics == (if (faulted) 0 else 12) && replies.isEmpty && atomicReplies.isEmpty && counters(3) == 0
+            atomics == (if (faulted) 0 else if (robust) 6 else 12) && replies.isEmpty && atomicReplies.isEmpty &&
+            counters.forall(_ == 0)
         )
         d.io.kernelCompletion.poke(true.B); tick(); d.io.kernelCompletion.poke(false.B); d.io.busy.expect(false.B)
       }
