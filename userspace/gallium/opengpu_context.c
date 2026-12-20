@@ -200,7 +200,8 @@ struct opengpu_context {
     bool cs_buffer_bounds;
     bool graphics_uniform_bounds;
     struct opengpu_compute_state *cs, *cs_states;
-    struct pipe_shader_buffer cs_buffers[4];
+    struct pipe_shader_buffer cs_buffers[4], fs_buffers[4];
+    unsigned fs_access[4], fs_binding_errors;
     struct pipe_shader_buffer cs_counter;
     int cs_counter_error;
     struct pipe_constant_buffer cs_constants[13];
@@ -8645,7 +8646,8 @@ static void set_hw_atomic_buffers(struct pipe_context *pipe, unsigned start, uns
     if (buffers) next = buffers[0];
     if (next.buffer) {
         if (next.buffer->screen != pipe->screen || next.buffer->target != PIPE_BUFFER ||
-            !pipe_opengpu_screen_compute_counter_source(opengpu_screen_gpu(pipe->screen)) ||
+            (!pipe_opengpu_screen_compute_counter_source(opengpu_screen_gpu(pipe->screen)) &&
+             !opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) ||
             (next.buffer_offset & 3u) || (next.buffer_size & 3u) || !next.buffer_size ||
             next.buffer_offset > next.buffer->width0 ||
             next.buffer_size > next.buffer->width0 - next.buffer_offset) goto invalid;
@@ -8656,7 +8658,55 @@ static void set_hw_atomic_buffers(struct pipe_context *pipe, unsigned start, uns
     ctx->cs_counter = next; ctx->cs_counter_error = 0;
     return;
 invalid:
-    ctx->cs_counter_error = 1; errno = EINVAL; gpu_failed("invalid compute atomic-counter view");
+    ctx->cs_counter_error = 1; errno = EINVAL; gpu_failed("invalid atomic-counter view");
+}
+
+static struct drm_opengpu_compute_uniform_view fragment_view(const struct pipe_shader_buffer *binding)
+{
+    return (struct drm_opengpu_compute_uniform_view) {
+        .handle = pipe_opengpu_resource_handle(opengpu_resource(binding->buffer)->gpu),
+        .offset = binding->buffer_offset, .bytes = binding->buffer_size,
+    };
+}
+
+int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
+    const struct opengpu_native_fragment_buffer_usage *usage, struct drm_opengpu_native_fragment_buffers *out)
+{
+    if (!pipe || !usage || !out) { errno = EINVAL; return -1; }
+    struct opengpu_context *ctx = octx(pipe);
+    const unsigned slots = usage->reads | usage->writes;
+    const unsigned counters = usage->counter_reads | usage->counter_writes;
+    if ((!slots && !counters) || (slots & ~15u) || (counters & ~255u) ||
+        (usage->atomics & ~(usage->reads & usage->writes)) ||
+        (usage->counter_writes & ~usage->counter_reads)) { errno = EINVAL; return -1; }
+    if (!opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    struct drm_opengpu_native_fragment_buffers result = {
+        .readable = usage->reads, .writable = usage->writes,
+    };
+    if (ctx->fs_binding_errors & slots) { errno = EINVAL; return -1; }
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!(slots & (1u << i))) continue;
+        if (!ctx->fs_buffers[i].buffer ||
+            ((usage->writes & (1u << i)) && !(ctx->fs_access[i] & OPENGPU_COMPUTE_STORAGE_WRITE))) {
+            errno = EINVAL;
+            return -1;
+        }
+        result.storage[i] = fragment_view(&ctx->fs_buffers[i]);
+        if (!result.storage[i].handle) { errno = EINVAL; return -1; }
+    }
+    /* Gallium has one context-wide HW atomic binding. The storage slots
+     * above are independent from the compute stage's storage array. */
+    if (counters) {
+        if (ctx->cs_counter_error || !ctx->cs_counter.buffer || ctx->cs_counter.buffer_size > 32 ||
+            (counters >> (ctx->cs_counter.buffer_size / 4))) { errno = EINVAL; return -1; }
+        result.counter = fragment_view(&ctx->cs_counter);
+        if (!result.counter.handle) { errno = EINVAL; return -1; }
+    }
+    *out = result;
+    return 0;
 }
 
 static void set_shader_buffers(struct pipe_context *pipe, enum pipe_shader_type shader,
@@ -8666,10 +8716,24 @@ static void set_shader_buffers(struct pipe_context *pipe, enum pipe_shader_type 
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_shader_buffer next[4] = {{0}};
     unsigned access[4] = {0}, j;
-    if (shader != PIPE_SHADER_COMPUTE && (!count || !buffers))
+    const bool fragment = shader == PIPE_SHADER_FRAGMENT;
+    struct pipe_shader_buffer *bound = fragment ? ctx->fs_buffers : ctx->cs_buffers;
+    unsigned *grants = fragment ? ctx->fs_access : ctx->cs_access;
+    if (shader != PIPE_SHADER_COMPUTE && !fragment) {
+        if (!count || !buffers) return;
+        errno = ENOTSUP;
+        gpu_failed("unsupported shader storage stage");
         return;
-    if (shader != PIPE_SHADER_COMPUTE) { errno = ENOTSUP; gpu_failed("graphics SSBOs unsupported"); return; }
+    }
     if (start > 4 || count > 4 - start) goto invalid;
+    if (fragment && !count) return;
+    if (fragment && buffers &&
+        !opengpu_has_native_fragment_buffers(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        ctx->fs_binding_errors |= ((1u << count) - 1u) << start;
+        errno = EOPNOTSUPP;
+        gpu_failed("fragment storage unavailable");
+        return;
+    }
     for (j = 0; j < count; j++) {
         struct pipe_opengpu_storage_view view = {0};
         if (buffers) next[j] = buffers[j];
@@ -8686,7 +8750,10 @@ static void set_shader_buffers(struct pipe_context *pipe, enum pipe_shader_type 
             view.offset = next[j].buffer_offset; view.bytes = next[j].buffer_size;
             view.access = access[j];
         } else if (next[j].buffer_offset || next[j].buffer_size) goto invalid;
-        if (pipe_opengpu_storage_view_validate(opengpu_screen_gpu(pipe->screen), &view))
+        if (fragment) {
+            if (next[j].buffer && (!view.bytes || view.bytes > 0x8000000ull || (view.offset & 255u)))
+                goto invalid;
+        } else if (pipe_opengpu_storage_view_validate(opengpu_screen_gpu(pipe->screen), &view))
             goto invalid;
     }
     /* Acquire all incoming refs before releasing any old slot: cross-slot
@@ -8697,16 +8764,19 @@ static void set_shader_buffers(struct pipe_context *pipe, enum pipe_shader_type 
         pipe_resource_reference(&next[j].buffer, resource);
     }
     for (j = 0; j < count; j++) {
-        pipe_resource_reference(&ctx->cs_buffers[start + j].buffer, NULL);
-        ctx->cs_buffers[start + j] = next[j];
-        ctx->cs_access[start + j] = access[j];
+        pipe_resource_reference(&bound[start + j].buffer, NULL);
+        bound[start + j] = next[j];
+        grants[start + j] = access[j];
     }
-    ctx->cs_binding_error = 0;
+    if (fragment) ctx->fs_binding_errors &= ~(((1u << count) - 1u) << start);
+    else ctx->cs_binding_error = 0;
     return;
 invalid:
-    ctx->cs_binding_error = EINVAL;
+    if (fragment)
+        ctx->fs_binding_errors |= start < 4 && count <= 4 - start ? ((1u << count) - 1u) << start : 15u;
+    else ctx->cs_binding_error = EINVAL;
     errno = EINVAL;
-    gpu_failed("invalid exact compute storage view");
+    gpu_failed(fragment ? "invalid fragment storage view" : "invalid exact compute storage view");
 }
 
 int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable)
@@ -8938,7 +9008,10 @@ static void context_destroy(struct pipe_context *pipe)
      * instead of losing its pending-write/fence owner with this wrapper. */
     pipe_opengpu_context_destroy(ctx->cs_gpu);
     ctx->cs_gpu = NULL;
-    for (i = 0; i < 4; i++) pipe_resource_reference(&ctx->cs_buffers[i].buffer, NULL);
+    for (i = 0; i < 4; i++) {
+        pipe_resource_reference(&ctx->cs_buffers[i].buffer, NULL);
+        pipe_resource_reference(&ctx->fs_buffers[i].buffer, NULL);
+    }
     pipe_resource_reference(&ctx->cs_counter.buffer, NULL);
     for (i = 0; i < 13; i++) pipe_resource_reference(&ctx->cs_constants[i].buffer, NULL);
     for (unsigned stage = 0; stage < PIPE_SHADER_COMPUTE; stage++) for (i = 0; i < 13; i++)

@@ -14,6 +14,7 @@ struct opengpu_native_graphics_program {
     struct opengpu_native_uniform_layout layout[2];
     struct opengpu_native_uniform_program shader[2];
     struct pipe_opengpu_resource *code[2];
+    struct opengpu_native_fragment_buffer_usage buffers;
     uint64_t fragment_flat_mask, fragment_centroid_mask, fragment_linear_mask;
     unsigned fragment_version, fragment_writes_depth, interpolation_version, advanced_blend_modes;
 };
@@ -135,9 +136,33 @@ int opengpu_native_graphics_program_sources_checked(struct pipe_context *pipe,
     result.fragment_writes_depth=program->fragment_writes_depth;
     result.interpolation_version=program->interpolation_version;
     result.advanced_blend_modes = program->advanced_blend_modes;
+    if ((program->buffers.reads || program->buffers.writes || program->buffers.counter_reads) &&
+        opengpu_native_fragment_buffer_sources(pipe, &program->buffers, &result.fragment_buffers)) return -1;
     if (uniforms(pipe,required,result.uniforms)) return -1;
     *output=result;
     return 0;
+}
+
+struct opengpu_native_graphics_program *opengpu_native_graphics_program_create_buffers(
+    struct pipe_context *pipe, const void *vs, const void *fs, unsigned words)
+{
+    struct opengpu_native_runtime runtime;
+    struct opengpu_native_ordinary_fragment fragment;
+    struct opengpu_native_fragment_buffer_usage usage;
+    if (!pipe || !vs || !fs || !words) { errno = EINVAL; return NULL; }
+    int fd = pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen));
+    if (!opengpu_has_native_fragment_buffers(fd)) { errno = EOPNOTSUPP; return NULL; }
+    if (opengpu_native_runtime_query(fd, &runtime)) return NULL;
+    if (opengpu_native_fragment_uniform_compile_buffers(fs, words,
+            OPENGPU_TYPED_FRAGMENT_STATE_FRAGMENT_VERSION_CENTROID_POINT_COORD,
+            false, 0, &fragment, &usage)) {
+        errno = ENOTSUP;
+        return NULL;
+    }
+    struct opengpu_native_graphics_program *program =
+        opengpu_native_graphics_program_create_checked(pipe, vs, fs, &runtime, &fragment, false);
+    if (program) program->buffers = usage;
+    return program;
 }
 
 struct opengpu_native_graphics_program *opengpu_native_graphics_program_create(
