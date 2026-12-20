@@ -31,6 +31,40 @@ retains all four full-size SSBO windows and supports optional GUM1 snapshots.
 Actual-function C and module-build checks cover the full admitted resource set;
 they do not add Linux GPU execution evidence to the guest results below.
 
+## Shader counter bounds
+
+GAM1 captures its own table version, independently of
+[GSM1 storage](COMPUTE_STORAGE_COMMANDS.md#shader-storage-bounds).
+Version 1 (`CONTROL=0x101`) retains its index and word bounds errors.
+With version 2 (`CONTROL=0x201`), a shader index beyond slot seven or a
+word extending past the counter view returns zero for read, increment and
+decrement. The lane issues no atomic transaction. The descriptor still has
+to pass translation, identity, allocation and permission checks. An invalid
+opcode, device error or cancellation still fails the instruction.
+
+The four-lane fixture issues indices 3, 7, 0xffffffff and 3 against a
+four-counter view. Increment returns 0, 0, 0, 1. Read returns 2, 0, 0, 2.
+Decrement returns 1, 0, 0, 0. Bare and Sv32 runs each fetched one descriptor
+and issued six atomics. Denied, walk-fault and descriptor-fault controls put
+the oversized index first and still delivered the fault without an atomic.
+The scalar test covers a truncated final word and the 4 GiB boundary.
+
+These checks use matching RTL and explicit commands. Linux still selects
+version 1. The GAM1 discovery word alone cannot establish version 2 support.
+
+In the two-CU AXI host, three groups of four lanes attempted to increment
+counter 3 in a three-counter binding. Version 1 trapped. Version 2 retired
+successfully. Neither command touched the backing line. A new version 2
+publication with eight counters read the expected line and retired. Rewriting
+CONTROL immediately after SUBMIT did not change any of the three outcomes.
+
+```sh
+sbt -J-Xmx4G -J-XX:ActiveProcessorCount=2 -Dopengpu.productQualification=0 \
+  -Dopengpu.simHierarchy=GpuComputeUnit -Dopengpu.simJobs=1 -Dopengpu.simLowMem=1 \
+  -Dopengpu.simLowMemOpt=1 -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+  'Test / testOnly opengpu.system.GpuHostAtomicCounterCommandSpec -- -z "retain independent counter publications"'
+```
+
 ## Retained descriptor reuse
 
 The CU service keeps one successfully checked counter view for its retained
@@ -43,15 +77,14 @@ between scalar lane requests, while an already offered lane still drains.
 Standalone `CheckedAtomicCounter` remains uncached unless its owner explicitly
 opts in and supplies these lifecycle invalidations.
 
-Every counter operation still checks its index, view permissions and complete
-word/line bounds and issues its own acknowledged atomic. No counter value,
+Every operation checks its index, view permissions and complete word/line
+bounds. Every valid word issues its own acknowledged atomic. No counter value,
 atomic result, memory fence or completion is cached. Descriptor faults and
 malformed or denied views never fill. The publisher must keep descriptor bytes
 and allocation ownership immutable until the task and accepted traffic drain.
 This reuse does not establish cross-resource coherence or a new API capability.
 
-All sixteen cases in the four suites below pass locally with no skipped cases.
-The existing four-lane increment/decrement/read fixture now fetches one
+The version 1 four-lane increment/decrement/read fixture fetches one
 descriptor instead of twelve while retaining all twelve atomic transactions,
 returned values and fault checks, in both bare and Sv32 modes. Separate bounded
 cases cover eight offsets at the exclusive 4 GiB endpoint, pending-fill

@@ -40,15 +40,17 @@ class GpuHostAtomicCounterCommandSpec extends AnyFlatSpec with GpuHostTestSuppor
         val base = a & ~BigInt(63); reads += base; if (base == 0x3000) argumentReads += 1
         (0 until 64).map(i => BigInt(memory.getOrElse(base + i, 0)) << (8 * i)).sum
       }
-      def store(a: BigInt, data: BigInt, mask: BigInt): Unit = for (i <- 0 until 64 if mask.testBit(i))
-        memory(a + i) = ((data >> (8 * i)) & 255).toInt
+      def store(a: BigInt, data: BigInt, mask: BigInt): Unit = {
+        assert(a < 0x25000 || a >= 0x27000, "out-of-view counter update reached AXI")
+        for (i <- 0 until 64 if mask.testBit(i)) memory(a + i) = ((data >> (8 * i)) & 255).toInt
+      }
       val index =
         (BigInt(23) << 26) | (BigInt(1) << 25) | (BigInt(3) << 15) | (BigInt(3) << 12) | (BigInt(2) << 7) | 0x57
       val increment = (BigInt(18) << 26) | (BigInt(1) << 25) | (BigInt(2) << 15) | (BigInt(10) << 7) | 0x2b
       Vector(BigInt("0104f057", 16), index, increment, BigInt("30500073", 16)).zipWithIndex.foreach { case (v, i) =>
         put(0x1000 + i * 4, v)
       }
-      for (id <- 1 to 4) {
+      for (id <- 1 to 7) {
         val root = 0x8000 + id * 0x1000; val data = 0x20000 + id * 0x1000
         val w = Array.fill[BigInt](16)(0)
         for (
@@ -64,7 +66,7 @@ class GpuHostAtomicCounterCommandSpec extends AnyFlatSpec with GpuHostTestSuppor
             8 -> 1,
             9 -> 1,
             10 -> data,
-            11 -> (data + 32),
+            11 -> (data + (if (id == 5 || id == 6) 12 else 32)),
             13 -> data,
             14 -> (data + 64)
           )
@@ -76,7 +78,7 @@ class GpuHostAtomicCounterCommandSpec extends AnyFlatSpec with GpuHostTestSuppor
         val root = 0x8000 + id * 0x1000
         for (
           (a, v) <- Seq(
-            C.CONTROL -> 0x101,
+            C.CONTROL -> (if (id >= 6) 0x201 else 0x101),
             C.TABLE_BASE -> root,
             C.TABLE_LIMIT_LO -> (root + 64),
             C.TABLE_LIMIT_HI -> 0,
@@ -105,7 +107,7 @@ class GpuHostAtomicCounterCommandSpec extends AnyFlatSpec with GpuHostTestSuppor
       def pop(): Boolean = {
         if ((axiRead(d, R.STATUS) & 2) != 0) {
           val result = axiRead(d, R.COMPLETION); val id = (result & 255).toInt
-          assert(Set(1, 2, 3, 4)(id) && !completed(id) && result.testBit(15)); completed += id
+          assert((1 to 7).contains(id) && !completed(id) && result.testBit(15) == (id != 5)); completed += id
           assert(axiRead(d, R.COMPLETION) == result); axiWrite(d, R.VECTOR_SATP, 0x80000001, expectedResponse = 2)
           axiWrite(d, R.COMPLETION_POP, 1); axiWrite(d, RenderHostRegs.IRQ, 3)
         };
@@ -159,6 +161,19 @@ class GpuHostAtomicCounterCommandSpec extends AnyFlatSpec with GpuHostTestSuppor
         store
       ) { completed.size == 4 }
       assert(completed == Set(1, 2, 3, 4)); axiWrite(d, R.VECTOR_SATP, 0)
+      // All twelve lanes increment slot 3, just outside the first two views.
+      // Rewrite the staging registers immediately after each accepted command.
+      for (id <- 5 to 7) {
+        submit(id)
+        axiWrite(d, C.CONTROL, if (id == 5) 0x201 else 0x101)
+        serviceMemoryMaster(d, line, writeAckDelay = 19, readResponseDelay = 17, onPausedCycle = Some(() => pop()))(
+          store
+        ) { completed.contains(id) }
+        assert(reads.contains(0x8000 + id * 0x1000))
+        assert(reads.contains(0x20000 + id * 0x1000) == (id == 7))
+        axiWrite(d, R.VECTOR_SATP, 0)
+      }
+      info("COUNTER_AXI_BOUNDS strictTrap=true robustNoAtomic=true validRetry=true")
     }
   }
   for (denied <- Seq(false, true))
