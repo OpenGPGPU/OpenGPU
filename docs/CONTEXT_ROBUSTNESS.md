@@ -47,8 +47,10 @@ sbt 'testOnly opengpu.graphics.GraphicsContextRobustnessSpec'
 ## Remaining work
 
 The opt-in [GSM1 storage table version 2](COMPUTE_STORAGE_COMMANDS.md#shader-storage-bounds)
-checks aligned compute shader storage words and storage atomics. The Linux
-driver uses the strict version 1 mode.
+checks aligned compute shader storage words and storage atomics.
+[GAM1 version 2](COMPUTE_ATOMIC_COUNTER_SUBMISSION.md#shader-counter-bounds)
+independently checks counter indices and view bounds. The Linux driver
+uses the strict version 1 modes.
 
 The protected bounds and reset tests do not guarantee zero reads and
 discarded writes for all out-of-range shader accesses. Public reset
