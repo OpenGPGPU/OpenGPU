@@ -67,8 +67,8 @@ def exercise(args, *, gpu, source, cpu, temporary, image, case):
         with (directory/'bridge.log').open('w') as log, (directory/'peer.log').open('w') as peer_log:
             bridge = subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
             wait_file(directory/'ready.json',bridge,None,args.timeout)
-            require((directory/'native-real-vs.words').stat().st_size == 308*4 and
-                    (directory/'native-real-fs.words').stat().st_size == 301*4,
+            require((directory/'native-real-vs.words').stat().st_size == 294*4 and
+                    (directory/'native-real-fs.words').stat().st_size == 286*4,
                     'actual original Mesa compiler programs have changed')
             def start(initial, results):
                 nonlocal running

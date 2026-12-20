@@ -380,7 +380,17 @@ static void admission(const struct tgsi_token *tokens, const struct opengpu_nati
     ((struct tgsi_processor *)(copy + 1))->Processor = layout->stage ? PIPE_SHADER_VERTEX : PIPE_SHADER_FRAGMENT;
     reject(copy, layout);
     memcpy(copy, tokens, count * 4);
+    /* The first instruction is a scalar XOR of two uniform words. A binary32
+     * ADD here emits one unmasked vfadd.vv. The double form remains illegal. */
+    assert(((struct tgsi_instruction *)(copy + first))->Opcode == TGSI_OPCODE_XOR);
     ((struct tgsi_instruction *)(copy + first))->Opcode = TGSI_OPCODE_ADD;
+    struct opengpu_native_uniform_program added;
+    assert(!opengpu_native_uniform_emit(copy, layout, &added));
+    unsigned adds = 0;
+    for (unsigned i = 0; i < added.words; ++i)
+        if ((added.code[i] & 0xfe00707fu) == 0x02001057u) adds++;
+    assert(adds == 1);
+    ((struct tgsi_instruction *)(copy + first))->Opcode = TGSI_OPCODE_DADD;
     reject(copy, layout);
     memcpy(copy, tokens, count * 4);
     ((struct tgsi_instruction *)(copy + first))->NrTokens = 1;
