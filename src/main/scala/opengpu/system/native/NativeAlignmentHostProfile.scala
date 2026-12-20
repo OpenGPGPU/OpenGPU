@@ -159,7 +159,10 @@ final case class NativeAlignmentHostConfig(
          block(NativeAdvancedBlendCapabilities.base, NativeAdvancedBlendCapabilities.words)
        else Vector.empty) ++
       (if (native.descriptorPreflight)
-         block(NativeDescriptorPreflightCapabilities.base, NativeDescriptorPreflightCapabilities.words)
+         block(
+           NativeDescriptorPreflightCapabilities.base,
+           NativeDescriptorPreflightCapabilities.hostWords(native.fragmentBuffers)
+         )
        else Vector.empty) ++
       (if (nativeProtectedSources)
          block(NativeShaderExecutionCapabilities.base, NativeShaderExecutionCapabilities.words)

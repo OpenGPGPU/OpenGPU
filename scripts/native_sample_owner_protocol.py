@@ -7,6 +7,7 @@ from owner_resource_contract import (
     NATIVE_SAMPLE_FACTORY_CONTRACTS, SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_GEOMETRY_STAGE,
     SAMPLE_JOINT_GEOMETRY_WORDS, SAMPLE_PROFILE,
     SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_DITHER_STAGE, SAMPLE_JOINT_DITHER_WORDS,
+    SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BUFFER_STAGE, SAMPLE_JOINT_BUFFER_WORDS,
 )
 
 SCHEMA = 'opengpu-native-sample-owner-profile-v1'
@@ -15,6 +16,7 @@ REPLAY_CONTRACTS = {
     **NATIVE_SAMPLE_FACTORY_CONTRACTS,
     SAMPLE_JOINT_GEOMETRY_PROFILE: (SAMPLE_JOINT_GEOMETRY_STAGE, SAMPLE_JOINT_GEOMETRY_WORDS),
     SAMPLE_JOINT_DITHER_PROFILE: (SAMPLE_JOINT_DITHER_STAGE, SAMPLE_JOINT_DITHER_WORDS),
+    SAMPLE_JOINT_BUFFER_PROFILE: (SAMPLE_JOINT_BUFFER_STAGE, SAMPLE_JOINT_BUFFER_WORDS),
 }
 
 
@@ -59,7 +61,8 @@ def profile_bytes(profile, *, owner_profile=SAMPLE_PROFILE):
 
 def bridge_profile_bytes(profile, *, owner_profile, joint_profile=None):
     """Give the original producer the full discovery for the selected device."""
-    if (joint_profile is not None) != (owner_profile in (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE)):
+    shared = (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE)
+    if (joint_profile is not None) != (owner_profile in shared):
         raise ValueError('shared sample replay requires joint and sample discovery')
     sample = profile_bytes(profile, owner_profile=owner_profile)
     if joint_profile is None:
@@ -67,7 +70,8 @@ def bridge_profile_bytes(profile, *, owner_profile, joint_profile=None):
     from native_joint_geometry_live_oracle import profile_words
 
     joint = profile_words(joint_profile, checked_textures=True, advanced_blend=True, sample_transport=True,
-                          ordered_dither=owner_profile == SAMPLE_JOINT_DITHER_PROFILE)
+                          ordered_dither=owner_profile in (SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE),
+                          fragment_buffers=owner_profile == SAMPLE_JOINT_BUFFER_PROFILE)
     if joint.registers != tuple((row['address'], row['value']) for row in profile['registers']):
         raise ValueError('joint and sample discovery used different auxiliary registers')
     return joint.packet()

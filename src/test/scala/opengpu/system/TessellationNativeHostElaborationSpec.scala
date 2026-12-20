@@ -52,6 +52,7 @@ object PrepareProtectedJointOwnerHost {
     val jointGeometrySamples = args.length == 2 && args(1) == "--joint-geometry-samples"
     val jointGeometrySampleInputs = args.length == 2 && args(1) == "--joint-geometry-sample-inputs"
     val orderedDither = args.length == 2 && args(1) == "--joint-geometry-ordered-dither"
+    val fragmentBuffers = args.length == 2 && args(1) == "--joint-geometry-fragment-buffers"
     val compactGeometry = args.length == 2 && args(1) == "--compact-joint-geometry"
     val compactGeometryPixelMask = args.length == 2 && args(1) == "--compact-joint-geometry-pixel-mask"
     val compactGeometryFeedback = args.length == 2 && args(1) == "--compact-joint-geometry-feedback"
@@ -62,7 +63,7 @@ object PrepareProtectedJointOwnerHost {
     val compactPatchReplies = args.length == 2 && args(1) == "--compact-joint-patch-replies"
     val fullCapacity =
       fullFactory || jointGeometry || jointGeometryFeedback || jointPatchReplies || jointGeometrySamples ||
-        jointGeometrySampleInputs || orderedDither
+        jointGeometrySampleInputs || orderedDither || fragmentBuffers
     require(
       args.length == 1 || fullCapacity || compactGeometry || compactGeometryPixelMask || compactGeometryFeedback ||
         compactPatchReplies || compactGeometryTextures || compactAdvancedBlend || compactGeometrySamples,
@@ -71,7 +72,8 @@ object PrepareProtectedJointOwnerHost {
     val output = Paths.get(args(0))
     require(!Files.exists(output), "protected joint FIRRTL output already exists")
     val config =
-      if (orderedDither) OwnerResourceProfile.orderedDitherJointGeometryStage
+      if (fragmentBuffers) OwnerResourceProfile.fragmentBufferJointGeometryStage
+      else if (orderedDither) OwnerResourceProfile.orderedDitherJointGeometryStage
       else if (jointGeometrySampleInputs) OwnerResourceProfile.sampleShadedJointGeometryStage
       else if (jointGeometrySamples) OwnerResourceProfile.sampleJointGeometryStage
       else if (compactGeometrySamples) geometrySamplesProfile
@@ -785,6 +787,18 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
       jointSubmit ||= line.contains("host.io.jointTessellationGeometrySubmit")
     }
     assert(sharedPools == 1 && ordinarySubmit && jointSubmit)
+  }
+
+  it should "advertise fragment buffers only on the opt-in GSS7 and GJP6 owner" in {
+    val previous = OwnerResourceProfile.orderedDitherJointGeometryStage
+    val profile = OwnerResourceProfile.fragmentBufferJointGeometryStage
+    assert(profile.native.fragmentBuffers && !previous.native.fragmentBuffers)
+    assert(profile.copy(native = profile.native.copy(fragmentBuffers = false)) == previous)
+    assert(previous.requiredDiscovery.toMap.apply(0x4f8) == 15)
+    assert(profile.requiredDiscovery == previous.requiredDiscovery.map {
+      case (0x4f8, _) => 0x4f8 -> BigInt(31)
+      case other      => other
+    })
   }
 
   it should "select ordered dither without changing the shared GSS6 or joint sample ABI" in {

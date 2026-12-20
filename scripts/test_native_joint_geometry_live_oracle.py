@@ -846,6 +846,15 @@ class JointGeometryLiveOracle(unittest.TestCase):
                     self.assertTrue(has_gab1)
                     self.assertFalse(has_sample)
                 check.assert_called_with(revision)
+                with self.assertRaisesRegex(ValueError, 'fragment buffer model'):
+                    controller.verilator_qualification(root, rtl, fragment_buffers=True)
+                for flag in (True, 1, 'false'):
+                    generation_path.write_text(json.dumps(dict(generation, fragment_buffers=flag)))
+                    with self.assertRaisesRegex(ValueError, 'fragment buffer model'):
+                        controller.verilator_qualification(root, rtl)
+                    with self.assertRaisesRegex(ValueError, 'fragment buffer model'):
+                        controller.verilator_qualification(root, rtl, fragment_buffers=True)
+                generation_path.write_text(json.dumps(generation))
                 with self.assertRaisesRegex(ValueError, 'ordered dither model'):
                     controller.verilator_qualification(root, rtl, ordered_dither=True)
                 for flag in (True, 1, 'false'):
