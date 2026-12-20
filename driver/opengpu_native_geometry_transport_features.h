@@ -37,7 +37,7 @@ static inline bool opengpu_native_geometry_transport_limits_impl(u32 id,u32 flag
         if(value.geometry_words[i]!=expected[i])return false;
     }
     if(!opengpu_read_native_preflight_features(id,flags,caps,mmio_bytes,context,read_reg,&preflight,
-            &value.fragment_buffers, &value.vertex_bounds) ||
+            &value.fragment_buffers, &value.vertex_bounds, &value.texel_fetch_bounds) ||
         !preflight || read_reg(context,GPU_REG_BIN_CAPABILITY_PTR)!=GPU_REG_BIN_CAPABILITIES)return false;
     for(i=0;i<8;++i)value.frame.words[i]=read_reg(context,GPU_REG_BIN_CAPABILITIES+4*i);
     if(!opengpu_native_source_frame_valid_profile(&value.frame,true) ||

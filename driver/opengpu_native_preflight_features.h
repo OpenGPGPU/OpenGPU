@@ -18,7 +18,7 @@
 static inline bool opengpu_read_native_preflight_features(
     u32 id, u32 resource_flags, u32 capabilities, unsigned long long mmio_bytes,
     void *context, u32 (*read_reg)(void *, u32), bool *transport, bool *fragment_buffers,
-    bool *vertex_bounds)
+    bool *vertex_bounds, bool *texel_fetch_bounds)
 {
     const u32 expected[] = {
         OPENGPU_NATIVE_PREFLIGHT_MAGIC,
@@ -36,7 +36,10 @@ static inline bool opengpu_read_native_preflight_features(
     const u32 buffer_flags = OPENGPU_COMPUTE_RESOURCE_IMAGE_COMMANDS |
         OPENGPU_COMPUTE_RESOURCE_STORAGE_COMMANDS | OPENGPU_COMPUTE_RESOURCE_STORAGE_ATOMICS |
         OPENGPU_COMPUTE_RESOURCE_ATOMIC_COUNTER_COMMANDS;
-    bool buffers = false, bounded = false;
+    bool buffers = false, bounded = false, texels = false;
+
+    if (texel_fetch_bounds)
+        *texel_fetch_bounds = false;
 
     if (vertex_bounds)
         *vertex_bounds = false;
@@ -58,11 +61,13 @@ static inline bool opengpu_read_native_preflight_features(
         if (address == OPENGPU_NATIVE_PREFLIGHT_REG_FEATURES) {
             buffers = !!(actual & OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS);
             bounded = !!(actual & OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS);
+            texels = !!(actual & OPENGPU_NATIVE_PREFLIGHT_TEXEL_FETCH_BOUNDS);
             if (buffers && (resource_flags & buffer_flags) != buffer_flags)
                 return false;
-            if (bounded && !(resource_flags & OPENGPU_COMPUTE_RESOURCE_NATIVE_PROTECTED_SOURCES_V1))
+            if ((bounded || texels) && !(resource_flags & OPENGPU_COMPUTE_RESOURCE_NATIVE_PROTECTED_SOURCES_V1))
                 return false;
-            actual &= ~(OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS);
+            actual &= ~(OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS |
+                        OPENGPU_NATIVE_PREFLIGHT_TEXEL_FETCH_BOUNDS);
         }
         if (actual != expected[i])
             return false;
@@ -72,6 +77,8 @@ static inline bool opengpu_read_native_preflight_features(
         *fragment_buffers = buffers;
     if (vertex_bounds)
         *vertex_bounds = bounded;
+    if (texel_fetch_bounds)
+        *texel_fetch_bounds = texels;
     return true;
 }
 
@@ -80,7 +87,7 @@ static inline bool opengpu_read_native_preflight_support(
     void *context, u32 (*read_reg)(void *, u32), bool *transport)
 {
     return opengpu_read_native_preflight_features(id, resource_flags, capabilities,
-        mmio_bytes, context, read_reg, transport, 0, 0);
+        mmio_bytes, context, read_reg, transport, 0, 0, 0);
 }
 
 /* Verified GNP1 implies native input discovery and the GTF1 aperture.

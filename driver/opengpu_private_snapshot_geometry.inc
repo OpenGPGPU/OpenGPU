@@ -75,8 +75,10 @@ static bool snapshot_geometry_textures(const struct opengpu_private_snapshot *ow
             .samplers_limit=buffer_only ? 0 : samplers + count * sampler_stride,
             .buffer_only=buffer_only,
         };
-        if (!opengpu_encode_six_stage_texture_root(expected, &config, stage, &maps[stage]) ||
-            memcmp(expected, words, sizeof(words)))
+        if (!opengpu_encode_six_stage_texture_root(expected, &config, stage, &maps[stage]))
+            return false;
+        opengpu_texture_root_fetch_policy(expected, opengpu_private_snapshot_texel_fetch_bounds(owner));
+        if (memcmp(expected, words, sizeof(words)))
             return false;
     }
     return opengpu_six_stage_texture_namespace_valid(maps);

@@ -50,16 +50,22 @@ int main(void)
         "native fragment buffer ABI");
     _Static_assert(OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS==16 && OPENGPU_VERTEX_ATTRIBUTE_BOUNDS==4,
         "vertex attribute bounds ABI");
-    p.param=OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS;
-    for(unsigned bits=0;bits<64;bits++){
+    _Static_assert(OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS==18 && OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS==8,
+        "graphics texel fetch bounds ABI");
+    for(unsigned bits=0;bits<128;bits++){
+        p.param=OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS;
         gpu.mmu.enabled=!!(bits&1);
         gpu.hw.native_descriptor_preflight=!!(bits&2);
         gpu.hw.native_sources.available=!!(bits&4);
         gpu.hw.native_sources.vertex_bounds=!!(bits&8);
         gpu.hw.native_sources.fragment_buffers=!!(bits&16);
         gpu.hw.native_sources.uniform_bounds=!!(bits&32);
+        gpu.hw.native_sources.texel_fetch_bounds=!!(bits&64);
         p.value=99;
         assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file) && p.value==((bits&15)==15));
+        p.param=OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS;
+        p.value=99;
+        assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file) && p.value==((bits&71)==71));
     }
     gpu=(struct opengpu_device){0};
     p.param=OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS;
