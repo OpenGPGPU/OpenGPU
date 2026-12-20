@@ -83,6 +83,23 @@ class OracleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_offset_program(program[:7] + program[8:] + program[7:8])
 
+    def test_bounded_fetch_preserves_endpoints_and_zeroes_both_misses(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='compute-bounds-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            memory(initial)
+            description = dict(outputPhysical=0x2000, gather={'bounded': 1})
+            expected = b''.join(struct.pack('<4I', red, 65536, 27, 43) for red in (11, 37, 0, 0))
+            memory(returned, expected)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (0, 16, 32, 48, 64):
+                memory(returned, expected, [(0x2000 + offset, 91)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+
     def test_compute_offset_results_and_guards(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)

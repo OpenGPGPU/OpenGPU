@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 PUBLIC_COMPUTE_MODES = {
     '': 'buffer lookup and gather',
+    '-bounded': 'private bounded RGB32UI fetch with two out-of-view lanes',
     '-i': 'signed RGB32I buffer lookup',
     '-f': 'floating-point RGB32F buffer lookup',
     '-border': 'integer border-color gather',
@@ -1140,7 +1141,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 require(suffix in PUBLIC_COMPUTE_MODES and all(
                     description['gather'].get(key) == int(suffix == option)
                     for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'),
-                                        ('msaa', '-msaa'), ('offset', '-offset'))),
+                                        ('msaa', '-msaa'), ('offset', '-offset'), ('bounded', '-bounded'))),
                     'compute inputs disagree with the requested GLES case')
                 flow = suffix == '-flow'
                 with SparseMemory(session / 'union.memory') as initial:
@@ -2292,7 +2293,9 @@ def main():
     parser.add_argument('--resource-bounds', action='store_true',
                         help='use the combined GSS7/GJP6 resource model for gather or standalone GLES compute')
     args = parser.parse_args()
-    if args.resource_bounds and not (args.case or (args.public_gles31_compute and
+    if (args.gles_preflight or args.public_gles31_compute) == '--gles31-compute-textures-bounded':
+        args.resource_bounds = True
+    elif args.resource_bounds and not (args.case or (args.public_gles31_compute and
                                                   args.public_gles31_compute != '--gles31-compute-textures-flow')):
         parser.error('--resource-bounds requires --case or a standalone public GLES compute dispatch')
     cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
