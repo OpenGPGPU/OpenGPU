@@ -110,6 +110,12 @@ object OwnerResourceProfile {
     base.copy(native = base.native.copy(storage = base.native.storage.copy(orderedDither = true)))
   }
 
+  // Keep ordinary GIR2 publication independent of the joint shader interface.
+  val fragmentBufferJointGeometryStage: NativeAlignmentHostConfig = {
+    val base = orderedDitherJointGeometryStage
+    base.copy(native = base.native.copy(fragmentBuffers = true))
+  }
+
   val imageFloatStageId = id + "-image-float-stage"
   val imageFloatStageName = "geometry-compute-sample-image-float"
   // Separate source-selected factory. Existing sample discovery stays frozen.

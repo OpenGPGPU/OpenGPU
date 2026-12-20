@@ -437,6 +437,13 @@ struct JointGeometryCapture : Capture {
 #else
   static constexpr bool ordered_dither = false;
 #endif
+#ifdef OPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE
+  static_assert(OPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE==1 && ordered_dither,
+    "fragment buffers require the shared ordered dither owner");
+  static constexpr bool fragment_buffers = true;
+#else
+  static constexpr bool fragment_buffers = false;
+#endif
   static constexpr std::array<uint32_t,8> sample_discovery{
     ordered_dither ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC :
                      OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC,
@@ -475,6 +482,7 @@ struct JointGeometryCapture : Capture {
       }),words.end());
     for(auto &word:words) {
       if(word.address==0x368)word.value=sample_transport?sample_joint_resource_flags:resource_flags(magic,advanced_blend);
+      if(sample_transport && fragment_buffers && word.address==0x4f8)word.value|=16u;
       if(word.address==0x160)word.value=0x474e4305;
       if(word.address==0x168)word.value=0x474e4a02;
       if(word.address==0x17c)word.value=0x8813db02;
