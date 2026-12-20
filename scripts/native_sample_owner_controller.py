@@ -737,6 +737,16 @@ def check_timeout_peer(packet, memory, context, satp, writable):
     require(any(start == root and end == root + 4096 for start, end, _ in memory.ranges) and
             all(end <= root or start >= root + 4096 for start, end in writable) and
             memory.read(root, 4096) == bytes(4096), 'timeout peer lacks an isolated empty root')
+    # A separate allocation can still be named by a read-only leaf in the
+    # active VM. Check all mappings before allowing the peer shootdown.
+    active_root = (active & 0x3fffff) << 12
+    for link, in struct.iter_unpack('<I', memory.read(active_root, 4096)):
+        if not link & 1:
+            continue
+        table = (link >> 10) << 12
+        require(link & 15 == 1 and table != root, 'timeout peer aliases an active page table')
+        for leaf, in struct.iter_unpack('<I', memory.read(table, 4096)):
+            require(not leaf & 1 or leaf >> 10 != root >> 12, 'active mapping aliases timeout peer')
 
 
 def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):

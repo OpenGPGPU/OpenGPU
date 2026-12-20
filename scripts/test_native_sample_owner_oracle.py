@@ -50,6 +50,20 @@ class ReplayCleanupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check()
 
+        def page(entry):
+            return bytes(4092) + struct.pack('<I', entry)
+
+        pages = {4096: page(3 << 10 | 1), 8192: bytes(4096), 12288: page(4 << 10 | 3)}
+        memory.read.side_effect = lambda address, size: pages[address][:size]
+        check()
+        for flags in (3, 7):
+            pages[12288] = page(2 << 10 | flags)
+            with self.assertRaisesRegex(ValueError, 'active mapping aliases'):
+                check()
+        pages[4096] = page(2 << 10 | 1)
+        with self.assertRaisesRegex(ValueError, 'active page table'):
+            check()
+
     def test_cancelled_geometry_preserves_every_original_byte(self):
         before, after = Mock(), Mock()
         before.ranges = after.ranges = [(4096, 4160, 0), (8192, 8256, 0xa5)]
