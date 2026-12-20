@@ -885,7 +885,7 @@ static int fragment_transport(unsigned long request, void *arg)
     return 0;
 }
 
-static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned words)
+static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned words, bool bounded)
 {
     const uint64_t original_features = features;
     features |= OPENGPU_DRIVER_FEATURE_NATIVE_BINNED | OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE;
@@ -920,8 +920,14 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     assert(!opengpu_native_fragment_buffer_flags(robust, false, &selected));
     assert(selected == OPENGPU_FRAGMENT_BUFFER_BOUNDS);
     assert(!opengpu_native_graphics_flags(pipe, &selected) && !selected);
-    robust->destroy(robust);
+    if (bounded) {
+        pipe->destroy(pipe);
+        pipe = robust;
+    } else {
+        robust->destroy(robust);
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) *caps[i] = 0;
+    if (bounded) graphics_bounds_reply = vertex_bounds_reply = graphics_texel_bounds_reply = 1;
     unsigned id = opengpu_native_graphics_context_id(pipe);
     native_session = native_kernel_session_create(id);
     assert(native_session);
@@ -976,7 +982,8 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     assert(!opengpu_pipe_set_fragment_buffer_bounds(other, 1));
     uint32_t policy = OPENGPU_GRAPHICS_UNIFORM_BOUNDS;
     assert(!opengpu_native_fragment_buffer_flags(pipe, false, &policy));
-    assert(policy == OPENGPU_GRAPHICS_UNIFORM_BOUNDS);
+    assert(policy == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | (bounded ? OPENGPU_FRAGMENT_BUFFER_BOUNDS : 0)));
+    policy = OPENGPU_GRAPHICS_UNIFORM_BOUNDS;
     assert(!opengpu_native_fragment_buffer_flags(other, false, &policy));
     assert(policy == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_FRAGMENT_BUFFER_BOUNDS));
     native_fragment_buffer_reply = 0;
@@ -1010,9 +1017,11 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, ssbo, 0);
     counter.buffer_size = 12;
     pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
-    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
-    counter.buffer_size = 32;
-    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+    if (!bounded) {
+        assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+        counter.buffer_size = 32;
+        pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+    }
     native_fragment_buffer_reply = 0;
     assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0 && errno == EOPNOTSUPP);
     native_fragment_buffer_reply = 1;
@@ -1029,6 +1038,7 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     };
     req.attributes[0] = (struct opengpu_native_draw_attribute){.enabled = 1, .components = 4};
     req.bindings[0] = (struct opengpu_native_draw_binding){.view = {opengpu_resource(input)->gpu, 4, 48}, .stride = 16};
+    if (bounded) req.bindings[0].view.bytes = 43;
     struct opengpu_native_draw_encoding encoded;
     assert(!opengpu_native_draw_encode(&req, &encoded));
     struct opengpu_native_binned_job job;
@@ -1050,48 +1060,62 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EINVAL);
     submission.fragment_buffers = &sources.fragment_buffers;
     submission.fragment_buffer_bounds = false;
-    expected_fragment_flags = 0;
-    native_fragment_buffer_reply = 0;
-    assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
-    native_fragment_buffer_reply = 1;
-    assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
-    assert(sequence == 0x2345);
-    graphics_native_test_fragment_capability(native_session);
-    assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
-    graphics_native_check_fragment_sources(native_session, code, words, 1, 32);
-    assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
-    sequence = 0x2345;
-    expected_fragment_flags = OPENGPU_FRAGMENT_BUFFER_BOUNDS;
-    assert(!opengpu_pipe_set_fragment_buffer_bounds(pipe, 1));
-    /* The program increments word three. Keep a nonempty view ending
-     * immediately before it, without widening to include that word. */
-    pipe->set_hw_atomic_buffers(pipe, 0, 1, NULL);
-    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
-    counter.buffer_size = 13;
-    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
-    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
-    counter.buffer_size = 12;
-    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
-    assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
-    assert(sources.fragment_buffers.counter.bytes == 12 &&
-           sources.fragment_buffers.counter.offset == 4080 &&
-           sources.fragment_buffers.counter.handle == handles[2]);
-    native_fragment_buffer_reply = 0;
-    assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
-    assert(sequence == 0x2345);
-    native_fragment_buffer_reply = 1;
-    assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
-    assert(!opengpu_pipe_set_fragment_buffer_bounds(pipe, 0));
-    assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
-    counter.buffer_size = 32;
-    pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
-    assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
-    assert(!memcmp(&sources.fragment_buffers, &expected, sizeof expected));
-    graphics_native_check_fragment_sources(native_session, code, words, 2, 12);
-    assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
-    sequence = 0x2345;
-    submission.fragment_buffer_bounds = true;
-    assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+    if (bounded) {
+        expected_fragment_flags = OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
+            OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS | OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+        graphics_native_test_fragment_capability(native_session);
+        graphics_native_test_uniform_capability(native_session);
+        for (unsigned i = 2; i < ARRAY_SIZE(caps); ++i) {
+            *caps[i] = 0;
+            assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
+            assert(sequence == 0x2345);
+            *caps[i] = 1;
+        }
+        assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+    } else {
+        expected_fragment_flags = 0;
+        native_fragment_buffer_reply = 0;
+        assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
+        native_fragment_buffer_reply = 1;
+        assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
+        assert(sequence == 0x2345);
+        graphics_native_test_fragment_capability(native_session);
+        assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+        graphics_native_check_fragment_sources(native_session, code, words, 1, 32, false);
+        assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
+        sequence = 0x2345;
+        expected_fragment_flags = OPENGPU_FRAGMENT_BUFFER_BOUNDS;
+        assert(!opengpu_pipe_set_fragment_buffer_bounds(pipe, 1));
+        /* The program increments word three. Keep a nonempty view ending
+         * immediately before it, without widening to include that word. */
+        pipe->set_hw_atomic_buffers(pipe, 0, 1, NULL);
+        assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+        counter.buffer_size = 13;
+        pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+        assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+        counter.buffer_size = 12;
+        pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+        assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
+        assert(sources.fragment_buffers.counter.bytes == 12 &&
+               sources.fragment_buffers.counter.offset == 4080 &&
+               sources.fragment_buffers.counter.handle == handles[2]);
+        native_fragment_buffer_reply = 0;
+        assert(opengpu_native_graphics_submit(pipe, &submission, &sequence) < 0 && errno == EOPNOTSUPP);
+        assert(sequence == 0x2345);
+        native_fragment_buffer_reply = 1;
+        assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+        assert(!opengpu_pipe_set_fragment_buffer_bounds(pipe, 0));
+        assert(opengpu_native_graphics_program_sources(pipe, program, &sources) < 0);
+        counter.buffer_size = 32;
+        pipe->set_hw_atomic_buffers(pipe, 0, 1, &counter);
+        assert(!opengpu_native_graphics_program_sources(pipe, program, &sources));
+        assert(!memcmp(&sources.fragment_buffers, &expected, sizeof expected));
+        graphics_native_check_fragment_sources(native_session, code, words, 2, 12, false);
+        assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
+        sequence = 0x2345;
+        submission.fragment_buffer_bounds = true;
+        assert(!opengpu_native_graphics_submit(pipe, &submission, &sequence) && sequence != 0x2345);
+    }
     resource_ioctl = NULL;
     memset(&sources.fragment_buffers, 0, sizeof sources.fragment_buffers);
     pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 2, NULL, 0);
@@ -1108,7 +1132,7 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     pipe_resource_reference(&input, NULL);
     pipe->destroy(pipe);
     screen->destroy(screen);
-    graphics_native_check_fragment_sources(native_session, code, words, 2, 32);
+    graphics_native_check_fragment_sources(native_session, code, words, 2, bounded ? 12 : 32, bounded);
     assert(!native_kernel_run(native_session, 0) && !native_kernel_retire(native_session, 0, 0));
     for (unsigned i = 0; i < 3; ++i) assert(!native_original_references(handles[i]));
     for (unsigned h = 1; h < next_bo; ++h) if (bos[h].native_owned) maybe_free(h);
@@ -1117,7 +1141,7 @@ static void submit_fragment_buffers(void *linked, const uint32_t *code, unsigned
     native_original_allocate = NULL;
     native_original_close = NULL;
     native_original_refcount = NULL;
-    native_fragment_buffer_reply = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) *caps[i] = 0;
     features = original_features;
     puts("Linked fragment storage and counters passed strict and bounded Linux submissions");
     no_leaks();
@@ -1154,7 +1178,8 @@ static void linked_fragment_buffers(const char *directory)
         assert(fprintf(stream, "%08x\n", f.program.code[i]) == 9);
     assert(!fclose(stream));
 #if defined(OPENGPU_CS_NATIVE_KERNEL) && !defined(OPENGPU_NATIVE_MMIO) && !defined(OPENGPU_GRAPHICS_UNIFORM_ENTRY)
-    submit_fragment_buffers(p, f.program.code, f.program.words);
+    submit_fragment_buffers(p, f.program.code, f.program.words, false);
+    submit_fragment_buffers(p, f.program.code, f.program.words, true);
 #endif
     graphics_uniform_destroy(p);
 }

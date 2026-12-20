@@ -271,7 +271,15 @@ retain independent defaults.
 The Mesa 22.3.6 Linux ASan/UBSan fixture passed with each of the six
 capabilities withheld in turn, then with all present. It checked all six
 downgrade attempts, graphics and fragment flags and isolation from an
-ordinary context. A second test submitted an ESSL compute shader with
+ordinary context. A 4×4 draw with storage and an atomic counter reached
+the Linux submit fixture with all four graphics flags and no per-draw
+override. Removing each graphics capability in turn rejected submission
+without changing the sequence number. After restoration the queued job
+retained the bounded vertex and texel policies, the 43-byte vertex view
+and the 12-byte counter view through context destruction. The strict
+control retained the full 48-byte vertex view.
+
+A second test submitted an ESSL compute shader with
 textures, storage, an image, a uniform block and a counter. Direct and
 indirect launches carried both compute flags and marked texture roots
 without private overrides. Losing buffer support on a reused compute
