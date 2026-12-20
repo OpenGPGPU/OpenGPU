@@ -222,5 +222,29 @@ int main(void)
     assert(opengpu_read_native_preflight_support(2u, flags, caps,
                 0x500u, &d, read_register, &transport));
     assert(transport && d.reads == 8);
+
+    /* GNP1 bit 4 requires each of the four independent GCR1 services.
+     * Presence alone must never enable it on an older host. */
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        u32 resource = flags | ((mask & 1) << 4) | ((mask & 2) << 4) |
+            ((mask & 4) << 6) | ((mask & 8) << 7);
+        for (unsigned feature = 0; feature < 256; ++feature) {
+            bool buffers = true;
+            bool legal = feature == 15 || (feature == 31 && mask == 15);
+            d.words[6] = feature;
+            d.reads = 0;
+            assert(opengpu_read_native_preflight_features(2u, resource, caps,
+                0x500u, &d, read_register, &transport, &buffers) == legal);
+            assert(transport == legal && buffers == (legal && feature == 31));
+            assert(d.reads == (legal ? 8u : 7u));
+        }
+    }
+    d.words[6] = 31;
+    d.words[7] = 1;
+    d.reads = 0;
+    bool buffers = true;
+    assert(!opengpu_read_native_preflight_features(2u, flags | 0x530u, caps,
+        0x500u, &d, read_register, &transport, &buffers));
+    assert(!transport && !buffers && d.reads == 8);
     return 0;
 }

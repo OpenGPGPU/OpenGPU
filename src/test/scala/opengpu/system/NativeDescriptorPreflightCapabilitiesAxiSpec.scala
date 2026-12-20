@@ -17,15 +17,16 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
     case _                                                             => ()
   }
   for (
-    (enabled, version, native, sources) <- Seq(
-      (true, 2, true, false),
-      (false, 2, true, false),
-      (false, 1, true, false),
-      (false, 1, false, false),
-      (true, 2, true, true)
+    (enabled, version, native, sources, buffers) <- Seq(
+      (true, 2, true, false, false),
+      (false, 2, true, false, false),
+      (false, 1, true, false, false),
+      (false, 1, false, false, false),
+      (true, 2, true, true, false),
+      (true, 2, true, true, true)
     )
   )
-    it should s"discover independent native descriptor preflight without aliases enabled=$enabled abi=$version native=$native sources=$sources" in {
+    it should s"discover independent native descriptor preflight without aliases enabled=$enabled abi=$version native=$native sources=$sources buffers=$buffers" in {
       val cfg = GpuConfig(lanes = 4, warps = 2); val modern = version >= 2
       simulate(
         new GpuHostAxi(
@@ -43,6 +44,8 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
           computeTextureAvailable = modern,
           atomicCounterAvailable = modern,
           nativeDescriptorPreflight = enabled,
+          storageAtomicAvailable = buffers,
+          nativeFragmentBuffersAvailable = buffers,
           nativeCompletionInfo = sources,
           nativeUniformResources = sources,
           shaderExecutionLimits = sources,
@@ -79,15 +82,19 @@ class NativeDescriptorPreflightCapabilitiesAxiSpec extends AnyFlatSpec {
           for (_ <- 0 until 3) { d.io.s_axi_bvalid.expect(true.B); d.io.s_axi_bresp.expect(2.U); d.clock.step() }
           d.io.s_axi_bready.poke(true.B); d.clock.step(); d.io.s_axi_bready.poke(false.B)
         }
-        val canonical = Vector[BigInt](BigInt("474e5001", 16), 8, 512, 2048, 2048, 512, 15, 0)
+        val canonical = Vector[BigInt](BigInt("474e5001", 16), 8, 512, 2048, 2048, 512, if (buffers) 31 else 15, 0)
         val invalid = BigInt(0) -> BigInt(2);
         val expected = if (enabled) canonical.map(_ -> BigInt(0)) else Vector.fill(8)(invalid)
         val device = read(0); val storage = read(0x420, 8); val before = read(0x4dc)
         val frozen = Vector[BigInt](BigInt("47444201", 16), 8, 6, 4, 0x7fff, 0x1f, 0x7f, 0)
         assert(read(0x400, 8) == (if (native) frozen.map(_ -> BigInt(0)) else Vector.fill(8)(invalid)))
         val gcr = read(0x368).head
-        if (modern) { assert(gcr._2 == 0 && gcr._1.testBit(16) == enabled && gcr._1.testBit(17) == sources) }
-        else assert(gcr == invalid)
+        if (modern) {
+          assert(
+            gcr._2 == 0 && gcr._1.testBit(16) == enabled && gcr._1.testBit(17) == sources && gcr._1
+              .testBit(10) == buffers
+          )
+        } else assert(gcr == invalid)
         if (sources) {
           val gsl = Vector[BigInt](BigInt("47534c01", 16), 8, 31, 32, 1 << 20, BigInt("04051918", 16), 0x320, 0x138)
           assert(read(0x300, 8) == gsl.map(_ -> BigInt(0)))

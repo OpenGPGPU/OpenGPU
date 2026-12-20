@@ -9,6 +9,7 @@ object NativeDescriptorPreflightCapabilities {
   val base = 0x4e0; val wordCount = 8; val end = base + wordCount * 4
   val magic = BigInt("474e5001", 16)
   val allDraws = 1; val allReferencedStates = 2; val typedCompatibility = 4; val completeDrain = 8
+  val fragmentBuffers = 16
   val features = allDraws | allReferencedStates | typedCompatibility | completeDrain
   val fields = Seq("MAGIC", "WORDS", "JOB_BYTES", "FRAME_BYTES", "DRAW_BYTES", "STATE_BYTES", "FEATURES", "RESERVED")
   val words = Seq[BigInt](
@@ -21,6 +22,8 @@ object NativeDescriptorPreflightCapabilities {
     features,
     0
   )
+  def hostWords(buffers: Boolean): Seq[BigInt] =
+    if (buffers) words.updated(6, BigInt(features | fragmentBuffers)) else words
   require(base == NativeAdvancedBlendCapabilities.end && end <= 0x800 && (base & 31) == 0)
   require(words.size == wordCount && words.forall(w => w >= 0 && w < (BigInt(1) << 32)))
   def header: String = {
@@ -39,7 +42,8 @@ object NativeDescriptorPreflightCapabilities {
         "ALL_DRAWS" -> BigInt(allDraws),
         "ALL_REFERENCED_STATES" -> BigInt(allReferencedStates),
         "TYPED_COMPATIBILITY" -> BigInt(typedCompatibility),
-        "COMPLETE_DRAIN" -> BigInt(completeDrain)
+        "COMPLETE_DRAIN" -> BigInt(completeDrain),
+        "FRAGMENT_BUFFERS" -> BigInt(fragmentBuffers)
       ).map { case (n, v) => s"#define $p$n 0x${v.toString(16)}u\n" }.mkString +
       fields.zipWithIndex.map { case (n, i) =>
         s"#define ${p}REG_$n 0x${(base + 4 * i).toHexString}u\n"

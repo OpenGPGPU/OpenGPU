@@ -34,6 +34,13 @@ int main(void)
         GPU_CAP_COMPUTE_SCALAR_FPU|GPU_CAP_SHADER_CONFIG_INFO|GPU_CAP_NATIVE_PIXEL_FORMATS|
         (128u<<GPU_CAP_FRAGMENT_BATCH_SHIFT);
     struct opengpu_native_source_limits out,before;bool layered=false,sample=false;
+    for(u32 features=0;features<256;features++){
+        valid();registers[0x4f8/4]=features;memset(&out,0x5a,sizeof(out));before=out;
+        bool ok=probe(2,0x1fffff,caps,0x540,&out,&layered,&sample);
+        assert(ok==(features==15 || features==31));
+        if(ok)assert(out.available && layered && sample && out.fragment_buffers==(features==31));
+        else assert(!memcmp(&before,&out,sizeof(out)));
+    }
     for(u32 mask=0;mask<512;mask++){
         valid();registers[0x3ac/4]=mask;memset(&out,0x5a,sizeof(out));before=out;
         bool ok=probe(2,0x1fffff,caps,0x540,&out,&layered,&sample);

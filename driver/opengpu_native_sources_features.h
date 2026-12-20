@@ -16,7 +16,7 @@ struct opengpu_native_source_limits {
     u32 geometry_words[8]; /* Zero for the legacy VS/FS-only source profile. */
     u32 sample_words[8]; /* Validated sample record, zero if absent. */
     u32 capacity, engines, lanes, warps;
-    bool available, uniform_bounds;
+    bool available, uniform_bounds, fragment_buffers;
 };
 
 /* Read each GUC1 word once. Only bit 7 of the complete feature word is
@@ -38,6 +38,12 @@ static inline bool opengpu_native_uniform_limits(void *context,u32 (*read_reg)(v
     }
     value->uniform_bounds=bounded;
     return true;
+}
+
+static inline bool opengpu_native_fragment_buffers_supported(
+    const struct opengpu_native_source_limits *limits, bool preflight, bool mmu)
+{
+    return limits && limits->available && preflight && limits->fragment_buffers && mmu;
 }
 
 static inline bool opengpu_graphics_uniform_bounds_supported(
@@ -100,7 +106,8 @@ static inline bool opengpu_read_native_source_limits(u32 id,u32 flags,u32 caps,
         (caps&required)!=required || (flags&~0x3ffffu) ||
         !(flags&OPENGPU_COMPUTE_RESOURCE_NATIVE_DESCRIPTOR_PREFLIGHT_V1) ||
         (flags&7u)!=7u || mmio_bytes<0x500 ||
-        !opengpu_read_native_preflight_support(id,flags,caps,mmio_bytes,context,read_reg,&preflight) ||
+        !opengpu_read_native_preflight_features(id,flags,caps,mmio_bytes,context,read_reg,&preflight,
+            &value.fragment_buffers) ||
         !preflight || read_reg(context,GPU_REG_BIN_CAPABILITY_PTR)!=GPU_REG_BIN_CAPABILITIES)return false;
     for(i=0;i<8;++i)value.frame.words[i]=read_reg(context,GPU_REG_BIN_CAPABILITIES+4*i);
     if(!opengpu_native_source_frame_valid(&value.frame))return false;
