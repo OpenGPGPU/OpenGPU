@@ -24,6 +24,8 @@ inline const char *owner_factory_id(OwnerFactory factory) {
     factory==OwnerFactory::sample_raster_mask ? "two-cu-vga60-owner-v2-sample-raster-mask-stage" :
     factory==OwnerFactory::sample_pixel_mask ? "two-cu-vga60-owner-v2-sample-pixel-mask-stage" :
     factory==OwnerFactory::sample_center_coverage ? "two-cu-vga60-owner-v2-sample-center-coverage-stage" :
+    factory==OwnerFactory::sample_joint_geometry && JointGeometryCapture::resource_bounds ?
+      "two-cu-vga60-owner-v2-sample-joint-resource-bounds-stage" :
     factory==OwnerFactory::sample_joint_geometry && JointGeometryCapture::fragment_buffers ?
       "two-cu-vga60-owner-v2-sample-joint-fragment-buffers-stage" :
     factory==OwnerFactory::sample_joint_geometry ? (JointGeometryCapture::ordered_dither ?
@@ -40,6 +42,8 @@ inline const char *owner_factory_stage(OwnerFactory factory) {
     factory==OwnerFactory::sample_raster_mask ? "geometry-compute-sample-raster-mask" :
     factory==OwnerFactory::sample_pixel_mask ? "geometry-compute-sample-pixel-mask" :
     factory==OwnerFactory::sample_center_coverage ? "geometry-compute-sample-center-coverage" :
+    factory==OwnerFactory::sample_joint_geometry && JointGeometryCapture::resource_bounds ?
+      "geometry-compute-sample-joint-resource-bounds" :
     factory==OwnerFactory::sample_joint_geometry && JointGeometryCapture::fragment_buffers ?
       "geometry-compute-sample-joint-fragment-buffers" :
     factory==OwnerFactory::sample_joint_geometry ? (JointGeometryCapture::ordered_dither ?
