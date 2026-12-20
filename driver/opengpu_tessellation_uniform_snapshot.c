@@ -99,6 +99,7 @@ int opengpu_tessellation_uniform_snapshot_append(struct opengpu_private_snapshot
         u32 base=stage*TESS_ROOT_BYTES,low=0,high=0;
         if(!result.present[stage])continue;
         tess_identity(data,base,OPENGPU_TESSELLATION_UNIFORM_ROOT_MAGIC,context,pass,generation);
+        opengpu_private_snapshot_uniform_root(owner,data+base,stages[stage].active_mask);
         tess_word(data,base+4*OPENGPU_TESSELLATION_UNIFORM_ROOT_STAGE_WORD,stage+OPENGPU_TESSELLATION_UNIFORM_CONTROL_STAGE);
         tess_word(data,base+4*OPENGPU_TESSELLATION_UNIFORM_ROOT_ACTIVEMASK_WORD,stages[stage].active_mask);
         for(u32 block=0;block<OPENGPU_TESSELLATION_UNIFORM_BLOCKS_PER_STAGE;++block){

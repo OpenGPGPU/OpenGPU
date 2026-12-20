@@ -39,11 +39,13 @@ static void gs_reject(struct opengpu_private_snapshot *o,struct drm_opengpu_nati
 static u32 gs_read(struct opengpu_private_snapshot *o,u32 segment,u32 offset)
 { u32 v;assert(!opengpu_private_snapshot_read32(o,segment,offset,&v));return v; }
 static void gs_oracle(struct opengpu_private_snapshot *o,struct opengpu_render_context *ctx,
-    struct opengpu_geometry_uniform_snapshot out,const struct drm_opengpu_native_uniform_stage *s)
+    struct opengpu_geometry_uniform_snapshot out,const struct drm_opengpu_native_uniform_stage *s,bool bounded)
 {
     u32 base;assert(out.present && out.root_offset==0);
     assert(!opengpu_private_snapshot_address(o,out.segment,&base));
-    assert(gs_read(o,out.segment,0)==0x47555202u && gs_read(o,out.segment,4)==64 && gs_read(o,out.segment,8)==2);
+    u32 flag=bounded && s->active_mask ? 0x80u : 0;
+    assert(gs_read(o,out.segment,0)==(0x47555202u|flag) && gs_read(o,out.segment,4)==64);
+    assert(gs_read(o,out.segment,8)==(2u|flag));
     assert(gs_read(o,out.segment,12)==7 && gs_read(o,out.segment,16)==8 && gs_read(o,out.segment,20)==9);
     assert(gs_read(o,out.segment,24)==3 && gs_read(o,out.segment,28)==s->active_mask);
     assert(gs_read(o,out.segment,40)==(s->active_mask?base+64:0));
@@ -83,15 +85,22 @@ static void gs_oracle(struct opengpu_private_snapshot *o,struct opengpu_render_c
         assert((leaf&15)==(MMU_PTE_V|MMU_PTE_R));
     }
 }
-static void gs_accept(struct opengpu_device *gpu,struct opengpu_render_context *ctx,
-    struct drm_opengpu_native_uniform_stage s,unsigned copies)
+static void gs_accept_mode(struct opengpu_device *gpu,struct opengpu_render_context *ctx,
+    struct drm_opengpu_native_uniform_stage s,unsigned copies,bool bounded)
 {
     gs_source_init();struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(gpu,ctx);assert(!IS_ERR(o));
     struct opengpu_geometry_uniform_snapshot out;
+    if(bounded)assert(!opengpu_private_snapshot_enable_uniform_bounds(o));
     assert(!opengpu_geometry_uniform_snapshot_append(o,&s,7,8,9,gs_copy_source,gs_sources,&out));
     assert(gs_copies==copies);memset(gs_sources,0x77,sizeof(gs_sources));
     assert(!opengpu_private_snapshot_prepare(o) && !opengpu_private_snapshot_publish(o));
-    gs_oracle(o,ctx,out,&s);assert(!opengpu_private_snapshot_retire(o));
+    gs_oracle(o,ctx,out,&s,bounded);assert(!opengpu_private_snapshot_retire(o));
+}
+static void gs_accept(struct opengpu_device *gpu,struct opengpu_render_context *ctx,
+    struct drm_opengpu_native_uniform_stage s,unsigned copies)
+{
+    gs_accept_mode(gpu,ctx,s,copies,false);
+    gs_accept_mode(gpu,ctx,s,copies,true);
 }
 int main(void)
 {

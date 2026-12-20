@@ -85,6 +85,7 @@ int opengpu_geometry_uniform_snapshot_append(struct opengpu_private_snapshot *ow
     bytes=(bytes+63u)&~63u;
     data=kvzalloc(bytes,GFP_KERNEL);if(!data)return -ENOMEM;
     gs_identity(data,0,OPENGPU_GEOMETRY_UNIFORM_ROOT_MAGIC,context,pass,generation);
+    opengpu_private_snapshot_uniform_root(owner,data,stage->active_mask);
     gs_word(data,4*OPENGPU_GEOMETRY_UNIFORM_ROOT_STAGE_WORD,OPENGPU_GEOMETRY_UNIFORM_STAGE);
     gs_word(data,4*OPENGPU_GEOMETRY_UNIFORM_ROOT_ACTIVEMASK_WORD,stage->active_mask);
     u32 low=0,high=0;
