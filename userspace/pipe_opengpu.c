@@ -90,6 +90,7 @@ struct pipe_opengpu_context {
     uint32_t vertex_bytes;
     int fs_bound;
     int cs_bound;
+    int cs_buffer_bounds;
     int cs_storage_failed;
     unsigned cs_storage_bound;
     uint32_t cs_textures_bound;
@@ -1116,6 +1117,22 @@ int pipe_opengpu_screen_compute_shared_atomics(const struct pipe_opengpu_screen 
     return screen && (screen->driver_features & OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS);
 }
 
+int pipe_opengpu_screen_compute_buffer_bounds(const struct pipe_opengpu_screen *screen)
+{
+    return screen && opengpu_compute_buffer_bounds_supported(screen->fd);
+}
+
+int pipe_opengpu_set_compute_buffer_bounds(struct pipe_opengpu_context *ctx, int enable)
+{
+    if (!ctx) { errno = EINVAL; return -1; }
+    if (enable && !pipe_opengpu_screen_compute_buffer_bounds(ctx->screen)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    ctx->cs_buffer_bounds = !!enable;
+    return 0;
+}
+
 int pipe_opengpu_screen_compute_storage_atomics(const struct pipe_opengpu_screen *screen)
 {
     const uint64_t need=OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE |
@@ -1507,6 +1524,22 @@ invalid:
     return -1;
 }
 
+/* Select the policy only after binding and stale-slot removal. A launch
+ * with just image or texture views has no checked buffer publisher. */
+static void init_resource_launch(const struct pipe_opengpu_context *ctx,
+    struct drm_opengpu_compute *launch, const uint32_t grid[3], const uint32_t local[3],
+    const struct pipe_opengpu_fence *fence, bool uniforms_or_counters)
+{
+    launch->context_id = ctx->context_id;
+    launch->shader_slot = PIPE_CS_SLOT;
+    launch->kernarg_slot = PIPE_CS_KERNARG_SLOT;
+    memcpy(launch->grid, grid, sizeof(launch->grid));
+    memcpy(launch->local, local, sizeof(launch->local));
+    launch->out_syncobj = fence->handle;
+    if (ctx->cs_buffer_bounds && (ctx->cs_storage_bound || uniforms_or_counters))
+        launch->flags |= OPENGPU_COMPUTE_BUFFER_BOUNDS;
+}
+
 static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     const uint32_t grid[3], const uint32_t local[3],
     const struct pipe_opengpu_storage_view storage[4],
@@ -1617,10 +1650,7 @@ static int launch_grid_buffers(struct pipe_opengpu_context *ctx,
     memcpy(ctx->kernarg.map, grid, 12);
     fence = alloc_fence(ctx->screen->fd);
     if (!fence) goto poisoned;
-    launch->context_id = ctx->context_id; launch->shader_slot = PIPE_CS_SLOT;
-    launch->kernarg_slot = PIPE_CS_KERNARG_SLOT;
-    memcpy(launch->grid, grid, sizeof(launch->grid)); memcpy(launch->local, local, sizeof(launch->local));
-    launch->out_syncobj = fence->handle;
+    init_resource_launch(ctx, launch, grid, local, fence, uniforms != NULL);
     command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
     command.texture_version = texture_version;
     if (uniforms) {
@@ -1851,10 +1881,7 @@ static int launch_grid_counter_resources(struct pipe_opengpu_context *ctx,
     if (!indirect) memcpy(ctx->kernarg.map, grid, 12);
     fence = alloc_fence(ctx->screen->fd);
     if (!fence) goto poisoned;
-    launch->context_id = ctx->context_id; launch->shader_slot = PIPE_CS_SLOT;
-    launch->kernarg_slot = PIPE_CS_KERNARG_SLOT;
-    memcpy(launch->grid, grid, sizeof(launch->grid)); memcpy(launch->local, local, sizeof(launch->local));
-    launch->out_syncobj = fence->handle;
+    init_resource_launch(ctx, launch, grid, local, fence, uniforms || counter.resource);
     command.textures = texture_count ? (uintptr_t)&views : 0; command.texture_count = texture_count;
     if (uniforms || independent) {
         memcpy(gum.resources.bindings, command.bindings, sizeof(command.bindings));
@@ -2026,12 +2053,7 @@ static int launch_grid_resources(struct pipe_opengpu_context *ctx,
     memcpy(ctx->kernarg.map, grid, 12);
     fence = alloc_fence(ctx->screen->fd);
     if (!fence) return -1;
-    launch->context_id = ctx->context_id;
-    launch->shader_slot = PIPE_CS_SLOT;
-    launch->kernarg_slot = PIPE_CS_KERNARG_SLOT;
-    memcpy(launch->grid, grid, sizeof(launch->grid));
-    memcpy(launch->local, local, sizeof(launch->local));
-    launch->out_syncobj = fence->handle;
+    init_resource_launch(ctx, launch, grid, local, fence, uniforms != NULL);
     ret = uniforms ? opengpu_compute_uniform_resources(ctx->screen->fd, &gum) :
                      opengpu_compute_storage(ctx->screen->fd, &command);
     if (!ret) {

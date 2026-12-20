@@ -197,6 +197,7 @@ struct opengpu_context {
     struct pipe_opengpu_context *gpu;
     /* A separate kernel context avoids shader/texture slot aliasing with draws. */
     struct pipe_opengpu_context *cs_gpu;
+    bool cs_buffer_bounds;
     struct opengpu_compute_state *cs, *cs_states;
     struct pipe_shader_buffer cs_buffers[4];
     struct pipe_shader_buffer cs_counter;
@@ -8679,6 +8680,20 @@ invalid:
     gpu_failed("invalid exact compute storage view");
 }
 
+int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable)
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    struct opengpu_context *ctx = octx(pipe);
+    if (ctx->cs_gpu) {
+        if (pipe_opengpu_set_compute_buffer_bounds(ctx->cs_gpu, enable)) return -1;
+    } else if (enable && !pipe_opengpu_screen_compute_buffer_bounds(opengpu_screen_gpu(pipe->screen))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    ctx->cs_buffer_bounds = !!enable;
+    return 0;
+}
+
 static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *info)
 {
     struct opengpu_context *ctx = octx(pipe);
@@ -8836,6 +8851,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (!ctx->cs_gpu) {
         ctx->cs_gpu = pipe_opengpu_context_create(screen);
         if (!ctx->cs_gpu) goto fail;
+        if (ctx->cs_buffer_bounds && pipe_opengpu_set_compute_buffer_bounds(ctx->cs_gpu, 1))
+            goto reset;
         if (pipe_opengpu_bind_cs(ctx->cs_gpu, ctx->cs->program.code,
                                 ctx->cs->program.words * sizeof(uint32_t))) goto reset;
     }

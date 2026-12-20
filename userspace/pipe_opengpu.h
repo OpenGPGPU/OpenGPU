@@ -64,6 +64,7 @@ int pipe_opengpu_screen_compute_shared_limits(const struct pipe_opengpu_screen *
 int pipe_opengpu_screen_compute_uniforms(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_shared_atomics(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_storage_atomics(const struct pipe_opengpu_screen *screen);
+int pipe_opengpu_screen_compute_buffer_bounds(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_atomics(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_image_float_exchange(const struct pipe_opengpu_screen *screen);
 int pipe_opengpu_screen_compute_counter_source(const struct pipe_opengpu_screen *screen);
@@ -81,6 +82,8 @@ uint32_t pipe_opengpu_screen_fs_bank_stride(const struct pipe_opengpu_screen *sc
 
 struct pipe_opengpu_context *pipe_opengpu_context_create(
     struct pipe_opengpu_screen *screen);
+/* Opt in for subsequent storage, counter and uniform dispatches only. */
+int pipe_opengpu_set_compute_buffer_bounds(struct pipe_opengpu_context *ctx, int enable);
 /* Accepted kernel context identity; zero after ownership transfer/orphaning. */
 uint32_t pipe_opengpu_context_id(const struct pipe_opengpu_context *context);
 /* Void final destroy transfers an unresolved context to its screen exactly
