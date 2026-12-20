@@ -398,6 +398,14 @@ a stale descriptor, an inconsistent image and a disabled grant all trapped
 without a write. A subsequent counter task succeeded. Helper lanes read
 storage but only real lanes updated memory. An all-helper group issued no writes.
 
+With version 2 tables, four lanes issued an out-of-range store, load,
+atomic add and counter increment. All returned values were zero, both
+guard regions were unchanged and the memory interface saw no request
+to either data region. A concurrent strict task completed the same
+operations with valid offsets, including the last storage word and
+last counter. The short views trapped in strict mode. A stale generation
+also trapped in bounded mode before a successful retry.
+
 The option defaults off. These checks cover the supplied tasks and tile draw
 admission. The [native host](#native-fragment-buffer-submission) also checks
 the published tables before launch. The [Linux snapshot builder](#private-linux-fragment-buffer-snapshots)
@@ -546,7 +554,11 @@ the complete 68-word ABI4 program with four invocations per CU at a
 physical capacity of 128 threads per CU. Each task had its own tables
 and original data. The test checked the sums, all old values, counter
 indices, indexed stores, color and control arrays and guard bytes.
-A wrong binding identity trapped before any write.
+A wrong binding identity trapped before any write. With a bounded 12-byte
+output view, the same program added 7 four times, taking the sum from
+1000 to 1028, and incremented the counter four times. Only the old-value
+stores at indices 0 and 1 changed memory. The next 52 bytes were unchanged.
+All four invocations exported the expected colors and control words.
 
 These checks cover a compiler-only Mesa profile and routed RTL tasks.
 They do not submit the linked shader through a public graphics context.
@@ -585,11 +597,18 @@ the affected slots until rebound.
 
 Pass one captured `fragment_buffers` record per state in GFS order to
 `opengpu_native_graphics_submit`. Keep the referenced bindings and program
-alive through submission. This selects version 5. Only the explicit
-`fragment_buffer_bounds` option requests bounded access. Compilation,
-capture and submission each require the native fragment buffer query to
-return exactly one. Without a buffer record array, submission stays on
-version 1 and rejects the bounds flag.
+alive through submission. This selects version 5. Compilation, capture
+and submission each require the native fragment buffer query to return
+exactly one. Without a buffer record array, ordinary submission stays
+on version 1 and rejects an explicit fragment bounds flag.
+
+The private `opengpu_pipe_set_fragment_buffer_bounds` control applies
+to subsequent buffer submissions on the same pipe. The default is strict.
+A single submission can also request bounded access using
+`fragment_buffer_bounds`. Neither selection changes compute, uniform
+block or unrelated draw behavior. Tests covered context isolation, loss
+of support, retry, disabling the policy after submission and checking the
+queued job's original policy.
 
 The [linked shader](#linked-fragment-buffer-programs) passed the real
 Linux submit handler with strict and bounded tables on a 4×4 frame.
@@ -616,7 +635,8 @@ The Gallium `draw_vbo` preflight passes linked NIR through the normal
 vertex and fragment state callbacks. The fragment shader declares storage
 or counter use, so the driver selects the checked compiler and version 6.
 Two indexed draws on a 4×4 surface kept the same program, replaced the read
-buffer and passed the original storage and counter windows to Linux. A
+buffer and passed the original storage and counter windows to Linux.
+The first used strict access and the second selected bounded access. A
 following draw using extended multiplication took version 2 with the old
 buffers still bound. This check uses a standalone compiler with private
 limits, a synthetic discovery bit and modeled retirement. It leaves public
