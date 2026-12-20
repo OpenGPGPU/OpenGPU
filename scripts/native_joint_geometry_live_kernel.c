@@ -347,14 +347,13 @@ void native_sample_gl_resolve_live(struct native_kernel_session *session, const 
     sample_gl_readback(session, &destination, 1);
 }
 
-void native_sample_gl_textures_live(struct native_kernel_session *session, const char *directory,
+static void publish_gl_buffer_views(struct native_kernel_session *session, const char *name,
     const struct drm_opengpu_compute_uniform_view *views, unsigned count)
 {
-    live_set_directory(directory);
     char path[4096], *temporary;
-    live_path(path, "gl-fragment-textures.json");
+    live_path(path, name);
     FILE *file = native_mmio_file(path, &temporary);
-    live_require(file != NULL, "GL fragment texture input publication");
+    live_require(file != NULL, "GL fragment view publication");
     fputc('[', file);
     for (unsigned i = 0; i < count; ++i) {
         if (i)
@@ -362,7 +361,14 @@ void native_sample_gl_textures_live(struct native_kernel_session *session, const
         sample_buffer_view(file, session, &views[i]);
     }
     fputs("]\n", file);
-    live_require(!native_mmio_close(file, path, temporary), "GL fragment texture input publication");
+    live_require(!native_mmio_close(file, path, temporary), "GL fragment view publication");
+}
+
+void native_sample_gl_textures_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_compute_uniform_view *views, unsigned count)
+{
+    live_set_directory(directory);
+    publish_gl_buffer_views(session, "gl-fragment-textures.json", views, count);
 }
 
 static void publish_sample_gl_draw(struct native_kernel_session *session, unsigned index,
@@ -536,6 +542,21 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
     }
     live_run_record(session);
     sample_gl_readback(session, colors, count);
+}
+
+void native_sample_gl_buffers_live(struct native_kernel_session *session, const char *directory,
+    const struct drm_opengpu_native_draw_plan *plan, unsigned color,
+    const struct drm_opengpu_native_fragment_buffers *buffers)
+{
+    const struct drm_opengpu_compute_uniform_view views[] = {
+        buffers->storage[0], buffers->storage[1], buffers->counter,
+    };
+    const unsigned handles[] = {color, views[0].handle, views[1].handle, views[2].handle};
+    live_set_directory(directory);
+    publish_gl_buffer_views(session, "gl-fragment-buffers.json", views, 3);
+    publish_sample_gl_draw(session, 0, plan, 1, &color, 1, NULL, NULL);
+    live_run_record(session);
+    sample_gl_readback(session, handles, 4);
 }
 
 void native_sample_gl_continue_draw_live(struct native_kernel_session *session, const char *directory,

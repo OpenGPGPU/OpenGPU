@@ -227,7 +227,8 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
 from owner_process_lifetime import CleanupIncomplete, stop_group, remove_container
 from owner_resource_contract import (SAMPLE_INTERPOLATION_PROFILE, SAMPLE_PROFILE, SAMPLE_RASTER_MASK_PROFILE,
                                      SAMPLE_PIXEL_MASK_PROFILE, SAMPLE_CENTER_COVERAGE_PROFILE,
-                                     SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE)
+                                     SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE,
+                                     SAMPLE_JOINT_BUFFER_PROFILE)
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_DESKTOP_TEXTURE_CASES = ('texture gather', 'multisample texture fetch', 'combined texture targets')
@@ -378,9 +379,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     rgb_columns = args.gallium_resolve in RGB_COLUMN_RESOLVES
     two_draws = depth_texture or blend_draws or rendered_texture
     dither_test = public_multisample in DITHER_CASES
+    fragment_buffers = owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
     require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
             'the ordered dither draw requires an explicit GSS7 profile')
-    require((joint_rtl is not None) == (owner_profile in (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE)),
+    require((joint_rtl is not None) == (owner_profile in (
+                SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE, SAMPLE_JOINT_BUFFER_PROFILE)),
             'joint sample replays require the matching shared Verilator RTL and profile')
     require(not screen_linear or joint_rtl is not None, 'screen-linear replay requires the shared Verilator model')
     require(shadow_compare != 'none' or joint_rtl is not None,
@@ -431,7 +434,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     def qualified(log):
         if joint_rtl is not None:
             selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl,
-                require_advanced_blend=advanced_blend, ordered_dither=dither_test)
+                require_advanced_blend=advanced_blend, ordered_dither=dither_test or fragment_buffers,
+                fragment_buffers=fragment_buffers)
             require(selected == executor and sample_transport,
                     'replay requires the matching shared sample and joint geometry executor')
             check_inputs(capability_inputs)
@@ -464,7 +468,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='fragment-input')
         if (attachmentless or shadow_compare == 'none' or default_shadow or gles_sample_rate or advanced_blend or public_gles_textures or
-                typed_mrt is not None or public_multisample == 'polygon-offset' or dither_test or
+                typed_mrt is not None or public_multisample == 'polygon-offset' or dither_test or fragment_buffers or
                 gallium_textures or (indexed_blend and depth_bits == 32) or
                 args.gallium_resolve in ('d32f', 'd32fs8')):
             texture_capabilities = observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
@@ -514,6 +518,11 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 wait_file(textures, bridge, None, args.timeout)
                 description['textures'] = strict_json(textures)
                 guarded.append(textures)
+            if fragment_buffers:
+                buffers = directory / 'gl-fragment-buffers.json'
+                wait_file(buffers, bridge, None, args.timeout)
+                description['buffers'] = strict_json(regular(buffers))
+                guarded.append(buffers)
             if attachmentless:
                 wait_file(directory / 'visibility.actions', bridge, None, args.timeout)
                 wire = regular(directory / 'visibility.actions').read_bytes()
@@ -566,7 +575,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 require(verify_case(before, after, description, original, capture_data, observed) == command_id,
                         'returned sample verification changed the command identity')
                 if gl_color_readback:
-                    gl_color = gl_readback_payload(after, description['colors'])
+                    allocations = list(description['colors'])
+                    if fragment_buffers:
+                        allocations.extend(view['allocation'] for view in description['buffers'])
+                    gl_color = gl_readback_payload(after, allocations)
                 if geometry_feedback:
                     with ExitStack() as observations:
                         snapshots = {name: observations.enter_context(
@@ -639,6 +651,10 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if public_gles_textures in ('native ASTC block modes', 'native ASTC sRGB block modes'):
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
+            if fragment_buffers:
+                require('Default GLES 3.1 fragment SSBO and counter readback passed.' in
+                        (directory / 'bridge.log').read_text().splitlines(),
+                        'Mesa did not confirm fragment color and buffer readback')
             if typed_mrt is not None:
                 label = 'Gallium typed RGB' if typed_mrt == 'rgb' else f'GLES typed MRT {typed_mrt}'
                 confirmation = f'{label} passed device readback.'
@@ -1063,6 +1079,8 @@ def main(argv=None):
     mode.add_argument('--public-gles31-sampler-array', dest='public_gles_textures', action='store_const',
                       const='3.1 dynamic sampler array',
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
+    mode.add_argument('--public-gles31-fragment-buffers', action='store_true',
+                      help='replay fragment SSBO and hardware counter operations on a buffer-enabled GSS7 host')
     mode.add_argument('--public-gles31-runtime-gather', dest='public_gles_textures', action='store_const',
                       const='3.1 runtime gather offsets',
                       help='replay runtime and independent public GLES 3.1 gather offsets')
@@ -1804,6 +1822,15 @@ def main(argv=None):
     if gles_sample_rate and not shared_profile:
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
+    if args.public_gles31_fragment_buffers:
+        from native_fragment_buffer_oracle import verify_fragment_buffers
+        if not shared_profile or args.program or args.samples not in (None, 1):
+            parser.error('fragment buffers require the shared model, producer programs and a single sample')
+        run(args, owner_profile=SAMPLE_JOINT_BUFFER_PROFILE, input_name='gl-vertex-inputs.json',
+            source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
+            verify_case=verify_fragment_buffers, context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
+        print('Public GLES 3.1 fragment buffers matched original views, pixels, SSBO stores, counter and cleanup: PASS')
+        return
     if args.public_gles_typed_mrt is not None or args.gallium_typed_rgb:
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('typed MRT requires the shared Verilator model, producer programs and a single sample')

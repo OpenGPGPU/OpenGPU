@@ -5,11 +5,11 @@ import re
 from pathlib import Path
 import struct
 import unittest
-from compute_owner_protocol import (AUXILIARY, MAGICS, SCHEMA, profile_bytes,
+from compute_owner_protocol import (AUXILIARY, MAGICS, SCHEMA, CAPTURE_CONTRACTS, profile_bytes,
     held_bytes, retired_bytes, failed_held_bytes, failed_retired_bytes, cleanup_authorization, checked_cleanup)
 from prepare_native_owner_flashsim import EXPECTED_WORDS
 from owner_resource_contract import (COMPUTE_SCHEMA, COMPUTE_STAGE, COMPUTE_WORDS,
-    FULL_COMPUTE_SCHEMA, FULL_COMPUTE_CONTRACTS)
+    FULL_COMPUTE_SCHEMA)
 
 
 def profile():
@@ -53,7 +53,7 @@ class Protocol(unittest.TestCase):
             with self.assertRaises(ValueError): profile_bytes(wrong)
 
     def test_complete_geometry_and_sample_factories_are_distinct_exact_v3_contracts(self):
-        for name, (stage, words) in FULL_COMPUTE_CONTRACTS.items():
+        for name, (stage, words) in CAPTURE_CONTRACTS.items():
             value = profile()
             value.update(schema=FULL_COMPUTE_SCHEMA, ownerProfile=name,
                 ownerResourceStage=stage, ownerResourceVersion=2,
@@ -72,7 +72,7 @@ class Protocol(unittest.TestCase):
                     ('words', COMPUTE_WORDS), ('words', words[:-1]), ('words', list(reversed(words)))]:
                 wrong = deepcopy(value); wrong[key] = bad
                 with self.subTest(name=name, key=key), self.assertRaises(ValueError): profile_bytes(wrong)
-            for other, (other_stage, other_words) in FULL_COMPUTE_CONTRACTS.items():
+            for other, (other_stage, other_words) in CAPTURE_CONTRACTS.items():
                 if other == name: continue
                 wrong = deepcopy(value); wrong['ownerProfile'] = other; wrong['ownerResourceStage'] = other_stage
                 with self.assertRaises(ValueError): profile_bytes(wrong)

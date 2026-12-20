@@ -29,7 +29,7 @@ from compute_owner_protocol import profile_bytes, strict_json
 from native_sample_owner_protocol import bridge_profile_bytes, profile_bytes as sample_profile_bytes
 from native_vertex_fetch_oracle import INDEX_WIDTHS
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
-from owner_resource_contract import SAMPLE_JOINT_GEOMETRY_PROFILE
+from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_GEOMETRY_PROFILE
 from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest, link_verilator_program,
     observe_graphics_capabilities, regular, require, verilator_qualification)
 
@@ -64,6 +64,7 @@ GLES_RENDERED_DEPTH = {
     for bits in (16, 24) for comparison in ('lequal', 'gequal')
 }
 GLES_RESOURCE_DRAWS = {
+    '--gles31-fragment-buffers': 'fragment SSBO load, atomic add, indexed store and a hardware atomic counter',
     **GLES_BLEND_DRAWS,
     **GLES32_FRAGMENT_DRAWS,
     **{mode: f'D{bits} mip rendering followed by a linear {comparison.upper()} comparison'
@@ -139,9 +140,12 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_triangle_strip_draw=False, gles_line_loop_draw=False,
            gles_line_strip_draw=False, gles_first_vertex_draw=False):
     build = dut / 'verilator'
-    sample_executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
+    fragment_buffers = (gles_preflight or gles_resource_draw) == '--gles31-fragment-buffers'
+    owner_profile = SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else SAMPLE_JOINT_GEOMETRY_PROFILE
+    sample_executor, identities, _, sample = verilator_qualification(
+        build, dut / 'rtl', ordered_dither=fragment_buffers, fragment_buffers=fragment_buffers)
     generation = strict_json(regular(build / 'generation.json'))
-    require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GSS6/GJP6')
+    require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
     publication = gles_compute == '--gles31-compute-textures-flow'
     driver = ('compute_indirect_draw_driver' if indirect_layouts or publication else
@@ -152,6 +156,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
             identities[path] = digest(path)
     else:
         flags.append('-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1')
+        if fragment_buffers:
+            flags += ['-DOPENGPU_OWNER_ORDERED_DITHER_STAGE=1', '-DOPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE=1']
     if sys.platform == 'darwin':
         flags.append('-fbracket-depth=4096')
     executor = link_verilator_program(build, directory, identities, name=driver,
@@ -159,7 +165,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     profile = directory / 'compute-profile.json'
     subprocess.run([executor, '--probe-profile', profile], check=True, timeout=180)
     observed = strict_json(profile)
-    require(observed.get('ownerProfile') == SAMPLE_JOINT_GEOMETRY_PROFILE, 'wrong shared compute discovery')
+    require(observed.get('ownerProfile') == owner_profile, 'wrong shared compute discovery')
     plain_compute = cases and all(case in PLAIN_COMPUTE_SCHEMAS for case in cases)
     texture = (b'' if plain_compute else
                observe_graphics_capabilities(build, directory, identities, kind='fixed-depth-filtering'))
@@ -190,12 +196,15 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         sample_profile = directory / 'sample-profile.json'
         subprocess.run([sample_executor, '--probe-sample-profile', sample_profile], check=True, timeout=180)
         sample_observed = strict_json(regular(sample_profile))
-        attachment = sample_profile_bytes(sample_observed, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE)
+        attachment = sample_profile_bytes(sample_observed, owner_profile=owner_profile)
+        require(observed['words'] == sample_observed['words'] and
+                observed['registers'][:5] == sample_observed['registers'],
+                'compute and sample discovery disagree on the shared DUT')
         profiles['attachment-profile.bin'] = wire + attachment
     if combined_profile:
         joint = strict_json(regular(build / 'profile.json'))
         profiles['graphics-profile.bin'] = bridge_profile_bytes(
-            sample_observed, owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE, joint_profile=joint) + texture + extra
+            sample_observed, owner_profile=owner_profile, joint_profile=joint) + texture + extra
     for name, profile in profiles.items():
         atomic(directory / name, profile)
         identities[directory / name] = digest(directory / name)
