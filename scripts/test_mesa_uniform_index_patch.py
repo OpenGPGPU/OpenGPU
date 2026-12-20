@@ -20,6 +20,7 @@ from apply_mesa_gles_uniform_patch import (
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
     STAGE_LINK_OBJECT, STAGE_LINK_POSTIMAGE, CSO_OBJECT, CSO_POSTIMAGE, VERTEX_ARRAY_OBJECT, VERTEX_ARRAY_POSTIMAGE,
     CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_PATCH, RESET_OBJECT, RESET_POSTIMAGE,
+    STAGE_QUERY_OBJECT, STAGE_QUERY_POSTIMAGE,
 )
 from apply_mesa_uniform_index_patch import BEFORE, AFTER, SOURCE
 
@@ -69,6 +70,7 @@ def main():
              for p in mesa.rglob("*") if p.is_file()}
     assert first[str(SOURCE)] == AFTER
     assert first[str(QUERY_OBJECT)] == QUERY_POSTIMAGE
+    assert first[str(STAGE_QUERY_OBJECT)] == STAGE_QUERY_POSTIMAGE
     assert first[str(RESET_OBJECT)] == RESET_POSTIMAGE
     assert first[str(TEXTURE_OBJECT)] == TEXTURE_POSTIMAGE
     assert first[str(CSO_OBJECT)] == CSO_POSTIMAGE
@@ -169,7 +171,7 @@ def main():
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
     for path in (source, context, manager, extensions, mesa / QUERY_OBJECT, mesa / TEXTURE_OBJECT, mesa / CSO_OBJECT,
-                 mesa / VERTEX_ARRAY_OBJECT, mesa / STAGE_LINK_OBJECT, mesa / RESET_OBJECT):
+                 mesa / VERTEX_ARRAY_OBJECT, mesa / STAGE_LINK_OBJECT, mesa / RESET_OBJECT, mesa / STAGE_QUERY_OBJECT):
         patched = path.read_bytes()
         edited = patched + b"\n/* local unknown change */\n"
         path.write_bytes(edited)

@@ -1,0 +1,60 @@
+--- a/src/mesa/main/get.c
++++ b/src/mesa/main/get.c
+@@ -209,4 +209,5 @@
+    EXTRA_EXT_SHADER_IMAGE_TESS,
+    EXTRA_EXT_SSBO_GS,
++   EXTRA_EXT_SSBO_TESS,
+    EXTRA_EXT_FB_NO_ATTACH_GS,
+    EXTRA_EXT_ES_GS,
+@@ -565,5 +566,11 @@
+ EXTRA_EXT(ARB_framebuffer_no_attachments);
+ EXTRA_EXT(ARB_tessellation_shader);
+-EXTRA_EXT(ARB_shader_storage_buffer_object);
++/* These two get_hash entries are the tessellation control and evaluation
++ * shader storage block limits. Keep the stage gate on ES 3.1.
++ */
++static const int extra_ARB_shader_storage_buffer_object[] = {
++   EXTRA_EXT_SSBO_TESS,
++   EXTRA_END
++};
+ EXTRA_EXT(ARB_indirect_parameters);
+ EXTRA_EXT(ATI_meminfo);
+@@ -1492,6 +1499,7 @@
+       case EXTRA_EXT_ATOMICS_GS:
+          api_check = GL_TRUE;
+-         if (ctx->Extensions.ARB_shader_atomic_counters &&
+-            _mesa_has_geometry_shaders(ctx))
++         if ((ctx->Extensions.ARB_shader_atomic_counters ||
++              _mesa_is_gles31(ctx)) &&
++             _mesa_has_geometry_shaders(ctx))
+             api_found = GL_TRUE;
+          break;
+@@ -1505,16 +1513,24 @@
+       case EXTRA_EXT_ATOMICS_TESS:
+          api_check = GL_TRUE;
+-         api_found = ctx->Extensions.ARB_shader_atomic_counters &&
++         api_found = (ctx->Extensions.ARB_shader_atomic_counters ||
++                      _mesa_is_gles31(ctx)) &&
+                      _mesa_has_tessellation(ctx);
+          break;
+       case EXTRA_EXT_SHADER_IMAGE_TESS:
+          api_check = GL_TRUE;
+-         api_found = ctx->Extensions.ARB_shader_image_load_store &&
++         api_found = (ctx->Extensions.ARB_shader_image_load_store ||
++                      _mesa_is_gles31(ctx)) &&
+                      _mesa_has_tessellation(ctx);
++         break;
++      case EXTRA_EXT_SSBO_TESS:
++         api_check = GL_TRUE;
++         api_found = ctx->Extensions.ARB_shader_storage_buffer_object ||
++                     (_mesa_is_gles31(ctx) && _mesa_has_tessellation(ctx));
+          break;
+       case EXTRA_EXT_SSBO_GS:
+          api_check = GL_TRUE;
+-         if (ctx->Extensions.ARB_shader_storage_buffer_object &&
+-            _mesa_has_geometry_shaders(ctx))
++         if ((ctx->Extensions.ARB_shader_storage_buffer_object ||
++              _mesa_is_gles31(ctx)) &&
++             _mesa_has_geometry_shaders(ctx))
+             api_found = GL_TRUE;
+          break;
