@@ -543,7 +543,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                 check_inputs(identities)
                 return
             bridge = directory / 'gles-texture-bridge.json'
-            session = '{ipc}/joint/session' if mode in ('--gles31-geometry-draw', '--gles32-geometry-draw') else '{ipc}'
+            session = '{ipc}/joint/session' if mode in (
+                '--gles31-geometry-draw', '--gles32-geometry-draw', '--gles32-reset-draw') else '{ipc}'
             bridge_args = ['{ipc}/profile.bin', *profiles[1:], session]
             atomic(bridge, json.dumps(container + executable + bridge_args).encode() + b'\n')
             build = dut / 'verilator'
@@ -555,6 +556,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-cube-texture-fetch' else
                                '--public-gles31-cube-array-texture-fetch'
                                if mode == '--gles31-cube-array-texture-fetch' else
+                               '--public-gles32-reset-draw'
+                               if mode == '--gles32-reset-draw' else
                                '--public-gles32-geometry-draw'
                                if mode == '--gles32-geometry-draw' else
                                '--public-gles31-geometry-draw'
@@ -2258,6 +2261,9 @@ def main():
     cases.add_argument('--public-gles32-geometry-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-geometry-draw',
                        help='submit a geometry draw through default GLES 3.2')
+    cases.add_argument('--public-gles32-reset-draw', dest='gles_resource_draw',
+                       action='store_const', const='--gles32-reset-draw',
+                       help='cancel a live GLES 3.2 patch and check reset delivery on its original context')
     cases.add_argument('--public-gles32-geometry-draw', action='store_true',
                        help='replay a public GLES 3.2 geometry draw on the shared model')
     cases.add_argument('--gpu-indirect-draw', choices=('arrays', 'elements'), action='append',
