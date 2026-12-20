@@ -925,9 +925,10 @@ def main():
         limits = '   opengpu_tess_frontend_limits(ctx);\n'
         declaration = ''
         if a.joint_geometry_producer:
-            limits += '   ctx->Extensions.OES_sample_variables = true;\n'
+            declaration += 'void opengpu_fragment_buffer_compiler_limits(gl_context *);\n'
+            limits += '   ctx->Extensions.OES_sample_variables = true;\n   opengpu_fragment_buffer_compiler_limits(ctx);\n'
         if a.rendered_attachment_compute:
-            declaration = 'void opengpu_rendered_compute_compiler_limits(gl_context *);\n'
+            declaration += 'void opengpu_rendered_compute_compiler_limits(gl_context *);\n'
             limits += '   opengpu_rendered_compute_compiler_limits(ctx);\n'
         if a.gpu_indirect_draw_compute:
             declaration = 'void opengpu_compute_frontend_compiler_limits(gl_context *);\n'

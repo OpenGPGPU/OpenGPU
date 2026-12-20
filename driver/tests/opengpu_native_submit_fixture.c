@@ -993,7 +993,7 @@ int native_kernel_session_destroy(struct native_kernel_session *s)
     for(struct native_original *o=s->originals;o;o=o->next)if(o->visible)native_kernel_original_close(s,o->handle);
     dma_fence_put(s->context.last_fence);
     dma_fence_put(s->alternate_context.last_fence);
-    for(unsigned i=0;i<3;i++)dma_fence_put(s->sync[i].fence);
+    for(unsigned i=0;i<OPENGPU_NATIVE_FIXTURE_SYNC_SLOTS;i++)dma_fence_put(s->sync[i].fence);
     dma_fence_put(s->registered_sync.fence);
     opengpu_admission_fini(&s->gpu);
 #ifdef OPENGPU_NATIVE_MMIO

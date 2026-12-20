@@ -63,6 +63,7 @@ static struct opengpu_native_sample_runtime sample_profile;
 static struct {
     unsigned sample_mode, fragment_version, interpolation_version, raster_mask, color[4], depth, vertex, indices;
     unsigned submits, waits, syncobj;
+    unsigned storage[2], counter, buffer_program;
     uint64_t linear_mask;
     unsigned arrays[2], array_slots[2];
     unsigned sampler_handles[2], sampler_slots[2], sampler_index;
@@ -2459,6 +2460,8 @@ static int sample_preflight_parameter(unsigned param, uint64_t *value)
     if (param >= OPENGPU_PARAM_NATIVE_SAMPLE_BASE &&
         param < OPENGPU_PARAM_NATIVE_SAMPLE_BASE + OPENGPU_PARAM_NATIVE_SAMPLE_WORDS)
         *value = sample_profile.observed[param - OPENGPU_PARAM_NATIVE_SAMPLE_BASE].value;
+    else if (param == OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS)
+        *value = sample_profile.limits.fragment_buffers;
     else if (param == OPENGPU_PARAM_CAPABILITIES)
         *value = sample_profile.capabilities;
     else if (param == OPENGPU_PARAM_SHADER_CONFIG)
@@ -2732,9 +2735,21 @@ static void verify_sample_draw_submit(const struct drm_opengpu_submit_native_bin
         sample_expected.sampler_handles[0] || sample_special_views.texels[0].handle ||
         (sample_msaa_attachment.texture && !sample_msaa_attachment.rendering) ||
         (sample_cube_attachment.texture && !sample_cube_attachment.rendering);
-    assert(request->version == (has_textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION :
-                                               OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION) &&
-           request->plan_count == 1 && request->out_syncobj);
+    const unsigned version = sample_expected.counter ? OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION :
+        has_textures ? OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION : OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION;
+    assert(request->version == version && request->plan_count == 1 && request->out_syncobj);
+    if (sample_expected.counter) {
+        const struct drm_opengpu_native_fragment_buffers *b = (const void *)(uintptr_t)request->reserved[1];
+        assert(!has_textures && !request->flags && b && b->readable == 3 && b->writable == 2);
+        assert(b->counter.handle == sample_expected.counter && b->counter.offset == 16 && b->counter.bytes == 32);
+        for (unsigned i = 0; i < 2; ++i)
+            assert(b->storage[i].handle == sample_expected.storage[i] &&
+                b->storage[i].offset == 256 && b->storage[i].bytes == (i ? 20 : 4));
+        const unsigned program = plan->draw.fragment_program.handle;
+        if (!sample_expected.buffer_program)
+            sample_expected.buffer_program = program;
+        assert(program && program == sample_expected.buffer_program);
+    }
     if (sample_expected.arrays[0])
         verify_sample_array_views(request);
     if (sample_format_views[0].handle)
@@ -3191,6 +3206,7 @@ enum sample_draw_variant {
     SAMPLE_DRAW_CUBE_ATTACHMENT,
     SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT,
     SAMPLE_DRAW_EXTENDED_MULTIPLY,
+    SAMPLE_DRAW_FRAGMENT_BUFFERS,
     SAMPLE_DRAW_HALF_PACKING,
     SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING,
     SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING,
@@ -3576,7 +3592,9 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     const bool vertex_normalized_packing = variant == SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING;
     const bool normalized_packing = vertex_normalized_packing || variant == SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING;
     const bool bitfields = vertex_bitfields || variant == SAMPLE_DRAW_FRAGMENT_BITFIELDS;
-    const bool integer_output = extended_multiply || bitfields || normalized_packing || variant == SAMPLE_DRAW_HALF_PACKING;
+    const bool buffered = variant == SAMPLE_DRAW_FRAGMENT_BUFFERS;
+    const bool integer_output = buffered || extended_multiply || bitfields || normalized_packing ||
+        variant == SAMPLE_DRAW_HALF_PACKING;
     const bool coverage = variant != SAMPLE_DRAW_RATE && !typed_rgb && !texture_arrays && !texture_formats && !sampler_array &&
         !special_textures && !packed_stencil && !render_msaa && !sample_msaa && !render_cube && !sample_cube &&
         !integer_output;
@@ -3603,7 +3621,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     char vertex[4096], fragment[4096];
     const bool linked_nir = sampler_array || special_textures || packed_stencil || render_msaa || sample_msaa ||
         render_cube || sample_cube || integer_output || typed_rgb;
-    path(vertex, directory, bitfields ? "integer-bitfields.vert" :
+    path(vertex, directory, buffered ? "buffers.vert" : bitfields ? "integer-bitfields.vert" :
         normalized_packing ? "normalized-packing.vert" :
         integer_output || typed_rgb ? "extended-multiply.vert" : special_textures ? "special-textures.vert" :
         linked_nir ? "sampler-array.vert" :
@@ -3627,6 +3645,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         [SAMPLE_DRAW_SAMPLE_CUBE_ATTACHMENT] = "cube-array-attachment-fetch.frag",
         [SAMPLE_DRAW_TYPED_RGB] = "typed-rgb.frag",
         [SAMPLE_DRAW_EXTENDED_MULTIPLY] = "extended-multiply.frag",
+        [SAMPLE_DRAW_FRAGMENT_BUFFERS] = "buffers.frag",
         [SAMPLE_DRAW_HALF_PACKING] = "half-packing.frag",
         [SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING] = "normalized-packing.frag",
         [SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING] = "normalized-packing.frag",
@@ -3635,7 +3654,8 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     };
     path(fragment, directory, screen_linear ? "screen-linear-locations.frag" :
         qualifiers ? "sample-qualifier-locations.frag" : fragments[variant]);
-    void *linked = linked_nir ? graphics_uniform_compile_linked_nir(vertex, fragment) :
+    void *linked = buffered ? graphics_uniform_compile_buffers(vertex, fragment, NULL) :
+        linked_nir ? graphics_uniform_compile_linked_nir(vertex, fragment) :
         graphics_uniform_compile(vertex, fragment, NULL);
     assert(linked);
     struct pipe_shader_state vs_state = {.type = PIPE_SHADER_IR_TGSI, .tokens = graphics_uniform_tokens(linked, 0)};
@@ -3802,7 +3822,7 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     }
     const struct pipe_blend_state blend = {.rt = {{.colormask = PIPE_MASK_RGBA}}, .alpha_to_coverage = coverage};
     const struct pipe_rasterizer_state rast = {.front_ccw = 1, .half_pixel_center = 1, .multisample = 1,
-        .scissor = typed_rgb, .force_persample_interp = forced_interpolation,
+        .scissor = typed_rgb || buffered, .force_persample_interp = forced_interpolation,
         .depth_clip_near = 1, .depth_clip_far = 1};
     const struct pipe_depth_stencil_alpha_state dsa = {.depth_enabled = has_depth, .depth_func = PIPE_FUNC_LESS,
         .depth_writemask = has_depth};
@@ -3816,6 +3836,21 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
     if (typed_rgb) {
         const struct pipe_scissor_state rect = {.minx = 1, .miny = 1, .maxx = 4, .maxy = 3};
         pipe->set_scissor_states(pipe, 0, 1, &rect);
+    }
+    if (buffered) {
+        const struct pipe_scissor_state rect = {.maxx = 2, .maxy = 2};
+        pipe->set_scissor_states(pipe, 0, 1, &rect);
+        struct opengpu_native_joint_view result = view(screen, 20, 256), counter = view(screen, 32, 16);
+        const struct pipe_shader_buffer output = {result.resource, result.offset, result.bytes};
+        const struct pipe_shader_buffer atomics = {counter.resource, counter.offset, counter.bytes};
+        memset(map_view(&result), 0, result.bytes);
+        memset(map_view(&counter), 0, counter.bytes);
+        pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 1, 1, &output, 1);
+        pipe->set_hw_atomic_buffers(pipe, 0, 1, &atomics);
+        sample_expected.storage[1] = handle_of(result.resource);
+        sample_expected.counter = handle_of(counter.resource);
+        pipe_resource_reference(&result.resource, NULL);
+        pipe_resource_reference(&counter.resource, NULL);
     }
     struct opengpu_native_joint_view vertices = view(screen, 48, 64), indices = view(screen, 8, 0);
     const float triangle[] = {-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1};
@@ -3846,10 +3881,19 @@ static void sample_draw_case(struct pipe_context *pipe, const char *directory, u
         .index_size = 2, .index.resource = indices.resource};
     const struct pipe_draw_start_count_bias draw = {.start = 1, .count = 3, .index_bias = -1};
     const unsigned last_minimum = special_textures || packed_stencil || render_msaa || sample_msaa || render_cube || sample_cube ||
-        integer_output || typed_rgb ||
+        (integer_output && !buffered) || typed_rgb ||
         (sampler_array && sample_live_directory) ? 1u :
         !coverage || (pixel_mask && !sample_live_directory) ? 2u : 1u;
     for (unsigned minimum = 1; minimum <= last_minimum; ++minimum) {
+        if (buffered) {
+            struct opengpu_native_joint_view src = view(screen, 4, 256);
+            const struct pipe_shader_buffer storage = {src.resource, src.offset, src.bytes};
+            *(uint32_t *)map_view(&src) = minimum + 2;
+            pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, 1, &storage, 0);
+            assert(sample_expected.storage[0] != handle_of(src.resource));
+            sample_expected.storage[0] = handle_of(src.resource);
+            pipe_resource_reference(&src.resource, NULL);
+        }
         if (sampler_array) {
             if (!sample_live_directory) {
                 /* The nested shader puts selected's low bits in the outer dimension. */
@@ -4018,6 +4062,14 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     } else if (sampler_array) {
         sample_draw_case(pipe, sources, 1, variant, ~0u);
         assert(sample_expected.submits == 2 && sample_expected.waits == 2);
+    } else if (variant == SAMPLE_DRAW_FRAGMENT_BUFFERS) {
+        assert(!live_directory && sample_profile.limits.fragment_buffers);
+        sample_draw_case(pipe, sources, 1, variant, ~0u);
+        assert(sample_expected.submits == 2 && sample_expected.waits == 2);
+        /* The next shader does not use the still-bound fragment resources. */
+        sample_expected.counter = 0;
+        sample_draw_case(pipe, "userspace/tests/native_sample_essl", 1, SAMPLE_DRAW_EXTENDED_MULTIPLY, ~0u);
+        assert(sample_expected.submits == 3 && sample_expected.waits == 3);
     } else if (variant == SAMPLE_DRAW_SPECIAL_TEXTURES || variant == SAMPLE_DRAW_PACKED_STENCIL ||
                variant == SAMPLE_DRAW_EXTENDED_MULTIPLY || variant == SAMPLE_DRAW_HALF_PACKING ||
                variant == SAMPLE_DRAW_VERTEX_NORMALIZED_PACKING || variant == SAMPLE_DRAW_FRAGMENT_NORMALIZED_PACKING ||
@@ -4127,6 +4179,10 @@ static int sample_fixture(const char *sources, const char *profile_path, const c
     }
     if (variant == SAMPLE_DRAW_MSAA_ATTACHMENT) {
         puts("Gallium submitted 2x and 4x layered draws followed by texture fetches from the same protected GEM.");
+        return 0;
+    }
+    if (variant == SAMPLE_DRAW_FRAGMENT_BUFFERS) {
+        puts("Gallium draw_vbo passed two protected fragment buffer submissions and a plain draw.");
         return 0;
     }
     if (variant == SAMPLE_DRAW_EXTENDED_MULTIPLY) {
@@ -4301,6 +4357,8 @@ int main(int argc, char **argv)
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-rendered-cube-array"))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_CUBE_ATTACHMENT, NULL, 1);
+    if (argc == 4 && !strcmp(argv[1], "--sample-fragment-buffers-preflight"))
+        return sample_fixture(argv[2], argv[3], NULL, SAMPLE_DRAW_FRAGMENT_BUFFERS, NULL, 1);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--sample-extended-multiply"))
         return sample_fixture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, SAMPLE_DRAW_EXTENDED_MULTIPLY, NULL, 1);
     if ((argc == 4 && !strcmp(argv[1], "--sample-half-packing-preflight")) ||
