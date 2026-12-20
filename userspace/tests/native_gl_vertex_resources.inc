@@ -888,9 +888,11 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-geometry-draw"))
         return public_es31_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-geometry-draw"))
-        return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
+        return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, JOINT_CONTINUE_NORMAL);
     if (argc == 5 && !strcmp(argv[1], "--gles32-reset-draw"))
-        return public_es32_geometry_draw(argv[2], argv[3], argv[4], true);
+        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_CANCEL);
+    if (argc == 5 && !strcmp(argv[1], "--gles32-timeout-draw"))
+        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_TIMEOUT);
     if (argc == 4 && !strcmp(argv[1], "--gles31-raster-query"))
         return public_es31_raster_query(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-scissor-draw"))

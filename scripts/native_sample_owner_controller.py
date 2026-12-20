@@ -725,7 +725,7 @@ def verify_cancelled_geometry(before, after):
                 'cancelled geometry changed protected memory')
 
 
-def run_public_geometry_live(args, es32=False, cancel=False):
+def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
@@ -915,7 +915,8 @@ def run_public_geometry_live(args, es32=False, cancel=False):
             check_inputs(identities)
             atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
-        confirmation = ('OpenGL ES 3.2 observed one administrative reset and lost its drawing context.'
+        confirmation = ('OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.'
+                        if timed_out else 'OpenGL ES 3.2 observed one administrative reset and lost its drawing context.'
                         if cancel else f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.')
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
@@ -1691,6 +1692,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-reset-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 reset draw',
                       help='cancel a live GLES 3.2 geometry draw and check reset delivery')
+    mode.add_argument('--public-gles32-timeout-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 timeout draw',
+                      help='abort a live GLES 3.2 geometry draw with a modeled timeout and check both contexts')
     mode.add_argument('--public-gles32-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 geometry draw',
                       help='replay a public GLES 3.2 geometry draw through the joint route')
@@ -1846,6 +1850,10 @@ def main(argv=None):
         if args.public_gles_textures == '3.2 reset draw':
             run_public_geometry_live(args, es32=True, cancel=True)
             print('Public GLES 3.2 held read, cancellation drain, one reset notification and cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 timeout draw':
+            run_public_geometry_live(args, es32=True, cancel=True, timed_out=True)
+            print('Public GLES 3.2 held read, timeout abort, guilty and innocent resets and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 geometry draw':
             run_public_geometry_live(args, es32=True)
