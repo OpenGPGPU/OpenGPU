@@ -249,7 +249,8 @@ static int draw(struct opengpu_native_joint_build_source *s,const struct opengpu
     const struct opengpu_native_fragment_metadata_v2 *fs=&s->program.fragment.metadata;
     uint32_t *d=s->draws+(size_t)index*512;struct drm_opengpu_native_draw_plan *p=s->draw_plans+index;
     if(r->state_handle>=s->d.state_count || r->indexed>1 || r->index_format>3 ||
-        (!r->indexed&&(r->index_format||r->first_index||!empty(&r->indices))))return -1;
+        (!r->indexed&&(r->index_format||r->first_index||!empty(&r->indices)||
+            (r->instances && (uint64_t)r->first_vertex+r->count>(UINT64_C(1)<<32)))))return -1;
     envelope(d,OPENGPU_NATIVE_BINNED_DRAW_MAGIC,2048);
     d[D(VERSION)]=1;d[D(STATE)]=r->state_handle;d[D(TOKEN)]=r->token;
     d[D(RASTER_VERSION)]=1;d[D(RASTER_FRONTFACECCW)]=1;
@@ -287,7 +288,7 @@ static int draw(struct opengpu_native_joint_build_source *s,const struct opengpu
             const struct opengpu_native_joint_binding *b=r->bindings+v->binding;
             unsigned bytes=component_bytes(v->format),element=v->format>=20&&v->format<=23?4:v->components*bytes;
             if(b->view.offset>UINT64_MAX-v->offset || (b->view.offset+v->offset)&(bytes-1) || b->stride&(bytes-1))return -1;
-            if(r->count && r->instances && (!r->indexed||b->divisor)){
+            if(r->count && r->instances && (!r->indexed||b->divisor) && !opengpu_pipe_vertex_attribute_bounds(s->context)){
                 uint64_t at=b->divisor?(uint64_t)r->base_instance+(r->instances-1)/b->divisor:(uint64_t)r->first_vertex+r->count-1;
                 if(at>UINT32_MAX||at*b->stride+v->offset+element>b->view.bytes)return -1;
             }
@@ -738,7 +739,7 @@ int opengpu_native_joint_build_source_submit(const struct opengpu_native_joint_b
         };
     }
     uint32_t flags=0;
-    if(d->range_count && opengpu_native_graphics_uniform_flags(s->context,&flags))goto done;
+    if(d->range_count && opengpu_native_graphics_flags(s->context,&flags))goto done;
     const struct drm_opengpu_submit_tessellation_joint submit={
         .flags=flags,
         .version=1,.context_id=d->context,.in_syncobj=in_syncobj,.out_syncobj=out_syncobj,

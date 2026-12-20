@@ -385,6 +385,9 @@ static void layered_image_submit(struct native_kernel_session *s,struct native_t
     v->buffer_texels++;
     assert(native_kernel_submit(s,&args,NULL,NULL)==-EOPNOTSUPP);
     s->gpu.hw.compute_resource_flags=OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1;
+    args.flags|=OPENGPU_VERTEX_ATTRIBUTE_BOUNDS;
+    assert(native_kernel_submit(s,&args,NULL,NULL)==-EOPNOTSUPP);
+    s->gpu.hw.native_sources.vertex_bounds=true;
     word(original_handle(s,data)->gem.vaddr,128,21);
     word(original_handle(s,data)->gem.vaddr,256,34);
     word(original_handle(s,data)->gem.vaddr,8188,55);
@@ -395,6 +398,8 @@ static void layered_image_submit(struct native_kernel_session *s,struct native_t
     u32 va;
     assert(!opengpu_private_snapshot_native_layered_job_address(job->native_owner,job->native_job_segment,&va));
     u32 frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+    u32 draw=test_read_va(s,va+16*4);
+    assert(test_read_va(s,draw+327*4)==0x82 && r->draw[327]==2);
     u32 root=test_read_va(s,state+14*4),table=test_read_va(s,root+8*4);
     u32 storage=test_read_va(s,root+12*4),counter=test_read_va(s,root+14*4);
     assert(test_read_va(s,state+13*4)==2 && test_read_va(s,root)==0x47495202);
@@ -407,6 +412,7 @@ static void layered_image_submit(struct native_kernel_session *s,struct native_t
     assert(!native_kernel_run(s,0) && !native_kernel_retire(s,0,0));
     assert(!native_kernel_original_refcount(s,data));
     s->gpu.hw.compute_resource_flags=0;
+    s->gpu.hw.native_sources.vertex_bounds=false;
     s->gpu.hw.native_sources.fragment_buffers=false;
 }
 

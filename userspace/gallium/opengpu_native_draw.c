@@ -149,7 +149,8 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
         d[I(BASEVERTEX)] = (uint32_t)r->base_vertex;
         d[I(RESTART)] = r->primitive_restart;
     } else if (r->indices.resource || r->indices.offset || r->indices.bytes ||
-               r->base_vertex || r->primitive_restart) { errno=EINVAL;return -1; }
+               r->base_vertex || r->primitive_restart ||
+               (uint64_t)r->first_vertex+r->count>(UINT64_C(1)<<32)) { errno=EINVAL;return -1; }
     unsigned used=0;
     for (unsigned i=0;i<16;i++) {
         const struct opengpu_native_draw_attribute *a=&r->attributes[i];
@@ -172,7 +173,7 @@ int opengpu_native_draw_encode_checked(const struct opengpu_native_draw_request 
             if (((binding->view.offset+a->offset)&mask) || (binding->stride&mask)) {
                 errno=EINVAL;return -1;
             }
-            if (r->count) {
+            if (r->count && !opengpu_pipe_vertex_attribute_bounds(r->context)) {
                 uint64_t index=binding->divisor ? (uint64_t)r->base_instance+(r->instances-1)/binding->divisor :
                     r->index_format ? 0 : (uint64_t)r->first_vertex+r->count-1;
                 unsigned element=(a->format>=20 && a->format<=23) ? 4 : a->components*bytes;
@@ -235,7 +236,7 @@ int opengpu_native_graphics_submit(struct pipe_context *pipe,
     if (job[OPENGPU_NATIVE_BINNED_JOB_JOB_IDENTITY_CONTEXT_WORD]!=context_id ||
         job[OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWCOUNT_WORD]!=source->draw_count) { errno=EINVAL;return -1; }
     uint32_t flags=0;
-    if(source->draw_count && opengpu_native_graphics_uniform_flags(pipe,&flags))return -1;
+    if(source->draw_count && opengpu_native_graphics_flags(pipe,&flags))return -1;
     if (source->fragment_resources && !opengpu_has_native_fragment_images(pipe_opengpu_screen_fd(screen))) {
         errno=EOPNOTSUPP;return -1;
     }

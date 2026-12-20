@@ -33,6 +33,9 @@ void graphics_sample_check_buffers(struct native_kernel_session *s,
     struct opengpu_sched_job *j = native_record(s, 0);
     u32 job;
     assert(j && !opengpu_private_snapshot_native_layered_job_address(j->native_owner, j->native_job_segment, &job));
+    u32 draw = test_read_va(s, job + 4 * OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWBASE_WORD);
+    assert(test_read_va(s, draw + 327 * 4) == (version == 2 ? 0x82 : 2));
+    assert(test_read_va(s, draw + 187 * 4) - test_read_va(s, draw + 185 * 4) == (version == 2 ? 43 : 48));
     u32 frame = test_read_va(s, job + 4 * OPENGPU_NATIVE_BINNED_JOB_JOB_FRAMEBASE_WORD);
     u32 state = test_read_va(s, frame + 4 * OPENGPU_NATIVE_BINNED_FRAME_FRAME_STATES_BASE_WORD);
     assert(test_read_va(s, state + 4 * OPENGPU_TYPED_FRAGMENT_STATE_IMAGE_VERSION_WORD) == 2);

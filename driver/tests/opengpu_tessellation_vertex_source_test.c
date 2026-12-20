@@ -306,6 +306,24 @@ int main(void)
         s.plan.program.offset-=4;gvs_reject(&gpu,&ctx,&s,-EINVAL);
         memset(&graph_original[alias],0,sizeof(graph_original[alias]));graph_handles--;graph_original_contents(0);
     }
+    /* PATCHES still suppress restart. A short, read-only binding must
+     * retain its logical end even with the bounded private input version. */
+    {
+        s=source;
+        s.plan.bindings[0].bytes=3;
+        gvs_reject(&gpu,&ctx,&s,-EINVAL);
+        struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(&gpu,&ctx);
+        u32 out,root;
+        assert(!opengpu_private_snapshot_enable_vertex_bounds(o));
+        assert(!opengpu_tessellation_vertex_source_append(o,&s,&gvs_callbacks,&out));
+        assert(!opengpu_private_snapshot_prepare(o) && !opengpu_private_snapshot_publish(o));
+        assert(!opengpu_private_snapshot_address(o,out,&root));
+        u32 draw=graph_read(&ctx.vm,root+24*4,3),base=graph_read(&ctx.vm,draw+185*4,3);
+        assert(graph_read(&ctx.vm,draw+187*4,3)==base+3);
+        assert(!graph_read(&ctx.vm,draw+326*4,3) && graph_read(&ctx.vm,draw+327*4,3)==0x82);
+        assert(!memcmp(g.draws,saved_draw,sizeof(saved_draw)));
+        assert(!opengpu_private_snapshot_retire(o));graph_retired(&gpu,&ctx);
+    }
     /* Immutable kernel plan and GND are captured before the first callback. */
     {
         struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(&gpu,&ctx);u32 out;

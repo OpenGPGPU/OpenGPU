@@ -58,6 +58,7 @@ int opengpu_compute_local_limits(int fd, uint32_t *items, uint32_t *axis);
 /* Only an explicit positive query authorizes OPENGPU_COMPUTE_BUFFER_BOUNDS. */
 int opengpu_compute_buffer_bounds_supported(int fd);
 int opengpu_has_graphics_uniform_bounds(int fd);
+int opengpu_has_vertex_attribute_bounds(int fd);
 int opengpu_has_native_fragment_buffers(int fd);
 int opengpu_has_native_fragment_images(int fd);
 /* GCR1 shared-SRAM base/bytes/lanes, or all zero when unavailable. Results

@@ -199,6 +199,7 @@ struct opengpu_context {
     struct pipe_opengpu_context *cs_gpu;
     bool cs_buffer_bounds;
     bool graphics_uniform_bounds;
+    bool vertex_attribute_bounds;
     bool fragment_buffer_bounds;
     struct opengpu_compute_state *cs, *cs_states;
     struct pipe_shader_buffer cs_buffers[4], fs_buffers[4];
@@ -7991,14 +7992,39 @@ int opengpu_pipe_set_graphics_uniform_bounds(struct pipe_context *pipe, int enab
     return 0;
 }
 
-/* Recheck at submission. The kernel alone selects the private roots with
- * active blocks, leaving any default-only stages in their strict encoding. */
-int opengpu_native_graphics_uniform_flags(struct pipe_context *pipe, uint32_t *flags)
+static int check_vertex_attribute_bounds(struct pipe_context *pipe)
+{
+    if (!opengpu_has_vertex_attribute_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(pipe->screen)))) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return 0;
+}
+
+int opengpu_pipe_set_vertex_attribute_bounds(struct pipe_context *pipe, int enable)
+{
+    if (!pipe) { errno = EINVAL; return -1; }
+    if (enable && check_vertex_attribute_bounds(pipe)) return -1;
+    octx(pipe)->vertex_attribute_bounds = !!enable;
+    return 0;
+}
+
+bool opengpu_pipe_vertex_attribute_bounds(struct pipe_context *pipe)
+{
+    return pipe && octx(pipe)->vertex_attribute_bounds;
+}
+
+/* Recheck both policies at submission. Only the kernel may select the
+ * private input version or change uniform roots with active blocks. */
+int opengpu_native_graphics_flags(struct pipe_context *pipe, uint32_t *flags)
 {
     if (!pipe || !flags) { errno = EINVAL; return -1; }
-    bool enabled = octx(pipe)->graphics_uniform_bounds;
-    if (enabled && check_graphics_uniform_bounds(pipe)) return -1;
-    *flags = enabled ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS : 0;
+    bool uniform = octx(pipe)->graphics_uniform_bounds;
+    bool vertex = octx(pipe)->vertex_attribute_bounds;
+    if (uniform && check_graphics_uniform_bounds(pipe)) return -1;
+    if (vertex && check_vertex_attribute_bounds(pipe)) return -1;
+    *flags = (uniform ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS : 0) |
+        (vertex ? OPENGPU_VERTEX_ATTRIBUTE_BOUNDS : 0);
     return 0;
 }
 

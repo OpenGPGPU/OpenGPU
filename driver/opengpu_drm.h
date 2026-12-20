@@ -227,6 +227,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS 14u
 /* One when the native driver accepts per-state image views. */
 #define OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES 15u
+/* One when private vertex input views can zero out-of-range components. */
+#define OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS 16u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -853,6 +855,8 @@ struct drm_opengpu_native_draw_plan {
 /* Native binned, protected tessellation and joint submission flags.
  * Only aligned loads outside a valid uniform block view return zero. */
 #define OPENGPU_GRAPHICS_UNIFORM_BOUNDS (1u << 0)
+/* Only vertex attributes. Index, indirect, scratch and mapping checks are unchanged. */
+#define OPENGPU_VERTEX_ATTRIBUTE_BOUNDS (1u << 2)
 
 /* Explicit protected GNJ2/GNF3/GNY2 graph. The version-1 plan stays 792
  * bytes and all its reserved/header rules are unchanged. Geometry metadata is

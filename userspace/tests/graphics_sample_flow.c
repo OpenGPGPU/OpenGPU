@@ -216,7 +216,7 @@ static int minimum_rate_ioctl(unsigned long request,void *argument)
     const struct drm_opengpu_submit_native_binned *cmd = argument;
     if (cmd->version == OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION) {
         assert(cmd->reserved[0] && cmd->reserved[1]);
-        assert(cmd->flags == 0 || cmd->flags == OPENGPU_FRAGMENT_BUFFER_BOUNDS);
+        assert(cmd->flags == 0 || cmd->flags == (OPENGPU_FRAGMENT_BUFFER_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS));
     } else assert(cmd->version == OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION);
     int error=native_kernel_submit(native_session,argument,NULL,NULL);
     if(!error)return 0;
@@ -351,10 +351,10 @@ static void check_sample_fragment_buffers(struct pipe_context *original, const c
     memcpy(words, sample_cache.observed, sizeof words);
     for (unsigned i = 0; i < OPENGPU_NATIVE_SAMPLE_OBSERVATIONS; ++i)
         if (words[i].address == OPENGPU_NATIVE_PREFLIGHT_REG_FEATURES)
-            words[i].value |= OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS;
+            words[i].value |= OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS;
     struct opengpu_native_sample_runtime runtime;
     assert(!opengpu_native_sample_runtime_decode(words, OPENGPU_NATIVE_SAMPLE_OBSERVATIONS, &runtime));
-    assert(runtime.limits.fragment_buffers);
+    assert(runtime.limits.fragment_buffers && runtime.limits.vertex_bounds);
     struct pipe_context *pipe = original->screen->context_create(original->screen, NULL, 0);
     assert(pipe && !opengpu_native_sample_context_bootstrap(pipe, &runtime));
     unsigned context;
@@ -411,8 +411,21 @@ static void check_sample_fragment_buffers(struct pipe_context *original, const c
         handles[i] = source.programs[1].handle;
         request.sources = &source;
         struct opengpu_native_draw_encoding draw;
+        if (i == 1) {
+            request.bindings[0].view.bytes = 43;
+            assert(opengpu_native_sample_draw_encode(&request, &draw) < 0 && errno == EINVAL);
+            vertex_bounds_reply = 1;
+            assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe, 1));
+        }
         assert(!opengpu_native_sample_draw_encode(&request, &draw));
+        assert(draw.draw.words[327] == 2 && draw.plan.bindings[0].bytes == (i == 1 ? 43 : 48));
         submit_minimum_rate(&request, &draw, version, sync, NULL);
+        if (i == 1) {
+            vertex_bounds_reply = 0;
+            assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe, 0));
+            assert(opengpu_native_sample_draw_encode(&request, &draw) < 0 && errno == EINVAL);
+            request.bindings[0].view.bytes = 48;
+        }
     }
     assert(handles[0] != handles[1] && handles[0] == handles[2]);
     assert(!opengpu_sync_destroy(fd, sync));
@@ -605,8 +618,10 @@ static void sample_uniform_policy(struct pipe_context *pipe,
     struct opengpu_native_sample_word words[OPENGPU_NATIVE_SAMPLE_OBSERVATIONS];
     struct opengpu_native_sample_runtime runtime;
     memcpy(words,source->runtime->observed,sizeof(words));
-    for(unsigned i=0;i<OPENGPU_NATIVE_SAMPLE_OBSERVATIONS;i++)
+    for(unsigned i=0;i<OPENGPU_NATIVE_SAMPLE_OBSERVATIONS;i++) {
         if(words[i].address==0x3ac)words[i].value=255;
+        if(words[i].address==0x4f8)words[i].value|=32;
+    }
     assert(!opengpu_native_sample_runtime_decode(words,OPENGPU_NATIVE_SAMPLE_OBSERVATIONS,&runtime));
     struct pipe_context *other=pipe->screen->context_create(pipe->screen,NULL,0);
     assert(other && !opengpu_native_sample_context_bootstrap(other,&runtime));
@@ -631,11 +646,24 @@ static void sample_uniform_policy(struct pipe_context *pipe,
     }
     sample_expected_bounds=1;
     assert(!opengpu_native_sample_graphics_submit(other,&copy,&sequence));
+    vertex_bounds_reply=1;
+    assert(runtime.limits.vertex_bounds && !opengpu_pipe_set_vertex_attribute_bounds(other,1));
+    if(!source->runtime->limits.vertex_bounds){
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe,1));
+        assert(opengpu_native_sample_graphics_submit(pipe,source,&sequence)<0 && errno==EOPNOTSUPP);
+        assert(sample_bounds_calls==calls+1);
+        assert(!opengpu_pipe_set_vertex_attribute_bounds(pipe,0));
+    }
+    sample_expected_bounds=5;
+    assert(!opengpu_native_sample_graphics_submit(other,&copy,&sequence));
+    vertex_bounds_reply=0;
+    assert(opengpu_native_sample_graphics_submit(other,&copy,&sequence)<0 && errno==EOPNOTSUPP);
+    assert(!opengpu_pipe_set_vertex_attribute_bounds(other,0));
     sample_expected_bounds=0;
     assert(!opengpu_native_sample_graphics_submit(pipe,source,&sequence));
     graphics_bounds_reply=0;
     assert(opengpu_native_sample_graphics_submit(other,&copy,&sequence)<0 && errno==EOPNOTSUPP);
-    assert(sample_bounds_calls==calls+2);
+    assert(sample_bounds_calls==calls+3);
     resource_ioctl=saved;
     other->destroy(other);
 }

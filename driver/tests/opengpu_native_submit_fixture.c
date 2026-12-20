@@ -665,7 +665,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
 {
     u64 value=0;
     if(!p || !output || !p->limits.available || p->missing)return -EINVAL;
-    if(param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS) value=p->limits.uniform_bounds;
+    if(param==OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS) value=p->limits.vertex_bounds;
+    else if(param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS) value=p->limits.uniform_bounds;
     else if(param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS || param==OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES)
         value=p->limits.fragment_buffers;
     else if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
@@ -760,6 +761,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     *s->profile=*p;s->gpu.hw.capabilities=p->capabilities;
     s->gpu.hw.compute_resource_flags=native_profile_read(s->profile,OPENGPU_COMPUTE_RESOURCE_REG_FLAGS);
     s->gpu.hw.native_sources.available=p->limits.available;
+    s->gpu.hw.native_sources.vertex_bounds=p->limits.vertex_bounds;
     s->gpu.hw.native_sources.uniform_bounds=p->limits.uniform_bounds;
     s->gpu.hw.native_sources.fragment_buffers=p->limits.fragment_buffers;
     s->gpu.hw.native_sources.capacity=p->limits.capacity;s->gpu.hw.native_sources.engines=p->limits.engines;
@@ -1257,7 +1259,9 @@ static void test_joint_geometry_submit(void)
         }
         if(domain==1){
             s->gpu.hw.native_sources.uniform_bounds=true;
-            request->joint.flags=1;
+            request->joint.flags=5;
+            assert(native_kernel_submit_joint_geometry(s,request,NULL,NULL)==-EOPNOTSUPP && !s->head);
+            s->gpu.hw.native_sources.vertex_bounds=true;
             inputs.geometry.uniforms.active_mask=1;
             inputs.geometry.uniforms.blocks[0]=(struct drm_opengpu_compute_uniform_view){.handle=defaults,.offset=256,.bytes=16};
         }
@@ -1268,6 +1272,8 @@ static void test_joint_geometry_submit(void)
         assert(job && job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION &&
             job->joint_report_kind==OPENGPU_TESSELLATION_JOINT_REPORT_GNZ3 &&
             job->joint_geometry_report && !job->joint_report);
+        assert(opengpu_private_snapshot_vertex_bounds(job->native_owner)==(domain==1));
+        assert(inputs.base.draw[327]==2 && inputs.base.draw[326]==1);
         assert(!native_kernel_run(s,0));
         assert(!native_kernel_retire(s,0,0));
         assert(!gs->refs);
@@ -1638,7 +1644,8 @@ static void test_native_fragment_submit(void)
     s->gpu.hw.native_sources.fragment_buffers=false;
     assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EOPNOTSUPP);
     s->gpu.hw.native_sources.fragment_buffers=true;
-    r.submit.flags=4;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    r.submit.flags=8;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    r.submit.flags=4;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EOPNOTSUPP);
     r.submit.flags=2;
     b.storage[0].bytes=8192;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-ERANGE);
     b.storage[0].bytes=512;b.storage[3].handle=0xffff;
@@ -1685,7 +1692,7 @@ static void test_native_fragment_submit(void)
     test_next_handle=0;
 }
 
-static void check_queued_uniform_policies(struct native_kernel_session *s,u32 active_mask)
+static void check_queued_uniform_policies(struct native_kernel_session *s,u32 active_mask,u32 first_vertex_bytes)
 {
     assert(s && s->count==2);
     for(unsigned i=0;i<2;i++) {
@@ -1693,6 +1700,8 @@ static void check_queued_uniform_policies(struct native_kernel_session *s,u32 ac
         u32 va,flag=i?0:128;
         assert(!opengpu_private_snapshot_native_job_address(job->native_owner,job->native_job_segment,&va));
         u32 draw=test_read_va(s,va+16*4),frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+        assert(test_read_va(s,draw+327*4)==(2u|flag));
+        if(!i)assert(test_read_va(s,draw+187*4)-test_read_va(s,draw+185*4)==first_vertex_bytes);
         u32 roots[]={test_read_va(s,draw+507*4),test_read_va(s,state+119*4)};
         for(unsigned stage=0;stage<2;stage++){
             u32 root=roots[stage];
@@ -1706,13 +1715,17 @@ static void test_graphics_uniform_bounds(void)
 {
     struct native_kernel_profile_word words[96],regs[5];
     native_test_profile_words(words,regs);
-    for(unsigned i=0;i<96;i++)if(words[i].address==0x3ac)words[i].value=255;
+    for(unsigned i=0;i<96;i++){
+        if(words[i].address==0x3ac)words[i].value=255;
+        if(words[i].address==0x4f8)words[i].value=47;
+    }
     struct native_kernel_profile *p=native_kernel_profile_create(words,96,regs,5);
     u64 value=0;
     assert(p && !native_kernel_profile_query(p,OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS,&value) && value==1);
+    assert(!native_kernel_profile_query(p,OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS,&value) && value==1);
     struct native_kernel_session *s=native_kernel_session_create_profile(7,p);
     native_kernel_profile_destroy(p);
-    assert(s && s->gpu.hw.native_sources.uniform_bounds);
+    assert(s && s->gpu.hw.native_sources.uniform_bounds && s->gpu.hw.native_sources.vertex_bounds);
     test_next_handle=0;
     u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle,ubo=test_gem(s,4096).handle;
     word(original_handle(s,code)->gem.vaddr,0,0x30500073u);
@@ -1723,11 +1736,26 @@ static void test_graphics_uniform_bounds(void)
         r->plan.vertex_uniforms.active_mask=1;
         r->plan.vertex_uniforms.blocks[0]=(struct drm_opengpu_compute_uniform_view){.handle=ubo,.bytes=16};
         r->plan.fragment_uniforms=r->plan.vertex_uniforms;
-        r->submit.flags=i?0:1;
-        assert(!native_kernel_submit(s,&r->submit,NULL,NULL));
-        r->submit.flags^=1;
+        r->submit.flags=i?0:5;
+        if(!i){
+            s->gpu.hw.native_sources.vertex_bounds=false;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EOPNOTSUPP);
+            s->gpu.hw.native_sources.vertex_bounds=true;
+            r->draw[327]=0x82;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL);
+            r->draw[327]=2;
+            r->draw[35]=1;r->draw[37]=4;r->draw[42]=1;r->draw[189]=16;
+            r->plan.bindings[0]=(struct drm_opengpu_compute_uniform_view){.handle=test_gem(s,4096).handle,.bytes=19};
+            r->plan.vertex_scratch=(struct drm_opengpu_compute_uniform_view){.handle=test_gem(s,8192).handle,.bytes=8192};
+            r->submit.flags=1;
+            assert(native_kernel_submit(s,&r->submit,NULL,NULL)==-EINVAL);
+            assert(!s->count);
+            r->submit.flags=5;
+        }
+        assert(!native_kernel_submit(s,&r->submit,NULL,NULL) && r->draw[327]==2);
+        r->submit.flags^=5;
     }
-    check_queued_uniform_policies(s,1);
+    check_queued_uniform_policies(s,1,19);
     for(unsigned i=0;i<2;i++){
         assert(!native_kernel_run(s,0));
         assert(!native_kernel_retire(s,0,0));

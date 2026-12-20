@@ -34,13 +34,21 @@ static u32 translated_input(struct opengpu_vm *vm,u32 va,u32 permissions)
     u32 leaf=((u32 *)l1->cpu)[(va%MMU_SUPERPAGE_SIZE)/MMU_PAGE_SIZE];assert((leaf&15u)==permissions);
     return ((leaf>>10)<<12)+(va&4095u);
 }
-static struct opengpu_private_snapshot *input_owner(struct opengpu_device *gpu,
-    struct opengpu_render_context *context,const struct opengpu_native_binned_draw *draw,u32 *segment)
+static struct opengpu_private_snapshot *input_owner_policy(struct opengpu_device *gpu,
+    struct opengpu_render_context *context,const struct opengpu_native_binned_draw *draw,u32 *segment,bool bounded)
 {
     unsigned char bytes[64+2*2048+64];memset(bytes,0xa5,sizeof(bytes));
     memcpy(bytes+64,draw,2048);memcpy(bytes+64+2048,draw,2048);
     struct opengpu_private_snapshot *owner=opengpu_private_snapshot_create(gpu,context);assert(!IS_ERR(owner));
-    assert(!opengpu_private_snapshot_append(owner,bytes,sizeof(bytes),segment));return owner;
+    if(bounded)assert(!opengpu_private_snapshot_enable_vertex_bounds(owner));
+    assert(!opengpu_private_snapshot_append(owner,bytes,sizeof(bytes),segment));
+    assert(opengpu_private_snapshot_enable_vertex_bounds(owner)==-EINVAL);
+    return owner;
+}
+static struct opengpu_private_snapshot *input_owner(struct opengpu_device *gpu,
+    struct opengpu_render_context *context,const struct opengpu_native_binned_draw *draw,u32 *segment)
+{
+    return input_owner_policy(gpu,context,draw,segment,false);
 }
 static void reject_input(struct opengpu_device *gpu,struct opengpu_render_context *context,
     struct opengpu_native_binned_draw *draw,struct drm_opengpu_native_draw_plan *plan,int error)
@@ -52,8 +60,8 @@ static void reject_input(struct opengpu_device *gpu,struct opengpu_render_contex
     for(unsigned word=0;word<512;word++)assert(read_word(owner,segment,2112+word*4)==draw->words[word]);
     assert(!opengpu_private_snapshot_retire(owner));
 }
-static void publish_input(struct opengpu_device *gpu,struct opengpu_render_context *context,
-    struct opengpu_native_binned_draw *draw,struct drm_opengpu_native_draw_plan *plan)
+static void publish_input_policy(struct opengpu_device *gpu,struct opengpu_render_context *context,
+    struct opengpu_native_binned_draw *draw,struct drm_opengpu_native_draw_plan *plan,bool bounded)
 {
     /* Published literal field positions independently check the generated
      * binding table, including the alignment hole in binding1/index views. */
@@ -63,7 +71,7 @@ static void publish_input(struct opengpu_device *gpu,struct opengpu_render_conte
         {250,252,247,248},{258,260,255,256},{266,268,263,264},{274,276,271,272},
         {282,284,279,280},{290,292,287,288},{298,300,295,296},{306,308,303,304},
         {322,323,318,320},{500,501,503,504},{339,340,336,337}};
-    u32 segment;struct opengpu_private_snapshot *owner=input_owner(gpu,context,draw,&segment);
+    u32 segment;struct opengpu_private_snapshot *owner=input_owner_policy(gpu,context,draw,&segment,bounded);
     assert(!opengpu_native_input_snapshot_patch(owner,segment,2112,draw,plan,128,input_resolve,input_originals));
     assert(!opengpu_private_snapshot_prepare(owner));assert(!opengpu_private_snapshot_publish(owner));
     for(unsigned word=0;word<16;word++)assert(read_word(owner,segment,word*4)==0xa5a5a5a5u);
@@ -84,7 +92,8 @@ static void publish_input(struct opengpu_device *gpu,struct opengpu_render_conte
         bool address=false;
         for(unsigned i=0;i<19;i++)for(unsigned f=0;f<4;f++)
             if(word==fields[i][f] || ((f==1 || f==3) && word==fields[i][f]+1))address=true;
-        if(!address)assert(read_word(owner,segment,2112+word*4)==draw->words[word]);
+        u32 expected=draw->words[word]|((bounded && word==327)?128u:0u);
+        if(!address)assert(read_word(owner,segment,2112+word*4)==expected);
     }
     /* Borrowed resource mappings retain their reserved VAs through held
      * publication. They do not freeze original GEM CPU contents; producer
@@ -97,6 +106,11 @@ static void publish_input(struct opengpu_device *gpu,struct opengpu_render_conte
     assert(!opengpu_mmu_vm_map(gpu,&context->vm,0x70000000,input_originals[1].dma,4096,
         2));
     assert(!opengpu_mmu_vm_unmap(gpu,&context->vm,0x70000000,4096));
+}
+static void publish_input(struct opengpu_device *gpu,struct opengpu_render_context *context,
+    struct opengpu_native_binned_draw *draw,struct drm_opengpu_native_draw_plan *plan)
+{
+    publish_input_policy(gpu,context,draw,plan,false);
 }
 int main(void)
 {
@@ -135,7 +149,18 @@ int main(void)
         case 23:draw.words[327]=1;break; /* version1 cannot use new conversion formats */
         default:plan.bindings[0].handle=511;break;
         }
-        reject_input(&gpu,&context,&draw,&plan,kind==24?-ENOENT:-EINVAL);
+        int error=kind==24?-ENOENT:-EINVAL;
+        reject_input(&gpu,&context,&draw,&plan,error);
+        /* Only the overflowing divisor element is a logical attribute miss. */
+        if(kind==12) {
+            publish_input_policy(&gpu,&context,&draw,&plan,true);
+            continue;
+        }
+        u32 segment;
+        struct opengpu_private_snapshot *owner=input_owner_policy(&gpu,&context,&draw,&segment,true);
+        assert(opengpu_native_input_snapshot_patch(owner,segment,2112,&draw,&plan,128,input_resolve,input_originals)==error);
+        assert(!owner->resources && read_word(owner,segment,2112+327*4)==draw.words[327]);
+        assert(!opengpu_private_snapshot_retire(owner));
     }
     draw=saved;plan=original;
     input_resolve_error=16;reject_input(&gpu,&context,&draw,&plan,-EIO);input_resolve_error=0;
@@ -164,6 +189,17 @@ int main(void)
     draw=saved;plan=original;draw.words[327]=1;
     for(unsigned a=0;a<16;a++)draw.words[43+a*9]=a%7;
     publish_input(&gpu,&context,&draw,&plan);
+    for(unsigned version=1;version<=2;version++) {
+        draw.words[327]=version;
+        plan.bindings[0].bytes=21;
+        plan.bindings[15].bytes=1;
+        reject_input(&gpu,&context,&draw,&plan,-EINVAL);
+        publish_input_policy(&gpu,&context,&draw,&plan,true);
+        assert(draw.words[327]==version);
+        /* User records may not select the private policy themselves. */
+        draw.words[327]=version|128u;
+        reject_input(&gpu,&context,&draw,&plan,-EINVAL);
+    }
     for(unsigned format=16;format<=24;format++) {
         draw=saved;plan=original;draw.words[43]=format;publish_input(&gpu,&context,&draw,&plan);
     }
@@ -171,8 +207,11 @@ int main(void)
         draw=saved;plan=original;draw.words[317]=index;draw.words[326]=1;draw.words[312]=2;
         plan.indices=(struct drm_opengpu_compute_uniform_view){.handle=17,.offset=64,.bytes=512};
         publish_input(&gpu,&context,&draw,&plan);
+        plan.bindings[0].bytes=1;
+        publish_input_policy(&gpu,&context,&draw,&plan,true);
         draw.words[499]=2;plan.indirect=(struct drm_opengpu_compute_uniform_view){.handle=18,.offset=60,.bytes=20};
         publish_input(&gpu,&context,&draw,&plan);
+        publish_input_policy(&gpu,&context,&draw,&plan,true);
     }
     draw=saved;plan=original;draw.words[499]=1;
     plan.indirect=(struct drm_opengpu_compute_uniform_view){.handle=18,.offset=60,.bytes=16};
@@ -193,5 +232,5 @@ int main(void)
     for(unsigned i=1;i<20;i++)opengpu_buffer_free(&gpu,&input_originals[i]);
     opengpu_mmu_vm_destroy(&gpu,&context.vm);opengpu_mmu_fini(&gpu);
     assert(context.references==1&&!live_allocations&&!fixture_buffers);
-    puts("native input: contiguous typed GND,16bindings/25formats/U8-U32indices/indirect,actual owner/MMU RO+RW NX,guards/aliases/reject/reuse PASS (CPU only)");return 0;
+    puts("native input: contiguous typed GND,16bindings/25formats/strict+bounded/U8-U32indices/indirect,actual owner/MMU RO+RW NX,guards/aliases/reject/reuse PASS (CPU only)");return 0;
 }
