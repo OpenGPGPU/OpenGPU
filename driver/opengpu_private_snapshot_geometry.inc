@@ -134,8 +134,11 @@ static bool snapshot_geometry_attachments(const struct opengpu_private_snapshot 
             if(n[23]!=2)return false;
             const struct snapshot_segment *uniforms=snapshot_geometry_containing(o,n[24]);u32 u[14];
             if(!uniforms || !uniforms->mapped || uniforms->executable ||
-                !snapshot_geometry_words(o,uniforms,n[24]-uniforms->va,u,14) ||
-                u[0]!=0x47555202u || u[1]!=64 || u[2]!=2 || u[3]!=e[4] || u[4]!=e[5] || u[5]!=e[6] || u[6]!=3)return false;
+                !snapshot_geometry_words(o,uniforms,n[24]-uniforms->va,u,14))return false;
+            u32 flag=snapshot_uniform_flag(o,u[OPENGPU_GEOMETRY_UNIFORM_ROOT_ACTIVEMASK_WORD]);
+            if(u[0]!=(OPENGPU_GEOMETRY_UNIFORM_ROOT_MAGIC|flag) || u[1]!=64 ||
+                u[2]!=(OPENGPU_GEOMETRY_UNIFORM_VERSION|flag) || u[3]!=e[4] || u[4]!=e[5] ||
+                u[5]!=e[6] || u[6]!=3)return false;
         }else if(n[24])return false;
         u32 exports=d[e[2]?237:236]; /* actual TES outputComponents */
         for(u32 j=0;j<64;j++) {

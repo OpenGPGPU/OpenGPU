@@ -47,8 +47,9 @@ static struct opengpu_protected_tessellation_joint_geometry_source geometry_sour
     }
     return s;
 }
-static void geometry_graph_oracle(struct opengpu_private_snapshot *o,struct opengpu_render_context *ctx,u32 id,u32 domain)
+static void geometry_graph_oracle(struct opengpu_private_snapshot *o,struct opengpu_render_context *ctx,u32 id,u32 domain,bool bounded)
 {
+    const u32 flag=bounded?0x80u:0;
     const struct snapshot_segment *root=snapshot_segment_find(o,id);assert(root && root->mapped && !root->executable);
     struct opengpu_vm *vm=&ctx->vm;u32 va=(u32)root->va;
     assert(graph_read(vm,va,3)==0x474e5107u+domain && graph_read(vm,va+8,3)==3);
@@ -60,7 +61,8 @@ static void geometry_graph_oracle(struct opengpu_private_snapshot *o,struct open
         for(u32 uniform=499;uniform<=504;uniform+=5) {
             u32 base=sequence+uniform*4;
             u32 gur=graph_read(vm,base+4,3);
-            assert(graph_read(vm,base,3)==3 && graph_read(vm,gur,3)==0x47555203u);
+            assert(graph_read(vm,base,3)==3 && graph_read(vm,gur,3)==(0x47555203u|flag));
+            assert(graph_read(vm,gur+8,3)==(3u|flag));
             assert(graph_read(vm,gur+24,3)==(uniform==499?4u:5u));
             assert(!graph_read(vm,base+8,3) && !graph_read(vm,base+12,3) && !graph_read(vm,base+16,3));
         }
@@ -72,7 +74,8 @@ static void geometry_graph_oracle(struct opengpu_private_snapshot *o,struct open
         assert(graph_read(vm,gng+231*4,3)==63); /* semantic67 uses GS raw output63, independent TESexports8 */
         u32 code=graph_read(vm,gng+17*4,3),pc=graph_read(vm,gng+16*4,3);
         assert(pc==code+4 && graph_read(vm,code,11)==0xffffffffu && graph_read(vm,code+16,11)==OPENGPU_SHADER_CEASE);
-        u32 gur=graph_read(vm,gng+24*4,3);assert(graph_read(vm,gng+23*4,3)==2 && graph_read(vm,gur,3)==0x47555202u);
+        u32 gur=graph_read(vm,gng+24*4,3);assert(graph_read(vm,gng+23*4,3)==2 && graph_read(vm,gur,3)==(0x47555202u|flag));
+        assert(graph_read(vm,gur+8,3)==(2u|flag));
         assert(graph_read(vm,gur+24,3)==3 && graph_read(vm,gur+28,3)==0xfff);
         for(u32 j=80;j<180;j++)assert(!graph_read(vm,e+j*4,3));
         assert(!graph_read(vm,e+3*4,3));
@@ -159,8 +162,9 @@ static void geometry_prepared_negatives(struct opengpu_device *gpu,struct opengp
     private_alloc_fail_after=-1;
     assert(opengpu_private_snapshot_publish(failed)==-EINVAL);
     assert(!opengpu_private_snapshot_retire(failed));
-    for(u32 test=0;test<6;test++) {
+    for(u32 test=0;test<9;test++) {
         struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(gpu,ctx);u32 id;assert(!IS_ERR(o));
+        if(test>=7)assert(!opengpu_private_snapshot_enable_uniform_bounds(o));
         assert(!opengpu_protected_tessellation_joint_geometry_build(o,s,&joint_callbacks,&id));
         assert(!opengpu_protected_tessellation_joint_geometry_prepare(o,id));
         const struct snapshot_segment *root=snapshot_segment_find(o,id);
@@ -178,6 +182,14 @@ static void geometry_prepared_negatives(struct opengpu_device *gpu,struct opengp
             u32 state_base=opengpu_native_geometry_word_at(frame->backing.cpu,292);
             const struct snapshot_segment *states=snapshot_joint_target(o,state_base);
             word(states->backing.cpu,56*4,10);
+        }
+        if(test>=6) {
+            /* The private policy must match both header words, even after preparation. */
+            u32 address=opengpu_native_geometry_word_at(gng->backing.cpu,24);
+            const struct snapshot_segment *uniforms=snapshot_geometry_containing(o,address);assert(uniforms);
+            u8 *gur=(u8 *)uniforms->backing.cpu+(address-uniforms->va);
+            word(gur,0,test==6?0x47555282u:0x47555202u);
+            if(test!=7)word(gur,8,test==6?130u:2u);
         }
         assert(opengpu_private_snapshot_check_prepared_joint_geometry(o,id)==-EINVAL);
         assert(opengpu_private_snapshot_publish(o)==-EINVAL);assert(!opengpu_private_snapshot_retire(o));
@@ -531,7 +543,9 @@ static int geometry_mutating_resolve(void *context,u32 handle,struct opengpu_nat
 
 int main(void)
 {
-    for(u32 domain=0;domain<3;domain++) {
+    for(u32 iteration=0;iteration<4;iteration++) {
+        const bool bounded=iteration==3;
+        const u32 domain=bounded?1:iteration;
         struct opengpu_device gpu={0};struct opengpu_render_context ctx={.gpu=&gpu,.references=1,.id=7};
         gpu.hw.capabilities=GPU_CAP_UNIFIED_COMMANDS;assert(!opengpu_mmu_init(&gpu) && !opengpu_mmu_vm_create(&gpu,&ctx.vm));copy_gpu=&gpu;
         struct joint_fixture *f=calloc(1,sizeof(*f));assert(f);joint_init(f,&gpu,domain);
@@ -546,7 +560,9 @@ int main(void)
         struct opengpu_native_job_copy callbacks=joint_callbacks;
         if(domain==2){geometry_mutate_plans=gs;geometry_mutate_source=&s;callbacks.resolve=geometry_mutating_resolve;}
         struct opengpu_private_snapshot *o=opengpu_private_snapshot_create(&gpu,&ctx);u32 out=0x5aa5;
-        assert(!IS_ERR(o));int ret=opengpu_protected_tessellation_joint_geometry_build(o,&s,&callbacks,&out);
+        assert(!IS_ERR(o));
+        if(bounded)assert(!opengpu_private_snapshot_enable_uniform_bounds(o));
+        int ret=opengpu_protected_tessellation_joint_geometry_build(o,&s,&callbacks,&out);
         if(ret) {
             fprintf(stderr,"geometry build domain%u ret%d\n",domain,ret);
             assert(!ret);
@@ -558,7 +574,7 @@ int main(void)
         }
         assert(!opengpu_private_snapshot_publish(o));geometry_command_oracle(o,&gpu,&ctx,out,domain);
         geometry_enqueue_oracle(o,&gpu,&ctx,out,&profile);
-        geometry_graph_oracle(o,&ctx,out,domain);
+        geometry_graph_oracle(o,&ctx,out,domain,bounded);
         assert(!opengpu_private_snapshot_retire(o));
         if(!domain)geometry_mask_owner(&gpu,&ctx,s);
         pt_free_originals(&gpu);free(f);

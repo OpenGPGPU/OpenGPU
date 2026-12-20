@@ -8,6 +8,7 @@
 #include "opengpu_scheduler.h"
 #include "opengpu_private_snapshot.h"
 #include "opengpu_uniform_abi.h"
+#include "opengpu_geometry_uniform_abi.h"
 #include "opengpu_native_binned_abi.h"
 #include "opengpu_native_layered_abi.h"
 #include "opengpu_protected_feedback.h"
@@ -195,15 +196,20 @@ int opengpu_private_snapshot_enable_uniform_bounds(struct opengpu_private_snapsh
     return 0;
 }
 
+static u32 snapshot_uniform_flag(const struct opengpu_private_snapshot *owner, u32 active_mask)
+{
+    return owner->uniform_bounds && active_mask ? OPENGPU_UNIFORM_GRAPHICS_BLOCK_BOUNDS : 0;
+}
+
 /* The wire records are little endian. Only root words 0 and 2 opt in.
  * Defaults, binding tables and caller-supplied metadata keep their old ABI. */
 void opengpu_private_snapshot_uniform_root(const struct opengpu_private_snapshot *owner,
     unsigned char *root, u32 active_mask)
 {
-    if (owner->uniform_bounds && active_mask) {
-        root[0] |= OPENGPU_UNIFORM_GRAPHICS_BLOCK_BOUNDS;
-        root[8] |= OPENGPU_UNIFORM_GRAPHICS_BLOCK_BOUNDS;
-    }
+    u32 flag = snapshot_uniform_flag(owner, active_mask);
+
+    root[0] |= flag;
+    root[8] |= flag;
 }
 
 int opengpu_private_snapshot_build_context(const struct opengpu_private_snapshot *owner,u32 context)
