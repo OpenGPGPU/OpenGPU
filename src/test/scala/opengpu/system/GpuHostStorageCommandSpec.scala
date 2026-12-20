@@ -57,7 +57,7 @@ class GpuHostStorageCommandSpec extends AnyFlatSpec with GpuHostTestSupport {
         writes += 1
         for (i <- 0 until 64 if mask.testBit(i)) memory(a + i) = ((data >> (8 * i)) & 255).toInt
       }
-      for (id <- 1 to 2) {
+      for (id <- Seq(1, 2, 4)) {
         val descriptor = 0x6000 + id * 0x2000
         for (unit <- 0 until 4) {
           val data = 0x20000 + id * 0x10000 + unit * 0x1000
@@ -75,7 +75,7 @@ class GpuHostStorageCommandSpec extends AnyFlatSpec with GpuHostTestSupport {
               8 -> 1,
               9 -> 1,
               10 -> data,
-              11 -> (data + 4096),
+              11 -> (data + (if (id == 4) 4 else 4096)),
               13 -> data,
               14 -> (data + 4096)
             )
@@ -83,7 +83,7 @@ class GpuHostStorageCommandSpec extends AnyFlatSpec with GpuHostTestSupport {
           words.zipWithIndex.foreach { case (v, i) => put(descriptor + unit * 64 + i * 4, v) }
           for (i <- 0 until 4096) memory(BigInt(data + i)) = 0xa5
         }
-        val program = Vector(BigInt("0104f057", 16), vector(23, 3, 2, 0)) ++ (0 until 4).flatMap { unit =>
+        val ordinary = (0 until 4).flatMap { unit =>
           Vector(
             vector(23, 3, 3, unit),
             vector(23, 3, 4, id * 2 + unit),
@@ -91,7 +91,21 @@ class GpuHostStorageCommandSpec extends AnyFlatSpec with GpuHostTestSupport {
             storage(16, vs1 = 3, vs2 = 2),
             storage(15, rd = 10 + unit, vs1 = 3, vs2 = 2)
           )
-        } ++ Vector(BigInt("30500073", 16))
+        }
+        // Binding 0 has a single word. Try storing and loading its first
+        // out-of-range word, then export the load through binding 1.
+        val boundary = Vector(
+          vector(23, 3, 3, 4),
+          vector(23, 3, 4, 7),
+          vector(23, 3, 5, 1),
+          storage(14, vs1 = 4),
+          storage(16, vs1 = 2, vs2 = 3),
+          storage(15, rd = 6, vs1 = 2, vs2 = 3),
+          storage(14, vs1 = 6),
+          storage(16, vs1 = 5, vs2 = 2)
+        )
+        val program = Vector(BigInt("0104f057", 16), vector(23, 3, 2, 0)) ++
+          (if (id == 4) boundary else ordinary) ++ Vector(BigInt("30500073", 16))
         program.zipWithIndex.foreach { case (v, i) => put(id * 0x1000 + i * 4, v) }
       }
       put(0x3000, 3); put(0x3004, 1); put(0x3008, 1)
@@ -199,6 +213,20 @@ class GpuHostStorageCommandSpec extends AnyFlatSpec with GpuHostTestSupport {
       expected(4) = false; submit(4, 1); service(5)
       stageStorage(1); expected(4) = true; submit(4, 1); service(6)
       checkStorage(); axiWrite(d, R.VECTOR_SATP, 0)
+      val priorWrites = writes
+      val priorReads = reads.size
+      stageStorage(4); expected(4) = false; submit(4, 4); service(7)
+      assert(writes == priorWrites)
+      stageStorage(4, version = 2); expected(4) = true; submit(4, 4)
+      axiWrite(d, I.CONTROL, 0x101)
+      service(8)
+      assert(writes == priorWrites + 12, "only the three groups of four in-range exports may write")
+      assert(!reads.drop(priorReads).exists(a => a >= 0x60000 && a < 0x61000))
+      for (i <- 0 until 0x4000) {
+        val expectedByte = if (i >= 0x1000 && i < 0x1004) 0 else 0xa5
+        assert(memory(BigInt(0x60000 + i)) == expectedByte, s"unexpected robust storage byte $i")
+      }
+      info("STORAGE_AXI_BOUNDS strictTrap=true robustZero=true discardedStores=true validExports=12 guardedBytes=16384")
       info(
         "STORAGE_AXI_COMMAND directAndIndirect=true CUs2=true AXIbits256=true independentPublications=true exactInitialStores96=true oneIndirectRead=true guardedBytes32768=true delayedAcks=true VMHeldThroughSoftwarePop=true malformedTableNoTraffic=true resetPermissionCleared=true healthyIDreuse=true"
       )
