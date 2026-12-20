@@ -33,6 +33,9 @@ struct opengpu_private_snapshot *opengpu_private_snapshot_create(
 /* Select only on a fresh owner when all intended graphics providers support
  * bounded uniform blocks. This private choice never enables compute bounds. */
 int opengpu_private_snapshot_enable_uniform_bounds(struct opengpu_private_snapshot *owner);
+/* Apply the fresh owner's choice to every GXR1/GXR2 root it builds. */
+int opengpu_private_snapshot_enable_texel_fetch_bounds(struct opengpu_private_snapshot *owner);
+bool opengpu_private_snapshot_texel_fetch_bounds(const struct opengpu_private_snapshot *owner);
 /* The input builder validates the original layout before selecting the
  * private version. Other descriptor fields and source bytes stay intact. */
 int opengpu_private_snapshot_enable_vertex_bounds(struct opengpu_private_snapshot *owner);

@@ -231,6 +231,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS 16u
 /* Protected texture launches can request bounded captured texel fetches. */
 #define OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS 17u
+/* Protected graphics submissions can select bounded captured texel fetches. */
+#define OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS 18u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -861,6 +863,8 @@ struct drm_opengpu_native_draw_plan {
 #define OPENGPU_GRAPHICS_UNIFORM_BOUNDS (1u << 0)
 /* Only vertex attributes. Index, indirect, scratch and mapping checks are unchanged. */
 #define OPENGPU_VERTEX_ATTRIBUTE_BOUNDS (1u << 2)
+/* Private per-stage texture roots only. No change to sampler or image views. */
+#define OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS (1u << 3)
 
 /* Explicit protected GNJ2/GNF3/GNY2 graph. The version-1 plan stays 792
  * bytes and all its reserved/header rules are unchanged. Geometry metadata is

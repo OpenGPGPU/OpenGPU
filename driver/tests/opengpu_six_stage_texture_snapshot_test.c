@@ -31,7 +31,7 @@ static int resolve_texture(void *opaque, const struct drm_opengpu_compute_unifor
 
 static void verify_texture_stage(struct opengpu_private_snapshot *owner,
     const struct opengpu_render_context *context, u32 id, u32 stage, u32 slot, u64 physical, u32 target, u32 format,
-    bool border)
+    bool border, bool bounded)
 {
     u32 root, bindings, images, image, levels, texels, base;
     u32 *leaves, pte, index;
@@ -42,7 +42,9 @@ static void verify_texture_stage(struct opengpu_private_snapshot *owner,
 
     assert(!opengpu_private_snapshot_address(owner, id, &root));
     assert(!verify_snapshot(context->gpu, &context->vm, root, segment->backing.dma, segment->bytes));
-    assert(read_word(owner, id, 0) == 0x47585202u);
+    const u32 marker = bounded ? 0x80u : 0u;
+    assert(read_word(owner, id, 0) == (0x47585202u | marker));
+    assert(read_word(owner, id, 8) == (1u | marker));
     assert(read_word(owner, id, 12) == 7 && read_word(owner, id, 16) == 11 &&
            read_word(owner, id, 20) == 13 && read_word(owner, id, 24) == stage);
     assert(read_word(owner, id, 28) == 32 && read_word(owner, id, 72) == (1u << slot));
@@ -100,7 +102,7 @@ static void verify_texture_stage(struct opengpu_private_snapshot *owner,
 }
 
 static void check_direct_texture_scope(struct opengpu_render_context *context, struct texture_fixture *fixture,
-    const struct opengpu_six_stage_texture_binding_source *bindings)
+    const struct opengpu_six_stage_texture_binding_source *bindings, bool bounded)
 {
     const u32 vs = OPENGPU_SIX_STAGE_TEXTURE_STAGE_VERTEX;
     const u32 tcs = OPENGPU_SIX_STAGE_TEXTURE_STAGE_TCS;
@@ -111,6 +113,8 @@ static void check_direct_texture_scope(struct opengpu_render_context *context, s
     const u32 before = fixture->resolves;
 
     assert(!IS_ERR(owner));
+    assert(!opengpu_private_snapshot_texel_fetch_bounds(owner));
+    if (bounded) assert(!opengpu_private_snapshot_enable_texel_fetch_bounds(owner));
     assert(opengpu_native_draw_texture_snapshot_append(owner, &source, 7, 11, 13,
         resolve_texture, fixture, &roots) == -EINVAL);
     source.stages[vs] = (struct opengpu_six_stage_texture_stage_source){bindings, 32};
@@ -127,8 +131,13 @@ static void check_direct_texture_scope(struct opengpu_render_context *context, s
     assert(!opengpu_native_draw_texture_snapshot_append(owner, &source, 7, 11, 13,
         resolve_texture, fixture, &roots));
     assert(roots.stage_mask == (1u << vs) && fixture->resolves == before + 1);
+    assert(opengpu_private_snapshot_enable_texel_fetch_bounds(owner) == -EINVAL);
+    assert(opengpu_private_snapshot_texel_fetch_bounds(owner) == bounded);
     assert(!opengpu_private_snapshot_prepare(owner));
     assert(!opengpu_private_snapshot_publish(owner));
+    const u32 marker = bounded ? 0x80u : 0u;
+    assert(read_word(owner, roots.segments[vs], 0) == (0x47585201u | marker));
+    assert(read_word(owner, roots.segments[vs], 8) == (1u | marker));
     assert(!opengpu_private_snapshot_retire(owner));
     assert(context->references == 1 && !context->vm.reservations && !context->gpu->mmu.snapshot_leases);
 }
@@ -170,7 +179,10 @@ int main(void)
         .sampler = {.min_filter = 4},
         .levels = levels, .level_count = 2,
     };
-    check_direct_texture_scope(&context, &fixture, control);
+    assert(opengpu_private_snapshot_enable_texel_fetch_bounds(NULL) == -EINVAL);
+    check_direct_texture_scope(&context, &fixture, control, false);
+    check_direct_texture_scope(&context, &fixture, control, true);
+    check_direct_texture_scope(&context, &fixture, control, false);
     evaluation[31] = control[17];
     evaluation[31].texels.handle = 2;
     evaluation[31].texels.offset = 64;
@@ -188,6 +200,8 @@ int main(void)
         const bool border = attempt == 10;
         u32 previous_resolves = fixture.resolves;
         assert(!IS_ERR(owner));
+        const bool bounded = (attempt & 1u) == 0;
+        if (bounded) assert(!opengpu_private_snapshot_enable_texel_fetch_bounds(owner));
         roots = sentinel;
         evaluation[31] = ordinary_evaluation;
         memcpy(evaluation_levels, levels, sizeof(levels));
@@ -261,9 +275,9 @@ int main(void)
             assert(!opengpu_private_snapshot_verify_locked(owner, &gpu, &context));
             mutex_unlock(&gpu.hw.submit_lock);
             verify_texture_stage(owner, &context, roots.segments[tcs], tcs, 17,
-                                 fixture.original[0].dma + MMU_PAGE_SIZE + 128, 0, OPENGPU_TEXTURE_FORMAT_RGBA8, false);
+                                 fixture.original[0].dma + MMU_PAGE_SIZE + 128, 0, OPENGPU_TEXTURE_FORMAT_RGBA8, false, bounded);
             verify_texture_stage(owner, &context, roots.segments[tes], tes, 31,
-                                 fixture.original[1].dma + 64, evaluation[31].image.target, evaluation[31].image.format, border);
+                                 fixture.original[1].dma + 64, evaluation[31].image.target, evaluation[31].image.format, border, bounded);
         }
         assert(!opengpu_private_snapshot_retire(owner));
         assert(context.references == 1 && !context.vm.reservations && !gpu.mmu.snapshot_leases);

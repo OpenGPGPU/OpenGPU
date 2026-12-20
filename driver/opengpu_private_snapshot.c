@@ -77,7 +77,7 @@ struct opengpu_private_snapshot {
     struct snapshot_resource *resources;
     struct snapshot_feedback *feedback;
     enum snapshot_phase phase;
-    bool uniform_bounds, vertex_bounds;
+    bool uniform_bounds, vertex_bounds, texel_fetch_bounds;
     u32 count, resource_count;
     const struct snapshot_segment *joint_root;
     struct opengpu_private_snapshot_joint_request joint_request;
@@ -200,6 +200,19 @@ int opengpu_private_snapshot_enable_uniform_bounds(struct opengpu_private_snapsh
         return -EINVAL;
     owner->uniform_bounds = true;
     return 0;
+}
+
+int opengpu_private_snapshot_enable_texel_fetch_bounds(struct opengpu_private_snapshot *owner)
+{
+    if (!snapshot_policy_mutable(owner))
+        return -EINVAL;
+    owner->texel_fetch_bounds = true;
+    return 0;
+}
+
+bool opengpu_private_snapshot_texel_fetch_bounds(const struct opengpu_private_snapshot *owner)
+{
+    return owner && owner->texel_fetch_bounds;
 }
 
 int opengpu_private_snapshot_enable_vertex_bounds(struct opengpu_private_snapshot *owner)

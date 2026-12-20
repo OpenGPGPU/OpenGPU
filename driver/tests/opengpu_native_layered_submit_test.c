@@ -141,7 +141,7 @@ static void sample_submit_gate(void)
     puts("sample submit: ABI6/7/8, alpha-to-coverage, interpolation and raster mask snapshot gates PASS (CPU only)");
 }
 
-static void fragment_texture_submit_gate(void)
+static void fragment_texture_submit_gate(bool bounded)
 {
     struct native_kernel_session *session = native_kernel_session_create(7);
     assert(session);
@@ -241,14 +241,23 @@ static void fragment_texture_submit_gate(void)
     assert(!session->count && submit->fence_seqno == identity &&
            native_kernel_original_refcount(session, texels) == 1);
 
+    if (bounded) {
+        submit->flags = OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS;
+        assert(native_kernel_submit(session, submit, NULL, NULL) == -EOPNOTSUPP);
+        assert(!session->count && submit->fence_seqno == identity && native_kernel_original_refcount(session, texels) == 1);
+        session->gpu.hw.native_sources.texel_fetch_bounds = true;
+    }
+    const u32 marker = bounded ? 0x80u : 0u;
     assert(!native_kernel_submit(session, submit, NULL, NULL) && session->count == 1);
     struct opengpu_sched_job *job = native_record(session, 0);
+    assert(opengpu_private_snapshot_texel_fetch_bounds(job->native_owner) == bounded);
     u32 job_va;
     assert(!opengpu_private_snapshot_native_layered_job_address(job->native_owner, job->native_job_segment, &job_va));
     const u32 frame = test_read_va(session, job_va + 21 * 4);
     const u32 state = test_read_va(session, frame + 292 * 4);
     const u32 root = test_read_va(session, state + 127 * 4);
-    assert(test_read_va(session, state + 126 * 4) == 1 && test_read_va(session, root) == 0x47585201u &&
+    assert(test_read_va(session, state + 126 * 4) == 1 && test_read_va(session, root) == (0x47585201u | marker) &&
+        test_read_va(session, root + 8) == (1u | marker) &&
         test_read_va(session, root + 6 * 4) == 1 && test_read_va(session, root + 7 * 4) == 4);
     const u32 table = test_read_va(session, root + 8 * 4);
     assert(!test_read_va(session, table) && test_read_va(session, table + 3 * 64) == 0x47584201u);
@@ -261,7 +270,8 @@ static void fragment_texture_submit_gate(void)
     const u32 draw = test_read_va(session, job_va + OPENGPU_NATIVE_BINNED_JOB_JOB_DRAWBASE_WORD * 4);
     const u32 vertex_root = test_read_va(session, draw + OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_RESOURCES_ADDRESS_WORD * 4);
     assert(test_read_va(session, draw + OPENGPU_NATIVE_BINNED_DRAW_DRAW_VERTEX_GEOMETRY_VERTEX_RESOURCES_VERSION_WORD * 4) == 1 &&
-           vertex_root != root && test_read_va(session, vertex_root) == 0x47585201u &&
+           vertex_root != root && test_read_va(session, vertex_root) == (0x47585201u | marker) &&
+           test_read_va(session, vertex_root + 8) == (1u | marker) &&
            test_read_va(session, vertex_root + 6 * 4) == 0 && test_read_va(session, vertex_root + 7 * 4) == 4);
     const u32 vertex_images = test_read_va(session, vertex_root + 11 * 4);
     const u32 vertex_texels = test_read_va(session, vertex_images + 3 * 128 + 15 * 4);
@@ -474,7 +484,8 @@ int main(int argc,char **argv)
     assert(native_kernel_original_refcount(s,1)==0 && native_kernel_original_refcount(s,output.handle)==0);
     assert(!native_kernel_session_destroy(s));assert(!live_allocations && !fixture_buffers);free(plan);free(r);
     sample_submit_gate();
-    fragment_texture_submit_gate();
+    fragment_texture_submit_gate(false);
+    fragment_texture_submit_gate(true);
     if(argc==5)compiled_geometry_submit((const char *const *)(argv+1));
     puts("layered submit: actual version2 ioctl/scheduler/GS GUR2/RX/GNY lease, strict legacy/version/view gates and original GEM close refs PASS (CPU only; modeled hardware kick)");
     return 0;

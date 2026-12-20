@@ -224,29 +224,30 @@ int main(void)
     assert(transport && d.reads == 8);
 
     /* GNP1 bit 4 requires each of the four independent GCR1 services.
-     * Bit 5 independently requires protected source transport. */
+     * Bits 5 and 6 each require protected source transport. */
     for (unsigned mask = 0; mask < 32; ++mask) {
         u32 resource = flags | ((mask & 16) << 13) | ((mask & 1) << 4) | ((mask & 2) << 4) |
             ((mask & 4) << 6) | ((mask & 8) << 7);
         for (unsigned feature = 0; feature < 256; ++feature) {
-            bool buffers = true, bounded = true;
-            bool legal = (feature & ~0x30u) == 15 &&
-                (!(feature & 16) || (mask & 15) == 15) && (!(feature & 32) || (mask & 16));
+            bool buffers = true, bounded = true, texels = true;
+            bool legal = (feature & ~0x70u) == 15 &&
+                (!(feature & 16) || (mask & 15) == 15) && (!(feature & 96) || (mask & 16));
             d.words[6] = feature;
             d.reads = 0;
             assert(opengpu_read_native_preflight_features(2u, resource, caps,
-                0x500u, &d, read_register, &transport, &buffers, &bounded) == legal);
+                0x500u, &d, read_register, &transport, &buffers, &bounded, &texels) == legal);
             assert(transport == legal && buffers == (legal && (feature & 16)));
             assert(bounded == (legal && (feature & 32)));
+            assert(texels == (legal && (feature & 64)));
             assert(d.reads == (legal ? 8u : 7u));
         }
     }
-    d.words[6] = 63;
+    d.words[6] = 127;
     d.words[7] = 1;
     d.reads = 0;
-    bool buffers = true, bounded = true;
+    bool buffers = true, bounded = true, texels = true;
     assert(!opengpu_read_native_preflight_features(2u, flags | 0x20530u, caps,
-        0x500u, &d, read_register, &transport, &buffers, &bounded));
-    assert(!transport && !buffers && !bounded && d.reads == 8);
+        0x500u, &d, read_register, &transport, &buffers, &bounded, &texels));
+    assert(!transport && !buffers && !bounded && !texels && d.reads == 8);
     return 0;
 }

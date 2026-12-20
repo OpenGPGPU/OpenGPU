@@ -61,6 +61,16 @@ static inline void opengpu_compute_texture_store_words(unsigned char *dst,
     }
 }
 
+/* Mark only freshly encoded headers. The joint owner also rebuilds this
+ * header from its trusted policy when validating relocated stage tables. */
+static inline void opengpu_texture_root_fetch_policy(u32 *root_words, bool bounded)
+{
+    if (bounded) {
+        root_words[0] |= 0x80u;
+        root_words[2] |= 0x80u;
+    }
+}
+
 /* The caller supplies distinct storage and stable entries. All validation is
  * complete before destination writes; table addresses are constructed here,
  * not accepted from the snapshots. Sparse slots stay zero. A valid table does
@@ -105,12 +115,7 @@ static inline bool opengpu_build_texture_tables(unsigned char *dst,
     if (map ? !opengpu_encode_six_stage_texture_root(root_words, &root, stage, map) :
               !opengpu_encode_texture_root(root_words, &root, stage))
         return false;
-    /* Private GXR1/2 header variant. Old readers reject it. Neither the
-     * stage map nor any userspace-supplied view can select this policy. */
-    if (texel_fetch_bounds) {
-        root_words[0] |= 0x80u;
-        root_words[2] |= 0x80u;
-    }
+    opengpu_texture_root_fetch_policy(root_words, texel_fetch_bounds);
     for (u32 i = 0; i < count; ++i) {
         struct opengpu_compute_texture_image_config image;
         struct opengpu_compute_texture_sampler_config sampler;

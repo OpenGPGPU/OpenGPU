@@ -665,7 +665,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
 {
     u64 value=0;
     if(!p || !output || !p->limits.available || p->missing)return -EINVAL;
-    if(param==OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS) value=p->limits.vertex_bounds;
+    if(param==OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS) value=p->limits.texel_fetch_bounds;
+    else if(param==OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS) value=p->limits.vertex_bounds;
     else if(param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS) value=p->limits.uniform_bounds;
     else if(param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS || param==OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES)
         value=p->limits.fragment_buffers;
@@ -762,6 +763,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     s->gpu.hw.compute_resource_flags=native_profile_read(s->profile,OPENGPU_COMPUTE_RESOURCE_REG_FLAGS);
     s->gpu.hw.native_sources.available=p->limits.available;
     s->gpu.hw.native_sources.vertex_bounds=p->limits.vertex_bounds;
+    s->gpu.hw.native_sources.texel_fetch_bounds=p->limits.texel_fetch_bounds;
     s->gpu.hw.native_sources.uniform_bounds=p->limits.uniform_bounds;
     s->gpu.hw.native_sources.fragment_buffers=p->limits.fragment_buffers;
     s->gpu.hw.native_sources.capacity=p->limits.capacity;s->gpu.hw.native_sources.engines=p->limits.engines;
@@ -1281,7 +1283,7 @@ static void test_joint_geometry_submit(void)
     }
 }
 
-static void test_joint_geometry_texture_submit(void)
+static void test_joint_geometry_texture_submit(bool bounded)
 {
     struct native_kernel_session *session=native_kernel_session_create(7);
     struct joint_geometry_drm_inputs inputs;
@@ -1374,6 +1376,12 @@ static void test_joint_geometry_texture_submit(void)
     assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-EINVAL);
     assert(!session->count && image->refs == 1 && !session->sync[1].fence);
     colored.binding.texels.bytes++;
+    if(bounded) {
+        request->joint.flags = OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS;
+        assert(native_kernel_submit_joint_geometry(session,request,NULL,NULL)==-EOPNOTSUPP);
+        assert(!session->count && image->refs==1 && !session->sync[1].fence);
+        session->gpu.hw.native_sources.texel_fetch_bounds=true;
+    }
     assert(!native_kernel_submit_joint_geometry(session,request,NULL,NULL));
     assert(session->count==1 && image->refs==2 && session->sync[1].fence && request->joint.fence_seqno!=0xfeed);
     const struct opengpu_sched_job *job=native_record(session,0);
@@ -1381,7 +1389,10 @@ static void test_joint_geometry_texture_submit(void)
     table=test_read_va(session,job->native_owner->joint_geometry_request.job_base+37*4);
     entry=table+64+4*opengpu_six_stage_texture_attachment_word(4);
     texture_root=test_read_va(session,entry);
-    assert(test_read_va(session,table)==0x47474102 && test_read_va(session,texture_root)==0x47585202);
+    const u32 marker=bounded ? 0x80u : 0u;
+    assert(test_read_va(session,table)==0x47474102 && test_read_va(session,texture_root)==(0x47585202u|marker));
+    assert(test_read_va(session,texture_root+8)==(1u|marker));
+    assert(opengpu_private_snapshot_texel_fetch_bounds(job->native_owner)==bounded);
     assert(test_read_va(session,entry+4)==1 && test_read_va(session,entry+8)==95);
     u32 sampler = test_read_va(session, texture_root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSBASE_WORD);
     assert(test_read_va(session, texture_root + 4 * OPENGPU_SIX_STAGE_TEXTURE_ROOT_SAMPLERSLIMIT_WORD) == sampler + 128);
@@ -1644,7 +1655,9 @@ static void test_native_fragment_submit(void)
     s->gpu.hw.native_sources.fragment_buffers=false;
     assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EOPNOTSUPP);
     s->gpu.hw.native_sources.fragment_buffers=true;
-    r.submit.flags=8;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
+    r.submit.flags=OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS;
+    assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EOPNOTSUPP);
+    r.submit.flags=1u<<31;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EINVAL);
     r.submit.flags=4;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-EOPNOTSUPP);
     r.submit.flags=2;
     b.storage[0].bytes=8192;assert(native_kernel_submit(s,&r.submit,NULL,NULL)==-ERANGE);
@@ -1776,7 +1789,8 @@ int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
     test_geometry_async_dispatch(s);
 #endif
     test_joint_geometry_submit();
-    test_joint_geometry_texture_submit();
+    test_joint_geometry_texture_submit(false);
+    test_joint_geometry_texture_submit(true);
     /* Traverse every driver-side admission allocation, including the raw
      * execution-chain node freed before drm_sched_job_arm on failure. */
     for(int gate=0;gate<4;gate++){

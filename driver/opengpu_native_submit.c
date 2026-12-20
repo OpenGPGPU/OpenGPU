@@ -502,8 +502,13 @@ out:
 
 static int native_submission_flags(const struct opengpu_device *gpu, u32 flags)
 {
-    if (flags & ~(OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS))
+    if (flags & ~(OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
+                  OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS))
         return -EINVAL;
+    if ((flags & OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS) &&
+        !opengpu_graphics_texel_fetch_bounds_supported(&gpu->hw.native_sources,
+            gpu->hw.native_descriptor_preflight, gpu->mmu.enabled))
+        return -EOPNOTSUPP;
     if ((flags & OPENGPU_VERTEX_ATTRIBUTE_BOUNDS) &&
         !opengpu_vertex_attribute_bounds_supported(&gpu->hw.native_sources,
             gpu->hw.native_descriptor_preflight, gpu->mmu.enabled))
@@ -524,6 +529,11 @@ static int native_create_owner(struct opengpu_sched_job *job, u32 flags)
     job->native_owner = owner;
     if (flags & OPENGPU_GRAPHICS_UNIFORM_BOUNDS) {
         int ret = opengpu_private_snapshot_enable_uniform_bounds(owner);
+        if (ret)
+            return ret;
+    }
+    if (flags & OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS) {
+        int ret = opengpu_private_snapshot_enable_texel_fetch_bounds(owner);
         if (ret)
             return ret;
     }
