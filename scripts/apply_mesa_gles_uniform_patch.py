@@ -25,6 +25,10 @@ ES_TESSELLATION_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-tessellati
 TESS_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-tessellation-limits.patch"
 ES32_VERSION_GATES_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-version-gates.patch"
 QUERY_RETIREMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-occlusion-query-retirement.patch"
+RESET_POLL_PATCH = ROOT / "scripts/patches/mesa-22.3.6-reset-status-poll.patch"
+RESET_OBJECT = STATE_TRACKER / "st_cb_flush.c"
+RESET_PREIMAGE = "02d3e46eff890ae0414a02bae992d1df4b57d5c741f9eaae76ce5b893bafdab4"
+RESET_POSTIMAGE = "c4d136f17e302822f69d12327288b87055e3d9971e3a3efac2a6b6d322890a39"
 TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
 CSO_GEOMETRY_TESS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch"
 CSO_CALLBACK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-stage-callbacks.patch"
@@ -88,6 +92,7 @@ PRIOR_POSTIMAGES = {
                         ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE),
 }
 SINGLE_FILE_PATCHES = {
+    RESET_OBJECT: (RESET_PREIMAGE, RESET_POSTIMAGE, RESET_POLL_PATCH),
     STAGE_LINK_OBJECT: (STAGE_LINK_PREIMAGE, STAGE_LINK_POSTIMAGE, STAGE_LINK_PATCH),
     VERTEX_ARRAY_OBJECT: (VERTEX_ARRAY_PREIMAGE, VERTEX_ARRAY_POSTIMAGE, VERTEX_ARRAY_PATCH),
     QUERY_OBJECT: (QUERY_PREIMAGE, QUERY_POSTIMAGE, QUERY_RETIREMENT_PATCH),

@@ -1,0 +1,10 @@
+--- a/src/mesa/state_tracker/st_cb_flush.c
++++ b/src/mesa/state_tracker/st_cb_flush.c
+@@ -157,3 +157,6 @@
+       if (status != PIPE_NO_RESET)
+-         st_device_reset_callback(st, status);
++         /* The current poll consumes this status. Only asynchronous
++          * notifications belong in st->reset_status for a later poll.
++          */
++         _mesa_set_context_lost_dispatch(ctx);
+    }
