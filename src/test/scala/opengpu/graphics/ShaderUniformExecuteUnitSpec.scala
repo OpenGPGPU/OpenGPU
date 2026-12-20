@@ -189,6 +189,48 @@ class ShaderUniformExecuteUnitSpec extends AnyFlatSpec {
       }
     }
 
+  it should "return zero only for aligned compute block misses under the captured policy" in {
+    simulate(new ShaderUniformExecuteUnit(GpuConfig(lanes = 4, warps = 2), 2, allowRobustBlocks = true)) { d =>
+      val t = new Driver(d, 2, 4); t.fixture()
+      val policy = d.io.robustBlocks.get
+      def request(block: Int, offset: BigInt, robust: Boolean = true): Unit = {
+        policy.poke(robust.B)
+        t.start(blocks = Seq(BigInt(block)), offsets = Seq(offset))
+        policy.poke((!robust).B)
+      }
+      request(0, 16384, robust = false); t.finish(2, source = 3)
+      for (offset <- Seq[BigInt](16384, 65536, 0xfffffffcL)) {
+        val before = t.memory.seen.size
+        request(0, offset); t.finish(0, Seq(BigInt(0)))
+        assert(t.memory.seen.size == before + 2, "a miss may read only the root and binding")
+      }
+      // Two identical misses coalesce, with successful loads on either side.
+      val before = t.memory.seen.size
+      policy.poke(true.B)
+      t.start(true, Seq[BigInt](0, 11, 11, 0), Seq[BigInt](0, 16384, 16384, 4))
+      policy.poke(false.B)
+      t.finish(0, Seq(value(0, 0), BigInt(0), BigInt(0), value(0, 4)))
+      assert(t.memory.seen.size == before + 8)
+      val last = BigInt(1) << 32
+      t.record(table, t.view(0, last - 256, 256)); t.memory.putWord(last - 4, 0x12345678)
+      request(0, 252); t.finish(0, Seq(BigInt(0x12345678)))
+      request(0, 256); t.finish(0, Seq(BigInt(0)))
+      request(0, 258); t.finish(2, source = 3)
+      request(31, 4096); t.finish(2, source = 3)
+      request(12, 16384); t.finish(1, source = 1)
+      t.record(table, t.view(0, base(0), 16384).updated(14, BigInt(0)))
+      request(0, 16384); t.finish(1, source = 2)
+      t.fixture()
+      for ((line, source) <- Seq(root -> 1, table -> 2, base(0) -> 3)) {
+        t.memory.faultAt = Set(line)
+        request(0, if (source == 3) 0 else 16384)
+        t.finish(3, source = source, fault = Some(line))
+        t.memory.faultAt = Set.empty
+      }
+      request(0, 16384); d.io.cancel.poke(true.B); t.finish(4); t.healthy()
+    }
+  }
+
   it should "retire compute scalar and vector uniform instructions with checked ownership" in {
     simulate(new ShaderUniformExecuteUnit(GpuConfig(lanes = 4, warps = 2), 2)) { d =>
       val t = new Driver(d, 2, 4); t.fixture()

@@ -21,6 +21,8 @@ int main(void) {
     d.magic=OPENGPU_COMPUTE_UNIFORM_COMMAND_MAGIC_VALUE;
     assert(opengpu_read_compute_uniform_command_support(flag,0x464,&d,read_reg,&supported) && supported);
     assert(opengpu_encode_compute_uniform_command_context(words,&u));
+    assert(OPENGPU_COMPUTE_UNIFORM_COMMAND_ROBUST_BLOCKS == (1u << 10));
+    assert(!(words[0] & OPENGPU_COMPUTE_UNIFORM_COMMAND_ROBUST_BLOCKS));
     assert(words[0]==0x101 && words[1]==u.root && words[2]==7 && words[3]==11 && words[4]==13);
     assert(words[5]==u.private_base && words[6]==0 && words[7]==1);
     memcpy(saved,words,sizeof(words));
