@@ -29,7 +29,7 @@ from compute_owner_protocol import profile_bytes, strict_json
 from native_sample_owner_protocol import bridge_profile_bytes, profile_bytes as sample_profile_bytes
 from native_vertex_fetch_oracle import INDEX_WIDTHS
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
-from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_GEOMETRY_PROFILE
+from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE
 from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest, link_verilator_program,
     observe_graphics_capabilities, regular, require, verilator_qualification)
 
@@ -129,7 +129,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
+           public_gl_indirect=False, *, resource_bounds=False, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
            gles_sampler_array=False, gles_runtime_gather=False, gles_multisample_texture=False,
            gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False, gles_scissor_clamp_draw=False, gles_scissor_empty_draw=False, gles_scissor_outside_draw=False, gles_scissor_negative_origin_draw=False,
            gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False, gles_viewport_negative_draw=False, gles_viewport_boundary_draw=False, gles_viewport_min_origin_draw=False, gles_viewport_clamp_draw=False,
@@ -141,10 +141,12 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
            gles_triangle_strip_draw=False, gles_line_loop_draw=False,
            gles_line_strip_draw=False, gles_first_vertex_draw=False):
     build = dut / 'verilator'
-    fragment_buffers = (gles_preflight or gles_resource_draw) in ('--gles31-fragment-buffers', '--gles31-fragment-images')
-    owner_profile = SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else SAMPLE_JOINT_GEOMETRY_PROFILE
+    fragment_buffers = resource_bounds or (gles_preflight or gles_resource_draw) in ('--gles31-fragment-buffers', '--gles31-fragment-images')
+    owner_profile = (SAMPLE_JOINT_RESOURCE_PROFILE if resource_bounds else
+                     SAMPLE_JOINT_BUFFER_PROFILE if fragment_buffers else SAMPLE_JOINT_GEOMETRY_PROFILE)
     sample_executor, identities, _, sample = verilator_qualification(
-        build, dut / 'rtl', ordered_dither=fragment_buffers, fragment_buffers=fragment_buffers)
+        build, dut / 'rtl', ordered_dither=fragment_buffers, fragment_buffers=fragment_buffers,
+        resource_bounds=resource_bounds)
     generation = strict_json(regular(build / 'generation.json'))
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
@@ -159,6 +161,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
         flags.append('-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1')
         if fragment_buffers:
             flags += ['-DOPENGPU_OWNER_ORDERED_DITHER_STAGE=1', '-DOPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE=1']
+        if resource_bounds:
+            flags.append('-DOPENGPU_OWNER_RESOURCE_BOUNDS_STAGE=1')
     if sys.platform == 'darwin':
         flags.append('-fbracket-depth=4096')
     executor = link_verilator_program(build, directory, identities, name=driver,
@@ -2285,7 +2289,12 @@ def main():
     parser.add_argument('--public-gl-indirect', action='store_true',
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
+    parser.add_argument('--resource-bounds', action='store_true',
+                        help='use the combined GSS7/GJP6 resource model for gather or standalone GLES compute')
     args = parser.parse_args()
+    if args.resource_bounds and not (args.case or (args.public_gles31_compute and
+                                                  args.public_gles31_compute != '--gles31-compute-textures-flow')):
+        parser.error('--resource-bounds requires --case or a standalone public GLES compute dispatch')
     cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
                     args.public_gles_typed_mrt or args.gallium_typed_rgb) else
              ['indirect-draw-args'] if args.indirect_draw_args else
@@ -2514,7 +2523,7 @@ def main():
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl', ordered_dither=True)
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
                                           '--multisample-dither-gles', dut, None)
-            replay(gpu, source, directory, dut, image, args.timeout, cases,
+            replay(gpu, source, directory, dut, image, args.timeout, cases, resource_bounds=args.resource_bounds,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
                    gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
                    gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array or
