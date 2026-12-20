@@ -10,12 +10,13 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
   import WindowRecordTest._
   import TextureFilterReference.bits
   private case class Query(va: BigInt, pa: BigInt, tag: BigInt, generation: Int)
-  private case class Expected(q: Query, status: Int, rgba: Vector[BigInt])
+  private case class Expected(q: Query, status: Int, rgba: Vector[BigInt], failedLine: Option[BigInt] = None)
 
   private class Driver(val d: NativeRgba8TexturePool) {
     zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
     val bytes = mutable.Map.empty[BigInt, Int]
-    val data = Vector.tabulate(2) { n =>
+    private val clients = d.io.client.indices
+    val data = Vector.tabulate(d.clusters) { n =>
       new Memory(
         d.io.memoryRequest(n).bits,
         d.io.memoryResponse(n).bits,
@@ -27,7 +28,7 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
         override val bytes = Driver.this.bytes
       }
     }
-    val walks = Vector.tabulate(2) { n =>
+    val walks = Vector.tabulate(d.clusters) { n =>
       new Memory(
         d.io.pageWalk(n).bits,
         d.io.pageWalkResponse(n).bits,
@@ -39,14 +40,14 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
         override val bytes = Driver.this.bytes
       }
     }
-    val offers = Array.fill[Option[(Query, Int)]](3)(None)
-    val pending = Vector.fill(3)(mutable.Queue.empty[Expected])
-    val statuses = Vector.fill(3)(mutable.ArrayBuffer.empty[Int])
-    val ready = Array.fill(3)(false)
-    val held = Array.fill[Option[BigInt]](3)(None)
-    val maxData = Array.fill(2)(0); val maxWalks = Array.fill(2)(0)
+    val offers = Array.fill[Option[(Query, Int)]](clients.size)(None)
+    val pending = Vector.fill(clients.size)(mutable.Queue.empty[Expected])
+    val statuses = Vector.fill(clients.size)(mutable.ArrayBuffer.empty[Int])
+    val ready = Array.fill(clients.size)(false)
+    val held = Array.fill[Option[BigInt]](clients.size)(None)
+    val maxData = Array.fill(d.clusters)(0); val maxWalks = Array.fill(d.clusters)(0)
     var cycle = 0; var readCharges = 0
-    d.io.cuMask(0).poke(1.U); d.io.cuMask(1).poke(4.U); d.io.cuMask(2).poke(1.U)
+    for (c <- clients) d.io.cuMask(c).poke((if (d.clusters == 1) 1 + (c % 2) else if (c == 1) 4 else 1).U)
     def put(a: BigInt, value: BigInt): Unit = data.head.putWord(a, value)
     def map(root: Int, q: Query, raw: BigInt): Unit = {
       val vpn = q.va >> 12
@@ -70,13 +71,13 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
     }
     def active(m: Memory): Int = m.pending.size + m.reply.size
     def tick(): Set[Int] = {
-      for (c <- 0 until 3) {
+      for (c <- clients) {
         d.io.client(c).request.valid.poke(offers(c).nonEmpty.B)
         offers(c).foreach { case (q, _) => poke(c, q) }
         d.io.client(c).response.ready.poke(ready(c).B)
       }
       (data ++ walks).foreach(_.drive())
-      for (c <- 0 until 3) {
+      for (c <- clients) {
         val p = d.io.client(c).response; val valid = p.valid.peek().litToBoolean
         held(c).foreach(x => assert(valid && p.bits.peek().litValue == x, s"client$c changed a held public reply"))
         held(c) = if (valid && !ready(c)) Some(p.bits.peek().litValue) else None
@@ -90,20 +91,30 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
             b.uniqueTaps.expect(4.U)
             b.rgba.zip(e.rgba).foreach { case (actual, want) => actual.expect(want.U) }
           } else b.rgba.foreach(_.expect(0.U))
-          if (e.status == 3) { b.faultAddressValid.expect(true.B); b.faultAddress.expect(e.q.va.U) }
+          if (e.status == 3) {
+            b.faultAddressValid.expect(true.B)
+            e.failedLine match {
+              case None       => b.faultAddress.expect(e.q.va.U)
+              case Some(line) =>
+                // A held line can fault both banks. The first bank to return
+                // wins, and only its original virtual tap is a legal address.
+                val taps = Seq(0, 4, 64, 68).filter(i => ((e.q.pa + i) >> 6) == (line >> 6))
+                assert(taps.map(i => e.q.va + i).contains(b.faultAddress.peek().litValue))
+            }
+          }
           readCharges += b.dataReadLines.peek().litValue.toInt
           statuses(c) += e.status
         }
       }
       val accepted =
-        (0 until 3).filter(c => offers(c).nonEmpty && d.io.client(c).request.ready.peek().litToBoolean).toSet
+        clients.filter(c => offers(c).nonEmpty && d.io.client(c).request.ready.peek().litToBoolean).toSet
       for (c <- accepted) {
         val (q, status) = offers(c).get; val raw = data.head.word(q.pa)
         val rgba = Vector.tabulate(4)(n => bits(((raw >> (n * 8)) & 255).toInt.toFloat / 255f))
         pending(c).enqueue(Expected(q, status, rgba))
       }
       (data ++ walks).foreach(_.capture())
-      for (n <- 0 until 2) {
+      for (n <- 0 until d.clusters) {
         maxData(n) = maxData(n).max(active(data(n)))
         maxWalks(n) = maxWalks(n).max(active(walks(n)))
         assert(active(data(n)) <= 16 && active(walks(n)) <= 4)
@@ -129,8 +140,8 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
       assert((0 until 2).forall(c => next(c) == qs(c).size), s"cold issue stalled at ${next.toVector}")
       offers(0) = None; offers(1) = None
     }
-    def submit(c: Int, q: Query): Unit = {
-      offers(c) = Some((q, 0)); var accepted = false; var n = 0
+    def submit(c: Int, q: Query, status: Int = 0): Unit = {
+      offers(c) = Some((q, status)); var accepted = false; var n = 0
       while (!accepted && n < 30000) { accepted = tick().contains(c); n += 1 }
       assert(accepted); offers(c) = None
     }
@@ -140,6 +151,83 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
       assert((data ++ walks).forall(active(_) == 0))
       assert(readCharges == data.map(_.seen.size).sum, "physical read charges lost or duplicated")
       tick(); tick()
+    }
+  }
+
+  it should "measure two-CU translated ownership through page denial, read faults and reuse" in {
+    simulate(new NativeRgba8TexturePool(numComputeUnits = 2, clients = 14, sharedOutstandingRows = 128)) { d =>
+      val t = new Driver(d)
+      val reads = t.data.head
+      val walks = t.walks.head
+      val client = 13
+      t.ready(client) = true
+      reads.delay = 17
+      t.vm(0x80)
+      t.tick()
+      def query(i: Int): Query = Query(0x400000 + i * 65536, 0x1000000 + i * 4096, 0x80000000L + i, 13)
+      def measure(name: String, requests: Seq[Query], status: Int = 0): Unit = {
+        val previous = t.statuses(client).size
+        val dataStart = reads.seen.size
+        val walkStart = walks.seen.size
+        val start = t.cycle
+        requests.foreach(q => t.submit(client, q, status))
+        t.until(t.statuses(client).size == previous + requests.size)
+        val clocks = t.cycle - start
+        t.drain()
+        val physical = reads.seen.drop(dataStart)
+        val ptes = walks.seen.drop(walkStart)
+        val lines = requests.flatMap(q => Seq(q.pa, q.pa + 64)).toSet
+        assert(physical.forall(r => !r.write && lines.contains(r.address)))
+        val root = if (name == "retry") 0x81000 else 0x80000
+        val table = if (name == "retry") 0xa1 else 0x91
+        val allowedPtes = requests.flatMap { q =>
+          Seq(root + (q.va >> 22) * 4, (table << 12) + ((q.va >> 12) & 1023) * 4)
+        }.toSet
+        assert(ptes.forall(r => !r.write && allowedPtes.contains(r.address)), s"$name walks=${ptes.map(_.address)}")
+        name match {
+          case "denied" | "walk-fault" => assert(physical.isEmpty && ptes.map(_.address).toSet == allowedPtes)
+          case "read-fault"            => assert(physical.exists(_.address == requests.head.pa) && ptes.nonEmpty)
+          case "warm"                  => assert(physical.isEmpty && ptes.isEmpty && clocks == requests.size + 93)
+          case "cold" | "retry"        =>
+            assert(physical.size == lines.size && physical.map(_.address).toSet == lines)
+            assert(ptes.map(_.address).toSet == allowedPtes)
+        }
+        info(
+          s"TRANSLATED_TEXTURE case=$name samples=${requests.size} clocks=$clocks pageWalkReads=${ptes.size} dataLines=${physical.size} status=$status"
+        )
+      }
+
+      val cold = Vector.tabulate(16)(query)
+      cold.zipWithIndex.foreach { case (q, i) => t.map(0x80, q, 0x76543210L + i) }
+      measure("cold", cold)
+      // Concurrent same-set fills can displace a line of the final request.
+      // Prime both lines in isolation before starting the resident measurement.
+      t.submit(client, cold.last)
+      t.drain()
+      measure("warm", Vector.tabulate(512)(i => cold.last.copy(tag = 0xf0000000L + i)))
+
+      val denied = query(16)
+      val badWalk = query(17)
+      val badRead = query(18)
+      for (q <- Seq(denied, badWalk, badRead)) t.map(0x80, q, 0xff889944L)
+      def leaf(q: Query): BigInt = 0x91000 + ((q.va >> 12) & 1023) * 4
+      t.put(leaf(denied), ((denied.pa >> 12) << 10) | 0x49) // valid, accessed, execute-only
+      measure("denied", Seq(denied), 3)
+      walks.faultAt = Set(leaf(badWalk))
+      measure("walk-fault", Seq(badWalk), 3)
+      walks.faultAt = Set.empty
+      reads.faultAt = Set(badRead.pa)
+      measure("read-fault", Seq(badRead), 3)
+      reads.faultAt = Set.empty
+
+      // Reuse the same virtual addresses and tags with new physical pages and a new root.
+      val retry = Seq(denied, badWalk, badRead).map(q => q.copy(pa = q.pa + 0x200000, generation = 14))
+      retry.zipWithIndex.foreach { case (q, i) => t.map(0x81, q, 0x44332211L + i) }
+      t.vm(0x81)
+      d.io.invalidate.poke(true.B); d.io.flush.valid.poke(true.B); t.tick()
+      d.io.invalidate.poke(false.B); d.io.flush.valid.poke(false.B)
+      t.drain()
+      measure("retry", retry)
     }
   }
 
@@ -171,7 +259,7 @@ class NativeRgba8TextureColdWindowSpec extends AnyFlatSpec {
         assert(t.data(c).seen.exists(_.address == old(c).head.pa))
         t.data(c).faultAt = Set(old(c).head.pa)
         val revised = t.pending(c).dequeueAll(_ => true).zipWithIndex.map { case (e, i) =>
-          e.copy(status = if (i == 0) 3 else 4)
+          if (i == 0) e.copy(status = 3, failedLine = Some(old(c).head.pa)) else e.copy(status = 4)
         }
         t.pending(c).enqueueAll(revised)
       }
