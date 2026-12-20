@@ -128,7 +128,15 @@ static int public_debug_object_preflight(const char *path)
     GLsizei bytes;
     assert(log(1, sizeof(message), NULL, NULL, &id, NULL, &bytes, message) == 1);
     assert(id == 100 && bytes == sizeof(message) && !strcmp(message, "marker"));
-    assert(log(capacity - 1, 0, NULL, NULL, NULL, NULL, NULL, NULL) == (GLuint)capacity - 1);
+    for (GLint i = 1; i < capacity; ++i) {
+        assert(log(1, sizeof(message), NULL, NULL, &id, NULL, &bytes, message) == 1);
+        assert(id == (GLuint)(100 + i) && bytes == sizeof(message) && !strcmp(message, "marker"));
+    }
+    glGetIntegerv(GL_DEBUG_LOGGED_MESSAGES, &queued);
+    assert(!queued);
+    insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, 99,
+           GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
+    assert(log(1, sizeof(message), NULL, NULL, &id, NULL, &bytes, message) == 1 && id == 99);
     glDisable(GL_DEBUG_OUTPUT);
 
     GLuint buffer;
