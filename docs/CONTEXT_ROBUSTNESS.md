@@ -192,11 +192,17 @@ The screen supports reset queries independently of robust buffer
 access. Missing bounds capabilities cause pipe creation to fail with
 `EOPNOTSUPP`. The pinned
 state tracker rejects the corresponding flag with
-`ST_CONTEXT_ERROR_BAD_FLAG`. The explicit GLES 3.2 context exposes
+`ST_CONTEXT_ERROR_BAD_FLAG`. The ordinary GLES 3.2 context exposes
 `GL_KHR_robustness`, leaves the robust-access bit clear, reports false
 for `GL_CONTEXT_ROBUST_ACCESS_KHR` and omits
 `GL_KHR_robust_buffer_access_behavior`. These Linux ASan/UBSan checks
-use modeled reset events. Shader resource bounds remain a separate gate.
+use modeled reset events. The positive case overlays six successful bounds
+queries on the discovery profile. Mesa forwards the robust request to the
+driver independently of the stronger buffer behavior extension. GLES 3.2
+then reports both the robust context bit and a true robust-access boolean,
+without exposing the extra extension. Desktop GL checks the pipe policy
+and notification strategy because the default desktop profile does not
+accept the context flags query. Device execution remains a separate gate.
 Use a [shared two-CU model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
 for capability discovery and run the overlay test in the pinned Linux
 environment with a fresh output directory.
@@ -285,8 +291,8 @@ indirect launches carried both compute flags and marked texture roots
 without private overrides. Losing buffer support on a reused compute
 context or fetch support on recreation stopped submission before resource
 binding. Restoring support allowed the indirect retry. These CPU tests
-use modeled capability replies. Device execution and public robust access
-remain open.
+use modeled capability replies. Full device replay with a public robust context
+remains open.
 
 ```sh
 python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize \

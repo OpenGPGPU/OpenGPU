@@ -167,9 +167,16 @@ static int public_debug_object_preflight(const char *path)
 static struct compute_host_session *reset_host;
 static uint32_t reset_target, reset_host_context;
 static unsigned reset_queries;
+static bool model_graphics_bounds;
 
 static int public_reset_parameter(unsigned param, uint64_t *value)
 {
+    if (model_graphics_bounds && (param == OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS ||
+        param == OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS || param == OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS ||
+        param == OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS)) {
+        *value = 1;
+        return 0;
+    }
     if (param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
         return reset_host ? compute_host_query(reset_host, param, value) : -EINVAL;
     }
@@ -235,6 +242,27 @@ static int public_reset_status_preflight(const char *path, bool es)
     };
     enum st_context_error rejected = ST_CONTEXT_SUCCESS;
     assert(!st_api_create_context(&manager, &robust, &rejected, NULL) && rejected == ST_CONTEXT_ERROR_BAD_FLAG);
+    /* Model all six capabilities only for the positive API case. */
+    model_graphics_bounds = true;
+    compute_bounds_reply = texel_fetch_bounds_reply = 1;
+    enum st_context_error accepted = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *protected_ctx = st_api_create_context(&manager, &robust, &accepted, NULL);
+    assert(protected_ctx && accepted == ST_CONTEXT_SUCCESS && st_api_make_current(protected_ctx, NULL, NULL));
+    assert(opengpu_pipe_vertex_attribute_bounds(protected_ctx->pipe));
+    gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
+    if (es) {
+        GLint robust_flags = 0;
+        glGetIntegerv(GL_CONTEXT_FLAGS, &robust_flags);
+        assert(glGetError() == GL_NO_ERROR && (robust_flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT));
+        GLboolean access = GL_FALSE;
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &access);
+        assert(glGetError() == GL_NO_ERROR && access == GL_TRUE);
+        assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
+    }
+    assert(st_api_make_current(NULL, NULL, NULL));
+    protected_ctx->destroy(protected_ctx);
+    compute_bounds_reply = texel_fetch_bounds_reply = 0;
+    model_graphics_bounds = false;
     const PFNGLGETGRAPHICSRESETSTATUSARBPROC get_status =
         (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address(
             es ? "glGetGraphicsResetStatus" : "glGetGraphicsResetStatusARB");
