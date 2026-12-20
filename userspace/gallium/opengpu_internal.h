@@ -108,6 +108,7 @@ int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable
 int opengpu_pipe_set_compute_texel_fetch_bounds(struct pipe_context *pipe, int enable);
 int opengpu_pipe_set_vertex_attribute_bounds(struct pipe_context *pipe, int enable);
 bool opengpu_pipe_vertex_attribute_bounds(struct pipe_context *pipe);
+int opengpu_pipe_set_graphics_texel_fetch_bounds(struct pipe_context *pipe, int enable);
 int opengpu_pipe_set_graphics_uniform_bounds(struct pipe_context *pipe, int enable);
 int opengpu_pipe_set_fragment_buffer_bounds(struct pipe_context *pipe, int enable);
 int opengpu_native_graphics_flags(struct pipe_context *pipe, uint32_t *flags);

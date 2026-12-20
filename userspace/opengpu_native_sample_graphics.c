@@ -160,7 +160,8 @@ int opengpu_native_sample_runtime_decode(const struct opengpu_native_sample_word
         const uint32_t observed=(words[i].value | (query_features ? OPENGPU_QUERY_COUNTED : 0u)) &
             ~(uniform_features ? OPENGPU_UNIFORM_CAP_GRAPHICS_BLOCK_BOUNDS : 0u) &
             ~(address==OPENGPU_NATIVE_PREFLIGHT_REG_FEATURES ?
-                OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS : 0u);
+                OPENGPU_NATIVE_PREFLIGHT_FRAGMENT_BUFFERS | OPENGPU_NATIVE_PREFLIGHT_VERTEX_BOUNDS |
+                OPENGPU_NATIVE_PREFLIGHT_TEXEL_FETCH_BOUNDS : 0u);
         /* The exact sample-bank version and features are checked by the shared probe. */
         if (words[i].address!=address || (!sample_bank && !joint_flags && observed!=expected[i].value))
             return -EPROTO;
@@ -186,6 +187,7 @@ int opengpu_native_sample_runtime_validate(const struct opengpu_native_sample_ru
         a->engines!=b->engines || a->lanes!=b->lanes || a->warps!=b->warps ||
         a->available!=b->available || a->uniform_bounds!=b->uniform_bounds ||
         a->fragment_buffers!=b->fragment_buffers || a->vertex_bounds!=b->vertex_bounds ||
+        a->texel_fetch_bounds!=b->texel_fetch_bounds ||
         memcmp(a->frame.words,b->frame.words,sizeof(a->frame.words)) ||
         memcmp(a->geometry_words,b->geometry_words,sizeof(a->geometry_words)) ||
         memcmp(a->sample_words,b->sample_words,sizeof(a->sample_words)) ? -EPROTO : 0;
