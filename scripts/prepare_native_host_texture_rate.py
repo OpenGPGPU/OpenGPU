@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Prepare an unchanged emitted-host texture subsystem for local simulation."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -9,36 +8,13 @@ import shutil
 import subprocess
 import sys
 
-
-def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+from joint_emitted_components import joint_components, joint_generation, ports, sha
 
 
 def vendor_srams(repo):
     return {str(repo / f'depends/asap7_sram_0p0/generated/verilog/srambank_64x4x{width}_6t122.v'):
             sha(repo / f'depends/asap7_sram_0p0/generated/verilog/srambank_64x4x{width}_6t122.v')
             for width in (32, 64)}
-
-
-def ports(path):
-    source = Path(path).read_text()
-    code = re.sub(r'//[^\n]*|/\*.*?\*/', '', source, flags=re.S)
-    header = code[code.index('(') + 1:code.index(');')]
-    result = {}
-    direction, width = None, 1
-    for item in header.split(','):
-        item = item.strip()
-        match = re.fullmatch(r'(input|output)\s*(?:\[(\d+):(\d+)\])?\s*(\w+)', item)
-        if match:
-            direction = match[1]
-            width = int(match[2]) - int(match[3]) + 1 if match[2] else 1
-            name = match[4]
-        else:
-            assert re.fullmatch(r'\w+', item), f'Unsupported port declaration: {item}'
-            name = item
-        assert direction and width > 0 and name not in result
-        result[name] = (direction, width)
-    return result
 
 
 def emit(output, repo):
@@ -111,9 +87,31 @@ def prepare(provenance, output, repo):
                 files[name] = digest
         closures.append(dict(profile=label, top=top, definitions=count, real_SRAMs=macros,
                              source_sha256=manifest['files']))
-    endpoint = [ports(library / (top + '.sv')) for _, top, _, _ in roots[:2]]
-    pool = ports(library / 'NativeRgba8TextureSharedPool.sv')
-    assert sorted({int(re.match(r'io_client_(\d+)_', n)[1]) for n in pool if re.match(r'io_client_(\d+)_', n)}) == list(range(5))
+    wrapper = output / 'NativeHostTextureProduction.sv'
+    wiring, top_ports = wire(library, roots, (0, 1), 5)
+    wrapper.write_text(wiring)
+    assert ports(wrapper) == top_ports
+    assert sha(vendor) == data['vendor_SRAM_sha256']
+    assert vendor_srams(repo) == vendors
+    result = dict(schema=2, top='NativeHostTextureProduction', provenance=str(provenance),
+                  provenance_sha256=sha(provenance), source_sha256=data['source_sha256'], dependency_pin=pin,
+                  rtl=str(library), rtl_sha256=files, components=closures, wrapper=str(wrapper),
+                  wrapper_sha256=sha(wrapper), ports=[dict(name=n, direction=d, width=w) for n, (d, w) in top_ports.items()],
+                  vendor=str(vendor), vendor_SRAM_sha256=sha(vendor), vendor_SRAMs_sha256=vendors,
+                  configured_clients=5, real_SRAMs=28,
+                  production_RTL_copied_byte_exact=True, no_DUT_ports_or_logic_modified=True,
+                  scope='Production component RTL plus a named-wire test wrapper; monitors observe existing group handshakes/tags only.')
+    (output / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(dict(prepared=True, components=[r['definitions'] for r in closures],
+                          configured_clients=5, real_SRAMs=28, copied_files=len(files))))
+
+
+def wire(library, roots, active, clients):
+    endpoint = [ports(library / (top + '.sv')) for _, top, _, _ in roots[:-1]]
+    pool_name = roots[-1][1]
+    pool = ports(library / (pool_name + '.sv'))
+    assert len(endpoint) == len(set(active)) == len(active)
+    assert sorted({int(re.match(r'io_client_(\d+)_', n)[1]) for n in pool if re.match(r'io_client_(\d+)_', n)}) == list(range(clients))
     top_ports = {'clock': ('input', 1), 'reset': ('input', 1)}
     wires, instances, monitors = {}, [], []
     for client, ep in enumerate(endpoint):
@@ -121,7 +119,8 @@ def prepare(provenance, output, repo):
         assert ep['io_vectorIn_bits_issued_decode_warpId'] == ('input', 3)
         assert ep['io_vectorIn_bits_issued_vs1Data_15'] == ('input', 32)
         group = {n[len('io_grouped_'):]: v for n, v in ep.items() if n.startswith('io_grouped_')}
-        target = {n[len(f'io_client_{client}_'):]: v for n, v in pool.items() if n.startswith(f'io_client_{client}_')}
+        prefix = f'io_client_{active[client]}_'
+        target = {n[len(prefix):]: v for n, v in pool.items() if n.startswith(prefix)}
         assert set(group) == set(target)
         assert all(group[n][1] == target[n][1] and group[n][0] != target[n][0] for n in group)
         connections = []
@@ -146,39 +145,93 @@ def prepare(provenance, output, repo):
             monitors.append(f'  assign {name} = {expression};')
     connections = []
     for name, (direction, width) in pool.items():
-        client = re.match(r'io_client_([01])_(.*)', name)
+        client = re.match(r'io_client_(\d+)_(.*)', name)
         if name in ('clock', 'reset'):
             signal = name
-        elif client:
-            signal = f'group{client[1]}_' + client[2]
+        elif client and int(client[1]) in active:
+            signal = f'group{active.index(int(client[1]))}_' + client[2]
         else:
             signal = 'pool_' + name
             top_ports[signal] = direction, width
         connections.append(f'    .{name}({signal})')
-    instances.append('NativeRgba8TextureSharedPool pool (\n' + ',\n'.join(connections) + '\n  );')
+    instances.append(pool_name + ' pool (\n' + ',\n'.join(connections) + '\n  );')
     def declaration(direction, width, name):
         return f'  {direction} ' + (f'[{width-1}:0] ' if width > 1 else '') + name
+    wiring = ('module NativeHostTextureProduction(\n' +
+              ',\n'.join(declaration(d, w, n) for n, (d, w) in top_ports.items()) + '\n);\n' +
+              '\n'.join(declaration('wire', w, n) + ';' for n, w in wires.items()) + '\n' +
+              '\n'.join(instances + monitors) + '\nendmodule\n')
+    return wiring, top_ports
+
+
+def check_joint_route(rtl, hashes):
+    """Trace the isoline TCS port bundle through the emitted host to pool slot 5."""
+    from extract_emitted_rtl import code_only
+
+    def connections(parent, child, instance, prefix):
+        path = rtl / (parent + '.sv')
+        assert sha(path) == hashes[path.name]
+        code = code_only(path.read_text())
+        matches = re.findall(rf'\b{child}\s+{instance}\s*\((.*?)\)\s*;', code, re.S)
+        assert len(matches) == 1, (parent, child, instance)
+        return dict(re.findall(rf'\.{prefix}(\w+)\s*\(\s*(\w+)\s*\)', matches[0]))
+
+    group = 'io_textureGroups_client_0_'
+    job = 'TessellationJointThreeDomainGeometryJobImage'
+    pool = connections('GpuHostSystemAxi', 'NativeRgba8TexturePool', r'\w+', 'io_client_5_')
+    assert pool == connections('GpuHostSystemAxi', job, 'jointGeometryTessellation', group)
+    signals = {n.removeprefix('io_grouped_') for n in ports(rtl / 'NativeShaderTextureUnit_7.sv')
+               if n.startswith('io_grouped_')}
+    assert signals == pool.keys()
+    parent, exported = job, group
+    for child, instance, prefix in (
+        ('TessellationSystemIsolineJointGeometryVertexImage', 'isoline', group),
+        ('TessellationSystemIsolineVertexInputImage', 'image', group),
+        ('TessellationSystemIsolineImagePipeline', 'image', group),
+        ('TessellationSystemIsolineImageBinSource', 'source', group),
+        ('TessellationSystemIsolineGeometryBinPass', 'source', group),
+        ('TessellationSystemIsolineGeometryViewportPipeline', 'source', group),
+        ('TessellationCuIsolineSystemClient', 'source', 'io_samplerGrouped_client_0_'),
+        ('CheckedStageTextureCuService', 'sampler', 'io_grouped_client_0_'),
+        ('NativeShaderTextureUnit_7', 'engines_0', 'io_grouped_'),
+    ):
+        actual = connections(parent, child, instance, prefix)
+        assert actual == {s: exported + s for s in signals}, (parent, child)
+        parent, exported = child, prefix
+
+
+def prepare_joint(model, output, sram, *, verify=False):
+    model, output, sram = Path(model).resolve(), Path(output).resolve(), Path(sram).resolve()
+    provenance, rtl, vendor, hashes = joint_generation(model, sram)
+    check_joint_route(rtl, hashes)
+    roots = [('control', 'NativeShaderTextureUnit_7', 114, {}),
+             ('cluster', 'NativeRgba8TexturePool', 106,
+              {'srambank_64x4x32_6t122': 8, 'srambank_64x4x64_6t122': 6})]
+    components, files = joint_components(rtl, hashes, roots)
+    assert len(files) == 183
     wrapper = output / 'NativeHostTextureProduction.sv'
-    wrapper.write_text('module NativeHostTextureProduction(\n' +
-                       ',\n'.join(declaration(d, w, n) for n, (d, w) in top_ports.items()) + '\n);\n' +
-                       '\n'.join(declaration('wire', w, n) + ';' for n, w in wires.items()) + '\n' +
-                       '\n'.join(instances + monitors) + '\nendmodule\n')
-    assert sha(vendor) == data['vendor_SRAM_sha256']
-    assert vendor_srams(repo) == vendors
-    result = dict(schema=2, top='NativeHostTextureProduction', provenance=str(provenance),
-                  provenance_sha256=sha(provenance), source_sha256=data['source_sha256'], dependency_pin=pin,
-                  rtl=str(library), rtl_sha256=files, components=closures, wrapper=str(wrapper),
-                  wrapper_sha256=sha(wrapper), ports=[dict(name=n, direction=d, width=w) for n, (d, w) in top_ports.items()],
-                  vendor=str(vendor), vendor_SRAM_sha256=sha(vendor), vendor_SRAMs_sha256=vendors,
-                  configured_clients=5, real_SRAMs=28,
-                  production_RTL_copied_byte_exact=True, no_DUT_ports_or_logic_modified=True,
-                  scope='Production component RTL plus a named-wire test wrapper; monitors observe existing group handshakes/tags only.')
+    wiring, top_ports = wire(rtl, roots, (5,), 14)
+    if verify:
+        assert wrapper.read_bytes() == wiring.encode(), 'joint wrapper wiring changed'
+    else:
+        output.mkdir(parents=True)
+        wrapper.write_text(wiring)
+    assert ports(wrapper) == top_ports
+    result = dict(schema=3, top='NativeHostTextureProduction', provenance=str(provenance),
+                  provenance_sha256=sha(provenance), rtl=str(rtl), rtl_sha256=files,
+                  components=components, wrapper=str(wrapper), wrapper_sha256=sha(wrapper),
+                  ports=[dict(name=n, direction=d, width=w) for n, (d, w) in top_ports.items()],
+                  vendor=str(vendor), vendor_SRAM_sha256=sha(vendor), vendor_SRAMs_sha256={str(vendor): sha(vendor)},
+                  sram_source=str(sram), configured_clients=14, real_SRAMs=14, no_DUT_ports_or_logic_modified=True)
+    if verify:
+        return result
     (output / 'manifest.json').write_text(json.dumps(result, indent=2) + '\n')
-    print(json.dumps(dict(prepared=True, components=[r['definitions'] for r in closures],
-                          configured_clients=5, real_SRAMs=28, copied_files=len(files))))
+    print(json.dumps(dict(prepared=True, clients=14, active_slot=5, definitions=len(files), ports=len(top_ports))))
 
 
 def main():
+    if not __debug__:
+        raise SystemExit('Python assertions required for production RTL validation')
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
     emitter = sub.add_parser('emit', help='Emit a current 640x480 production host with provenance')
@@ -186,10 +239,22 @@ def main():
     preparer = sub.add_parser('prepare', help='Extract byte-exact components and add named test wiring')
     preparer.add_argument('provenance', help='Successful four-engine emission manifest with source and RTL hashes')
     preparer.add_argument('output')
+    joint = sub.add_parser('joint', help='Use the original two-CU GSS6/GJP6 model RTL in place')
+    joint.add_argument('model')
+    joint.add_argument('output')
+    joint.add_argument('--sram-source', type=Path, default=Path(__file__).resolve().parents[1] / 'depends/asap7_sram_0p0')
+    check = sub.add_parser('check-joint', help='Reconstruct the checked route, wrapper and input inventory')
+    check.add_argument('manifest', type=Path)
     args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
     if args.mode == 'emit':
         emit(args.output, repo)
+    elif args.mode == 'joint':
+        prepare_joint(args.model, args.output, args.sram_source)
+    elif args.mode == 'check-joint':
+        manifest = json.loads(args.manifest.read_text())
+        model = Path(manifest['provenance']).parents[1]
+        assert manifest == prepare_joint(model, args.manifest.parent, manifest['sram_source'], verify=True)
     else:
         prepare(args.provenance, args.output, repo)
 
