@@ -60,7 +60,10 @@ class ComputeOwnerTests(unittest.TestCase):
                     ('stage', ['-DOPENGPU_OWNER_COMPUTE_STAGE=1'], b'OGCP0002'),
                     ('geometry', ['-DOPENGPU_OWNER_GEOMETRY_COMPUTE=1'], b'OGCP0003'),
                     ('sample', ['-DOPENGPU_OWNER_GEOMETRY_COMPUTE_SAMPLE=1'], b'OGCP0003'),
-                    ('float', ['-DOPENGPU_OWNER_IMAGE_FLOAT_STAGE=1'], b'OGCP0003')):
+                    ('float', ['-DOPENGPU_OWNER_IMAGE_FLOAT_STAGE=1'], b'OGCP0003'),
+                    ('fragment-buffers', ['-DOPENGPU_OWNER_SAMPLE_JOINT_GEOMETRY_STAGE=1',
+                                          '-DOPENGPU_OWNER_ORDERED_DITHER_STAGE=1',
+                                          '-DOPENGPU_OWNER_FRAGMENT_BUFFERS_STAGE=1'], b'OGCP0003')):
                 directory = Path(temporary) / name
                 directory.mkdir()
                 binary = directory / 'test'
@@ -71,7 +74,11 @@ class ComputeOwnerTests(unittest.TestCase):
                 result = subprocess.run([str(binary)], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(result.stdout, 'compute owner CPU protocol/guard checks: PASS\n')
-                wire = profile_bytes(strict_json(directory / 'profile.json'))
+                discovery = strict_json(directory / 'profile.json')
+                if name == 'fragment-buffers':
+                    from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE
+                    self.assertEqual(discovery['ownerProfile'], SAMPLE_JOINT_BUFFER_PROFILE)
+                wire = profile_bytes(discovery)
                 self.assertEqual(wire[:8], magic)
                 from compute_image_reset import reset_receipt_bytes
                 for channel in ('read','write'):
