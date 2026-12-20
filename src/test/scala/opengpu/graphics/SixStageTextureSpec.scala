@@ -203,11 +203,54 @@ class SixStageTextureSpec extends AnyFlatSpec {
           t.issue(mode, 17, if (mode == 4) BigInt(1) else BigInt(0)); t.finish(if (mode == 6) BigInt(1) else value)
           assert(t.memory.seen.exists(_.address == bindings + 31 * 64), "private slot31 was lost")
         }
+        // Use one physical unit for strict, bounded and strict draws. Both
+        // root markers are private. The API namespace and bindings stay fixed.
+        val magic = t.memory.word(root)
+        val outside = BigInt("ffffffff", 16) +: Seq.fill[BigInt](15)(0)
+        def miss(bounded: Boolean): Unit = {
+          // Force a cold level lookup even after a hit on the same resource.
+          d.io.invalidate.poke(true.B)
+          t.clear()
+          d.io.invalidate.poke(false.B)
+          t.parameters(outside)
+          val before = t.memory.seen.size
+          t.issue(5, 95, 0)
+          t.finish(0, success = bounded, hardFault = !bounded)
+          val reads = t.memory.seen.drop(before).map(_.address)
+          assert(reads.contains(bindings + 17 * 64) && reads.contains(levels))
+          assert(reads.forall(_ < allocation), s"stage=$stage outside fetch read data: $reads")
+        }
+        miss(bounded = false)
+        t.put(root, magic | 128)
+        t.put(root + 8, 129)
+        miss(bounded = true)
+        val identityWord = bindings + 17 * 64 + 12
+        val original = t.memory.word(identityWord)
+        t.put(identityWord, original + 1)
+        val before = t.memory.seen.size
+        t.issue(5, 95, 0)
+        t.finish(0, success = false, hardFault = true)
+        assert(t.memory.seen.drop(before).forall(_.address < images))
+        t.put(identityWord, original)
+        t.clear()
+        t.parameters(sample = false)
+        t.issue(5, 95, 0)
+        t.finish(value)
+        t.issue(6, 17, 0)
+        t.finish(1)
+        t.parameters(sample = true)
+        t.issue(4, 95, 1)
+        t.finish(value)
+        t.put(root, magic)
+        t.put(root + 8, 1)
+        miss(bounded = false)
         // Invalid stage, old magic, namespace mismatch and reserved high bits
         // fail in the REAL root reader before any selected binding/data request.
         for (
           (word, bad) <- Seq(
             0 -> BigInt("47585201", 16),
+            0 -> (magic | 128),
+            2 -> BigInt(129),
             6 -> BigInt((stage + 1) % 6),
             18 -> BigInt(0),
             19 -> (maps.head | (BigInt(1) << 31))
