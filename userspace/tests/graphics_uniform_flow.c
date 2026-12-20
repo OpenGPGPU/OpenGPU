@@ -809,6 +809,162 @@ static void native_metadata(struct pipe_context *pipe, const struct opengpu_nati
     for(unsigned i=0;i<8;i++)pipe_opengpu_resource_destroy(screen,frame_objects[i]);
     pipe_opengpu_resource_destroy(screen,scratch);
 }
+static void linked_fragment_buffers(const char *directory)
+{
+    char vs[4096], fs[4096], prefix[4096];
+    snprintf(vs, sizeof vs, "%s/buffers.vert", directory);
+    snprintf(fs, sizeof fs, "%s/buffers.frag", directory);
+    snprintf(prefix, sizeof prefix, "%s/buffers", directory);
+    void *p = graphics_uniform_compile_buffers(vs, fs, prefix);
+    assert(p);
+    const struct tgsi_token *tokens = graphics_uniform_tokens(p, 1);
+    struct opengpu_native_ordinary_fragment f;
+    struct opengpu_native_fragment_buffer_usage u;
+    assert(!opengpu_native_fragment_uniform_compile_buffers(
+        tokens, tgsi_num_tokens(tokens), 4, false, 0, &f, &u));
+    assert(u.reads == 3 && u.writes == 2 && u.atomics == u.writes);
+    assert(u.counter_reads == 8 && u.counter_writes == 8);
+    assert(graphics_fragment_storage_binding(p, 0) == 3);
+    assert(graphics_fragment_storage_binding(p, 1) == 1);
+    const struct opengpu_shader_fragment_buffers grants = {u.reads, u.writes, true};
+    assert(opengpu_native_shader_validate_words_resources_checked(
+        f.program.code, f.program.words, f.program.metadata.prefix_bytes, 128, 1, 4, 0, 16, 4, true,
+        false, false, false, false, false, NULL, false, &grants));
+    char path[4096];
+    int size = snprintf(path, sizeof path, "%s/buffers.words", directory);
+    assert(size > 0 && (size_t)size < sizeof path);
+    FILE *stream = fopen(path, "wx");
+    assert(stream);
+    for (unsigned i = 0; i < f.program.words; ++i)
+        assert(fprintf(stream, "%08x\n", f.program.code[i]) == 9);
+    assert(!fclose(stream));
+    graphics_uniform_destroy(p);
+}
+
+static void reject_fragment_buffers(const struct tgsi_token *tokens, unsigned n)
+{
+    struct opengpu_native_ordinary_fragment f;
+    struct opengpu_native_fragment_buffer_usage u;
+    memset(&f, 0x5a, sizeof f);
+    memset(&u, 0x3c, sizeof u);
+    unsigned char before[sizeof f], masks[sizeof u];
+    memcpy(before, &f, sizeof f);
+    memcpy(masks, &u, sizeof u);
+    assert(opengpu_native_fragment_uniform_compile_buffers(tokens, n, 4, false, 0, &f, &u));
+    assert(!memcmp(before, &f, sizeof f) && !memcmp(masks, &u, sizeof u));
+}
+
+static void native_fragment_buffer_programs(void)
+{
+    const char *storage =
+        "FRAG\nDCL BUFFER[0]\nDCL BUFFER[2]\nDCL TEMP[0]\nDCL OUT[0], COLOR\n"
+        "IMM[0] UINT32 {0,1,2,3}\nMOV TEMP[0], IMM[0]\n"
+        "LOAD TEMP[0], BUFFER[0], TEMP[0].xxxx\n"
+        "STORE BUFFER[2].xz, IMM[0].xxxx, TEMP[0].wzyx\nMOV OUT[0], TEMP[0]\nEND\n";
+    const char *counters =
+        "FRAG\nDCL HWATOMIC[0][0]\nDCL HWATOMIC[0][7]\nDCL TEMP[0]\n"
+        "IMM[0] UINT32 {28,1,4294967295,0}\n"
+        "LOAD TEMP[0].x, HWATOMIC[0][0], IMM[0].wwww\n"
+        "ATOMUADD TEMP[0].x, HWATOMIC[0][7], IMM[0].xxxx, IMM[0].yyyy\n"
+        "ATOMUADD TEMP[0].x, HWATOMIC[0][7], IMM[0].xxxx, IMM[0].zzzz\nEND\n";
+    static const char *const operations[] = {
+        "ATOMXCHG", "ATOMUADD", "ATOMXOR", "ATOMOR", "ATOMAND", "ATOMIMIN",
+        "ATOMIMAX", "ATOMUMIN", "ATOMUMAX", "ATOMCAS"
+    };
+    struct tgsi_token tokens[256];
+    struct opengpu_native_ordinary_fragment f;
+    struct opengpu_native_fragment_buffer_usage u;
+    for (unsigned test = 0; test < 12; ++test) {
+        char program[256];
+        if (test >= 2)
+            snprintf(program, sizeof program,
+                     "FRAG\nDCL BUFFER[3]\nDCL TEMP[0]\nIMM[0] UINT32 {0,1,2,3}\n"
+                     "%s TEMP[0].x, BUFFER[3], IMM[0].xxxx, IMM[0].yyyy%s\nEND\n",
+                     operations[test - 2], test == 11 ? ", IMM[0].zzzz" : "");
+        assert(tgsi_text_translate(test == 0 ? storage : test == 1 ? counters : program, tokens, 256));
+        unsigned n = tgsi_num_tokens(tokens);
+        assert(opengpu_native_fragment_uniform_compile_ordinary(tokens, n, 4, false, 0, &f));
+        reject_fragment_buffers(tokens, n - 1);
+        for (unsigned v = 4; v <= 8; v += 2) {
+            assert(!opengpu_native_fragment_uniform_compile_buffers(tokens, n, v, false, 0, &f, &u));
+            assert(u.reads == (test == 0 ? 1u : test == 1 ? 0u : 8u));
+            assert(u.writes == (test == 0 ? 4u : test == 1 ? 0u : 8u));
+            assert(u.atomics == (test >= 2 ? 8u : 0u));
+            assert(u.counter_reads == (test == 1 ? 129u : 0u));
+            assert(u.counter_writes == (test == 1 ? 128u : 0u));
+            const struct opengpu_shader_fragment_buffers grants = {u.reads, u.writes, !!u.counter_reads};
+            assert(opengpu_native_shader_validate_words_resources_checked(
+                f.program.code, f.program.words, f.program.metadata.prefix_bytes, 128, 1, v, 0, 16, 4, true,
+                false, false, v == 6, v == 8, false, NULL, false, &grants));
+            assert(!opengpu_native_shader_validate_words_resources_checked(
+                f.program.code, f.program.words, f.program.metadata.prefix_bytes, 128, 1, v, 0, 16, 4, true,
+                false, false, v == 6, v == 8, false, NULL, false, NULL));
+            unsigned emitted[64] = {0};
+            for (unsigned i = 0; i < f.program.words; ++i) {
+                const uint32_t w = f.program.code[i];
+                if ((w & 127) != 0x2b) continue;
+                const unsigned fn = w >> 26;
+                ++emitted[fn];
+                if (fn == 25 || fn == 26)
+                    assert((fn - 25) * 8 + ((w >> 12) & 7) == test - 2);
+                if (fn == 19) {
+                    /* Convert GAM1's post-decrement word to TGSI's old word. */
+                    assert(i + 1 < f.program.words && f.program.code[i + 1] ==
+                           ((1u << 25) | (22u << 20) | (1u << 15) | (3u << 12) | (22u << 7) | 0x57u));
+                }
+            }
+            if (test == 0) assert(emitted[15] == 4 && emitted[14] == 2 && emitted[16] == 2);
+            else if (test == 1) assert(emitted[17] == 1 && emitted[18] == 1 && emitted[19] == 1);
+            else assert(emitted[24] == 1 && emitted[25] + emitted[26] == 1);
+        }
+    }
+    /* Only accept a canonical declaration and direct, unqualified access.
+     * Alter the packet itself so text parsing cannot normalize bad fields. */
+    assert(tgsi_text_translate(counters, tokens, 256));
+    const unsigned n = tgsi_num_tokens(tokens);
+    struct tgsi_declaration_dimension dimension;
+    memcpy(&dimension, tokens + 4, sizeof dimension);
+    dimension.Index2D = 1;
+    memcpy(tokens + 4, &dimension, sizeof dimension);
+    reject_fragment_buffers(tokens, n);
+    dimension.Index2D = 0;
+    memcpy(tokens + 4, &dimension, sizeof dimension);
+    unsigned pos = 2;
+    while (pos < n && tokens[pos].Type != TGSI_TOKEN_TYPE_INSTRUCTION)
+        pos += tokens[pos].NrTokens;
+    struct tgsi_instruction inst;
+    assert(pos + 1 < n);
+    memcpy(&inst, tokens + pos, sizeof inst);
+    assert(inst.Opcode == TGSI_OPCODE_LOAD && inst.Memory);
+    struct tgsi_instruction_memory mem;
+    memcpy(&mem, tokens + pos + 1, sizeof mem);
+    mem.Qualifier = TGSI_MEMORY_VOLATILE;
+    memcpy(tokens + pos + 1, &mem, sizeof mem);
+    reject_fragment_buffers(tokens, n);
+    mem.Qualifier = 0;
+    memcpy(tokens + pos + 1, &mem, sizeof mem);
+    --inst.NrTokens;
+    memcpy(tokens + pos, &inst, sizeof inst);
+    reject_fragment_buffers(tokens, n);
+    const char *invalid[] = {
+        "DCL BUFFER[4]\nLOAD TEMP[0].x, BUFFER[4], IMM[0].xxxx",
+        "DCL BUFFER[0]\nLOAD TEMP[0].x, BUFFER[1], IMM[0].xxxx",
+        "DCL BUFFER[0]\nATOMUADD TEMP[0].xy, BUFFER[0], IMM[0].xxxx, IMM[0].yyyy",
+        "DCL BUFFER[0]\nKILL\nSTORE BUFFER[0].x, IMM[0].xxxx, IMM[0].yyyy",
+        "DCL HWATOMIC[1][0]\nLOAD TEMP[0].x, HWATOMIC[1][0], IMM[0].xxxx",
+        "DCL HWATOMIC[0][8]\nLOAD TEMP[0].x, HWATOMIC[0][8], IMM[0].xxxx",
+        "DCL HWATOMIC[0][0]\nLOAD TEMP[0].x, HWATOMIC[0][0], TEMP[0].xxxx",
+        "DCL HWATOMIC[0][0]\nATOMUADD TEMP[0].x, HWATOMIC[0][0], IMM[0].xxxx, IMM[0].zzzz",
+        "DCL BUFFER[1]\nMOV TEMP[0], IMM[0]"
+    };
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        char text[256];
+        snprintf(text, sizeof text, "FRAG\nDCL TEMP[0]\nIMM[0] UINT32 {0,1,2,3}\n%s\nEND\n", invalid[i]);
+        assert(tgsi_text_translate(text, tokens, 256));
+        reject_fragment_buffers(tokens, tgsi_num_tokens(tokens));
+    }
+}
+
 static void native_capacity_metadata(struct pipe_context *pipe, struct pipe_resource *input,const char *directory)
 {
     struct tgsi_token vs[256],fs[256];
@@ -1111,6 +1267,8 @@ int OPENGPU_GRAPHICS_UNIFORM_ENTRY(int argc, char **argv)
     tracker_bindings(program);
     production_constants(program,argv[1]);
     alias_and_alu();
+    native_fragment_buffer_programs();
+    linked_fragment_buffers(argv[1]);
     interface_boundaries();
     for (unsigned stage = 0; stage < 2; stage++) {
         struct opengpu_native_uniform_layout layout;

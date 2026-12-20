@@ -34,8 +34,21 @@ static int shader_param(pipe_screen *, pipe_shader_type, pipe_shader_cap cap)
     }
 }
 
+static thread_local bool fragment_buffers;
+
 void opengpu_frontend_compiler_limits(gl_context *ctx)
 {
+    if (fragment_buffers) {
+        auto &fs = ctx->Const.Program[MESA_SHADER_FRAGMENT];
+        ctx->Const.MaxShaderStorageBufferBindings = 4;
+        ctx->Const.MaxShaderStorageBlockSize = 128u * 1024u * 1024u;
+        ctx->Const.MaxCombinedShaderStorageBlocks = fs.MaxShaderStorageBlocks = 4;
+        ctx->Extensions.ARB_shader_atomic_counters = true;
+        ctx->Const.MaxAtomicBufferBindings = 1;
+        ctx->Const.MaxAtomicBufferSize = 32;
+        ctx->Const.MaxCombinedAtomicBuffers = fs.MaxAtomicBuffers = 1;
+        ctx->Const.MaxCombinedAtomicCounters = fs.MaxAtomicCounters = 8;
+    }
     ctx->Const.MaxUniformBufferBindings = 36;
     ctx->Const.MaxCombinedUniformBlocks = 24;
     ctx->Const.MaxUniformBlockSize = 16384;
@@ -111,7 +124,8 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
         if (shader->Program->SamplersUsed)
             NIR_PASS_V(nir, gl_nir_lower_samplers, program);
         nir_foreach_uniform_variable(var, nir) {
-            if (glsl_type_is_sampler(glsl_without_array(var->type)))
+            if (glsl_type_is_sampler(glsl_without_array(var->type)) ||
+                (fragment_buffers && var->type->contains_opaque()))
                 continue;
             int location = -1;
             for (unsigned p = 0; p < params->NumParameters; p++)
@@ -126,6 +140,8 @@ static void *compile(const char *vertex,const char *fragment,const char *prefix,
         nir->num_uniforms = (params->NumParameterValues + 3) / 4;
         if (nir->options->lower_uniforms_to_ubo)
             NIR_PASS_V(nir, nir_lower_uniforms_to_ubo, false, false);
+        if (fragment_buffers && stage == MESA_SHADER_FRAGMENT)
+            NIR_PASS_V(nir, gl_nir_lower_atomics, program, true);
         if (stage != MESA_SHADER_VERTEX)
             nir_assign_io_var_locations(nir, nir_var_shader_in, &nir->num_inputs, stage);
         nir_assign_io_var_locations(nir, nir_var_shader_out, &nir->num_outputs, stage);
@@ -224,6 +240,20 @@ extern "C" void graphics_uniform_destroy(void *p)
 
 extern "C" void *graphics_uniform_compile(const char *vs,const char *fs,const char *prefix)
 { return compile(vs,fs,prefix,false); }
+extern "C" void *graphics_uniform_compile_buffers(const char *vs,const char *fs,const char *prefix)
+{
+    assert(!fragment_buffers);
+    fragment_buffers = true;
+    void *p = compile(vs,fs,prefix,false);
+    fragment_buffers = false;
+    return p;
+}
+extern "C" unsigned graphics_fragment_storage_binding(void *p, unsigned slot)
+{
+    auto *fs = static_cast<graphics_program *>(p)->program->_LinkedShaders[MESA_SHADER_FRAGMENT]->Program;
+    assert(slot < fs->info.num_ssbos);
+    return fs->sh.ShaderStorageBlocks[slot]->Binding;
+}
 extern "C" void *graphics_uniform_compile_linked_nir(const char *vs,const char *fs)
 { return compile(vs,fs,nullptr,false,true); }
 extern "C" void *graphics_uniform_take_nir(void *p, unsigned stage)

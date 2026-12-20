@@ -54,6 +54,24 @@ def validate_native_metadata(directory, prefix="native"):
     assert frame['frame.image.pixels.colors.colors[0].enabled'] == 1
 
 def write_sources(out):
+    (out / "buffers.vert").write_text("""#version 310 es
+layout(location=0) in vec4 position;
+void main(){gl_Position = position;}
+""")
+    (out / "buffers.frag").write_text("""#version 310 es
+precision highp int;
+layout(std430, binding=3) readonly buffer InputBlock {uint x;} src;
+layout(std430, binding=1) buffer ResultBlock {uint sum; uint old[4];} dst;
+layout(binding=0,offset=12) uniform highp atomic_uint counter;
+layout(location=0) out uvec4 color;
+void main(){
+    uint value = src.x;
+    uint old = atomicAdd(dst.sum, value);
+    uint prior = atomicCounterIncrement(counter);
+    dst.old[prior] = old;
+    color = uvec4(value, old, prior, 1u);
+}
+""")
     for stage, suffix in ((0, "vert"), (1, "frag")):
         source = "#version 310 es\nprecision highp float;\nprecision highp int;\n"
         source += "uniform uvec4 defaults%d[256];\n" % stage
