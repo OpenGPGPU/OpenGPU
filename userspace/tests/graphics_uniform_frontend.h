@@ -8,6 +8,8 @@ extern "C" {
 void *graphics_uniform_compile_no_gs_v2(const char *vs,const char *fs,const char *prefix);
 int graphics_uniform_reflection_v2(void *,struct opengpu_native_fragment_reflection_v2 *);
 unsigned graphics_uniform_token_words(void *,unsigned stage);
+void *graphics_uniform_compile_buffers(const char *vertex, const char *fragment, const char *prefix);
+unsigned graphics_fragment_storage_binding(void *program, unsigned slot);
 void *graphics_uniform_compile(const char *vertex, const char *fragment, const char *prefix);
 void *graphics_uniform_compile_linked_nir(const char *vertex, const char *fragment);
 void *graphics_uniform_take_nir(void *program, unsigned stage);
