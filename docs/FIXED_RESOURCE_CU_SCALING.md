@@ -127,3 +127,85 @@ Metadata includes the actual worker count and checked scratch layout. The
 analyzer checks each interval against workers, independently of CUs, and rejects
 incomplete pixel checks, inconsistent bank counts and empty/nonpositive traces.
 Historical traces without the new field retain the workers-equal-CUs rule.
+
+## Native scaling with a fixed AXI interface
+
+Both hosts render two complementary primitives into the same four
+16×16 tiles of a 32×32 frame. Each CU keeps 16 lanes and eight warps,
+two tile engines and [one texture cluster](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#proportional-texture-service).
+The L2, payload capacity and port count stay fixed. Only the number of
+payload owners follows the engine count plus one vertex producer.
+Each frame reaches full 128-thread fragment tasks on every CU at once.
+The test checks all mixed-format color, D32F and resolved images,
+Sv32 texture reads in each active cluster, same-address DMA publication
+and retirement after the final write acknowledgement.
+
+The external interface is 256 bits wide with a read response delay of
+three clocks and a write acknowledgement delay of seven. Service clocks
+run from entry into the memory service loop until interrupt delivery.
+Peak R and W counts are accepted data beats in separate rolling 64-clock
+windows. A full window on either channel holds 64 beats.
+
+| Samples | CUs | Clocks | Active CU clocks | Output blocked | Data reads by cluster | R / W beats | Peak R / W |
+|---|---:|---:|---:|---:|---|---|---|
+| 1x | 1 | 133,785 | 67,031 | 12,904 | 7 | 767 / 2,972 | 39 / 12 |
+| 1x | 2 | 77,718 | 67,286 | 10,337 | 6, 3 | 767 / 2,972 | 62 / 12 |
+| 4x | 1 | 397,478 | 67,010 | 41,577 | 6 | 783 / 5,196 | 39 / 12 |
+| 4x | 2 | 208,324 | 67,434 | 28,194 | 5, 4 | 794 / 5,196 | 62 / 12 |
+
+One to two CUs gives **1.721×** at 1x and **1.908×** at 4x.
+Both hosts issued 8,710 texture groups per frame and wrote exactly
+51,360 enabled bytes at 1x and 122,016 at 4x. Each rejected submission
+drained without a write. The two-CU host briefly used 62 of 64 read
+clocks. Over either full service interval the read channel was active
+for less than 1% and the write channel for less than 4%. Increasing
+sample count kept active CU work within 1% but raised output blocking
+and write volume. At 4x the two-CU configuration spent 13,383 fewer clocks
+blocked on output. The measured counters overlap and cannot assign
+every idle clock to a single cause. The small frames show bursts near
+the read limit and substantial time outside shader execution.
+
+```sh
+for cus in 1 2; do
+  sbt -batch -J-Xmx7G -J-Xss6M -J-XX:ActiveProcessorCount=4 \
+    -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+    -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 \
+    -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+    -Dopengpu.simHierarchy=GpuComputeUnit,Fp32PrimitiveRasterEngine,Rgba8BlendFmaEngine \
+    -Dopengpu.nativeScalingCUs="$cus" \
+    "Test / runMain opengpu.graphics.QualifyNativeCuScaling --reports .artifacts/native$cus-reports" || exit 1
+done
+```
+
+### Saturation of the native read channel
+
+A separate refill test drives the two-CU `ComputeMemoryAxiMaster`
+after the L2. The 256-bit AXI data width and four in-flight read slots
+stay fixed. One or two sources request the same 256 consecutive
+64-byte lines in address order, using distinct tags for the two sources.
+The responder accepts every address and supplies the first beat at the
+specified delay or when the channel becomes free. Response acceptance
+is always enabled. Every address, burst, returned tag and 512-bit line
+is checked through retirement.
+
+| Sources | Clocks per request per source | First beat delay | Total clocks | Input stalls | Clocks for 384 middle R beats |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4 | 3 | 1,027 | 0 | 766 |
+| 2 | 4 | 3 | 517 | 0 | 384 |
+| 1 | 2 | 3 | 517 | 0 | 384 |
+| 2 | 2 | 3 | 517 | 250 | 384 |
+| 2 | 2 | 15 | 1,159 | 882 | 854 |
+
+Removing the first and last 32 lines gives the steady window. With a
+three-clock delay, one line every two clocks saturates the read channel
+at **32 bytes per clock**. Doubling demand leaves total time unchanged
+and stalls the request input. With a 15-clock delay the four read slots
+cannot hide the latency. The same 384 beats then average 14.39 bytes
+per clock. This is a controlled refill workload. The frame measurements
+above include the renderer, caches and independent read and write traffic.
+Neither measurement establishes a DRAM clock or product frame rate.
+
+```sh
+sbt -Dopengpu.simJobs=1 -Dopengpu.simSeparateBuild=1 \
+  'testOnly opengpu.system.ComputeMemoryAxiMasterSpec'
+```
