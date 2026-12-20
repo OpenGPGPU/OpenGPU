@@ -50,7 +50,7 @@ command above with each profile's flags to reproduce RTL emission.
 |---|---|---|
 | 0x360 | MAGIC | 0x47435201 |
 | 0x364 | WORDS | 16 |
-| 0x368 | FLAGS | Baseline checked local product, uint32 grid axes, one resident workgroup per CU and word atomics including CAS; optional image, storage, uniform, texture and atomic-counter commands, image atomics and storage atomics |
+| 0x368 | FLAGS | Checked local product, uint32 grid axes, one resident workgroup per CU, word atomics including CAS, optional resource commands, image and storage atomics, and opt-in buffer bounds (bit 25) |
 | 0x36c | COMPUTE_UNITS | Physical shared compute CU count |
 | 0x370 | LANES | Shader lanes per warp |
 | 0x374 | WARPS | Resident warp slots per CU |
@@ -84,6 +84,46 @@ misaligned shader PCs and kernarg addresses reject before CU dispatch. Indirect
 zero-count commands retain their separate successful no-work contract. Query
 writes with any byte strobe fail without reaching legacy or unified registers;
 held FIXED/INCR reads, reset and VM/quota protection retain their old ownership.
+
+## Compute buffer bounds
+
+GCR1 bit 25 advertises a common policy for [storage words and atomics](COMPUTE_STORAGE_COMMANDS.md#shader-storage-bounds),
+[atomic counters](COMPUTE_ATOMIC_COUNTER_SUBMISSION.md#shader-counter-bounds)
+and [uniform blocks](COMPUTE_UNIFORM_COMMANDS.md#shader-block-bounds).
+`--compute-buffer-bounds` requires all three publishers. Atomic operations
+still require their own support. Existing profiles keep the bit clear.
+
+On Linux, call `opengpu_compute_buffer_bounds_supported(fd)` before setting
+`OPENGPU_COMPUTE_BUFFER_BOUNDS` in `drm_opengpu_compute.flags`. The query
+accepts only an exact 1 from `OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS`.
+The driver requires bit 25, all three transport bits, all three validated register
+blocks, unified commands and protected VM state. A launch must include at
+least one covered resource. Only the selected launch changes the active
+GSM1 and GAM1 control words to `0x201` and GUM1 to `0x501`. Unselected
+launches retain `0x101`. Contexts and graphics draws do not inherit the flag.
+This policy checks offsets delivered to the hardware. It does not cover
+overflow in shader arithmetic before those offsets are formed or establish
+public robust context support.
+
+The Linux fixtures checked all 512 discovery combinations. An unsupported
+request returned before waiting on its input fence. Two queued direct
+requests kept independent control words, waits and signals. The indirect
+case preserved the original count snapshot and checked all three control
+words together. These checks use the driver with simulated kernel services
+and MMIO responses. The RTL tests linked above drive the hardware separately.
+The two-CU AXI uniform test read the bounds and publisher bits from GCR1.
+The 16×16 emission below produced FLAGS `0x020067ff` with four lanes and
+two warps per CU. It checks discovery without rendering a frame.
+
+```sh
+for suite in compute_local_limits compute_feature_query compute_texture_submit compute_texture_ioctl_flow compute_uniform_flow; do
+  python3 -B "scripts/test_$suite.py" || exit 1
+done
+sbt 'runMain opengpu.elaboration.EmitComputeResourceAbi --check' \
+  'runMain opengpu.elaboration.EmitComputeUniformCommandAbi --check' \
+  'testOnly opengpu.system.NativeAlignmentHostProfileSpec' \
+  'runMain opengpu.elaboration.EmitGpuTop .artifacts/bounds-rtl --width 16 --height 16 --compute-units 2 --cu-lanes 4 --cu-warps 2 --memory-axi-data-bytes 32 --compute-resources --compute-uniforms --atomic-counters --image-atomics --storage-atomics --compute-buffer-bounds'
+```
 
 ## Linux direct-compute workgroups
 

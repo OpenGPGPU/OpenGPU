@@ -49,8 +49,9 @@ and issued six atomics. Denied, walk-fault and descriptor-fault controls put
 the oversized index first and still delivered the fault without an atomic.
 The scalar test covers a truncated final word and the 4 GiB boundary.
 
-These checks use matching RTL and explicit commands. Linux still selects
-version 1. The GAM1 discovery word alone cannot establish version 2 support.
+These checks use matching RTL and explicit commands. Linux selects version 1
+unless the [per-launch flag](COMPUTE_RESOURCES.md#compute-buffer-bounds)
+is requested and supported. GAM1 alone cannot establish version 2 support.
 
 In the two-CU AXI host, three groups of four lanes attempted to increment
 counter 3 in a three-counter binding. Version 1 trapped. Version 2 retired

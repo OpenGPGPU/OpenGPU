@@ -63,7 +63,8 @@ The two-CU AXI test issues the same twelve-block kernel twice. Offset 4
 on the four-byte first block traps in strict mode. With bit 10 set the host
 skips that block's data, reads the other eleven and completes without
 writes, even after software clears bit 10 for the next command. The ordinary
-C encoder continues to emit `0x101`.
+C encoder continues to emit `0x101`. Linux adds bit 10 only on a supported
+[per-launch request](COMPUTE_RESOURCES.md#compute-buffer-bounds).
 
 ```sh
 python3 scripts/test_driver.py
