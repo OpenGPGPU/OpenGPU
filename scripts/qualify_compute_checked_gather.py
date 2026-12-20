@@ -2252,6 +2252,9 @@ def main():
                        help='replay a public GLES 3.1 first-vertex draw on the shared model')
     cases.add_argument('--public-gles31-geometry-draw', action='store_true',
                        help='replay a public GLES 3.1 geometry draw on the shared model')
+    cases.add_argument('--public-gles32-robust-api-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles32-robust-api',
+                       help='check bounded GLES 3.2 readback, reset notification and lost-context polling')
     cases.add_argument('--public-gles32-geometry-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-geometry-draw',
                        help='submit a geometry draw through default GLES 3.2')

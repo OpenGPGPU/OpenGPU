@@ -187,7 +187,22 @@ static int public_reset_ioctl(unsigned long request, void *argument)
     return 0;
 }
 
-static int public_reset_status_preflight(const char *path)
+static void public_gles_bounded_readback(void)
+{
+    GLuint framebuffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    public_bounded_pixel_read(true);
+    public_bounded_uniform_read(true);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
+static int public_reset_status_preflight(const char *path, bool es)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
            !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
@@ -203,7 +218,8 @@ static int public_reset_status_preflight(const char *path)
     assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
     const PFNGLGETGRAPHICSRESETSTATUSARBPROC get_status =
-        (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address("glGetGraphicsResetStatusARB");
+        (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address(
+            es ? "glGetGraphicsResetStatus" : "glGetGraphicsResetStatusARB");
     assert(get_status);
     resource_ioctl = public_reset_ioctl;
     const struct {
@@ -218,25 +234,57 @@ static int public_reset_status_preflight(const char *path)
     };
     for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
         const struct st_context_attribs attributes = {
-            .profile = ST_PROFILE_DEFAULT, .major = 1, .flags = cases[i].flags,
+            .profile = es ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT,
+            .major = es ? 3 : 1, .minor = es ? 2 : 0, .flags = cases[i].flags,
         };
         enum st_context_error error = ST_CONTEXT_SUCCESS;
         struct st_context_iface *context = st_api_create_context(&manager, &attributes, &error, NULL);
         assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
-        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_robustness "));
+        assert(strstr((const char *)glGetString(GL_EXTENSIONS), es ? "GL_KHR_robustness " : "GL_ARB_robustness "));
+        gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY,
+                           cases[i].flags ? GL_LOSE_CONTEXT_ON_RESET : GL_NO_RESET_NOTIFICATION);
+        if (es) {
+            gl_require_integer(GL_MAJOR_VERSION, 3);
+            gl_require_integer(GL_MINOR_VERSION, 2);
+        }
         reset_target = opengpu_gallium_context_id(context->pipe);
+        if (es && !cases[i].flags) {
+            session = sample_preflight_open_session(reset_target);
+            assert(session);
+            native_original_allocate = allocate;
+            native_original_close = close_original;
+            native_original_refcount = references;
+            public_gles_bounded_readback();
+        }
         uint32_t other_context;
         assert(!compute_host_context_create(reset_host, &other_context));
         assert(!compute_host_context_create(reset_host, &reset_host_context));
         reset_queries = 0;
         assert(get_status() == GL_NO_ERROR);
         assert(reset_queries == !!cases[i].flags);
+        GLuint query;
+        glGenQueries(1, &query);
+        GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        assert(sync && query && glGetError() == GL_NO_ERROR);
 
         const uint32_t owner = cases[i].status == OPENGPU_CONTEXT_RESET_GUILTY ? reset_host_context :
             cases[i].status == OPENGPU_CONTEXT_RESET_INNOCENT ? other_context : 0;
         compute_host_notify_reset(reset_host, owner);
         assert(get_status() == cases[i].expected);
         assert(reset_queries == (cases[i].flags ? 2 : 0));
+        assert(get_status() == GL_NO_ERROR && reset_queries == (cases[i].flags ? 3 : 0));
+        if (cases[i].flags) {
+            GLuint available = GL_FALSE;
+            GLint value = GL_UNSIGNALED;
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &available);
+            assert(glGetError() == GL_CONTEXT_LOST && available == GL_TRUE);
+            glGetSynciv(sync, GL_SYNC_STATUS, 1, NULL, &value);
+            assert(glGetError() == GL_CONTEXT_LOST && value == GL_SIGNALED);
+        } else {
+            glDeleteSync(sync);
+            glDeleteQueries(1, &query);
+            assert(glGetError() == GL_NO_ERROR);
+        }
         struct drm_opengpu_context_reset remaining = {.context_id = reset_host_context};
         assert(!compute_host_reset_ioctl(reset_host, &remaining));
         assert(remaining.status == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE : cases[i].status));
@@ -248,6 +296,12 @@ static int public_reset_status_preflight(const char *path)
         assert(!compute_host_context_destroy(reset_host, other_context));
         assert(st_api_make_current(NULL, NULL, NULL));
         context->destroy(context);
+        if (es && !cases[i].flags) {
+            close_sample_preflight_session();
+            native_original_allocate = NULL;
+            native_original_close = NULL;
+            native_original_refcount = NULL;
+        }
     }
     assert(!compute_host_destroy(reset_host));
     reset_host = NULL;
@@ -256,6 +310,7 @@ static int public_reset_status_preflight(const char *path)
     screen->destroy(screen);
     native_kernel_profile_destroy(profile);
     no_leaks();
-    puts("Default OpenGL reset status honored context notification strategy and all three DRM causes: PASS");
+    printf("%s reset status honored notification strategy, all three DRM causes and lost-context polling: PASS\n",
+           es ? "OpenGL ES 3.2" : "Default OpenGL");
     return 0;
 }

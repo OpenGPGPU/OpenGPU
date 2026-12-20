@@ -1195,11 +1195,10 @@ static void public_attachmentless_draw(GLuint attached, GLuint previous_program,
     glDeleteFramebuffers(1, &framebuffer);
 }
 
-static void public_bounded_pixel_read(void)
+static void public_bounded_pixel_read(bool es)
 {
-    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_robustness "));
     const PFNGLREADNPIXELSARBPROC read_pixels =
-        (PFNGLREADNPIXELSARBPROC)_glapi_get_proc_address("glReadnPixelsARB");
+        (PFNGLREADNPIXELSARBPROC)_glapi_get_proc_address(es ? "glReadnPixels" : "glReadnPixelsARB");
     assert(read_pixels);
     glClearColor(1, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -1229,17 +1228,20 @@ static void public_bounded_pixel_read(void)
     glPixelStorei(GL_PACK_SKIP_ROWS, 0);
     glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
     glClearColor(0, 0, 0, 0);
-    puts("Default OpenGL bounded pixel read preserved skipped bytes and destination guards: PASS");
+    puts("Bounded pixel read preserved skipped bytes and destination guards: PASS");
 }
 
-static void public_bounded_uniform_read(void)
+static void public_bounded_uniform_read(bool es)
 {
     const PFNGLGETNUNIFORMFVARBPROC read_float =
-        (PFNGLGETNUNIFORMFVARBPROC)_glapi_get_proc_address("glGetnUniformfvARB");
+        (PFNGLGETNUNIFORMFVARBPROC)_glapi_get_proc_address(es ? "glGetnUniformfv" : "glGetnUniformfvARB");
     const PFNGLGETNUNIFORMIVARBPROC read_int =
-        (PFNGLGETNUNIFORMIVARBPROC)_glapi_get_proc_address("glGetnUniformivARB");
+        (PFNGLGETNUNIFORMIVARBPROC)_glapi_get_proc_address(es ? "glGetnUniformiv" : "glGetnUniformivARB");
     assert(read_float && read_int);
-    const GLuint program = link_gl_program(
+    const GLuint program = es ? link_gl_program(
+        "#version 320 es\nvoid main() { gl_Position = vec4(0.0); }",
+        "#version 320 es\nprecision highp float; uniform vec4 value; uniform highp uvec4 bits;"
+        "out vec4 color; void main() { color = value + vec4(bits); }", 0, NULL) : link_gl_program(
         "#version 120\nvoid main() { gl_Position = gl_Vertex; }",
         "#version 120\nuniform vec4 value; void main() { gl_FragColor = value; }", 0, NULL);
     GLint previous;
@@ -1266,9 +1268,26 @@ static void public_bounded_uniform_read(void)
     read_int(program, location, sizeof(expected_int), int_values + 1);
     assert(glGetError() == GL_NO_ERROR && !memcmp(int_values + 1, expected_int, sizeof(expected_int)));
     assert(float_values[0] == -123 && float_values[5] == -123 && int_values[0] == -123 && int_values[5] == -123);
+    if (es) {
+        const PFNGLGETNUNIFORMUIVPROC read_uint =
+            (PFNGLGETNUNIFORMUIVPROC)_glapi_get_proc_address("glGetnUniformuiv");
+        const GLint bits = glGetUniformLocation(program, "bits");
+        assert(read_uint && bits >= 0);
+        const GLuint expected[] = {0, 1, 0x80000000u, 0xffffffffu};
+        GLuint actual[] = {99, 99, 99, 99, 99, 99};
+        glUniform4uiv(bits, 1, expected);
+        assert(glGetError() == GL_NO_ERROR);
+        read_uint(program, bits, sizeof(expected) - 1, actual + 1);
+        assert(glGetError() == GL_INVALID_OPERATION);
+        for (unsigned i = 0; i < ARRAY_SIZE(actual); ++i)
+            assert(actual[i] == 99);
+        read_uint(program, bits, sizeof(expected), actual + 1);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(actual + 1, expected, sizeof(expected)));
+        assert(actual[0] == 99 && actual[5] == 99);
+    }
     glUseProgram(previous);
     glDeleteProgram(program);
-    puts("Default OpenGL bounded uniform reads preserved destination guards: PASS");
+    puts("Bounded uniform reads preserved destination guards: PASS");
 }
 
 static int public_visibility_preflight(const char *path, bool attachmentless, const char *directory,
@@ -1351,8 +1370,9 @@ static int public_visibility_preflight(const char *path, bool attachmentless, co
     };
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color[0]);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    public_bounded_pixel_read();
-    public_bounded_uniform_read();
+    assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_ARB_robustness "));
+    public_bounded_pixel_read(false);
+    public_bounded_uniform_read(false);
     const GLuint program = link_gl_program("attribute vec4 a0; void main(){gl_Position=a0;}",
         "void main(){gl_FragColor=vec4(0.25,0.5,0.75,1.0);}", 1, NULL);
     glUseProgram(program);
