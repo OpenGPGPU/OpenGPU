@@ -87,6 +87,47 @@ sbt -batch -J-Xmx5G -J-XX:ActiveProcessorCount=4 \
   'Test / testOnly opengpu.graphics.NativeRgba8TextureColdWindowSpec -- -z "measure two-CU translated ownership"'
 ```
 
+## Proportional texture service
+
+Grouped native binned hosts can set `cusPerTextureCluster = 1` to dedicate
+one cluster to each CU. The default remains one cluster per pair, rounding
+up for odd CU counts. Both placements use the same cluster count to size
+the data and page-walk ID ranges. The fabric permits at most eight clusters.
+With one data response held, the other CU completed its own Sv32 walk and
+read. Reassigning the original client preserved its pending reply and let
+its next sample hit the new cluster's resident line.
+
+The endpoint test holds the total at 128 vector instructions of 16 lanes,
+with eight warps per endpoint, 14 pool clients and 128 rows per cluster.
+Both runs use the same four RGBA8 texels and weights. One endpoint per
+cluster issues directly into the checked sampling path. Every vector word
+matched the reference. The measured interval had zero descriptor and
+texel reads after warmup.
+
+| CUs | Clusters | Total samples | Clocks from first offer to last commit | Simultaneous steady clocks | Results per steady clock |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 2,048 | 2,149 | 1,984 | 1 |
+| 2 | 2 | 2,048 | 1,125 | 960 | 2 |
+
+Both runs kept a 93-clock group latency. Removing the first and last
+32 samples per cluster left 960 common consecutive reply clocks in the
+two-cluster run. Including startup and drain gave a **1.910×** speedup.
+This measures the sampling endpoints independently of CU issue and
+external memory bandwidth.
+
+```sh
+sbt 'testOnly opengpu.graphics.NativeRgba8TextureSharedPoolSpec'
+for cus in 1 2; do
+  sbt -batch -J-Xmx6G -J-XX:ActiveProcessorCount=3 \
+    -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+    -Dopengpu.simLowMem=1 -Dopengpu.simLowMemOpt=1 \
+    -Dopengpu.simSeparateBuild=1 -Dopengpu.simReleaseHeap=1 \
+    -Dopengpu.textureRateCUs="$cus" -Dopengpu.textureRateCUsPerCluster=1 \
+    -Dopengpu.textureRateProfile=bilinear \
+    "Test / runMain opengpu.graphics.QualifyNativeTextureOtherRates --reports .artifacts/bsrate$cus-reports" || exit 1
+done
+```
+
 ## Four-CU extension
 
 The alignment throughput gate requires separate measurements for trilinear
