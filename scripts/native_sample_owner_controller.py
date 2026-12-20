@@ -577,7 +577,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                 if gl_color_readback:
                     allocations = list(description['colors'])
                     if fragment_buffers:
-                        allocations.extend(view['allocation'] for view in description['buffers'])
+                        allocations.extend(view['allocation'] for view in description['buffers']['views'])
                     gl_color = gl_readback_payload(after, allocations)
                 if geometry_feedback:
                     with ExitStack() as observations:

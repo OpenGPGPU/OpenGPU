@@ -49,27 +49,38 @@ class SampleProtocolTests(unittest.TestCase):
         from itertools import permutations
         from native_fragment_buffer_oracle import check_fragment_results
 
-        for sums in permutations((11, 18, 25, 32)):
+        counter = (5, 5, 11, 7, 10, 6, 16, 4)
+        stamps = (0xC6D3B81, 0xD6C4B72, 0xE6B5B63, 0xF6A6B54)
+        for sums in permutations((11, 610, 1209, 1808)):
             for tickets in permutations(range(4)):
-                pixels = [(7, value, ticket, 1) for value, ticket in zip(sums, tickets)]
-                output = [39, *(sums[tickets.index(i)] for i in range(4))]
-                check_fragment_results(pixels, output, 4)
+                pixels = [(599, value, ticket, stamps[i])
+                          for i, (value, ticket) in enumerate(zip(sums, tickets))]
+                output = [2407, *(sums[tickets.index(i)] for i in range(4))]
+                check_fragment_results(pixels, output, counter)
         for index in range(4):
             wrong = list(pixels)
             value = list(wrong[0])
             value[index] = wrong[1][index] if index in (1, 2) else 0
             wrong[0] = tuple(value)
             with self.subTest(channel=index), self.assertRaises(ValueError):
-                check_fragment_results(wrong, output, 4)
+                check_fragment_results(wrong, output, counter)
+        for index in range(8):
+            wrong = list(pixels)
+            wrong[0] = (*wrong[0][:3], wrong[0][3] ^ (1 << (4 * index)))
+            with self.subTest(counter_return=index), self.assertRaises(ValueError):
+                check_fragment_results(wrong, output, counter)
         for index in range(5):
             wrong = list(output)
             wrong[index] ^= 1
             with self.subTest(word=index), self.assertRaises(ValueError):
-                check_fragment_results(pixels, wrong, 4)
+                check_fragment_results(pixels, wrong, counter)
+        for index in range(8):
+            wrong = list(counter)
+            wrong[index] ^= 1
+            with self.subTest(counter=index), self.assertRaises(ValueError):
+                check_fragment_results(pixels, output, tuple(wrong))
         with self.assertRaises(ValueError):
-            check_fragment_results(pixels, output, 3)
-        with self.assertRaises(ValueError):
-            check_fragment_results(pixels, [39, *output[2:], output[1]], 4)
+            check_fragment_results(pixels, [2407, *output[2:], output[1]], counter)
 
     def test_public_fragment_edge_helpers_and_fused_residuals(self):
         from native_sample_owner_oracle import gles32_fragment_pixel, gles32_stage_precision_pixel

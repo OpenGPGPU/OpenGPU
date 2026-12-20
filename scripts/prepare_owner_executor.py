@@ -222,6 +222,7 @@ INTERPOLATION_CHECKERS = (
     'userspace/tests/native_sample_essl/sample-qualifier-locations.frag',
     'userspace/tests/native_gl_vertex_resources.inc', 'userspace/tests/native_gl_uniform_blocks.inc',
     'userspace/tests/native_gl_vertex_fetch.inc', 'userspace/tests/native_gl_texture_builtins.inc',
+    'userspace/tests/native_gl_fragment_buffers.inc', 'scripts/native_fragment_buffer_oracle.py',
     'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc',
     'userspace/tests/native_gl_typed_mrt.inc',
     'userspace/tests/native_sample_essl/extended-multiply.vert', 'userspace/tests/native_sample_essl/typed-rgb.frag',

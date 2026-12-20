@@ -535,6 +535,11 @@ class ExecutorTests(unittest.TestCase):
         patch.object(q.builder, 'ADAPTER', source / 'scripts/flashsim_native').start()
         return self.fixture(kind, q.SAMPLE_PROFILE)
 
+    def test_public_graphics_producer_binds_fragment_buffer_sources(self):
+        files = q.checker_files('native-sample', q.SAMPLE_INTERPOLATION_PROFILE)
+        self.assertIn('userspace/tests/native_gl_fragment_buffers.inc', files)
+        self.assertIn('scripts/native_fragment_buffer_oracle.py', files)
+
     def test_graphics_sample_exact_factory_driver_and_mandatory_producer_closure(self):
         kind='native-sample-graphics';path,record=self.sample_fixture(kind)
         self.assertEqual(path,self.out/'executors'/kind/'qualification.json')
