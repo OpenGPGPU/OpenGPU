@@ -9,9 +9,15 @@ import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 
-private class GraphicsImageRouterSystemHarness(atomic: Boolean = false, buffers: Boolean = false) extends Module {
+private class GraphicsImageRouterSystemHarness(
+    atomic: Boolean = false,
+    buffers: Boolean = false,
+    fullCapacity: Boolean = false
+) extends Module {
   private val cus = if (buffers) 2 else 1
-  private val config = GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
+  private val config =
+    if (fullCapacity) GpuConfig(lanes = 16, warps = 8, l2Sets = 8, l2Ways = 2)
+    else GpuConfig(lanes = 4, warps = 2, l2Sets = 8, l2Ways = 2)
   private val gpu = Module(
     new GpuSystem(
       config,
