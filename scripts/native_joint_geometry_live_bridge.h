@@ -104,8 +104,10 @@ void joint_geometry_feedback_live_run(struct native_kernel_session *, unsigned s
 void joint_geometry_feedback_live_cleanup(struct native_kernel_session *);
 void joint_geometry_live_export(struct native_kernel_session *,const char *directory);
 enum joint_continuation_mode {
-    JOINT_CONTINUE_NORMAL, JOINT_CONTINUE_READ_FAULT, JOINT_CONTINUE_CANCEL
+    JOINT_CONTINUE_NORMAL, JOINT_CONTINUE_READ_FAULT, JOINT_CONTINUE_CANCEL, JOINT_CONTINUE_GL_CANCEL
 };
+struct drm_opengpu_context_reset;
+int joint_geometry_context_reset(struct native_kernel_session *, struct drm_opengpu_context_reset *);
 void joint_geometry_live_continuation_draw(struct native_kernel_session *, const char *directory,
     unsigned record, enum joint_continuation_mode mode);
 void joint_geometry_live_finish(struct native_kernel_session *, unsigned count);
