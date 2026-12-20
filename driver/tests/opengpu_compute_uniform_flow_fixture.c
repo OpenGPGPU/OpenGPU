@@ -794,7 +794,8 @@ static void counter_source_cases(struct drm_device *drm,struct drm_file *file,
         case 13:source.dma_addr=0xfffff000;break;case 14:source.dma_addr++;break;case 15:source.size--;break;
         case 16:request.resources.resources.counter.count=8;break;
         case 17:request.resources.resources.resource_flags|=OPENGPU_COMPUTE_UNIFORM_RESOURCE_COUNTERS;break;
-        case 18:request.resources.resources.resource_flags|=8;break;
+        /* Bit 3 would select a larger checked view, not an unknown flag. */
+        case 18:request.resources.resources.resource_flags|=1u<<31;break;
         case 19:request.resources.version=2;break;case 20:request.resources.pad[1]=1;break;
         case 21:request.resources.blocks[0].handle=51;break;
         case 22:rf->handles[51]=texture->object;break;
@@ -855,7 +856,7 @@ static void counter_source_cases(struct drm_device *drm,struct drm_file *file,
         switch(bad) {
         case 0:wrong.resources.blocks[0].handle=2;break;case 1:wrong.resources.defaults.bytes=4;break;
         case 2:wrong.resources.version=0;break;case 3:wrong.resources.pad[0]=1;break;
-        case 4:wrong.resources.resources.resource_flags|=8;break;
+        case 4:wrong.resources.resources.resource_flags|=1u<<31;break;
         case 5:wrong.resources.resources.counter.slot=38;break;
         case 6:wrong.resources.resources.resource_flags&=~OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES;break;
         }
@@ -1114,7 +1115,8 @@ int main(void)
         case 6:request.blocks[0].offset=UINT64_MAX-3;break;case 7:request.blocks[0].offset=16384;break;
         case 8:request.blocks[0].offset=1;break;case 9:request.blocks[0].handle=63;break;
         case 10:request.defaults=(struct drm_opengpu_compute_uniform_view){.handle=2,.bytes=4100};break;
-        case 11:request.resources.resource_flags=8;break;case 12:request.resources.launch.flags=8;break;
+        case 11:request.resources.resource_flags=OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS;break;
+        case 12:request.resources.launch.flags=1u<<31;break;
         case 13:request.resources.launch.in_syncobj=63;break;case 14:input.error=-EIO;break;
         case 15:wait_error=-ETIMEDOUT;break;case 16:gpu.hw.compute_uniform_transport=false;break;
         case 17:objects[2].import_attach=&objects[2];break;case 18:objects[2].resv=objects[1].resv;break;
