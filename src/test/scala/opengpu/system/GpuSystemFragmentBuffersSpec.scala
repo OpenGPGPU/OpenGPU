@@ -19,7 +19,8 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
   }
 
   it should "retain two routed fragment publications and deny unrelated shader tasks on the same CUs" in {
-    simulate(new GraphicsImageRouterSystemHarness(buffers = true)) { d =>
+    val linkedWords = sys.props.get("opengpu.linkedFragmentBufferWords")
+    simulate(new GraphicsImageRouterSystemHarness(buffers = true, fullCapacity = linkedWords.isDefined)) { d =>
       val gpu = d.io.system
       zero(d.io)
       d.io.blockLaunch.poke(true.B)
@@ -63,30 +64,38 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
       def dataBase(client: Int): Int = tableBase(client) + 0x1000
       def counterBase(client: Int): Int = tableBase(client) + 0x2000
       def initial(client: Int): Int = 100 + client * 100
+      def payload(client: Int): Int = 0x20000 + client * 0x10000
+      def descriptor(
+          address: Int,
+          base: Int,
+          size: Int,
+          generation: Int,
+          binding: Int = 0,
+          writable: Boolean = true
+      ): Unit = {
+        val words = Seq[BigInt](
+          StorageDescriptorLayout.magic,
+          64,
+          1,
+          7,
+          11,
+          generation,
+          binding,
+          1,
+          1,
+          if (writable) 1 else 0,
+          base,
+          base + size,
+          0,
+          base,
+          base + math.max(64, size),
+          0
+        )
+        words.zipWithIndex.foreach { case (v, i) => put(address + i * 4, v) }
+      }
       for (client <- 0 until 2) {
-        def descriptor(address: Int, base: Int, size: Int): Unit = {
-          val words = Seq[BigInt](
-            StorageDescriptorLayout.magic,
-            64,
-            1,
-            7,
-            11,
-            13 + client,
-            0,
-            1,
-            1,
-            1,
-            base,
-            base + size,
-            0,
-            base,
-            base + math.max(64, size),
-            0
-          )
-          words.zipWithIndex.foreach { case (v, i) => put(address + i * 4, v) }
-        }
-        descriptor(tableBase(client), dataBase(client), 128)
-        descriptor(tableBase(client) + 256, counterBase(client), 32)
+        descriptor(tableBase(client), dataBase(client), 128, 13 + client)
+        descriptor(tableBase(client) + 256, counterBase(client), 32, 13 + client)
         put(dataBase(client) + 72, initial(client))
         put(counterBase(client) + 12, initial(client) + 50)
       }
@@ -110,7 +119,11 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
           }
           val trap = d.io.clients(i).trap
           if (trap.valid.peek().litToBoolean) {
-            assert(allowTrap && i == 0)
+            val event = trap.bits.event
+            assert(
+              allowTrap && i == 0,
+              s"client=$i pc=${event.pc.peek().litValue.toString(16)} cause=${event.cause.peek().litValue}"
+            )
             trap.bits.taskId.expect(3.U)
             traps += 1
           }
@@ -164,7 +177,9 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
           mismatch: Boolean = false,
           disable: Boolean = false,
           mismatchedImage: Boolean = false,
-          helpers: Int = 0
+          helpers: Int = 0,
+          linked: Boolean = false,
+          forged: Boolean = false
       ): Unit = {
         val port = d.io.clients(client)
         port.imageTask.get.stage.poke(stage.U)
@@ -178,7 +193,7 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
         image.table.identity.generation.poke(19.U)
         val tasks = port.fragmentBuffers.get
         def bind(t: StorageDescriptorTable, offset: Int, bytes: Int, generation: Int): Unit = {
-          val address = tableBase(client) + offset
+          val address = tableBase(client) + offset + (if (forged) 0x800 else if (linked) 0x400 else 0)
           t.version.poke(1.U)
           t.base.poke(address.U)
           t.limit.poke((address + bytes).U)
@@ -188,13 +203,14 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
         }
         tasks.storage.enabled.poke((!counterOnly && !disable).B)
         tasks.counter.enabled.poke((!disable).B)
-        val generation = if (stale) 17 else 13 + client
+        val generation = if (stale) 17 else if (forged) 33 else if (linked) 23 + client else 13 + client
         bind(tasks.storage.table, 0, 256, generation)
         bind(tasks.counter.table, 256, 64, if (mismatch) 19 else generation)
         port.launch.bits.commandId.poke(3.U)
         val q = port.launch.bits.launch
         q.invocations.helpers.poke(helpers.U)
-        q.kernelPc.poke((if (counterOnly) 0x2000 else 0x1000).U)
+        q.kernelPc.poke((if (linked) 0x3000 else if (counterOnly) 0x2000 else 0x1000).U)
+        q.kernargAddress.poke((if (linked) payload(client) else 0).U)
         for (i <- 0 until 3) {
           q.gridSize(i).poke(1.U)
           q.localSize(i).poke((if (i == 0) 4 else 1).U)
@@ -290,6 +306,66 @@ class GpuSystemFragmentBuffersSpec extends AnyFlatSpec {
         assert(get(dataBase(0) + 72, 4) == 118)
         assert(get(counterBase(0) + 12, 4) == 160)
         if (mask == 15) assert(writes == previous)
+      }
+      // Optional Mesa-linked ABI4 shader. Keep its original instructions,
+      // including all four color channels and the epilogue control array.
+      linkedWords.foreach { path =>
+        val words = java.nio.file.Files.readAllLines(java.nio.file.Paths.get(path))
+        require(words.size > 0 && words.size <= 512)
+        for (i <- 0 until words.size) {
+          require(words.get(i).matches("[0-9a-f]{8}"))
+          put(0x3000 + i * 4, BigInt(words.get(i), 16))
+        }
+        def src(i: Int): Int = tableBase(i) + 0x3000
+        def dst(i: Int): Int = src(i) + 256
+        def counter(i: Int): Int = src(i) + 512
+        def addend(i: Int): Int = i + 3
+        for (i <- 0 until 2) {
+          val base = tableBase(i) + 0x400
+          descriptor(base, src(i), 4, 23 + i, writable = false)
+          descriptor(base + 64, dst(i), 20, 23 + i, binding = 1)
+          descriptor(base + 256, counter(i), 32, 23 + i)
+          put(src(i), addend(i))
+          put(dst(i), initial(i))
+          put(counter(i) + 12, 0)
+        }
+        // Test a distinct, immutable publication with the wrong binding identity.
+        val badTable = tableBase(0) + 0x800
+        descriptor(badTable, src(0), 4, 33, writable = false)
+        descriptor(badTable + 64, dst(0), 20, 33, binding = 0)
+        descriptor(badTable + 256, counter(0), 32, 33)
+        allowTrap = true
+        denied(submit(0, linked = true, forged = true))
+        allowTrap = false
+        both = false
+        d.io.blockLaunch.poke(true.B)
+        submit(0, linked = true)
+        submit(1, linked = true)
+        d.io.blockLaunch.poke(false.B)
+        val firstLinked = retire(success = true)
+        assert(retire(success = true) != firstLinked)
+        drain()
+        assert(both)
+        for (i <- 0 until 2) {
+          val guards = BigInt("a5" * 60, 16)
+          assert(get(src(i), 4) == addend(i) && get(src(i) + 4, 60) == guards)
+          assert(get(dst(i), 4) == initial(i) + 4 * addend(i))
+          assert(get(dst(i) + 20, 44) == BigInt("a5" * 44, 16))
+          assert(get(counter(i), 12) == BigInt("a5" * 12, 16))
+          assert(get(counter(i) + 12, 4) == 4 && get(counter(i) + 16, 48) == BigInt("a5" * 48, 16))
+          def result(array: Int, lane: Int): BigInt = get(payload(i) + 4 * (array * 128 + lane), 4)
+          val lanes = 0 until 4
+          assert(lanes.map(result(73, _)).sorted == lanes.map(l => initial(i) + l * addend(i)))
+          assert(lanes.map(result(74, _)).sorted == lanes)
+          for (lane <- lanes) {
+            val index = result(74, lane).toInt
+            assert(result(72, lane) == addend(i) && result(75, lane) == 1 && result(89, lane) == 5)
+            assert(get(dst(i) + 4 + index * 4, 4) == result(73, lane))
+          }
+          for (array <- Seq(72, 73, 74, 75, 89))
+            assert(get(payload(i) + array * 512 + 16, 496) == BigInt("a5" * 496, 16))
+        }
+        info(s"Linked fragment buffer execution passed on both CUs with ${words.size} words")
       }
     }
   }
