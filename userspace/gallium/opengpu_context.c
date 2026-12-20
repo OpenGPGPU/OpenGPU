@@ -7963,8 +7963,8 @@ int opengpu_pipe_set_fragment_buffer_bounds(struct pipe_context *pipe, int enabl
     return 0;
 }
 
-/* Only version 5/6 submits call this. A one-shot request may strengthen
- * the context policy without affecting subsequent draws. */
+/* Versions 5 through 8 share this control for storage and counters.
+ * A one-shot request may strengthen the context policy for this draw. */
 int opengpu_native_fragment_buffer_flags(struct pipe_context *pipe, bool bounded, uint32_t *flags)
 {
     if (!pipe || !flags) { errno = EINVAL; return -1; }
