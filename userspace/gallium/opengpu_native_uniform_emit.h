@@ -60,6 +60,15 @@ struct opengpu_native_ordinary_fragment {
     unsigned advanced_blend_modes;
     struct opengpu_native_sampler_bindings samplers;
 };
+/* Private GIR2 compiler entry. Masks describe statically named native
+ * slots, not a grant to access an unbound or out-of-range view. */
+struct opengpu_native_fragment_buffer_usage {
+    uint32_t reads, writes, atomics;
+    uint32_t counter_reads, counter_writes;
+};
+int opengpu_native_fragment_uniform_compile_buffers(const void *tokens,unsigned token_words,unsigned version,
+    bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *,
+    struct opengpu_native_fragment_buffer_usage *);
 int opengpu_native_fragment_uniform_compile_ordinary(const void *tokens,unsigned token_words,unsigned version,
     bool fragment_interpolation,uint64_t center_inputs,struct opengpu_native_ordinary_fragment *);
 struct opengpu_native_tess_texture_link;

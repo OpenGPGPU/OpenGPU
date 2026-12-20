@@ -4,6 +4,7 @@
 #include "pipe/p_defines.h"
 #include "tgsi/tgsi_parse.h"
 #include "opengpu_buffer_views.h"
+#include "opengpu_buffer_tgsi.h"
 #include "opengpu_native_texture_tgsi.h"
 #include "opengpu_shared_own_proof.h"
 #include "opengpu_shader_validator.h"
@@ -91,24 +92,6 @@ static const struct fp_operation *compute_fp_operation(unsigned opcode)
 static bool filtered_texture_opcode(unsigned opcode)
 {
     return opcode == TGSI_OPCODE_TEX || opcode == TGSI_OPCODE_TXL || opcode == TGSI_OPCODE_TXL2;
-}
-
-/* Existing checked storage word RMW operation IDs, not global pointer AMOs. */
-static int storage_atomic_operation(unsigned op)
-{
-    switch(op) {
-    case TGSI_OPCODE_ATOMXCHG: return 0;
-    case TGSI_OPCODE_ATOMUADD: return 1;
-    case TGSI_OPCODE_ATOMXOR: return 2;
-    case TGSI_OPCODE_ATOMOR: return 3;
-    case TGSI_OPCODE_ATOMAND: return 4;
-    case TGSI_OPCODE_ATOMIMIN: return 5;
-    case TGSI_OPCODE_ATOMIMAX: return 6;
-    case TGSI_OPCODE_ATOMUMIN: return 7;
-    case TGSI_OPCODE_ATOMUMAX: return 8;
-    case TGSI_OPCODE_ATOMCAS: return 9;
-    default: return -1;
-    }
 }
 
 static void word(struct build *b, uint32_t insn)
@@ -209,7 +192,7 @@ static int packets(const struct tgsi_token *t, bool linked, bool *sampler_array,
                 (insn.Saturate && (!fp || fp->form == FP_TO_INTEGER || fp->form == FP_COMPARE)) ||
                 insn.NumDstRegs > 1 ||
                 insn.NumSrcRegs > (fp ? fp->sources : insn.Opcode == TGSI_OPCODE_ATOMCAS ? 4u :
-                    storage_atomic_operation(insn.Opcode) >= 0 || insn.Opcode == TGSI_OPCODE_UCMP ? 3u :
+                    opengpu_storage_atomic_operation(insn.Opcode) >= 0 || insn.Opcode == TGSI_OPCODE_UCMP ? 3u :
                     gather_instruction || filtered_instruction ? texture_sources : 2u)) return -1;
             if (n > end - pos) return -1;
             q = pos + 1;
@@ -1275,18 +1258,18 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         return texture_gather(b, in);
     if (op == TGSI_OPCODE_TXF || op == TGSI_OPCODE_TXF_LZ || op == TGSI_OPCODE_TXQ || filtered_texture_opcode(op))
         return texture(b, in);
-    if ((op == TGSI_OPCODE_LOAD || storage_atomic_operation(op) >= 0) &&
+    if ((op == TGSI_OPCODE_LOAD || opengpu_storage_atomic_operation(op) >= 0) &&
         in->Src[0].Register.File == TGSI_FILE_HW_ATOMIC)
         return atomic_counter(b, in);
     if ((mem || op == TGSI_OPCODE_RESQ) &&
         (op == TGSI_OPCODE_STORE ? d->File : in->Src[0].Register.File) == TGSI_FILE_IMAGE)
         return image(b, in);
-    if(storage_atomic_operation(op)>=0 && in->Src[0].Register.File == TGSI_FILE_IMAGE)
-        return image_atomic(b,in,(unsigned)storage_atomic_operation(op));
-    if(storage_atomic_operation(op)>=0 && in->Src[0].Register.File == TGSI_FILE_MEMORY)
-        return shared_atomic(b,in,(unsigned)storage_atomic_operation(op));
-    if(storage_atomic_operation(op)>=0)
-        return storage_atomic(b,in,(unsigned)storage_atomic_operation(op));
+    if(opengpu_storage_atomic_operation(op)>=0 && in->Src[0].Register.File == TGSI_FILE_IMAGE)
+        return image_atomic(b,in,(unsigned)opengpu_storage_atomic_operation(op));
+    if(opengpu_storage_atomic_operation(op)>=0 && in->Src[0].Register.File == TGSI_FILE_MEMORY)
+        return shared_atomic(b,in,(unsigned)opengpu_storage_atomic_operation(op));
+    if(opengpu_storage_atomic_operation(op)>=0)
+        return storage_atomic(b,in,(unsigned)opengpu_storage_atomic_operation(op));
     if (i->Texture) return -1;
     if (mem) {
         if ((op == TGSI_OPCODE_LOAD ? in->Src[0].Register.File : d->File) == TGSI_FILE_MEMORY)
@@ -1793,7 +1776,7 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
             const struct tgsi_full_instruction *full = &p.FullToken.FullInstruction;
             const struct tgsi_instruction *in = &full->Instruction;
             unsigned position = p.Position - in->NrTokens - 1;
-            if(in->NumSrcRegs && storage_atomic_operation(in->Opcode)>=0 &&
+            if(in->NumSrcRegs && opengpu_storage_atomic_operation(in->Opcode)>=0 &&
                 full->Src[0].Register.File==TGSI_FILE_IMAGE)compact_images=1;
             if(in->Opcode==TGSI_OPCODE_ATOMXCHG && in->Memory && in->NumSrcRegs &&
                 full->Src[0].Register.File==TGSI_FILE_IMAGE && full->Memory.Format==PIPE_FORMAT_R32_FLOAT)
