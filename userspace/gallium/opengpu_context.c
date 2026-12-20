@@ -8783,8 +8783,13 @@ int opengpu_native_fragment_buffer_sources(struct pipe_context *pipe,
     /* Gallium has one context-wide HW atomic binding. The storage slots
      * above are independent from the compute stage's storage array. */
     if (counters) {
+        /* Version 2 checks each index against the actual bound words.
+         * A short view must never acquire the declared array's extent. */
         if (ctx->cs_counter_error || !ctx->cs_counter.buffer || ctx->cs_counter.buffer_size > 32 ||
-            (counters >> (ctx->cs_counter.buffer_size / 4))) { errno = EINVAL; return -1; }
+            (!ctx->fragment_buffer_bounds && (counters >> (ctx->cs_counter.buffer_size / 4)))) {
+            errno = EINVAL;
+            return -1;
+        }
         result->counter = fragment_view(&ctx->cs_counter);
         if (!result->counter.handle) { errno = EINVAL; return -1; }
     }
@@ -9024,7 +9029,7 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (counter_mask) {
         if (counter_mask != 1 || ctx->cs_counter_error || !ctx->cs_counter.buffer ||
             !pipe_opengpu_screen_compute_counter_source(screen) ||
-            ctx->cs_counter.buffer_size < ctx->cs->program.counter_bytes) goto invalid;
+            (!ctx->cs_buffer_bounds && ctx->cs_counter.buffer_size < ctx->cs->program.counter_bytes)) goto invalid;
         counter_view.resource = opengpu_resource(ctx->cs_counter.buffer)->gpu;
         counter_view.offset = ctx->cs_counter.buffer_offset;
         counter_view.bytes = ctx->cs_counter.buffer_size;
