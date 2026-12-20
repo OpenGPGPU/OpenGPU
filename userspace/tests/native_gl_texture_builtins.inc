@@ -2849,6 +2849,68 @@ static void check_renderbuffer_limits(void)
     assert(glGetError() == GL_NO_ERROR);
 }
 
+/* The compute limits must not grant fragment programs access to the
+ * compute-only storage, image and counter descriptors. */
+static void check_graphics_storage_limits(struct st_manager *manager)
+{
+    static const struct {
+        enum pipe_shader_type stage;
+        GLenum ssbo, image, counters, buffers;
+    } limits[] = {
+        {PIPE_SHADER_VERTEX, GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS, GL_MAX_VERTEX_IMAGE_UNIFORMS,
+         GL_MAX_VERTEX_ATOMIC_COUNTERS, GL_MAX_VERTEX_ATOMIC_COUNTER_BUFFERS},
+        {PIPE_SHADER_TESS_CTRL, GL_MAX_TESS_CONTROL_SHADER_STORAGE_BLOCKS_OES, GL_MAX_TESS_CONTROL_IMAGE_UNIFORMS_OES,
+         GL_MAX_TESS_CONTROL_ATOMIC_COUNTERS_OES, GL_MAX_TESS_CONTROL_ATOMIC_COUNTER_BUFFERS_OES},
+        {PIPE_SHADER_TESS_EVAL, GL_MAX_TESS_EVALUATION_SHADER_STORAGE_BLOCKS_OES, GL_MAX_TESS_EVALUATION_IMAGE_UNIFORMS_OES,
+         GL_MAX_TESS_EVALUATION_ATOMIC_COUNTERS_OES, GL_MAX_TESS_EVALUATION_ATOMIC_COUNTER_BUFFERS_OES},
+        {PIPE_SHADER_GEOMETRY, GL_MAX_GEOMETRY_SHADER_STORAGE_BLOCKS_OES, GL_MAX_GEOMETRY_IMAGE_UNIFORMS_OES,
+         GL_MAX_GEOMETRY_ATOMIC_COUNTERS_OES, GL_MAX_GEOMETRY_ATOMIC_COUNTER_BUFFERS_OES},
+        {PIPE_SHADER_FRAGMENT, GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, GL_MAX_FRAGMENT_IMAGE_UNIFORMS,
+         GL_MAX_FRAGMENT_ATOMIC_COUNTERS, GL_MAX_FRAGMENT_ATOMIC_COUNTER_BUFFERS},
+        {PIPE_SHADER_COMPUTE, GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, GL_MAX_COMPUTE_IMAGE_UNIFORMS,
+         GL_MAX_COMPUTE_ATOMIC_COUNTERS, GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS},
+    };
+    const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS, PIPE_SHADER_CAP_MAX_SHADER_IMAGES,
+        PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS};
+    const GLint compute[] = {4, 4, 8, 1};
+    struct pipe_screen *screen = manager->screen;
+    for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
+        const GLenum names[] = {limits[i].ssbo, limits[i].image, limits[i].counters, limits[i].buffers};
+        for (unsigned j = 0; j < ARRAY_SIZE(caps); ++j) {
+            const GLint expected = limits[i].stage == PIPE_SHADER_COMPUTE ? compute[j] : 0;
+            assert(screen->get_shader_param(screen, limits[i].stage, caps[j]) == expected);
+            gl_require_integer(names[j], expected);
+        }
+    }
+    const struct {
+        const char *declaration, *read, *error;
+    } cases[] = {
+        {"layout(std430,binding=0) readonly buffer Data { uint value; };", "value",
+         "fragment shader storage blocks"},
+        {"layout(r32ui,binding=0) readonly uniform highp uimage2D inputImage;",
+         "imageLoad(inputImage,ivec2(0)).x", "fragment shader image uniforms"},
+        {"layout(binding=0,offset=0) uniform highp atomic_uint counter;",
+         "atomicCounter(counter)", "fragment shader atomic counters"},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+        char text[GL_BLOCK_SHADER_BYTES];
+        append_block_source(text, 0, "#version 310 es\nprecision highp int; %s"
+            "layout(location=0) out uint result; void main(){result=%s;}", cases[i].declaration, cases[i].read);
+        const GLuint pair[] = {
+            compile_gl_shader(GL_VERTEX_SHADER, "#version 310 es\nvoid main(){gl_Position=vec4(0.0);}"),
+            compile_gl_shader(GL_FRAGMENT_SHADER, text),
+        };
+        check_stage_output_program(pair, ARRAY_SIZE(pair), cases[i].error);
+    }
+    const GLuint cs = compile_gl_shader(GL_COMPUTE_SHADER,
+        "#version 310 es\nlayout(local_size_x=1) in;"
+        "layout(std430,binding=0) buffer Data { uint value; };"
+        "layout(r32ui,binding=0) readonly uniform highp uimage2D inputImage;"
+        "layout(binding=0,offset=0) uniform highp atomic_uint counter;"
+        "void main(){value=imageLoad(inputImage,ivec2(0)).x+atomicCounter(counter);}");
+    check_stage_output_program(&cs, 1, NULL);
+}
+
 /* Public resource-limit queries on the combined ES 3.1 profile. */
 static int public_es31_resource_limits(const char *graphics_profile, const char *compute_profile)
 {
@@ -2957,6 +3019,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
     }
+    check_graphics_storage_limits(&manager);
     check_stage_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();
