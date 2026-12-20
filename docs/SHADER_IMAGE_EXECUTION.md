@@ -399,7 +399,8 @@ without a write. A subsequent counter task succeeded. Helper lanes read
 storage but only real lanes updated memory. An all-helper group issued no writes.
 
 The option defaults off. These checks cover the supplied tasks and tile draw
-admission. Native memory publication, Linux submission and public fragment
+admission. The [native host](#native-fragment-buffer-submission) also checks
+the published tables before launch. Linux submission and public fragment
 limits require separate qualification.
 
 ```sh
