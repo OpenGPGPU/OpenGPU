@@ -79,12 +79,12 @@ sbt -J-Xmx3G -J-XX:ActiveProcessorCount=2 -Dopengpu.simJobs=1 \
 
 The real-CU rendering qualification runs locally, outside PR/nightly budgets.
 One unchanged pipeline executes early-disabled and early-enabled 8x8 passes at
-1x and 4x MSAA. Six draws per pass cover a full occluder, depth failure with
+1x, 2x and 4x MSAA. Six draws per pass cover a full occluder, depth failure with
 stencil updates, discard, depth override, a global-memory side effect and partial
 coverage/helper lanes. Canonical color/depth/stencil words and logical sample
-retirements match. Each full occluded draw removes eight actual shader launches
-and 64 shaded lanes; unsafe shaders still execute. Uniform tails use immutable
-scratch views per draw/pass rather than direct mutation of cached backing data.
+retirements match. At each sample count the completely occluded draw rejected
+16 quads and removed eight shader launches and 64 shaded lanes. Unsafe shaders
+still execute. Each draw uses an immutable scratch view for its uniform tail.
 
 ```sh
 sbt -J-Xmx3G -J-XX:ActiveProcessorCount=2 -Dopengpu.simJobs=1 \
