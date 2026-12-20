@@ -76,6 +76,8 @@ static int reloc(struct opengpu_private_snapshot *o,u32 from,u64 offset,u32 word
         limit?OPENGPU_PRIVATE_SNAPSHOT_LIMIT33:OPENGPU_PRIVATE_SNAPSHOT_VA32);
 }
 
+#include "opengpu_native_fragment_buffers.inc"
+
 static int validate_draw_feedback(const struct opengpu_native_feedback_source *feedback,
     const struct drm_opengpu_native_program_view *program, const void *draw,
     const struct opengpu_native_job_copy *copy)
@@ -240,6 +242,17 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
         if(p->fragment_uniforms.active_mask || p->fragment_uniforms.defaults.handle)
             put(f,F(FRAGMENT_UNIFORMS_VERSION),1);
     }
+    if(s->fragment_buffers){
+        bool used=false;
+        for(i=0;i<state_count;++i){
+            unsigned char *f=states+(size_t)i*512;
+            if(!opengpu_native_fragment_buffers_active(&s->fragment_buffers[i]))continue;
+            if(!first[i] || get(f,F(FRAGMENT_EARLYDEPTHSAFE)))goto done;
+            put(f,F(IMAGE_VERSION),OPENGPU_FRAGMENT_PUBLICATION_VERSION);
+            used=true;
+        }
+        if(!used)goto done;
+    }
     if(s->direct_textures){
         struct opengpu_native_job_copy callbacks=*copy;
         ret=opengpu_native_draw_texture_snapshot_append(owner,s->direct_textures,
@@ -320,6 +333,8 @@ int opengpu_native_job_snapshot_build(struct opengpu_private_snapshot *owner,
             F(FRAGMENT_UNIFORMS_ADDRESS),roots.segment,roots.root_offset[1],false);
         if(!ret && fragment_textures)ret=reloc(owner,state_segment,(u64)p->state_handle*512,
             F(FRAGMENT_RESOURCES_ADDRESS),texture_roots.segments[fragment],0,false);
+        if(!ret && get(f,F(IMAGE_VERSION)))
+            ret=native_fragment_buffers_append(owner,copy,s,p->state_handle,state_segment);
         if(ret)goto done;
     }
     ret=(s->layered?opengpu_native_frame_snapshot_append_layered_complete:opengpu_native_frame_snapshot_append_complete)(owner,s->frame,state_segment,s->states_bytes,
