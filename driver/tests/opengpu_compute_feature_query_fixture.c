@@ -44,6 +44,18 @@ int main(void)
     struct opengpu_device gpu={0};struct drm_device drm={.dev=&gpu};struct drm_file file={0};
     struct drm_opengpu_param p={.param=OPENGPU_PARAM_DRIVER_FEATURES};
     _Static_assert(OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 == (1u << 25), "GCR1 bounds");
+    _Static_assert(OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS==13 && OPENGPU_GRAPHICS_UNIFORM_BOUNDS==1,
+        "graphics uniform bounds ABI");
+    p.param=OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS;
+    for(unsigned bits=0;bits<16;bits++){
+        gpu.mmu.enabled=!!(bits&1);
+        gpu.hw.native_descriptor_preflight=!!(bits&2);
+        gpu.hw.native_sources.available=!!(bits&4);
+        gpu.hw.native_sources.uniform_bounds=!!(bits&8);
+        p.value=99;
+        assert(!opengpu_compute_get_param_ioctl(&drm,&p,&file) && p.value==(bits==15));
+    }
+    gpu=(struct opengpu_device){0};
     p.param=OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS;
     for (unsigned bits=0;bits<512;bits++) {
         gpu.hw.compute_resource_flags =

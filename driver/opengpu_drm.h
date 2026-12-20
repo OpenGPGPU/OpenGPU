@@ -221,6 +221,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES 11u
 /* One when COMPUTE_BUFFER_BOUNDS is available for compute launches. */
 #define OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS 12u
+/* Private graphics block reads support the per-submission flag below. */
+#define OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS 13u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
@@ -844,6 +846,10 @@ struct drm_opengpu_native_draw_plan {
     struct drm_opengpu_compute_uniform_view bindings[OPENGPU_NATIVE_VERTEX_BINDINGS];
     struct drm_opengpu_compute_uniform_view indices, indirect, vertex_scratch;
 };
+/* Native binned, protected tessellation and joint submission flags.
+ * Only aligned loads outside a valid uniform block view return zero. */
+#define OPENGPU_GRAPHICS_UNIFORM_BOUNDS (1u << 0)
+
 /* Explicit protected GNJ2/GNF3/GNY2 graph. The version-1 plan stays 792
  * bytes and all its reserved/header rules are unchanged. Geometry metadata is
  * an inline one-time copy, not a nested userspace pointer or raw GPU address.

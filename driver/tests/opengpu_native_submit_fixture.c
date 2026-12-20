@@ -665,7 +665,8 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
 {
     u64 value=0;
     if(!p || !output || !p->limits.available || p->missing)return -EINVAL;
-    if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
+    if(param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS) value=p->limits.uniform_bounds;
+    else if(param==OPENGPU_PARAM_DRIVER_FEATURES) {
         if (p->joint_geometry.available) {
             value = OPENGPU_DRIVER_FEATURE_TESS_JOINT_GEOMETRY;
             if (p->joint_geometry.checked_textures && p->checked_gather)
@@ -756,6 +757,7 @@ struct native_kernel_session *native_kernel_session_create_profile(uint32_t id,c
     s->profile=malloc(sizeof(*p));if(!s->profile){native_kernel_session_destroy(s);return NULL;}
     *s->profile=*p;s->gpu.hw.capabilities=p->capabilities;
     s->gpu.hw.native_sources.available=p->limits.available;
+    s->gpu.hw.native_sources.uniform_bounds=p->limits.uniform_bounds;
     s->gpu.hw.native_sources.capacity=p->limits.capacity;s->gpu.hw.native_sources.engines=p->limits.engines;
     s->gpu.hw.native_sources.frame=p->limits.frame;s->gpu.hw.native_advanced_blend_transport=p->advanced;
     if (opengpu_native_sample_center_coverage(&p->limits)) {
@@ -1216,6 +1218,9 @@ static void test_joint_geometry_submit(void)
         s->joint_geometry_profile=inputs.profile;s->context.vm.reserve_joint_lds=true;
         struct drm_opengpu_submit_tessellation_joint_geometry *request=&inputs.request;
         assert(native_kernel_submit_joint(s,&request->joint,NULL,NULL)==-EOPNOTSUPP);
+        request->joint.flags=1;
+        assert(native_kernel_submit_joint_geometry(s,request,NULL,NULL)==-EOPNOTSUPP && !s->head);
+        request->joint.flags=0;
         request->geometry_plans=0;
         assert(native_kernel_submit_joint_geometry(s,request,NULL,NULL)==-EINVAL);
         request->geometry_plans=(uintptr_t)&inputs.geometry;
@@ -1245,6 +1250,12 @@ static void test_joint_geometry_submit(void)
             assert(native_kernel_submit_joint_geometry(s,request,NULL,NULL)==-EINVAL);
             s->joint_geometry_profile.version=OPENGPU_JOINT_GEOMETRY_PROFILE_PIXEL_MASK_VERSION;
             s->joint_geometry_profile.geometry_pixel_mask=true;
+        }
+        if(domain==1){
+            s->gpu.hw.native_sources.uniform_bounds=true;
+            request->joint.flags=1;
+            inputs.geometry.uniforms.active_mask=1;
+            inputs.geometry.uniforms.blocks[0]=(struct drm_opengpu_compute_uniform_view){.handle=defaults,.offset=256,.bytes=16};
         }
         assert(!native_kernel_submit_joint_geometry(s,&inputs.request,NULL,NULL));
         assert(request->joint.fence_seqno!=0xfeed && s->sync[1].fence && gs->refs==2);
@@ -1461,9 +1472,54 @@ static void test_rejected_native_quarantine(void)
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
 }
 
+static void test_graphics_uniform_bounds(void)
+{
+    struct native_kernel_profile_word words[96],regs[5];
+    native_test_profile_words(words,regs);
+    for(unsigned i=0;i<96;i++)if(words[i].address==0x3ac)words[i].value=255;
+    struct native_kernel_profile *p=native_kernel_profile_create(words,96,regs,5);
+    u64 value=0;
+    assert(p && !native_kernel_profile_query(p,OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS,&value) && value==1);
+    struct native_kernel_session *s=native_kernel_session_create_profile(7,p);
+    native_kernel_profile_destroy(p);
+    assert(s && s->gpu.hw.native_sources.uniform_bounds);
+    test_next_handle=0;
+    u32 code=test_gem(s,4096).handle,defaults=test_gem(s,4096).handle,ubo=test_gem(s,4096).handle;
+    word(original_handle(s,code)->gem.vaddr,0,0x30500073u);
+    struct native_test_record draws[2];
+    for(unsigned i=0;i<2;i++) {
+        struct native_test_record *r=&draws[i];
+        test_record_init(s,r,code,defaults);
+        r->plan.vertex_uniforms.active_mask=1;
+        r->plan.vertex_uniforms.blocks[0]=(struct drm_opengpu_compute_uniform_view){.handle=ubo,.bytes=16};
+        r->plan.fragment_uniforms=r->plan.vertex_uniforms;
+        r->submit.flags=i?0:1;
+        assert(!native_kernel_submit(s,&r->submit,NULL,NULL));
+        r->submit.flags^=1;
+    }
+    for(unsigned i=0;i<2;i++) {
+        struct opengpu_sched_job *job=native_record(s,i);
+        u32 va,flag=i?0:128;
+        assert(!opengpu_private_snapshot_native_job_address(job->native_owner,job->native_job_segment,&va));
+        u32 draw=test_read_va(s,va+16*4),frame=test_read_va(s,va+21*4),state=test_read_va(s,frame+292*4);
+        u32 roots[]={test_read_va(s,draw+507*4),test_read_va(s,state+119*4)};
+        for(unsigned stage=0;stage<2;stage++){
+            u32 root=roots[stage];
+            assert(test_read_va(s,root)==(0x47555201u|flag) && test_read_va(s,root+8)==(1u|flag));
+            assert(test_read_va(s,root+24)==stage && test_read_va(s,root+28)==1);
+        }
+    }
+    for(unsigned i=0;i<2;i++){
+        assert(!native_kernel_run(s,0));
+        assert(!native_kernel_retire(s,0,0));
+    }
+    assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
+    test_next_handle=0;
+}
 int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
 {
     native_test_profile();
+    test_graphics_uniform_bounds();
     test_rejected_native_quarantine();
     test_reused_native_handle();
     struct native_kernel_session *s=native_kernel_session_create(7);assert(s);
@@ -1486,7 +1542,8 @@ int OPENGPU_NATIVE_SUBMIT_FIXTURE_MAIN(void)
     word(original_handle(s,defaults)->gem.vaddr,4,0x11223344u);
     struct native_test_record first,second;
     test_record_init(s,&first,code,defaults);test_record_init(s,&second,code,defaults);
-    first.submit.flags=1;assert(native_kernel_submit(s,&first.submit,NULL,NULL)==-EINVAL);
+    first.submit.flags=1;assert(native_kernel_submit(s,&first.submit,NULL,NULL)==-EOPNOTSUPP);
+    first.submit.flags=2;assert(native_kernel_submit(s,&first.submit,NULL,NULL)==-EINVAL);
     assert(first.submit.fence_seqno==0xfeed && !s->head && s->context.references==1);first.submit.flags=0;
     s->copy_error=1;assert(native_kernel_submit(s,&first.submit,NULL,NULL)==-EFAULT);s->copy_error=0;
     assert(native_kernel_original_refcount(s,code)==1 && !s->head);

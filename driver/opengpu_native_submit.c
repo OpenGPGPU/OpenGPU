@@ -486,6 +486,29 @@ out:
     return ret;
 }
 
+static int native_submission_flags(const struct opengpu_device *gpu, u32 flags)
+{
+    if (flags & ~OPENGPU_GRAPHICS_UNIFORM_BOUNDS)
+        return -EINVAL;
+    if ((flags & OPENGPU_GRAPHICS_UNIFORM_BOUNDS) &&
+        !opengpu_graphics_uniform_bounds_supported(&gpu->hw.native_sources,
+            gpu->hw.native_descriptor_preflight, gpu->mmu.enabled))
+        return -EOPNOTSUPP;
+    return 0;
+}
+
+static int native_create_owner(struct opengpu_sched_job *job, u32 flags)
+{
+    struct opengpu_private_snapshot *owner = opengpu_private_snapshot_create(job->gpu, job->context);
+
+    if (IS_ERR(owner))
+        return PTR_ERR(owner);
+    job->native_owner = owner;
+    if (flags & OPENGPU_GRAPHICS_UNIFORM_BOUNDS)
+        return opengpu_private_snapshot_enable_uniform_bounds(owner);
+    return 0;
+}
+
 int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_file *file)
 {
     struct drm_opengpu_submit_native_binned *args=data;
@@ -508,11 +531,14 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
     u32 i;
     int ret=-EINVAL;
     if(!args)return -EINVAL;
+    const u32 flags=args->flags;
+    const int flag_error=native_submission_flags(gpu,flags);
+    if(flag_error)return flag_error;
     textured=args->version==OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION;
     capturing=args->version==OPENGPU_NATIVE_LAYERED_FEEDBACK_SUBMIT_VERSION;
     layered=args->version==OPENGPU_NATIVE_LAYERED_SUBMIT_VERSION || textured || capturing;
     texture_pointer=textured?args->reserved[1]:0;
-    if((args->version!=1 && !layered) || args->flags || args->pad ||
+    if((args->version!=1 && !layered) || args->pad ||
         ((textured || capturing) ? !args->reserved[1] || !args->plan_count : !!args->reserved[1]) ||
         (layered?!args->reserved[0]:!!args->reserved[0]) ||
         args->plan_stride!=(layered?sizeof(struct drm_opengpu_native_layered_draw_plan):sizeof(struct drm_opengpu_native_draw_plan)) ||
@@ -660,8 +686,8 @@ int opengpu_native_binned_ioctl(struct drm_device *drm,void *data,struct drm_fil
         job=kzalloc(sizeof(*job),GFP_KERNEL);if(!job){ret=-ENOMEM;goto out_exec;}
     }
     job->gpu=gpu;job->context=context;job->vm=&context->vm;job->type=OPENGPU_SCHED_NATIVE_BINNED;
-    job->native_owner=opengpu_private_snapshot_create(gpu,context);
-    if(IS_ERR(job->native_owner)){ret=PTR_ERR(job->native_owner);job->native_owner=NULL;goto out_exec;}
+    ret=native_create_owner(job,flags);
+    if(ret)goto out_exec;
     ret=opengpu_native_job_snapshot_build(job->native_owner,&source,&copy,&job->native_job_segment);
     if(!ret)ret=opengpu_admission_native_lock(gpu);
     if(!ret){
@@ -825,7 +851,9 @@ static int protected_tessellation_submit_verified(struct drm_device *drm,
     if(!opengpu_protected_tessellation_profile_valid(&profile))return -EOPNOTSUPP;
     captured=*request;
     const struct opengpu_protected_tessellation_request *args=&captured;
-    if(args->version!=1 || args->flags || args->pad || args->reserved[0] || args->reserved[1] ||
+    const int flag_error=native_submission_flags(gpu,args->flags);
+    if(flag_error)return flag_error;
+    if(args->version!=1 || args->pad || args->reserved[0] || args->reserved[1] ||
         args->plan_stride!=sizeof(struct opengpu_protected_tessellation_plan) ||
         args->state_plan_stride!=sizeof(struct opengpu_protected_tessellation_state_plan) ||
         args->resource_stride!=sizeof(struct opengpu_native_frame_resource) ||
@@ -888,8 +916,8 @@ static int protected_tessellation_submit_verified(struct drm_device *drm,
     sources.producers_complete=true;
     job=kzalloc(sizeof(*job),GFP_KERNEL);if(!job){ret=-ENOMEM;goto out_exec;}
     job->gpu=gpu;job->context=context;job->vm=&context->vm;job->type=OPENGPU_SCHED_PROTECTED_TESSELLATION;
-    job->native_owner=opengpu_private_snapshot_create(gpu,context);
-    if(IS_ERR(job->native_owner)){ret=PTR_ERR(job->native_owner);job->native_owner=NULL;goto out_exec;}
+    ret=native_create_owner(job,args->flags);
+    if(ret)goto out_exec;
     ret=opengpu_protected_tessellation_build(job->native_owner,&source,&copy,&job->native_job_segment);
     if(!ret)ret=opengpu_admission_native_lock(gpu);
     if(!ret){
@@ -956,7 +984,7 @@ static int joint_capture_request(const struct drm_opengpu_submit_tessellation_jo
     u32 i, stride;
 
     if (args->version != OPENGPU_TESSELLATION_JOINT_SUBMIT_VERSION ||
-        args->flags || args->reserved[0] || args->reserved[1] ||
+        args->reserved[0] || args->reserved[1] ||
         !args->resource_count || args->resource_count > 27 ||
         args->invocation_count > args->range_count || (args->range_count && !args->state_count) ||
         (!args->range_count && (args->draw_count || args->invocation_count || args->state_count)) ||
@@ -1299,6 +1327,9 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
         return -EINVAL;
     args = geometry ? &geometry_args->joint : data;
     captured = *args;
+    ret = native_submission_flags(gpu, captured.flags);
+    if (ret)
+        return ret;
     if (geometry && captured.version == OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION) {
         if (!geometry_profile.checked_textures)
             return -EOPNOTSUPP;
@@ -1431,12 +1462,9 @@ static int native_joint_ioctl(struct drm_device *drm, void *data, struct drm_fil
     job->context = context;
     job->vm = &context->vm;
     job->type = OPENGPU_SCHED_PROTECTED_TESSELLATION;
-    job->native_owner = opengpu_private_snapshot_create(gpu, context);
-    if (IS_ERR(job->native_owner)) {
-        ret = PTR_ERR(job->native_owner);
-        job->native_owner = NULL;
+    ret = native_create_owner(job, captured.flags);
+    if (ret)
         goto out_exec;
-    }
     ret = geometry ? joint_build_geometry(job->native_owner, &source, records[JOINT_GEOMETRY_PLANS],
                        &geometry_profile, gpu, &copy, feedback, textures, &job->native_job_segment) :
         opengpu_protected_tessellation_joint_build(job->native_owner, &source, &copy, &job->native_job_segment);
