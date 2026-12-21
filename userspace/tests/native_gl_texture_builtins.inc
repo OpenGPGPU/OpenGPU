@@ -2249,14 +2249,18 @@ static int wait_public_geometry(unsigned handle, int *status)
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
     if (public_geometry_mode != JOINT_CONTINUE_NORMAL) {
-        joint_geometry_live_continuation_draw(session, sample_live_directory, 0, public_geometry_mode);
+        const unsigned index = sample_expected.waits;
+        assert(!index || (index == 1 && public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT));
+        joint_geometry_live_continuation_draw(session, sample_live_directory, index,
+                                              index ? JOINT_CONTINUE_NORMAL : public_geometry_mode);
     } else {
         joint_geometry_live_export(session, sample_live_directory);
         joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
     }
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == (joint_gl_timeout(public_geometry_mode) ? -ETIMEDOUT :
-                       public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED : 1));
+                       public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED :
+                       public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT && !sample_expected.waits ? -EIO : 1));
     ++sample_expected.waits;
     return 0;
 }
@@ -2274,23 +2278,26 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
             ++public_geometry_reset_queries;
         return 0;
     }
-    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY && !sample_expected.submits);
+    const unsigned index = sample_expected.submits;
+    const bool recovery = public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY &&
+           (!index || (recovery && index == 1 && sample_expected.waits == 1)));
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
-    if (public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER)
+    if (recovery || public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER)
         assert(request->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
                                         OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
     if (sample_live_directory) {
         char path[4096];
-        const int path_length = snprintf(path, sizeof(path), "%s/original-inputs.json",
-                                         sample_live_directory);
+        const int path_length = snprintf(path, sizeof(path), "%s/%s-inputs.json",
+                                         sample_live_directory, index ? "retry" : "original");
         assert(path_length > 0 && (size_t)path_length < sizeof(path));
         FILE *layout = fopen(path, "wx");
         assert(layout);
         const struct opengpu_native_frame_resource *resources =
             (const void *)(uintptr_t)request->joint.resources;
         fprintf(layout, "{\"context\":%u,\"cpuPreflight\":false,\"galliumInputs\":true,"
-            "\"ordinaryDraw\":true,\"records\":[{\"record\":0,\"domain\":1,\"pass\":1,"
-            "\"generation\":1,\"images\":[", public_geometry_context_id);
+            "\"ordinaryDraw\":true,\"records\":[{\"record\":%u,\"domain\":1,\"pass\":%u,"
+            "\"generation\":%u,\"images\":[", public_geometry_context_id, index, index + 1, index + 1);
         unsigned image_index = 0;
         for (unsigned r = 0; r < request->joint.resource_count; ++r) {
             if (resources[r].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
@@ -2312,7 +2319,7 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         assert(source);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
-        write_code(&shader, 0, sample_live_directory);
+        write_code(&shader, index, sample_live_directory);
         opengpu_native_five_source_destroy(source);
     }
     assert(request && !native_kernel_syncobj_register(session, request->joint.out_syncobj));
@@ -2642,6 +2649,29 @@ static void check_lost_geometry_context(PFNGLGETGRAPHICSRESETSTATUSPROC get_stat
     assert(count == -1 && glGetError() == GL_CONTEXT_LOST);
 }
 
+static void public_patch_targets(GLuint textures[4])
+{
+    /* Joint ordinary captures use four 4x multisampled integer targets
+     * cleared to the oracle frame-clear words. */
+    for (unsigned i = 0; i < 4; ++i) {
+        glGenRenderbuffers(1, &textures[i]);
+        glBindRenderbuffer(GL_RENDERBUFFER, textures[i]);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA32UI, WIDTH, 4);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                  GL_RENDERBUFFER, textures[i]);
+    }
+    static const GLenum draw_buffers[4] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1,
+                                           GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
+    glDrawBuffers(4, draw_buffers);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    for (unsigned i = 0; i < 4; ++i) {
+        const GLuint clear[4] = {0x10203040u + 16u * i, 0x10203041u + 16u * i,
+                                 0x10203042u + 16u * i, 0x10203043u + 16u * i};
+        glClearBufferuiv(GL_COLOR, i, clear);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+}
+
 /* Public-entrypoint ES 3.2 geometry draw: the same five-stage draw
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
@@ -2649,16 +2679,17 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
                                      const char *directory, enum joint_continuation_mode mode)
 {
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
+    const bool recovery = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
-    assert(!cancel || directory);
+    assert(!(cancel || recovery) || directory);
     public_geometry_mode = mode;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_geometry_draw, false, true, cancel, scheduler);
+                                                                submit_public_es31_geometry_draw, false, true, cancel || recovery, scheduler || recovery);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     struct st_context_iface *peer = NULL;
@@ -2687,35 +2718,24 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    /* Joint ordinary captures use four 4x multisampled integer targets
-     * cleared to the oracle frame-clear words. */
-    GLuint textures[4];
-    for (unsigned i = 0; i < 4; ++i) {
-        glGenRenderbuffers(1, &textures[i]);
-        glBindRenderbuffer(GL_RENDERBUFFER, textures[i]);
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA32UI, WIDTH, 4);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
-                                  GL_RENDERBUFFER, textures[i]);
-    }
-    static const GLenum draw_buffers[4] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT0 + 1,
-                                           GL_COLOR_ATTACHMENT0 + 2, GL_COLOR_ATTACHMENT0 + 3};
-    glDrawBuffers(4, draw_buffers);
-    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    GLuint textures[4], retry[4];
+    public_patch_targets(textures);
     const GLuint vertex = bind_gl_triangle();
     glViewport(0, 0, WIDTH, 4);
     glDepthRangef(0.25f, 0.75f);
-    for (unsigned i = 0; i < 4; ++i) {
-        const GLuint clear[4] = {0x10203040u + 16u * i, 0x10203041u + 16u * i,
-                                 0x10203042u + 16u * i, 0x10203043u + 16u * i};
-        glClearBufferuiv(GL_COLOR, i, clear);
-    }
     glEnable(GL_SCISSOR_TEST);
     glScissor(1, 1, 2, 2);
     assert(glGetError() == GL_NO_ERROR);
     const GLuint program = glCreateProgram();
     const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
         "#version 320 es\n in vec4 a0; void main(){gl_Position=a0;}");
-    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER,
+    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER, recovery ?
+        "#version 320 es\n"
+        CHECK_TESS_OUTPUT_CONSTANTS
+        "layout(vertices=3) out;"
+        "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position;"
+        "gl_TessLevelOuter[gl_InvocationID]=1.0;"
+        "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}" :
         "#version 320 es\n"
         CHECK_TESS_OUTPUT_CONSTANTS
         "layout(vertices=3) out;"
@@ -2728,7 +2748,12 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
         "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
         "gl_Position.x+=gl_TessLevelOuter[0]-1.0;}");
-    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER,
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, recovery ?
+        "#version 320 es\n"
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex();"
+        "gl_Position=gl_in[1].gl_Position; EmitVertex();"
+        "gl_Position=gl_in[2].gl_Position; EmitVertex(); EndPrimitive();}" :
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex(); EndPrimitive();}");
@@ -2757,10 +2782,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     const PFNGLGETGRAPHICSRESETSTATUSPROC get_status =
         (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
     unsigned phase = 0;
-    if (cancel) {
-        GLboolean robust = !scheduler;
+    if (cancel || recovery) {
+        GLboolean robust = !(scheduler || recovery);
         glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
-        assert(glGetError() == GL_NO_ERROR && robust == scheduler);
+        assert(glGetError() == GL_NO_ERROR && robust == (scheduler || recovery));
         gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
         assert(get_status && get_status() == GL_NO_ERROR && public_geometry_reset_queries == 1);
         public_geometry_debug_scope(program, &phase, true);
@@ -2769,8 +2794,27 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDrawArrays(GL_PATCHES, 0, 3);
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
-    if (cancel) {
+    if (cancel || recovery)
         public_geometry_debug_scope(program, &phase, false);
+    if (recovery) {
+        assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 2);
+        gl_require_integer(GL_CURRENT_PROGRAM, program);
+        /* The original attachments retain the failed writer. Keep them alive
+         * and retry on fresh storage in the same context and address space. */
+        const unsigned failed_syncobj = sample_expected.syncobj;
+        glDisable(GL_SCISSOR_TEST);
+        public_patch_targets(retry);
+        glEnable(GL_SCISSOR_TEST);
+        glDrawArrays(GL_PATCHES, 0, 3);
+        glFinish();
+        assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
+        assert(sample_expected.syncobj != failed_syncobj && get_status() == GL_NO_ERROR &&
+               public_geometry_reset_queries == 3);
+        gl_require_integer(GL_CURRENT_PROGRAM, program);
+        joint_geometry_live_finish(session, 2);
+        glDeleteRenderbuffers(4, retry);
+    }
+    if (cancel) {
         /* Poll in both orders. Consuming one cause must leave the other pending. */
         if (!scheduler)
             check_lost_geometry_context(get_status, timeout ? GL_GUILTY_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET,
@@ -2813,7 +2857,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Opt-in OpenGL ES 3.2 geometry draw completed with device readback." :
+    puts(recovery ? "Robust GLES 3.2 vertex fault and healthy redraw completed without reset." :
+         directory ? "Opt-in OpenGL ES 3.2 geometry draw completed with device readback." :
                      "Opt-in OpenGL ES 3.2 geometry draw passed protected submission.");
     return 0;
 }
