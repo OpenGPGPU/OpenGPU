@@ -70,7 +70,9 @@ checks each component against its original view. The independent
 [graphics](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
 controls select bounded texel fetches on private texture roots. A logical
 miss returns zero after swizzle. Invalid bindings and physical faults
-retain their error behavior.
+retain their error behavior. [Short uniform blocks](NATIVE_UNIFORM_DISCOVERY.md#short-uniform-blocks)
+keep their exact source ranges across the six shader stages in bounded
+mode. Defaults, missing bindings and invalid source windows remain strict.
 
 The protected bounds and reset tests do not guarantee zero reads and
 discarded writes for all out-of-range shader accesses. Public reset

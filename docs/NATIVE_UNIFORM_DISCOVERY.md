@@ -183,3 +183,43 @@ mkdir -p "$out/session"
 
 The [live controller rejection tests](NATIVE_SAMPLE_GRAPHICS_LIVE_FAILURE.md)
 also passed with the original Mesa producer and a synthetic CPU peer.
+
+### Short uniform blocks
+
+With graphics uniform bounds enabled, Gallium can capture a short,
+nonempty UBO in each graphics stage. A capture preserves the original
+GEM handle, byte offset and byte count. The planner still checks the
+compiler endpoint, block capacity, alignment, allocation and ownership.
+Default uniforms always have to cover the static endpoint. The strict
+planner rejects short blocks. The submission controls above determine
+the policy for each draw.
+
+Mesa 22.3.6 and Linux ASan/UBSan tests checked a final four-byte fragment
+view at binding 35, a layered vertex view of 16,380 bytes, a TCS view of
+four bytes and the four-stage joint path. A five-stage program used five
+distinct offsets with lengths 4, 8, 12, 16 and 20 bytes on one GEM.
+The previous capture retained its original views. Strict retry, failed
+capture and final release preserved the expected reference counts.
+These CPU checks cover source preparation. Executing the exact short
+Mesa draw on RTL through a public robust context remains open.
+[Compute checks](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds)
+include direct and indirect dispatch.
+
+In the same Mesa environment, run the ordinary and sample commands above
+and the following tests. Extract both reference emitters in the checkout
+before mounting it into the Linux environment.
+
+```sh
+set -e
+mkdir -p .artifacts
+out=$(mktemp -d .artifacts/short-uniforms.XXXXXXXX)
+git show bcdbdfd70:userspace/gallium/opengpu_native_uniform_emit.c > "$out/opengpu_native_uniform_emit.c"
+git show c6eddf7d5:userspace/gallium/opengpu_native_tess_uniform_emit.c > "$out/opengpu_native_tess_uniform_emit.c"
+python3 -B scripts/test_native_graphics_v2.py --sanitize --negative-controls \
+  --legacy-source "$out/opengpu_native_uniform_emit.c" --build "$out/layered"
+python3 -B scripts/test_tessellation_uniform_frontend.py --sanitize --build "$out/tess"
+python3 -B scripts/test_native_joint.py --sanitize --negative-controls \
+  --legacy-source "$out/opengpu_native_uniform_emit.c" \
+  --tess-baseline-source "$out/opengpu_native_tess_uniform_emit.c" --build "$out/joint"
+python3 -B scripts/test_native_five.py --sanitize --negative-controls --build "$out/five"
+```
