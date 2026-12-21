@@ -14,8 +14,9 @@ def main():
     mesa=Path(os.environ.get('OPENGPU_MESA_DIR',ROOT/'depends/mesa')).resolve()
     if not (mesa/'VERSION').is_file() or (mesa/'VERSION').read_text().strip()!='22.3.6':
         raise SystemExit('set OPENGPU_MESA_DIR to actual Mesa22.3.6 sources')
-    includes=[ROOT/'userspace/gallium',ROOT/'driver',mesa/'src/gallium/include',mesa/'src/gallium/auxiliary',mesa/'src',mesa/'include']
+    includes=[Path(os.environ.get('OPENGPU_DRM_INCLUDE',ROOT/'depends/aarch64-root/include')),ROOT/'userspace',ROOT/'userspace/gallium',ROOT/'driver',mesa/'src/gallium/include',mesa/'src/gallium/auxiliary',mesa/'src',mesa/'include']
     flags=['-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-sign-compare','-ffunction-sections','-fdata-sections']
+    if sys.platform=='darwin':flags+=['-D__aligned_u64=__u64']
     if sys.platform=='linux':flags+=['-DHAVE_ENDIAN_H']
     if os.environ.get('OPENGPU_TEST_SANITIZERS')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
     link=['-Wl,-dead_strip'] if sys.platform=='darwin' else ['-Wl,--gc-sections']

@@ -188,15 +188,15 @@ int main(void)
     }
     for(unsigned bit=0;bit<32;++bit){
         valid();memcpy(registers+0x520/4,dither,sizeof(dither));
-        const u32 flags=0x7bfe7ffu^(1u<<bit);
+        const u32 flags=0xfbfe7ffu^(1u<<bit);
         if(bit==20 || bit==25 || bit==26 || bit==27)continue;
         memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
         assert(!probe(2,flags,caps,0x540,&out,&layered,&sample) && !reads);
         assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);
     }
-    for(unsigned bit=5;bit<=8;++bit){
-        const u32 flags=0x7bfe7ffu^(1u<<bit);
-        assert(opengpu_native_profile_flags(flags)&(1u<<(bit==7?26:25)));
+    for(unsigned bit=4;bit<=8;++bit){
+        const u32 flags=0xfbfe7ffu^(1u<<bit);
+        assert(opengpu_native_profile_flags(flags)&(1u<<(bit==4?27:bit==7?26:25)));
     }
     for(unsigned bit=0;bit<32;++bit)if(caps&(1u<<bit)){
         valid();assert(!probe(2,0x1fffff,caps^(1u<<bit),0x540,&out,&layered,&sample) && !reads);
