@@ -15,6 +15,7 @@ from apply_mesa_gles_uniform_patch import (
     ES_GPU_SHADER5_PATCH, ES_GPU_SHADER5_POSTIMAGE, ES_CUBE_ARRAY_PATCH, ES_CUBE_ARRAY_POSTIMAGE,
     ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE, ES_TESSELLATION_SHADER_PATCH,
     ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_PATCH, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_PATCH,
+    ES32_IMAGE_SIZE_PATCH, ES32_STAGE_LIMITS_POSTIMAGE,
     ES32_STAGE_LIMITS_PATCH, ES32_DISCOVERY_POSTIMAGE, ES32_DISCOVERY_PATCH, TESS_LIMITS_POSTIMAGE,
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
@@ -91,7 +92,17 @@ def main():
     run([*reverse, str(ROBUST_CONTEXT_PATCH)])
     assert hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE
     run(["patch", "-p1", "--batch", "--fuzz=0", "--directory", str(mesa), "--input", str(LEGACY_CONTEXT_PATCH)])
+
+    def restore_stage_limits():
+        run([*reverse, str(ES32_IMAGE_SIZE_PATCH)])
+        assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_STAGE_LIMITS_POSTIMAGE
+
+    restore_stage_limits()
+    run(stage)
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+
     def restore_discovery():
+        restore_stage_limits()
         run([*reverse, str(ES32_STAGE_LIMITS_PATCH)])
         assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_DISCOVERY_POSTIMAGE
 

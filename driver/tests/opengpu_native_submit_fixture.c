@@ -668,6 +668,11 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
     if(param==OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS) value=p->limits.texel_fetch_bounds;
     else if(param==OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS) value=p->limits.vertex_bounds;
     else if(param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS) value=p->limits.uniform_bounds;
+    else if(param==OPENGPU_PARAM_IMAGE_DIMENSIONS) {
+        for(unsigned i=0;i<p->word_count;i++)
+            if(p->words[i].address==OPENGPU_COMPUTE_RESOURCE_REG_FLAGS)
+                value=opengpu_image_dimensions_supported(p->words[i].value,p->capabilities,p->limits.fragment_buffers);
+    }
     else if(param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS || param==OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES)
         value=p->limits.fragment_buffers;
     else if(param==OPENGPU_PARAM_DRIVER_FEATURES) {

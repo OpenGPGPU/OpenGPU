@@ -451,6 +451,10 @@ int opengpu_compute_get_param_ioctl(struct drm_device *drm, void *data,
     case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:
         args->value = !!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET);
         break;
+    case OPENGPU_PARAM_IMAGE_DIMENSIONS:
+        args->value = opengpu_image_dimensions_supported(gpu->hw.compute_resource_flags,
+            gpu->hw.capabilities, gpu->hw.compute_image_transport);
+        break;
     case OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS:
         args->value = opengpu_hw_compute_texel_fetch_bounds_supported(
             gpu->hw.compute_resource_flags, gpu->hw.capabilities, gpu->hw.compute_texture_transport);
@@ -5056,8 +5060,8 @@ static int opengpu_compute_launch_extended(struct drm_device *drm,
             gpu->hw.compute_shared_limits.discovered ? gpu->hw.compute_shared_limits.lanes : 0,
             (opengpu_compute_buffer_images_supported(gpu->hw.compute_resource_flags,
                 gpu->hw.capabilities, gpu->hw.compute_image_transport) ? OPENGPU_SHADER_BUFFER_COUNT : 0) |
-            ((gpu->hw.compute_resource_flags & OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1) &&
-                gpu->hw.compute_image_transport ? OPENGPU_SHADER_IMAGE_DIMENSIONS : 0),
+            (opengpu_image_dimensions_supported(gpu->hw.compute_resource_flags,
+                gpu->hw.capabilities, gpu->hw.compute_image_transport) ? OPENGPU_SHADER_IMAGE_DIMENSIONS : 0),
             !!(gpu->hw.compute_resource_flags & OPENGPU_COMPUTE_RESOURCE_SHARED_VECTOR_ATOMICS_V1),
             checked_texture ? texture_units : NULL)) {
         ret = -EINVAL;

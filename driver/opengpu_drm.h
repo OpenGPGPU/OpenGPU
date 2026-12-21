@@ -233,6 +233,8 @@ struct drm_opengpu_param {
 #define OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS 17u
 /* Protected graphics submissions can select bounded captured texel fetches. */
 #define OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS 18u
+/* Direct function 27 axes 1..3 on protected image views. */
+#define OPENGPU_PARAM_IMAGE_DIMENSIONS 19u
 /* Eight individually queried, validated GNC words. Upper value bits are zero;
  * all return zero until DRIVER_FEATURE_NATIVE_BINNED is available. */
 #define OPENGPU_PARAM_NATIVE_CAPS_BASE 0x100u
