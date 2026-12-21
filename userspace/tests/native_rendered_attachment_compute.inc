@@ -83,13 +83,13 @@ static int rendered_compute_wait(unsigned handle, int *status)
 {
     assert(handle && handle == rendered_compute.syncobj);
     native_rendered_compute_capture(rendered_compute.host, rendered_compute.directory,
-        rendered_compute.attachment, rendered_compute.output, sample_msaa_attachment.samples, false);
+        rendered_compute.attachment, rendered_compute.output, sample_msaa_attachment.samples, false, false);
     if (rendered_compute.capture_only) {
         puts("Original rendered attachment bound by Gallium and Linux compute preflight (CPU transport).");
         fflush(stdout);
         _Exit(0);
     }
-    *status = native_compute_job_retire(rendered_compute.host, rendered_compute.directory);
+    *status = native_compute_job_retire(rendered_compute.host, rendered_compute.directory, false);
     return 0;
 }
 
@@ -146,7 +146,7 @@ static void run_rendered_attachment_compute(struct pipe_context *pipe, const cha
      * retain the original handle. This dedicated process exits after the
      * acknowledgements, so a Gallium destructor cannot submit a later write
      * publication against the retired compute VM. */
-    native_compute_job_finish(rendered_compute.host, rendered_compute.directory);
+    native_compute_job_finish(rendered_compute.host, rendered_compute.directory, false);
     assert(!compute_host_destroy(rendered_compute.host));
     native_rendered_draw_finish(session, sample_live_directory);
     assert(!native_kernel_session_destroy(session));

@@ -33,16 +33,19 @@ void native_sample_gl_continue_draw_live(struct native_kernel_session *, const c
 struct compute_host_session;
 struct compute_host_session *native_rendered_compute_open(const char *profile);
 struct compute_host_session *native_published_compute_open(const char *profile);
+struct compute_host_session *native_indirect_compute_open(const char *profile);
+struct compute_host_snapshot;
+void native_compute_snapshot(struct compute_host_session *, struct compute_host_snapshot *, bool indirect);
 void native_rendered_compute_capture(struct compute_host_session *, const char *directory,
-    unsigned input, unsigned output, unsigned samples, bool publish);
+    unsigned input, unsigned output, unsigned samples, bool publish, bool indirect);
 void native_rendered_draw_finish(struct native_kernel_session *, const char *directory);
 #endif
 #if defined(OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE) || defined(OPENGPU_TEST_GPU_INDIRECT_DRAW)
 struct compute_host_session;
-int native_compute_job_retire(struct compute_host_session *, const char *directory);
+int native_compute_job_retire(struct compute_host_session *, const char *directory, bool indirect);
 void native_compute_job_begin_cleanup(struct compute_host_session *, const char *directory);
-void native_compute_job_end_cleanup(struct compute_host_session *);
-void native_compute_job_finish(struct compute_host_session *, const char *directory);
+void native_compute_job_end_cleanup(struct compute_host_session *, bool indirect);
+void native_compute_job_finish(struct compute_host_session *, const char *directory, bool indirect);
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
 void native_indirect_arguments_ready(struct compute_host_session *, const char *, unsigned);
 void native_indirect_arguments_import(struct compute_host_session *, const char *);
