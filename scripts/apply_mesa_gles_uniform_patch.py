@@ -74,6 +74,8 @@ LEGACY_ROBUST_POSTIMAGES = (
 )
 ES32_VERSION_GATES_POSTIMAGE = "56b41ea7a8774af7cb50c99dc985169ccac5b2a5aec7f90c63df28e13c21b8bd"
 TESS_LIMITS_POSTIMAGE = "0eee5c36eef7aa91a970bd69e7552131bd43289cdbf049a41aae48bea04bc7f7"
+LEGACY_MANAGER_POSTIMAGE = "f314c991a66b591a90b7973cd5f5d1df4a8cc1c287862b0a5b8a92a8c2fd2d19"
+LEGACY_CONTEXT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-legacy-robust-context.patch"
 GLES_MANAGER_POSTIMAGE = "0e90027dd11067c8d25fd4ce64a39f0a26f067a8639e5d5e470b6591d69c3e02"
 SOURCES = {
     "st_extensions.h": (
@@ -86,7 +88,7 @@ SOURCES = {
     ),
     "st_manager.c": (
         "af90fd27ea3aa59f6f63a58f2618e7c241e07857694ddc74b8ab8611f86c9286",
-        "f314c991a66b591a90b7973cd5f5d1df4a8cc1c287862b0a5b8a92a8c2fd2d19",
+        "51cf8ef78b4e486c6eb1eda70157cb10e96918f9d7c038bb914aafb93f59772b",
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
@@ -94,7 +96,7 @@ SOURCES = {
     ),
 }
 PRIOR_POSTIMAGES = {
-    "st_manager.c": (GLES_MANAGER_POSTIMAGE,),
+    "st_manager.c": (GLES_MANAGER_POSTIMAGE, LEGACY_MANAGER_POSTIMAGE),
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
     "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE,
                         ES_SAMPLE_POSTIMAGE, OCCLUSION_QUERY_POSTIMAGE, ES_TEXTURE_FORMATS_POSTIMAGE,
@@ -157,6 +159,9 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         selected = "".join(chunks[path] for path in pending)
         apply_patch(target, selected)
     manager = target / STATE_TRACKER / "st_manager.c"
+    if hashlib.sha256(manager.read_bytes()).hexdigest() == LEGACY_MANAGER_POSTIMAGE:
+        subprocess.run(["patch", "-p1", "--batch", "--reverse", "--fuzz=0", "--no-backup-if-mismatch"],
+                       cwd=target, input=LEGACY_CONTEXT_PATCH.read_text(), text=True, check=True)
     if hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE:
         apply_patch(target, ROBUST_CONTEXT_PATCH.read_text())
     extensions = target / STATE_TRACKER / "st_extensions.c"

@@ -81,6 +81,12 @@ class SampleProtocolTests(unittest.TestCase):
                           for i, (value, ticket) in enumerate(zip(sums, tickets))]
                 output = [2407, *(sums[tickets.index(i)] for i in range(4))]
                 check_fragment_results(pixels, output, counter)
+                guarded = [*output[:4], 0xa5a5a5a5]
+                check_fragment_results(pixels, guarded, counter, robust=True)
+                with self.assertRaises(ValueError):
+                    check_fragment_results(pixels, output, counter, robust=True)
+                with self.assertRaises(ValueError):
+                    check_fragment_results(pixels, guarded, counter)
         for index in range(4):
             wrong = list(pixels)
             value = list(wrong[0])

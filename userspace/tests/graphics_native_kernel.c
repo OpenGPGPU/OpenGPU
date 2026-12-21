@@ -16,12 +16,17 @@ void graphics_native_test_fragment_capability(struct native_kernel_session *s)
 }
 
 void graphics_native_check_fragment_sources(struct native_kernel_session *s, const uint32_t *code,
-                                            unsigned words, unsigned version, unsigned counter_bytes)
+                                            unsigned words, unsigned version, unsigned counter_bytes, int bounded)
 {
     assert(s && !s->profile && s->count == 1);
     struct opengpu_sched_job *job = native_record(s, 0);
     u32 va;
     assert(!opengpu_private_snapshot_native_job_address(job->native_owner, job->native_job_segment, &va));
+    u32 draw = test_read_va(s, va + 16*4);
+    assert(opengpu_private_snapshot_vertex_bounds(job->native_owner) == bounded);
+    assert(opengpu_private_snapshot_texel_fetch_bounds(job->native_owner) == bounded);
+    assert(test_read_va(s, draw + 327*4) == (bounded ? 130u : 2u));
+    assert(test_read_va(s, draw + 187*4) - test_read_va(s, draw + 185*4) == (bounded ? 43u : 48u));
     u32 frame = test_read_va(s, va + 21*4), state = test_read_va(s, frame + 292*4);
     u32 root = test_read_va(s, state + 14*4), table = test_read_va(s, root + 12*4);
     u32 counters = test_read_va(s, root + 14*4), pc = test_read_va(s, state + 54*4);
@@ -46,6 +51,7 @@ void graphics_native_test_uniform_capability(struct native_kernel_session *s)
     assert(s && !s->profile && !s->head);
     s->gpu.hw.native_sources.uniform_bounds=true;
     s->gpu.hw.native_sources.vertex_bounds=true;
+    s->gpu.hw.native_sources.texel_fetch_bounds=true;
 }
 void graphics_native_check_uniform_policies(struct native_kernel_session *s)
 {

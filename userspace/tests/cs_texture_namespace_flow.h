@@ -745,9 +745,19 @@ static void checked_sampler_resource_flow(const char *directory)
     }
     texel_fetch_bounds_reply = 1;
     const char *names[] = {"checked-arrays-image", "checked-arrays-mixed", "checked-arrays-counter"};
-    for (unsigned i = 0; i < 3; i++) {
-        const bool use_ubo = i != 0, use_counter = i == 2;
-        assert(snprintf(path, sizeof(path), "%s/%s.comp", directory, names[i]) > 0);
+    for (unsigned i = 0; i < 4; i++) {
+        const bool robust = i == 3;
+        const bool use_ubo = i != 0, use_counter = i >= 2;
+        if (robust) {
+            p->destroy(p);
+            bound = 0;
+            compute_bounds_reply = texel_fetch_bounds_reply = graphics_bounds_reply = 1;
+            vertex_bounds_reply = graphics_texel_bounds_reply = native_fragment_buffer_reply = 1;
+            p = s->context_create(s, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS);
+            assert(p);
+            expected_compute_flags = OPENGPU_COMPUTE_BUFFER_BOUNDS | OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;
+        }
+        assert(snprintf(path, sizeof(path), "%s/%s.comp", directory, names[robust ? 2 : i]) > 0);
         front = cs_frontend_compile_checked_textures(path, NULL);
         assert(front && cs_frontend_image_binding(front, 0) == 2);
         state.prog = cs_frontend_take_linked_nir(front);
@@ -781,7 +791,19 @@ static void checked_sampler_resource_flow(const char *directory)
             p->launch_grid(p, &indirect);
             assert(buffer_submissions == before + 2 && indirect_submissions == indirect_before + 1);
         }
-        if (use_counter) {
+        if (robust) {
+            compute_bounds_reply = 0;
+            reject_launch(p, &direct);
+            compute_bounds_reply = 1;
+            texel_fetch_bounds_reply = 0;
+            reject_launch(p, &indirect);
+            texel_fetch_bounds_reply = 1;
+            p->launch_grid(p, &indirect);
+            assert(buffer_submissions == before + 3 && indirect_submissions == indirect_before + 2);
+            expected_compute_flags = 0;
+            compute_bounds_reply = texel_fetch_bounds_reply = graphics_bounds_reply = 0;
+            vertex_bounds_reply = graphics_texel_bounds_reply = native_fragment_buffer_reply = 0;
+        } else if (use_counter) {
             checked_texture_observer = check_texel_fetch_policy;
             assert(!opengpu_pipe_set_compute_texel_fetch_bounds(p, 1));
             expected_compute_flags = OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS;

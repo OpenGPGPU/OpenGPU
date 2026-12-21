@@ -9104,6 +9104,12 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         counter_view.bytes = ctx->cs_counter.buffer_size;
         counter_view.count = MIN2(ctx->cs_counter.buffer_size / 4u, 8u);
     }
+    /* Reusing a compute context skips the policy setters below. Reject a
+     * lost buffer capability before changing any resource bindings. */
+    if (ctx->cs_gpu && ctx->robust_access && !pipe_opengpu_screen_compute_buffer_bounds(screen)) {
+        errno = EOPNOTSUPP;
+        goto reset;
+    }
     if (!ctx->cs_gpu) {
         ctx->cs_gpu = pipe_opengpu_context_create(screen);
         if (!ctx->cs_gpu) goto fail;
@@ -9216,28 +9222,31 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
 {
     struct opengpu_context *ctx;
 
-    const bool robust = flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS;
-    if (robust && !screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR)) {
-        errno = EOPNOTSUPP;
-        return NULL;
-    }
     ctx = CALLOC_STRUCT(opengpu_context);
     if (!ctx)
         return NULL;
+    ctx->base.screen = screen;
+    if (flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) {
+        if (opengpu_pipe_set_compute_buffer_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_compute_texel_fetch_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_graphics_uniform_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_vertex_attribute_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_graphics_texel_fetch_bounds(&ctx->base, 1) ||
+            opengpu_pipe_set_fragment_buffer_bounds(&ctx->base, 1)) {
+            FREE(ctx);
+            return NULL;
+        }
+        ctx->robust_access = true;
+    }
     ctx->gpu = pipe_opengpu_context_create(opengpu_screen_gpu(screen));
     if (!ctx->gpu) {
         FREE(ctx);
         return NULL;
     }
-    ctx->robust_access = robust;
-    ctx->cs_buffer_bounds = ctx->cs_texel_fetch_bounds = robust;
-    ctx->graphics_uniform_bounds = ctx->vertex_attribute_bounds = robust;
-    ctx->graphics_texel_fetch_bounds = ctx->fragment_buffer_bounds = robust;
     ctx->depth_range_supported = true;
     ctx->fence_timeout_ms = opengpu_fence_timeout_ms();
     ctx->trace_draws = getenv("OPENGPU_TRACE_DRAWS") != NULL &&
                        !strcmp(getenv("OPENGPU_TRACE_DRAWS"), "1");
-    ctx->base.screen = screen;
     {
         struct pipe_opengpu_screen *gpu = opengpu_screen_gpu(screen);
         int saved = errno;

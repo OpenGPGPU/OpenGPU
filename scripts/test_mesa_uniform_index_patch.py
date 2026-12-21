@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 from apply_mesa_gles_uniform_patch import (
-    ROBUST_CONTEXT_PATCH, GLES_MANAGER_POSTIMAGE, LEGACY_ROBUST_POSTIMAGES,
+    ROBUST_CONTEXT_PATCH, LEGACY_CONTEXT_PATCH, GLES_MANAGER_POSTIMAGE, LEGACY_ROBUST_POSTIMAGES,
     CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, ES_SAMPLE_POSTIMAGE, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
     DEPTH_CUBE_PATCH, DEPTH_CUBE_POSTIMAGE, ES_TEXTURE_FORMATS_PATCH, ES_TEXTURE_FORMATS_POSTIMAGE,
     ES_VERTEX_FEEDBACK_PATCH, ES_VERTEX_FEEDBACK_POSTIMAGE,
@@ -89,6 +89,7 @@ def main():
     manager = mesa / STATE_TRACKER / "st_manager.c"
     run([*reverse, str(ROBUST_CONTEXT_PATCH)])
     assert hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE
+    run(["patch", "-p1", "--batch", "--fuzz=0", "--directory", str(mesa), "--input", str(LEGACY_CONTEXT_PATCH)])
     # Upgrade the two pinned revisions that overstated buffer robustness.
     for index in (1, 0):
         if not index:

@@ -3,12 +3,15 @@
  * Correlate each pixel's pair with its counter-indexed SSBO store. */
 static struct drm_opengpu_native_fragment_buffers public_fragment_views;
 static unsigned public_fragment_bindings[4];
+static bool short_fragment_output;
 
 static int submit_public_fragment_buffers(unsigned long request, void *argument)
 {
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
     const struct drm_opengpu_submit_native_binned *draw = argument;
-    assert(draw->version == OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION && !draw->flags &&
+    const unsigned flags = short_fragment_output ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS |
+        OPENGPU_VERTEX_ATTRIBUTE_BOUNDS | OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS | OPENGPU_FRAGMENT_BUFFER_BOUNDS : 0;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_BUFFER_SUBMIT_VERSION && draw->flags == flags &&
            draw->plan_count == 1 && draw->reserved[1]);
     const struct drm_opengpu_native_fragment_buffers *views = (const void *)(uintptr_t)draw->reserved[1];
     assert(views->readable == 15);
@@ -18,7 +21,7 @@ static int submit_public_fragment_buffers(unsigned long request, void *argument)
         const bool output = public_fragment_bindings[i] == 1;
         assert(!!(views->writable & (1u << i)) == output);
         assert(view->handle && view->handle != views->counter.handle &&
-               view->offset == 256 && view->bytes == (output ? 32 : 16));
+               view->offset == 256 && view->bytes == (output && !short_fragment_output ? 32 : 16));
         for (unsigned j = 0; j < i; ++j)
             assert(view->handle != views->storage[j].handle);
     }
@@ -96,17 +99,26 @@ static void check_fragment_buffer_boundaries(struct pipe_screen *screen)
     }
 }
 
-static int public_es31_fragment_buffers(const char *graphics_profile, const char *compute_profile,
-                                        const char *directory)
+static int public_fragment_buffers(const char *graphics_profile, const char *compute_profile,
+                                        const char *directory, bool robust)
 {
+    short_fragment_output = robust;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_fragment_buffers, false);
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+        submit_public_fragment_buffers, false, robust, false, robust);
     native_sync_wait = wait_public_fragment_buffers;
-    check_default_es31_version(&manager);
-    check_fragment_buffer_boundaries(manager.screen);
+    if (robust) {
+        gl_require_integer(GL_MAJOR_VERSION, 3);
+        gl_require_integer(GL_MINOR_VERSION, 2);
+        GLboolean enabled = GL_FALSE;
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &enabled);
+        assert(glGetError() == GL_NO_ERROR && enabled);
+    } else {
+        check_default_es31_version(&manager);
+        check_fragment_buffer_boundaries(manager.screen);
+    }
     check_graphics_storage_limits(&manager, true);
     gl_require_integer(GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS, 4);
     gl_require_integer(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, 4);
@@ -142,7 +154,9 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
     for (unsigned i = 0; i < ARRAY_SIZE(buffers); ++i) {
         glBindBuffer(targets[i], buffers[i]);
         glBufferData(targets[i], sizeof(words[i]), words[i], GL_DYNAMIC_COPY);
-        glBindBufferRange(targets[i], bindings[i], buffers[i], offsets[i], sizes[i]);
+        /* Reflection still describes the complete block, even with a short binding. */
+        const GLsizeiptr range = robust && i == 1 ? 16 : sizes[i];
+        glBindBufferRange(targets[i], bindings[i], buffers[i], offsets[i], range);
     }
     assert(glGetError() == GL_NO_ERROR);
     glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 3, buffers[0], 4, 16);
@@ -210,7 +224,8 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
             sums |= 1u << ((old - 11) / delta);
             for (unsigned j = 0; j < ARRAY_SIZE(stamps); ++j)
                 stamps[j] |= 1u << ((pixels[i][3] >> (4 * j)) & 15);
-            words[1][65 + prior] = old;
+            /* The fourth indexed store starts at byte 16, outside the short view. */
+            if (!robust || prior < 3) words[1][65 + prior] = old;
         }
         /* Increment returns old, decrement returns new. Each counter may
          * independently assign its four results to the four pixels. */
@@ -235,7 +250,9 @@ static int public_es31_fragment_buffers(const char *graphics_profile, const char
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default GLES 3.1 fragment SSBO and counter readback passed." :
+    if (robust) puts(directory ? "Robust GLES 3.2 short SSBO readback passed." :
+                                 "Robust GLES 3.2 short SSBO submission passed CPU preflight.");
+    else puts(directory ? "Default GLES 3.1 fragment SSBO and counter readback passed." :
                      "Default GLES 3.1 fragment SSBO and counter submission passed CPU preflight.");
     return 0;
 }

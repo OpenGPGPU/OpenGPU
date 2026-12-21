@@ -273,18 +273,6 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_TEXTURE_SHADOW_MAP:
         return opengpu_screen_fragment_textures(screen) && opengpu_screen_joint_textures(screen) &&
             pipe_opengpu_screen_native_fixed_depth_filtering(oscreen(screen)->gpu);
-    case PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR: {
-        struct pipe_opengpu_screen *gpu = oscreen(screen)->gpu;
-        const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
-        if (!sample || !sample->limits.uniform_bounds || !sample->limits.vertex_bounds ||
-            !sample->limits.texel_fetch_bounds || !sample->limits.fragment_buffers)
-            return 0;
-        int fd = pipe_opengpu_screen_fd(gpu);
-        return screen_has_public_buffer_textures(screen) &&
-            opengpu_has_graphics_uniform_bounds(fd) && opengpu_has_vertex_attribute_bounds(fd) &&
-            opengpu_has_graphics_texel_fetch_bounds(fd) && opengpu_has_native_fragment_buffers(fd) &&
-            pipe_opengpu_screen_compute_buffer_bounds(gpu) && pipe_opengpu_screen_compute_texel_fetch_bounds(gpu);
-    }
     case PIPE_CAP_DEVICE_RESET_STATUS_QUERY:
         return pipe_opengpu_screen_reset_status(oscreen(screen)->gpu);
     case PIPE_CAP_MAX_TEXTURE_GATHER_COMPONENTS:

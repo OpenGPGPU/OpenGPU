@@ -5,10 +5,10 @@ import struct
 from native_sample_owner_oracle import (GALLIUM_SAMPLE_IDENTITY, ROOT, catalog_fields, field, fields,
     original_gem, public_gl_draw_completion, public_gl_draw_inputs, public_gl_sample_job,
     public_multisample_writable, require)
-from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE
+from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE
 
 
-def fragment_buffer_views(initial, space, writable, root, buffers):
+def fragment_buffer_views(initial, space, writable, root, buffers, *, robust=False):
     """Walk the read-only GIR2 publication and all five original buffer views."""
     ident = GALLIUM_SAMPLE_IDENTITY
     bindings, views = buffers['bindings'], buffers['views']
@@ -16,7 +16,8 @@ def fragment_buffer_views(initial, space, writable, root, buffers):
             sorted(bindings) == [0, 1, 2, 3], 'missing GLES fragment buffer views or linked block indices')
     publication = struct.unpack('<16I', space.read(root, 64))
     storage, counter = publication[12], publication[14]
-    require(publication == (0x47495202, 64, 2, *ident, 1, 0, 0, 0, 0, 1, root + 64, 1, root + 320, 0),
+    version = 2 if robust else 1
+    require(publication == (0x47495202, 64, 2, *ident, 1, 0, 0, 0, 0, version, root + 64, version, root + 320, 0),
             'invalid GLES fragment GIR2 publication')
     private = space.physical(root, 384)
     require(all(end <= private or start >= private + 384 for start, end in writable),
@@ -30,7 +31,7 @@ def fragment_buffer_views(initial, space, writable, root, buffers):
         seed = seeds[binding]
         address = counter if index == 4 else storage + 64 * index
         offset = 16 if index == 4 else 256
-        length = 32 if binding in (1, 4) else 16
+        length = 32 if binding == 4 or (binding == 1 and not robust) else 16
         view = views[index]
         page, size = original_gem(initial, view['allocation'])
         write = binding in (1, 4)
@@ -56,7 +57,7 @@ def fragment_buffer_views(initial, space, writable, root, buffers):
     return bases[bindings.index(1)], bases[4]
 
 
-def check_fragment_results(pixels, output, counter):
+def check_fragment_results(pixels, output, counter, *, robust=False):
     # The storage unit and the counter arbitrate independently. Neither the
     # raster order nor a common permutation across the two units is required.
     require(len(pixels) == 4 and all(p[0] == 0x257 for p in pixels) and
@@ -70,7 +71,8 @@ def check_fragment_results(pixels, output, counter):
                 f'wrong return values from fragment counter {index}')
     require(all(p[3] >> 28 == 0 for p in pixels) and counter == (5, 5, 11, 7, 10, 6, 16, 4),
             'wrong fragment atomic counter result')
-    require(output[0] == 2407 and all(output[1 + p[2]] == p[1] for p in pixels),
+    require(output[0] == 2407 and all(output[1 + p[2]] ==
+            (0xa5a5a5a5 if robust and p[2] == 3 else p[1]) for p in pixels),
             'fragment SSBO stores disagree with RGBA32UI results')
 
 
@@ -133,13 +135,19 @@ def verify_fragment_buffers(initial, returned, description, programs, capture_da
     return _verify_draw(initial, returned, description, programs, capture_data, observed_profile, images=False)
 
 
+def verify_robust_buffers(initial, returned, description, programs, capture_data, observed_profile):
+    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile,
+                        images=False, robust=True)
+
+
 def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile):
     return _verify_draw(initial, returned, description, programs, capture_data, observed_profile, images=True)
 
 
-def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images):
+def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images, robust=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
-        observed_profile, 1, owner_profile=SAMPLE_JOINT_BUFFER_PROFILE, samples=1, draw_height=2, draw_width=2)
+        observed_profile, 1, owner_profile=SAMPLE_JOINT_BOUNDS_PROFILE if robust else SAMPLE_JOINT_BUFFER_PROFILE,
+        samples=1, draw_height=2, draw_width=2)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     draw_fields = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
     catalog = catalog_fields(json.loads((ROOT / 'docs/abi/typed-fragment-state-v1.json').read_text()))
@@ -166,7 +174,7 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
                 'missing fragment image load or store')
         result = fragment_image_views(initial, space, writable, root, description['image_views'])
     else:
-        result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'])
+        result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
     require(len(description['colors']) == 1, 'expected one original GLES integer renderbuffer')
     color, size = original_gem(initial, description['colors'][0])
     target = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
@@ -183,13 +191,13 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
             check_fragment_image_results(pixels, returned.read(result, 256))
         else:
             check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
-                                   struct.unpack('<8I', returned.read(counter, 32)))
+                                   struct.unpack('<8I', returned.read(counter, 32)), robust=robust)
     allowed = [(color, color + 32), (color + 64, color + 96)]
     if images:
         # Only the center 2x2 texels may change. Keep level zero and the border intact.
         allowed.extend((result + offset, result + offset + 32) for offset in (80, 144))
     else:
-        allowed.extend(((result, result + 20), (counter, counter + 8),
+        allowed.extend(((result, result + (16 if robust else 20)), (counter, counter + 8),
                         (counter + 12, counter + 20), (counter + 24, counter + 32)))
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command

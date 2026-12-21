@@ -3005,7 +3005,7 @@ static void check_default_es31_version(struct st_manager *manager)
         robust |= !strcmp(name, "GL_KHR_robust_buffer_access_behavior");
     }
     assert(geometry && tessellation);
-    assert(robust == manager->screen->get_param(manager->screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
+    assert(!robust && !manager->screen->get_param(manager->screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
     assert(!get_string(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE);
 }
 
@@ -3019,7 +3019,6 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
                                                              submit_public_es31_sampler_array, false);
     check_default_es31_version(&manager);
     const bool fragment = opengpu_screen_sample_runtime(manager.screen)->limits.fragment_buffers;
-    assert(manager.screen->get_param(manager.screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR) == fragment);
     struct {
         GLenum name;
         GLint expected;
