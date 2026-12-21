@@ -738,6 +738,30 @@ for mode in resource-limits-preflight runtime-gather multisample-texture-fetch; 
 done
 ```
 
+### GLES 3.2 capability checks
+
+With `OPENGPU_ES32_VERSION=1`, Mesa 22.3.6 uses Gallium's independent
+blend enable, independent blend function and compressed/plain image copy
+capabilities. The public replay reads the indexed blend and texture format
+tables from the model. Reset queries require unified reset and an affirmative
+Linux context reset support query. The native host fixture derives the
+query result from the same capability bit as the Linux ioctl.
+
+On the combined two-CU GSS7/GJP6 model, withholding any one of the four
+Gallium capabilities caused an explicit 3.2 request to fail with
+`ST_CONTEXT_ERROR_BAD_VERSION`. The original 3.2 context stayed current.
+Setting the opt-in to `0` also failed the request. Restoring it allowed a
+robust context followed by an ordinary one. With the variable unset the
+default resource and version checks passed at GLES 3.1.
+
+The opt-in still sets four shader flags for atomic counters, storage
+blocks, image load/store and image size. Per-stage limits still apply.
+Default GLES 3.2 and robust buffer access behavior remain unqualified.
+The [combined context checks](CONTEXT_ROBUSTNESS.md#combined-resource-contexts)
+reproduce negotiation. Device replay also passed the
+[scheduler timeout](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
+and [robust fragment storage draw](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw).
+
 ### Public GLES 3.1 resource limits and stage interfaces
 
 The default GLES 3.1 context on the shared GSS6/GJP6 profile asserts the
