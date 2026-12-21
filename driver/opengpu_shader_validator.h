@@ -64,7 +64,7 @@ struct opengpu_shader_state {
     struct opengpu_shader_value values[32];
     bool scalar_defined[32];
     bool vector_defined[32];
-    bool fp_defined[32];
+    opengpu_shader_u32 fp_defined; /* One bit per FPR in every branch snapshot. */
     opengpu_shader_u32 vector_local_indices;
     opengpu_shader_u32 vector_local_bytes;
     /* Scalar registers broadcast as kernarg pointers to every active lane. */
@@ -318,10 +318,10 @@ static inline void opengpu_shader_merge_state(
 {
     opengpu_shader_u32 reg;
 
+    state->fp_defined &= incoming->fp_defined;
     for (reg = 0; reg < 32; reg++) {
         state->scalar_defined[reg] &= incoming->scalar_defined[reg];
         state->vector_defined[reg] &= incoming->vector_defined[reg];
-        state->fp_defined[reg] &= incoming->fp_defined[reg];
         if (!(incoming->vector_packet_valid & (1u << reg)) ||
             state->vector_packet_sources[reg] != incoming->vector_packet_sources[reg] ||
             ((state->vector_packet_indexed ^ incoming->vector_packet_indexed) & (1u << reg)))
@@ -1966,7 +1966,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                     /* Binary OPFVV reads vs1. VFUNARY0/1 encode the op there. */
                     (opfvv && !vfunary0 && !vfunary1 && !vfmv_fs &&
                      !vector_defined[rs1]) ||
-                    (opfvf && !state.fp_defined[rs1]) ||
+                    (opfvf && !(state.fp_defined & (1u << rs1))) ||
                     /* Fused FMA forms read the old destination. */
                     (fp && (insn >> 26) >= 0x28 && (insn >> 26) <= 0x2f &&
                      !vector_defined[rd]) ||
@@ -1974,7 +1974,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                      !scalar_defined[rs1]))
                     return false;
                 if (vfmv_fs) {
-                    state.fp_defined[rd] = true;
+                    state.fp_defined |= 1u << rd;
                     break;
                 }
                 if (vmv_xs) {
@@ -2049,7 +2049,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 if (input_read_mask)
                     input_reads |= opengpu_shader_io_range_mask(
                         (opengpu_shader_s64)lhs.offset + imm, 4, stride);
-                state.fp_defined[rd] = true;
+                state.fp_defined |= 1u << rd;
                 break;
             }
             if (!opengpu_shader_vector_memory_form(
@@ -2110,7 +2110,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                     imm |= (opengpu_shader_s32)~0xfff;
                 end = (opengpu_shader_u64)(opengpu_shader_u32)imm + 4;
                 if (!scalar_fpu_enabled || rs1 != 1 ||
-                    !state.fp_defined[rs2] || imm < 0 || (imm & 3) ||
+                    !(state.fp_defined & (1u << rs2)) || imm < 0 || (imm & 3) ||
                     (opengpu_shader_u64)(opengpu_shader_u32)imm <
                         output_start ||
                     end > output_end)
@@ -2534,17 +2534,17 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
 
             if (!scalar_fpu_enabled || fmt ||
                 !opengpu_shader_fp_rounding_valid(funct3) ||
-                !state.fp_defined[rs1] || !state.fp_defined[rs2] ||
-                !state.fp_defined[rs3])
+                !(state.fp_defined & (1u << rs1)) || !(state.fp_defined & (1u << rs2)) ||
+                !(state.fp_defined & (1u << rs3)))
                 return false;
-            state.fp_defined[rd] = true;
+            state.fp_defined |= 1u << rd;
             break;
         }
         case 0x53: { /* FP32 ops that retire on the scalar FPU fast path */
             opengpu_shader_u32 funct5 = insn >> 27;
             opengpu_shader_u32 fmt = (insn >> 25) & 3u;
             bool fp_sources =
-                state.fp_defined[rs1] && state.fp_defined[rs2];
+                (state.fp_defined & (1u << rs1)) && (state.fp_defined & (1u << rs2));
             bool binop = funct5 <= 2u &&
                 opengpu_shader_fp_rounding_valid(funct3);
             bool div = funct5 == 0x03u &&
@@ -2567,18 +2567,18 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (binop || sgnj || minmax || div) {
                 if (!fp_sources)
                     return false;
-                state.fp_defined[rd] = true;
+                state.fp_defined |= 1u << rd;
                 break;
             }
             if (sqrt) {
-                if (!state.fp_defined[rs1])
+                if (!(state.fp_defined & (1u << rs1)))
                     return false;
-                state.fp_defined[rd] = true;
+                state.fp_defined |= 1u << rd;
                 break;
             }
             if (compare || fcvt_to_int || move_or_class) {
                 if (rd == 1 ||
-                    (compare ? !fp_sources : !state.fp_defined[rs1]))
+                    (compare ? !fp_sources : !(state.fp_defined & (1u << rs1))))
                     return false;
                 opengpu_shader_define_integer(&state, rd);
                 break;
@@ -2586,7 +2586,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
             if (fcvt_to_fp || move_to_fp) {
                 if (!scalar_defined[rs1])
                     return false;
-                state.fp_defined[rd] = true;
+                state.fp_defined |= 1u << rd;
                 break;
             }
             return false;
