@@ -259,8 +259,11 @@ X contributed 7 and W contributed zero despite the original word
 selected in-range stores of the prior sums. Ticket 3 selected the first
 word outside the binding, which retained `0xa5a5a5a5`. Original pages,
 private limits, pixel values, counter, Mesa readback and cleanup passed.
-The oracle tests permute sums and tickets independently and reject
-changes to the guard.
+The atomic counter binding exposed 28 bytes at offset 16. Counter 6
+assigned the four store tickets. Each increment of counter 7 returned
+zero and the original word stayed at 12. The oracle tests permute sums
+and tickets independently and reject changed guard words and nonzero
+out-of-range returns.
 
 ```sh
 python3 -B scripts/test_native_sample_owner.py

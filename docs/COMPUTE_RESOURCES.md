@@ -209,12 +209,20 @@ replay took 17,135 service cycles and verified the same results through
 SSBO readback, surrounding bytes, IRQ retirement and context cleanup.
 This case covers a CPU-initialized count buffer and one workgroup.
 
+The counter variant added one writable word at offset 16. GAM1 control
+`0x201` selected bounded access. Each lane incremented the counter at
+index `lane & 1`. Even lanes received 3 and 4 in either order. Odd lanes
+received zero. The public buffer readback and independent memory check
+both observed 5 in the bound word and 19 in its excluded neighbor.
+The same two-CU model retired the dispatch in 18,182 service cycles.
+
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds --dut "$DUT" --public-gles31-compute-offset --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-indirect --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-counter --timeout 10800
 python3 -B scripts/test_compute_indirect_capture.py
 ```
 
