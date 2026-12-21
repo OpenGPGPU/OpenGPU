@@ -70,7 +70,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_compute_resources *submit = argument;
         const struct drm_opengpu_compute *launch = &submit->launch;
         const uint32_t grid[] = {1, 1, 1}, local[] = {4, 1, 1};
-        assert(launch->flags == (public_compute.bounded ? OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS : 0));
+        assert(launch->flags == (public_compute.bounded ?
+            (OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS | OPENGPU_COMPUTE_BUFFER_BOUNDS) : 0));
         assert(rendered_compute.context && launch->context_id == rendered_compute.context &&
                !rendered_compute.syncobj && launch->out_syncobj &&
                !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
@@ -188,9 +189,23 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
                                                  native_rendered_compute_open(compute_profile);
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL, NULL, false);
-    if (public_compute.bounded)
-        assert(!opengpu_pipe_set_compute_texel_fetch_bounds(context->pipe, 1));
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
+                                                                 false, false, false, public_compute.bounded);
+    if (public_compute.bounded) {
+        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
+        GLboolean robust = GL_FALSE;
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
+        assert(glGetError() == GL_NO_ERROR && robust);
+        int (*const policies[])(struct pipe_context *, int) = {
+            opengpu_pipe_set_compute_buffer_bounds, opengpu_pipe_set_compute_texel_fetch_bounds,
+            opengpu_pipe_set_graphics_uniform_bounds, opengpu_pipe_set_vertex_attribute_bounds,
+            opengpu_pipe_set_graphics_texel_fetch_bounds, opengpu_pipe_set_fragment_buffer_bounds,
+        };
+        for (unsigned i = 0; i < ARRAY_SIZE(policies); ++i) {
+            errno = 0;
+            assert(policies[i](context->pipe, 0) < 0 && errno == EPERM);
+        }
+    }
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     unsigned reserved;

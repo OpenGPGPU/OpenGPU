@@ -103,7 +103,7 @@ struct opengpu_resource *opengpu_resource(struct pipe_resource *resource);
 struct pipe_opengpu_screen *opengpu_screen_gpu(struct pipe_screen *screen);
 struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
                                                  void *priv, unsigned flags);
-/* Independent private policies. No public PIPE_CONTEXT_ROBUST_BUFFER_ACCESS. */
+/* Private overrides cannot weaken a robust context. */
 int opengpu_pipe_set_compute_buffer_bounds(struct pipe_context *pipe, int enable);
 int opengpu_pipe_set_compute_texel_fetch_bounds(struct pipe_context *pipe, int enable);
 int opengpu_pipe_set_vertex_attribute_bounds(struct pipe_context *pipe, int enable);
