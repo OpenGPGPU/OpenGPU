@@ -1358,7 +1358,9 @@ int main(int argc, char **argv)
         return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-bounded") ||
             !strcmp(argv[1], "--gles31-compute-textures-bounded-indirect") ||
+            !strcmp(argv[1], "--gles31-compute-textures-bounded-storage") ||
             !strcmp(argv[1], "--gles31-compute-textures-bounded-counter"))) {
+        public_compute.short_storage = !strcmp(argv[1], "--gles31-compute-textures-bounded-storage");
         public_compute.short_counter = !strcmp(argv[1], "--gles31-compute-textures-bounded-counter");
         public_compute.indirect = public_compute.short_counter || !strcmp(argv[1], "--gles31-compute-textures-bounded-indirect");
         public_compute.bounded = true;

@@ -493,13 +493,15 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
 
     storage = description['storageRoot']
     descriptor = words(storage, 16)
+    storage_bytes = 52 if description.get('shortStorage') else 64
     require(registers[0x420] == (0x201 if bounded else 0x101),
             'default GLES compute changed its storage bounds policy')
     require((registers[0x424], registers[0x430]) == (storage, context) and
             descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
-            descriptor[11] - descriptor[10] == 64 and
+            descriptor[11] - descriptor[10] == storage_bytes and
+            (not description.get('shortStorage') or descriptor[8] == 1) and
             translate(memory, satp, descriptor[10], 15) == output[0] and
-            (output[0], output[0] + 64) in writable and
+            (output[0], output[0] + storage_bytes) in writable and
             memory.read(output[0], 64) == (GUARD * 16 if flow or bounded else bytes(64)),
             'default GLES compute lost its original writable SSBO extent')
 
@@ -576,7 +578,12 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
     if description['gather'].get('bounded'):
         values = (11, 37, 0, 0)
-    if flow:
+    if description.get('shortStorage'):
+        # Only X of the last vector is writable. Y and the old Z both read zero.
+        expected = b''.join(struct.pack('<4I', (red + 2 * 0xdeadbeef) & 0xffffffff,
+                                        BUFFER_RANGE_TEXELS, 0xdeadbef6, 83) for red in values[:3])
+        expected += struct.pack('<I', values[3])
+    elif flow:
         # Derive each partial sum directly from the checked source texels.
         # The odd iteration only executes in lanes two and three.
         expected = bytearray(GUARD * 16)

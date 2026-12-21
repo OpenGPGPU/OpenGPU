@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 PUBLIC_COMPUTE_MODES = {
+    '-bounded-storage': 'SSBO reads, writes and atomic adds across a partial last vector',
     '-bounded-counter': 'indirect dispatch with a one-word atomic counter binding',
     '': 'buffer lookup and gather',
     '-bounded-indirect': 'robust short uniform and cross-page indirect dispatch counts',
@@ -1150,12 +1151,13 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
                 description['gather'] = strict_json(session / 'gather-input.json')
                 suffix = mode.removeprefix('--gles31-compute-textures')
+                description['shortStorage'] = suffix == '-bounded-storage'
                 indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
                 if indirect:
                     execution[1] = '--active-short-indirect'
                 require(suffix in PUBLIC_COMPUTE_MODES and
                     bool(description['gather'].get('counterPhysical')) == (suffix == '-bounded-counter') and
-                    description['gather'].get('bounded') == int(indirect or suffix == '-bounded') and all(
+                    description['gather'].get('bounded') == int(indirect or suffix == '-bounded' or description['shortStorage']) and all(
                     description['gather'].get(key) == int(suffix == option)
                     for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'),
                                         ('msaa', '-msaa'), ('offset', '-offset'))),
@@ -2318,7 +2320,7 @@ def main():
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
-            '--gles31-compute-textures-bounded-counter',
+            '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-resource-bounds'):
         args.resource_bounds = True
     elif args.resource_bounds and not (
