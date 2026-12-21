@@ -12393,7 +12393,8 @@ def verify_public_gl_multisample_texture_fetch(initial, returned, description, p
 
 
 def verify_public_gl_combined_textures(initial, returned, description, programs, capture_data, observed_profile,
-                                       *, owner_profile, es31=False):
+                                       *, owner_profile, es31=False, bounded=False):
+    policy = 0x80 if bounded else 0
     command, space, job, get, vertex, writable, root_va, root = public_gles_textured_job(
         initial, description, programs, capture_data, observed_profile, owner_profile, height=1,
         color_mask=1 if es31 else 15)
@@ -12404,7 +12405,7 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
     images = bindings + 3 * 64
     samplers = images + 3 * 128
     require(len(views) == 3 and len({address for address, _ in originals}) == 3 and
-            root[:8] == (0x47585201, 128, 1, *identity, 1, 3) and
+            root[:8] == (0x47585201 | policy, 128, 1 | policy, *identity, 1, 3) and
             root[8:18] == (bindings, images, 0, images, samplers, 0, samplers, 0, samplers + 3 * 128, 0) and
             not any(root[18:]), 'wrong combined texture binding table')
 
@@ -12424,6 +12425,11 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
                 not any(level[17:24]) and level[24:28] == (12, texels, extent, 0) and not any(level[28:]),
                 'wrong public RGB32F buffer range')
         physical, allocation = originals[0]
+        if bounded:
+            guard = struct.pack('<3f', .5, .5, .5)
+            require(initial.read(physical + offset - 12, 12) == guard and
+                    initial.read(physical + offset + extent, 12) == guard,
+                    'missing nonzero guard texels around the bounded view')
         view = views[0]
         require((view['offset'], view['bytes']) == (offset, extent) and offset + extent <= allocation and
                 space.physical(base, extent) == physical + offset and
@@ -12437,7 +12443,7 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
         require(vertex('RESOURCES_VERSION') == 1 and vertex_va != root_va,
                 'missing separate vertex buffer root')
         vertex_table = struct.unpack('<32I', space.read(vertex_va, 128))
-        require(vertex_table[:8] == (0x47585201, 128, 1, *identity, 0, 1) and
+        require(vertex_table[:8] == (0x47585201 | policy, 128, 1 | policy, *identity, 0, 1) and
                 vertex_table[8:18] == (vertex_va + 128, vertex_va + 192, 0, vertex_va + 192,
                                        vertex_va + 320, 0, 0, 0, 0, 0) and not any(vertex_table[18:]),
                 'wrong public buffer-only vertex table')
@@ -12489,7 +12495,8 @@ def verify_public_gl_combined_textures(initial, returned, description, programs,
     functions = {word >> 26 for word, in struct.iter_unpack('<I', programs[1]) if word & 0x0200007f == 0x0200002b}
     require(({5, 6, 28, 29} if es31 else {4, 28, 29}) <= functions,
             'original public program lost a texture operation')
-    expected = b''.join(bytes((value, 94, 255, 128)) for value in (64, 128, 64, 128)) if es31 else (
+    red = (64, 128, 32, 32) if bounded else (64, 128, 64, 128)
+    expected = b''.join(bytes((value, 94, 255, 128)) for value in red) if es31 else (
         bytes((179, 94, 255, 128)) * 4)
     verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
                                        expected, height=1)

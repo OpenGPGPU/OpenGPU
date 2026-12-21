@@ -879,8 +879,10 @@ int main(int argc, char **argv)
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
     if (argc == 4 && !strcmp(argv[1], "--compute-uniform-preflight"))
         return public_compute_uniform_preflight(argv[2], argv[3]);
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-combined-textures"))
-        return public_es31_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-combined-textures") ||
+            !strcmp(argv[1], "--gles31-bounded-textures")))
+        return public_es31_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL,
+                                    !strcmp(argv[1], "--gles31-bounded-textures"));
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-sampler-array"))
         return public_es31_sampler_array(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cube-texture-fetch"))
