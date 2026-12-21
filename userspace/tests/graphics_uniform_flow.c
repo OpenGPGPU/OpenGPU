@@ -1210,6 +1210,37 @@ static void reject_fragment_buffers(const struct tgsi_token *tokens, unsigned n)
     assert(!memcmp(before, &f, sizeof f));
 }
 
+static void fragment_register_pressure(void)
+{
+    /* Five vec4s fill v2..v21. Only TEMP[0].w can be recycled, and
+     * only when the partial overwrite does not read its previous value. */
+    for (unsigned live = 0; live < 2; ++live) {
+        char text[1024];
+        int n = snprintf(text, sizeof text,
+            "FRAG\nDCL BUFFER[0]\nDCL TEMP[0..5]\nDCL OUT[0], COLOR\n"
+            "IMM[0] UINT32 {0,1,2,3}\n"
+            "LOAD TEMP[0], BUFFER[0], IMM[0].xxxx\n"
+            "MOV TEMP[1], IMM[0]\nMOV TEMP[2], IMM[0]\n"
+            "MOV TEMP[3], IMM[0]\nMOV TEMP[4], IMM[0]\n"
+            "MOV TEMP[5].x, TEMP[0].wwww\n"
+            "MOV TEMP[0].w, %s\n"
+            "UADD TEMP[0], TEMP[0], TEMP[1]\nUADD TEMP[0], TEMP[0], TEMP[2]\n"
+            "UADD TEMP[0], TEMP[0], TEMP[3]\nUADD TEMP[0], TEMP[0], TEMP[4]\n"
+            "MOV OUT[0], TEMP[0]\nEND\n", live ? "TEMP[0].wwww" : "TEMP[5].xxxx");
+        assert(n > 0 && (size_t)n < sizeof text);
+        struct tgsi_token tokens[256];
+        assert(tgsi_text_translate(text, tokens, 256));
+        unsigned words = tgsi_num_tokens(tokens);
+        if (live) {
+            reject_fragment_buffers(tokens, words);
+        } else {
+            struct opengpu_native_ordinary_fragment f;
+            for (unsigned v = 4; v <= 8; v += 2)
+                assert(!opengpu_native_fragment_uniform_compile_buffers(tokens, words, v, false, 0, &f));
+        }
+    }
+}
+
 static void native_fragment_buffer_programs(void)
 {
     const char *storage =
@@ -1646,6 +1677,7 @@ int OPENGPU_GRAPHICS_UNIFORM_ENTRY(int argc, char **argv)
     tracker_bindings(program);
     production_constants(program,argv[1]);
     alias_and_alu();
+    fragment_register_pressure();
     native_fragment_buffer_programs();
     linked_fragment_buffers(argv[1]);
     interface_boundaries();
