@@ -445,7 +445,7 @@ static void check_uncompressed_sampler_layouts(void)
             resource_destroy(&screen.base, r);
             struct pipe_resource renderable = info;
             renderable.bind |= PIPE_BIND_RENDER_TARGET;
-            const bool attachment = !volume && id < ARRAY_SIZE(test_sample_zero_ids);
+            const bool attachment = id < ARRAY_SIZE(test_sample_zero_ids);
             assert(screen_is_format_supported(&screen.base, info.format, target, 0, 0, renderable.bind) == attachment);
             r = resource_create(&screen.base, &renderable);
             assert(!!r == attachment);

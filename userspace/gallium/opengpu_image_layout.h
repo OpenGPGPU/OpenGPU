@@ -39,6 +39,12 @@ static inline bool opengpu_gallium_layer_attachment_target(enum pipe_texture_tar
         opengpu_gallium_texture_array_target(target);
 }
 
+/* A volume color attachment selects one slice of the requested mip. */
+static inline bool opengpu_gallium_color_plane_target(enum pipe_texture_target target)
+{
+    return target == PIPE_TEXTURE_3D || opengpu_gallium_layer_attachment_target(target);
+}
+
 /* Transfers use texel coordinates. Interior edges align to complete blocks,
  * and the outer edges may include the last partial block. */
 static inline bool opengpu_gallium_image_region(const struct opengpu_image_layout *image,
@@ -254,7 +260,7 @@ static inline bool opengpu_gallium_color_texture_attachment_format(enum pipe_for
     const bool typed = opengpu_gallium_color_mip_format(format);
     const bool sampled_rgba8 = target == PIPE_TEXTURE_2D && format == PIPE_FORMAT_R8G8B8A8_UNORM &&
         (bindings & PIPE_BIND_SAMPLER_VIEW);
-    const bool renderable = opengpu_gallium_layer_attachment_target(target) ?
+    const bool renderable = opengpu_gallium_color_plane_target(target) ?
         (typed || format == PIPE_FORMAT_R8G8B8A8_UNORM) :
         (sampled_rgba8 || (typed && (target == PIPE_TEXTURE_1D || target == PIPE_TEXTURE_2D)));
     return renderable &&

@@ -194,7 +194,8 @@ static int image_gem(struct opengpu_native_joint_build_source *s,
         const enum pipe_texture_target target = view->resource->target;
         if (view->resource->screen != s->context->screen ||
             (target != PIPE_TEXTURE_2D && target != PIPE_TEXTURE_1D &&
-             !opengpu_gallium_layer_attachment_target(target)))
+             !(depth ? opengpu_gallium_layer_attachment_target(target) :
+                       opengpu_gallium_color_plane_target(target))))
             return -1;
         const struct opengpu_resource *resource = opengpu_resource(view->resource);
         const unsigned storage_samples = resource->base.nr_storage_samples ? resource->base.nr_storage_samples : 1;
