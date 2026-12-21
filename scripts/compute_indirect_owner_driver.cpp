@@ -1,5 +1,7 @@
 // Continuous original-GEM producer/indirect consumers on one complete DUT/RAM.
+#ifndef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
 #define OPENGPU_OWNER_IMAGE_FLOAT_STAGE 1
+#endif
 #define OPENGPU_COMPUTE_OWNER_LIBRARY 1
 #include "compute_owner_driver.cpp"
 #include "compute_owner_phase.hpp"
@@ -176,6 +178,30 @@ int main(int argc,char **argv) {
       const auto observed=probe_profile(sim,agent,bus,true,compute_owner_factory());
       atomic_json(argv[2],[&](auto &out){profile_json(out,observed,true);});sim.model->final();return 0;
     }
+#ifdef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
+    require(argc==5 && std::string(argv[1])=="--active-short-indirect","expected short indirect session");
+    const std::filesystem::path output=argv[3],session=argv[4];
+    require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session) &&
+      !std::filesystem::exists(output),"invalid indirect session/output");
+    wait_input(session/"record-0.capture",session,timeout);
+    const auto capture=IndirectCapture::read((session/"record-0.capture").string());
+    Memory memory=Memory::read(argv[2]);verify_readonly(memory,memory,capture.writable);
+    PtePages pte;capture.observe_contexts(memory,pte);
+    require(std::filesystem::create_directory(output),"cannot create indirect output");
+    Simulation sim(argc,argv);sim.reset();Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+    const Mode mode{0,14,0,capture.arguments.context,1};
+    const auto id=capture.command_id;
+    auto held=hold_compute_record(sim,agent,bus,memory,capture,compute_indirect::completion(id),
+      ImageFailure::none,0,nullptr);
+    atomic_json(session/"record-0.held.json",[&](auto &out){indirect_json(out,held.result,mode,id,false);});
+    wait_input(session/"record-0.retire",session,timeout);
+    const auto retirement=IndirectRetirement::read((session/"record-0.retire").string());
+    require(retirement.command_id==id && !retirement.status,"wrong short indirect retirement");
+    const auto result=retire_compute_record(sim,agent,bus,memory,held,retirement);
+    memory.write((output/"record-0.memory").string());
+    atomic_json(session/"record-0.retired.json",[&](auto &out){indirect_json(out,result,mode,id,true);});
+    cleanup_records(sim,agent,bus,memory,session,pte,1,timeout,held.completed.read_faults,held.completed.write_faults);
+#else
     require(argc==4 && std::string(argv[1])=="--active-indirect",
       "usage: compute_indirect_owner_driver --probe-profile NEW.json | --active-indirect NEW_OUTPUT SESSION");
     const std::filesystem::path output=argv[2],session=argv[3];
@@ -205,6 +231,7 @@ int main(int argc,char **argv) {
         "\"ramReplaced\":false,\"externalDrained\":true,\"physicalReadFaults\":"<<state.faults
         <<",\"sourceQualificationRequired\":true,\"independentBytesRequired\":true,\"clockQualified\":false,\"fpsQualified\":false}\n";
     });
+#endif
     sim.model->final();return 0;
   }catch(const std::exception &e){std::cerr<<"indirect owner execution failed: "<<e.what()<<'\n';return 1;}
 }
