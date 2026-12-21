@@ -673,10 +673,20 @@ static int compute_host_image_ranges(struct compute_host_session *s,
  }
  return 0;
 }
+/* Checked texture views are read-only and add no writable capture ranges.
+ * The uniform ioctl retains this flag in the nested resource command. */
+static bool compute_capture_resources_supported(const struct compute_host_session *s)
+{
+ const struct drm_opengpu_compute_counter_resources *r=&s->submitted.resources;
+ const u32 checked=OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS;
+ return !(r->resource_flags&~(OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE|
+          OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES|checked)) &&
+        (!(r->resource_flags&checked) || (r->textures && r->texture_count));
+}
 int compute_host_begin_execution(struct compute_host_session *s)
 {
  if(!s || s->exported || s->prepared_execution || !s->head || s->head!=s->tail)return -EBUSY;
- if(s->submitted.resources.resource_flags&~(OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE|OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES))return -EOPNOTSUPP;
+ if(!compute_capture_resources_supported(s))return -EOPNOTSUPP;
  /* Refuse an unrepresentable capture before offering a hardware command. */
  {struct compute_writable_range ranges[COMPUTE_HOST_MAX_WRITABLE];unsigned count=
     !opengpu_sched_job_from_base(s->head)->kernel.indirect_enabled;
@@ -745,7 +755,7 @@ int compute_host_indirect_snapshot_get(struct compute_host_session *s,struct com
 int compute_host_cancel_unexecuted(struct compute_host_session *s)
 {
  if(!s || s->exported || s->prepared_execution || !s->head || s->head!=s->tail)return -EBUSY;
- if(s->submitted.resources.resource_flags&~(OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE|OPENGPU_COMPUTE_COUNTER_RESOURCE_IMAGES))return -EOPNOTSUPP;
+ if(!compute_capture_resources_supported(s))return -EOPNOTSUPP;
  /* Capture-budget failures must still permit cancellation before execution. */
  compute_running=s;struct drm_sched_job *base=s->head;
  base->s_fence->finished.error=-ECANCELED;dma_fence_signal(&base->s_fence->finished);
