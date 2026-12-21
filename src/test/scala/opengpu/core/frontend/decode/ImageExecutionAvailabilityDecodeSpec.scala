@@ -28,7 +28,7 @@ class ImageExecutionAvailabilityDecodeSpec extends AnyFlatSpec {
             case 9  => pair == 0
             case 10 => pair == 0 && vd == 0
             case 11 => pair > 0 && pair < 4 && vs1 == 0 && vs2 == 0
-            case 27 => pair == 0
+            case 27 => pair < 4
           }
           val legal = available && enabled && encoding
           d.io.instruction.poke(instruction.U)
