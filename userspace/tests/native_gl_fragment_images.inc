@@ -120,10 +120,10 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);"
         "%simageStore(dst,p,v);color=v;}", robust ? 320u : 310u, robust ?
-        /* Observe each missed load in a different channel. Keep all four
-         * invalid stores ahead of a valid store at the original coordinate. */
-        "v.r+=imageLoad(a,ivec2(-1,p.y)).r;v.g+=imageLoad(b,ivec2(4,p.y)).g;"
-        "v.b+=imageLoad(d,ivec2(p.x-1,-1)).b;v.a+=imageLoad(a,ivec2(p.x-1,4)).a;"
+        /* Preserve all four components of each missed load. Keep the invalid
+         * stores ahead of a valid store at the original coordinate. */
+        "v+=imageLoad(a,ivec2(-1,p.y));v+=imageLoad(b,ivec2(4,p.y));"
+        "v+=imageLoad(d,ivec2(p.x-1,-1));v+=imageLoad(a,ivec2(p.x-1,4));"
         "imageStore(dst,ivec2(-1,p.y),v);imageStore(dst,ivec2(4,p.y),v);"
         "imageStore(dst,ivec2(p.x-1,-1),v);imageStore(dst,ivec2(p.x-1,4),v);" :
         "v+=imageLoad(a,ivec2(-1,p.y));imageStore(dst,ivec2(4,p.y),v);");
