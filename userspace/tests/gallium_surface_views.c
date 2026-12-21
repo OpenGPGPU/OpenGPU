@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include "../gallium/opengpu_context.c"
 
+struct opengpu_resource *opengpu_resource(struct pipe_resource *r) { return (void *)r; }
+
 static unsigned destroyed;
 
 static void destroy_resource(struct pipe_screen *screen, struct pipe_resource *resource)
@@ -101,7 +103,39 @@ int main(void)
         }
     }
 
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    resource->base.target = PIPE_TEXTURE_3D;
+    resource->base.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
+    resource->base.depth0 = 5;
+    resource->base.last_level = 2;
+    resource->base.format = templ.format = PIPE_FORMAT_R32G32B32A32_UINT;
+    resource->joint_color = true;
+    assert(opengpu_gallium_sampled_mip_layout(&resource->base, &resource->image));
+    const unsigned slices[] = {5, 2, 1};
+    for (unsigned mip = 0; mip < 3; ++mip) {
+        templ.u.tex.level = mip;
+        templ.u.tex.first_layer = templ.u.tex.last_layer = slices[mip];
+        assert(!create_surface(&ctx.base, &resource->base, &templ));
+        --templ.u.tex.first_layer;
+        assert(!create_surface(&ctx.base, &resource->base, &templ));
+        --templ.u.tex.last_layer;
+        surface = create_surface(&ctx.base, &resource->base, &templ);
+        assert(surface && surface->width == (17 >> mip) && surface->height == (9 >> mip));
+        pipe_surface_reference(&surface, NULL);
+        assert(resource->base.reference.count == 1);
+    }
+    resource->base.array_size = 2;
+    assert(!create_surface(&ctx.base, &resource->base, &templ));
+    resource->base.array_size = 1;
+    resource->base.nr_samples = resource->base.nr_storage_samples = 2;
+    assert(!create_surface(&ctx.base, &resource->base, &templ));
+    resource->base.nr_samples = resource->base.nr_storage_samples = 0;
+    resource->base.bind = PIPE_BIND_SAMPLER_VIEW;
+    assert(!create_surface(&ctx.base, &resource->base, &templ));
+    resource->base.bind |= PIPE_BIND_RENDER_TARGET;
+#else
     templ.nr_samples = 1;
+#endif
     surface = create_surface(&ctx.base, &resource->base, &templ);
     assert(surface);
     owner = &resource->base;
