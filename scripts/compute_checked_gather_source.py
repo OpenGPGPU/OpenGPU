@@ -421,6 +421,18 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
     bounded = description['gather'].get('bounded')
+    if bounded:
+        root = registers[0x444]
+        require(registers[0x440] == 0x501 and registers[0x448] == context,
+                'missing bounded compute uniform command')
+        private = translate(memory, satp, root, 3)
+        require(memory.read(private, 64) == struct.pack('<16I', 0x47555201, 64, 1, context, 0, 0,
+                2, 1, 0, 0, root + 64, root + 1600, 0, 0, 0, 0), 'wrong short compute uniform root')
+        base = root + 4096
+        require(memory.read(private + 64, 64) == struct.pack('<16I', 0x47554201, 64, 1, context, 0, 0,
+                0, 4, base, base + 4, 0, base, base + 64, 0, 1, 0) and
+                memory.read(translate(memory, satp, base, 3), 4) == struct.pack('<I', 13),
+                'wrong short compute uniform range or X component')
     offset = description['gather'].get('offset')
     operation = 4 if offset else 29 if description['gather'].get('msaa') else 28
     require({5, operation} <= vector_texture_ops and
@@ -545,7 +557,9 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
                             for value, bits in zip(values, (struct.unpack('<I', struct.pack('<f', red / 255))[0]
                                                              for red in (21, 34, 32, 45)), strict=True))
     else:
-        if description['gather'].get('offset'):
+        if description['gather'].get('bounded'):
+            gathered = (27 + 13, 43)
+        elif description['gather'].get('offset'):
             red = ((13, 19), (27, 43))
             gathered = tuple(red[y % 2][x % 2] for x, y in ((-1, 1), (1, -2)))
         else:
