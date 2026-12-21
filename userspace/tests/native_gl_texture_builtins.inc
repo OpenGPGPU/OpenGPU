@@ -1572,13 +1572,13 @@ static int submit_public_es31_textures(unsigned long ioctl, void *argument)
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_textures(const char *graphics_profile, const char *compute_profile, const char *directory)
+static int public_es31_textures(const char *graphics_profile, const char *compute_profile, const char *directory, bool bounded)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_es31_textures, false);
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+        submit_public_es31_textures, false, false, false, bounded);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     gl_require_integer(GL_MAX_TEXTURE_BUFFER_SIZE_OES, OPENGPU_TEXTURE_BUFFER_MAX_TEXELS);
@@ -1598,7 +1598,13 @@ static int public_es31_textures(const char *graphics_profile, const char *comput
     glGenTextures(ARRAY_SIZE(textures), textures);
     glGenBuffers(1, &backing);
     glBindBuffer(GL_TEXTURE_BUFFER_OES, backing);
-    glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, NULL, GL_STATIC_DRAW);
+    const GLfloat guard[] = {0.5f, 0.5f, 0.5f};
+    const GLsizeiptr extra = bounded ? sizeof(guard) : 0;
+    glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES + extra, NULL, GL_STATIC_DRAW);
+    if (bounded) {
+        glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET - extra, extra, guard);
+        glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES, extra, guard);
+    }
     const GLfloat first[] = {0.125f, 0.0f, 0.0f}, last[] = {0.375f, 0.125f, 0.0f};
     glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET, sizeof(first), first);
     glBufferSubData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES - sizeof(last), sizeof(last), last);
@@ -1607,7 +1613,7 @@ static int public_es31_textures(const char *graphics_profile, const char *comput
     assert(glGetError() == GL_NO_ERROR);
     tex_buffer_range(GL_TEXTURE_BUFFER_OES, GL_RGB32F, backing, SAMPLE_BUFFER_OFFSET + 1, SAMPLE_BUFFER_BYTES - 4);
     assert(glGetError() == GL_INVALID_VALUE);
-    tex_buffer_range(GL_TEXTURE_BUFFER_OES, GL_RGB32F, backing, SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES + 4);
+    tex_buffer_range(GL_TEXTURE_BUFFER_OES, GL_RGB32F, backing, SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES + extra + 4);
     assert(glGetError() == GL_INVALID_VALUE);
     tex_buffer_range(GL_TEXTURE_BUFFER_OES, GL_RGB32F, backing, SAMPLE_BUFFER_OFFSET, SAMPLE_BUFFER_BYTES);
 
@@ -1636,19 +1642,26 @@ static int public_es31_textures(const char *graphics_profile, const char *comput
     glClear(GL_COLOR_BUFFER_BIT);
     const GLuint vertices = bind_gl_triangle();
     glViewport(0, 0, WIDTH, 1);
-    const GLuint program = link_gl_program(
+    char vs[512], fs[1024];
+    const int vs_size = snprintf(vs, sizeof(vs),
         "#version 310 es\n #extension GL_OES_texture_buffer : require\n"
         "precision highp float; in vec4 a0; uniform highp samplerBuffer dataView; flat out float lastGreen;"
-        "void main(){gl_Position=a0; lastGreen=texelFetch(dataView,textureSize(dataView)-1).g;}",
+        "void main(){gl_Position=a0; lastGreen=texelFetch(dataView,textureSize(dataView)-1).g%s;}",
+        bounded ? "+texelFetch(dataView,-1).g" : "");
+    const int fs_size = snprintf(fs, sizeof(fs),
         "#version 310 es\n #extension GL_OES_texture_buffer : require\n"
         "#extension GL_OES_texture_storage_multisample_2d_array : require\n"
         "precision highp float; precision highp int;"
         "uniform highp samplerBuffer dataView; uniform highp sampler2DMSArray samples;"
         "uniform highp sampler2D gatherImage; flat in float lastGreen; layout(location=0) out vec4 color;"
-        "void main(){int index=(int(gl_FragCoord.x)&1)*(textureSize(dataView)-1);"
+        "void main(){int index=%s;"
         "float r=texelFetch(dataView,index).r+lastGreen;"
         "float m=texelFetch(samples,ivec3(0,0,1),3).r;"
-        "vec4 g=textureGatherOffset(gatherImage,vec2(0.5),ivec2(-1,0)); color=vec4(r,m,g.xy);}", 1, NULL);
+        "vec4 g=textureGatherOffset(gatherImage,vec2(0.5),ivec2(-1,0)); color=vec4(r,m,g.xy);}",
+        bounded ? "(int(gl_FragCoord.x)&1)*(textureSize(dataView)-1+2*(int(gl_FragCoord.x)>>1))-(int(gl_FragCoord.x)>>1)" :
+                  "(int(gl_FragCoord.x)&1)*(textureSize(dataView)-1)");
+    assert(vs_size > 0 && (size_t)vs_size < sizeof(vs) && fs_size > 0 && (size_t)fs_size < sizeof(fs));
+    const GLuint program = link_gl_program(vs, fs, 1, NULL);
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "dataView"), 3);
     glUniform1i(glGetUniformLocation(program, "samples"), 4);
@@ -1661,7 +1674,7 @@ static int public_es31_textures(const char *graphics_profile, const char *comput
         glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, result);
         assert(glGetError() == GL_NO_ERROR);
         for (unsigned x = 0; x < WIDTH; ++x) {
-            const GLubyte expected[] = {x & 1 ? 128 : 64, 94, 255, 128};
+            const GLubyte expected[] = {bounded && x >= 2 ? 32 : x & 1 ? 128 : 64, 94, 255, 128};
             assert(!memcmp(result[x], expected, sizeof(expected)));
         }
     }
@@ -1674,7 +1687,11 @@ static int public_es31_textures(const char *graphics_profile, const char *comput
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 combined textures completed with device readback." :
+    if (bounded)
+        puts(directory ? "Default OpenGL ES 3.1 bounded textures completed with device readback." :
+                         "Default OpenGL ES 3.1 bounded textures passed protected submission.");
+    else
+        puts(directory ? "Default OpenGL ES 3.1 combined textures completed with device readback." :
                      "Default OpenGL ES 3.1 combined textures passed protected submission.");
     return 0;
 }

@@ -380,7 +380,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     two_draws = depth_texture or blend_draws or rendered_texture
     dither_test = public_multisample in DITHER_CASES
     resource_bounds = owner_profile == SAMPLE_JOINT_RESOURCE_PROFILE
-    fragment_buffers = resource_bounds or owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
+    buffer_profile = resource_bounds or owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
+    fragment_buffers = buffer_profile and not public_gles_textures
     require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
             'the ordered dither draw requires an explicit GSS7 profile')
     require((joint_rtl is not None) == (owner_profile in (
@@ -435,8 +436,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     def qualified(log):
         if joint_rtl is not None:
             selected, _, _, sample_transport = verilator_qualification(qualification.parent, joint_rtl,
-                require_advanced_blend=advanced_blend, ordered_dither=dither_test or fragment_buffers,
-                fragment_buffers=fragment_buffers, resource_bounds=resource_bounds)
+                require_advanced_blend=advanced_blend, ordered_dither=dither_test or buffer_profile,
+                fragment_buffers=buffer_profile, resource_bounds=resource_bounds)
             require(selected == executor and sample_transport,
                     'replay requires the matching shared sample and joint geometry executor')
             check_inputs(capability_inputs)
@@ -1756,6 +1757,8 @@ def main(argv=None):
     mode.add_argument('--public-gles32-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 geometry draw',
                       help='replay a public GLES 3.2 geometry draw through the joint route')
+    mode.add_argument('--public-gles31-bounded-textures', dest='public_gles_textures', action='store_const',
+                      const='3.1 bounded textures', help='replay robust vertex and fragment buffer texture fetches')
     mode.add_argument('--public-gles31-combined-textures', dest='public_gles_textures', action='store_const',
                       const='3.1 combined textures', help='replay public GLES buffer sampling, multisample arrays and gather together')
     mode.add_argument('--public-gl-texture-gather', dest='public_gles_textures', action='store_const',
@@ -1911,6 +1914,8 @@ def main(argv=None):
         return
 
     if args.public_gles_textures:
+        if shared_profile and args.public_gles_textures == '3.1 bounded textures':
+            shared_profile = SAMPLE_JOINT_RESOURCE_PROFILE
         dual_stage_msaa = args.public_gles_textures == '3.1 dual-stage-msaa draw'
         samples = 4 if dual_stage_msaa else 1
         if not shared_profile or args.program or args.samples not in (None, samples):
@@ -2396,6 +2401,8 @@ def main(argv=None):
             'multisample texture fetch': (verify_public_gl_multisample_texture_fetch, 'original sample and layer reads'),
             'texture gather': (verify_public_gl_texture_gather, 'original gather and constant offset taps'),
             'combined texture targets': (verify_public_gl_combined_textures, 'original cube, multisample and border views'),
+            '3.1 bounded textures': (partial(verify_public_gl_combined_textures, es31=True, bounded=True),
+                                     'bounded vertex and fragment buffer views'),
             '3.1 combined textures': (partial(verify_public_gl_combined_textures, es31=True),
                                       'original buffer, multisample and border views'),
             'native ASTC linear': (partial(verify_public_gles_astc_draw, matrix=True), 'all fourteen linear compressed views'),
