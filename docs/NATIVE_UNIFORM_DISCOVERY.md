@@ -202,10 +202,9 @@ The previous capture retained its original views. Strict retry, failed
 capture and final release preserved the expected reference counts.
 These CPU checks cover source preparation. Separate two-CU device
 replays verified short [fragment](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw)
-and [compute](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
-blocks through robust GLES contexts. The
-[short indirect compute launch](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds)
-still needs device verification.
+and [direct and indirect compute](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
+blocks through robust GLES contexts. Both compute dispatches preserved
+the four-byte view at offset 256 and returned zero for W.
 
 The combined two-CU GJP6 model retired an original Gallium triangle
 PATCHES draw in 98,708 service cycles. With the private bounds controls
