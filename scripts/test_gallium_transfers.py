@@ -61,3 +61,7 @@ with tempfile.TemporaryDirectory(prefix='opengpu-transfer-test-') as tmp:
     subprocess.run(compiler + flags + [str(ROOT / 'userspace/tests/gallium_surface_views.c')] +
                    link + ['-o', str(surface)], check=True)
     subprocess.run([str(surface)], check=True)
+    subprocess.run(compiler + flags + ['-DOPENGPU_GALLIUM_JOINT_GEOMETRY=1',
+                   str(ROOT / 'userspace/tests/gallium_surface_views.c')] +
+                   link + ['-o', str(surface)], check=True)
+    subprocess.run([str(surface)], check=True)

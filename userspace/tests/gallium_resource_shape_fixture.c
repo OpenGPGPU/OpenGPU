@@ -13,6 +13,10 @@ static unsigned allocations;
 static unsigned buffer_allocations, image_allocations, linear_allocations;
 static unsigned fd_exports;
 static int typed_images;
+static bool fragment_buffers, fragment_images;
+int pipe_opengpu_screen_fd(const struct pipe_opengpu_screen *s) { (void)s; return 19; }
+int opengpu_has_native_fragment_buffers(int fd) { assert(fd == 19); return fragment_buffers; }
+int opengpu_has_native_fragment_images(int fd) { assert(fd == 19); return fragment_images; }
 static bool compute_limits_available, compute_uniforms_available;
 static bool compute_multisample, native_gather, native_interleaved_multisample;
 static bool compressed_textures, fragment_textures, fp32_filtering, vertex_feedback;
@@ -198,6 +202,15 @@ static void check_graphics_resource_limits(void)
     assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D, 4, 2, PIPE_BIND_SAMPLER_VIEW));
     assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_CUBE, 4, 4, PIPE_BIND_SAMPLER_VIEW));
     compute_multisample = false;
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        sample.sample_runtime.limits.fragment_buffers = mask & 1;
+        fragment_buffers = !!(mask & 2);
+        fragment_images = !!(mask & 4);
+        assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_SHADER_IMAGES) ==
+               (mask == 7 ? 4 : 0));
+        assert(!screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_SHADER_IMAGES));
+    }
+    sample.sample_runtime.limits.fragment_buffers = fragment_buffers = fragment_images = false;
     sample.sample_runtime.limits.frame.words[OPENGPU_NATIVE_BINNED_HOST_VARYINGS_WORD] =
         16u << OPENGPU_NATIVE_BINNED_HOST_VARYINGS_SHIFT;
     assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VARYINGS) == 8);
