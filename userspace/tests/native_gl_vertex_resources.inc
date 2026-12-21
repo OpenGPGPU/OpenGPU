@@ -1347,10 +1347,12 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-multisample-copy-draw"))
         return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-images"))
-        return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-robust-fragment-images")) {
+        return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false, false);
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles32-robust-fragment-images") ||
+        !strcmp(argv[1], "--gles32-robust-image-layers"))) {
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
-        return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
+        return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true,
+                                      !strcmp(argv[1], "--gles32-robust-image-layers"));
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-buffers"))
         return public_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);

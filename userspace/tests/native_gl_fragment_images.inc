@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
 static struct drm_opengpu_compute_uniform_view public_image_views[4];
-static bool robust_fragment_images;
+static bool robust_fragment_images, layered_fragment_images;
 
 static int submit_public_fragment_images(unsigned long request, void *argument)
 {
@@ -13,18 +13,21 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
            draw->plan_count == 1 && draw->reserved[1]);
     const struct drm_opengpu_native_fragment_resources *res = (const void *)(uintptr_t)draw->reserved[1];
     assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
+    const unsigned layers = layered_fragment_images ? 2 : 1;
     unsigned writes = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const struct drm_opengpu_compute_image_view *v = &res->images[i];
         const bool write = !!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE);
         assert(v->slot && v->flags == (OPENGPU_COMPUTE_IMAGE_BY_SIZE |
+               (layered_fragment_images ? OPENGPU_COMPUTE_IMAGE_LAYERED : 0) |
                (write ? OPENGPU_COMPUTE_IMAGE_WRITE : OPENGPU_COMPUTE_IMAGE_READ)));
-        assert(!v->target && v->level == 1 && v->offset == 1024 && v->row_pitch == 64 &&
+        assert(v->target == layered_fragment_images && v->level == 1 && v->offset == 1024 * layers && v->row_pitch == 64 &&
                v->storage_format == 26 && v->image_format == 26 && v->width == 4 && v->height == 4 &&
-               v->depth == 1 && v->layers == 1 && !v->slice_pitch && !v->layer_pitch && !v->layer);
+               v->depth == 1 && v->layers == layers && !v->slice_pitch &&
+               v->layer_pitch == (layered_fragment_images ? 256 : 0) && !v->layer);
         writes += write;
         public_image_views[i] = (struct drm_opengpu_compute_uniform_view){
-            .handle = v->slot, .offset = v->offset, .bytes = 256,
+            .handle = v->slot, .offset = v->offset, .bytes = 256 * layers,
         };
         for (unsigned j = 0; j < i; ++j) assert(v->slot != res->images[j].slot);
     }
@@ -46,9 +49,12 @@ static int wait_public_fragment_images(unsigned handle, int *status)
 }
 
 static int public_fragment_images(const char *graphics_profile, const char *compute_profile,
-                                  const char *directory, bool robust)
+                                  const char *directory, bool robust, bool layered)
 {
     robust_fragment_images = robust;
+    layered_fragment_images = layered;
+    const unsigned layers = layered ? 2 : 1;
+    const GLenum target = layered ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
@@ -74,10 +80,12 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
     const PFNGLMEMORYBARRIERPROC barrier =
         (PFNGLMEMORYBARRIERPROC)_glapi_get_proc_address("glMemoryBarrier");
-    assert(bind_image && storage && barrier);
+    const PFNGLTEXSTORAGE3DPROC storage_array =
+        (PFNGLTEXSTORAGE3DPROC)_glapi_get_proc_address("glTexStorage3D");
+    assert(bind_image && storage && barrier && (!layered || storage_array));
 
-    GLuint framebuffer, textures[4], texels[4][16][4];
-    GLuint lower[4][64][4], upper[4][4][4];
+    GLuint framebuffer, textures[4], texels[4][2][16][4];
+    GLuint lower[4][2][64][4], upper[4][2][4][4];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
@@ -88,29 +96,46 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     glViewport(0, 0, 2, 2);
     glGenTextures(4, textures);
     for (unsigned i = 0; i < 4; ++i) {
-        for (unsigned p = 0; p < 16; ++p)
-            for (unsigned c = 0; c < 4; ++c)
-                texels[i][p][c] = 0x81000000u + (i << 16) + (p << 8) + c;
-        glBindTexture(GL_TEXTURE_2D, textures[i]);
-        storage(GL_TEXTURE_2D, robust ? 3 : 2, GL_RGBA32UI, 8, 8);
-        if (robust) {
-            /* A linear address computed before checking Y would land in
-             * the last row of level zero or the first row of level two. */
+        for (unsigned z = 0; z < layers; ++z) {
             for (unsigned p = 0; p < 64; ++p)
                 for (unsigned c = 0; c < 4; ++c) {
-                    lower[i][p][c] = 0x42000000u + (i << 16) + (p << 8) + c;
-                    if (p < 4)
-                        upper[i][p][c] = 0x63000000u + (i << 16) + (p << 8) + c;
+                    const unsigned tag = (z << 20) + (i << 16) + (p << 8) + c;
+                    lower[i][z][p][c] = 0x42000000u + tag;
+                    if (p < 16) texels[i][z][p][c] = 0x81000000u + tag;
+                    if (p < 4) upper[i][z][p][c] = 0x63000000u + tag;
                 }
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 8, 8, GL_RGBA_INTEGER, GL_UNSIGNED_INT, lower[i]);
-            glTexSubImage2D(GL_TEXTURE_2D, 2, 0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, upper[i]);
         }
-        glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 4, 4, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels[i]);
-        bind_image(i, textures[i], 1, GL_FALSE, 0, i == 1 ? GL_WRITE_ONLY : GL_READ_ONLY, GL_RGBA32UI);
+        glBindTexture(target, textures[i]);
+        if (layered) storage_array(target, 3, GL_RGBA32UI, 8, 8, layers);
+        else storage(target, robust ? 3 : 2, GL_RGBA32UI, 8, 8);
+        const void *levels[] = {lower[i], texels[i], upper[i]};
+        for (unsigned level = robust ? 0 : 1; level < (robust ? 3u : 2u); ++level) {
+            const unsigned side = 8 >> level;
+            if (layered)
+                glTexSubImage3D(target, level, 0, 0, 0, side, side, layers, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_INT, levels[level]);
+            else
+                glTexSubImage2D(target, level, 0, 0, side, side, GL_RGBA_INTEGER, GL_UNSIGNED_INT, levels[level]);
+        }
+        bind_image(i, textures[i], 1, layered, 0, i == 1 ? GL_WRITE_ONLY : GL_READ_ONLY, GL_RGBA32UI);
         assert(glGetError() == GL_NO_ERROR);
     }
     char fs[2048];
-    const int length = snprintf(fs, sizeof(fs),
+    const int length = layered ? snprintf(fs, sizeof(fs),
+        "#version 320 es\nprecision highp int;"
+        "layout(rgba32ui,binding=3) readonly uniform highp uimage2DArray a;"
+        "layout(rgba32ui,binding=1) writeonly uniform highp uimage2DArray dst;"
+        "layout(rgba32ui,binding=0) readonly uniform highp uimage2DArray b;"
+        "layout(rgba32ui,binding=2) readonly uniform highp uimage2DArray d;"
+        "layout(location=0) out uvec4 color;"
+        "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);"
+        "uvec4 first=imageLoad(a,ivec3(p,1));"
+        "uvec4 v=uvec4(first.r,imageLoad(b,ivec3(p,0)).g,imageLoad(d,ivec3(p,1)).b,first.a);"
+        "ivec2 q=p-ivec2(1);"
+        "v+=imageLoad(a,ivec3(q,-1))|imageLoad(b,ivec3(q,2));"
+        "imageStore(dst,ivec3(q,-1),v);imageStore(dst,ivec3(q,2),v);"
+        "v.xyz+=uvec3(imageSize(dst));imageStore(dst,ivec3(p,1),v);color=v;}") :
+        snprintf(fs, sizeof(fs),
         "#version %u es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
         "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
@@ -154,25 +179,27 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         for (unsigned i = 0; i < 4; ++i) {
             const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
             for (unsigned c = 0; c < 4; ++c) {
-                texels[1][p][c] = texels[source[c]][p][c] + (robust && c < 2 ? 4u : 0u);
-                assert(pixels[i][c] == texels[1][p][c]);
+                const unsigned z = layered && c != 1;
+                const unsigned dimension = robust && c < 2 ? 4u : layered && c == 2 ? 2u : 0u;
+                texels[1][layers - 1][p][c] = texels[source[c]][z][p][c] + dimension;
+                assert(pixels[i][c] == texels[1][layers - 1][p][c]);
             }
         }
         for (unsigned i = 0; i < 4; ++i) {
-            GLuint result[64][4];
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 1);
-            assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-            glReadPixels(0, 0, 4, 4, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
-            assert(glGetError() == GL_NO_ERROR && !memcmp(result, texels[i], sizeof(texels[i])));
-            if (robust) {
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
-                assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-                glReadPixels(0, 0, 8, 8, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
-                assert(glGetError() == GL_NO_ERROR && !memcmp(result, lower[i], sizeof(lower[i])));
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 2);
-                assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-                glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
-                assert(glGetError() == GL_NO_ERROR && !memcmp(result, upper[i], sizeof(upper[i])));
+            for (unsigned z = 0; z < layers; ++z) {
+                const void *levels[] = {lower[i][z], texels[i][z], upper[i][z]};
+                for (unsigned level = robust ? 0 : 1; level < (robust ? 3u : 2u); ++level) {
+                    GLuint result[64][4];
+                    const unsigned side = 8 >> level;
+                    if (layered)
+                        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, textures[i], level, z);
+                    else
+                        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, textures[i], level);
+                    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+                    glReadPixels(0, 0, side, side, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+                    assert(glGetError() == GL_NO_ERROR &&
+                           !memcmp(result, levels[level], side * side * sizeof(result[0])));
+                }
             }
         }
     }
