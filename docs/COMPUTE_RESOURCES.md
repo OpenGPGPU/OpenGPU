@@ -139,7 +139,17 @@ actual word count even if the shader declares more counters. Strict
 mode still rejects a short range. The [fragment control](SHADER_IMAGE_EXECUTION.md#gallium-fragment-buffer-submission)
 is independent. Neither control enables a public robust context.
 
-Five original GLSL programs produced 20 accepted indirect submissions
+For uniform blocks a bounded launch also accepts a nonempty, word-aligned
+view shorter than the compiler's static endpoint. Slot zero still requires
+complete defaults. A direct ESSL 3.10 dispatch used the final four bytes
+of a 16 KiB buffer at binding 35. Its X component reached 128 invocations
+and Y, Z and W read zero. An indirect dispatch shortened a 16-byte block
+to four bytes at offset 16. The original ioctl and private GUM1 binding
+both kept that length. A nonzero W in the backing allocation disappeared
+from the result while X remained visible. Returning to strict mode
+rejected both short bindings. See the corresponding [graphics checks](NATIVE_UNIFORM_DISCOVERY.md#short-uniform-blocks).
+
+Five original GLSL programs produced 21 accepted indirect submissions
 through Mesa, Gallium and the Linux ioctl handlers. Tests checked the
 launch flags, queued jobs, storage, counter and uniform control words,
 count snapshots and recovery after a failed ioctl. A failed capability
@@ -164,7 +174,7 @@ the [Linux environment](COMPUTE_INDIRECT_SUBMISSION.md), run
 
 ```sh
 OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_shared_own_stripe.py
-for suite in compute_indirect image_ordering buffer_flow atomic_counter; do
+for suite in compute_uniforms compute_indirect image_ordering buffer_flow atomic_counter; do
   python3 -B "scripts/test_gallium_$suite.py" --sanitize --build ".artifacts/bounds-$suite" || exit 1
 done
 ```
