@@ -2255,7 +2255,7 @@ static int wait_public_geometry(unsigned handle, int *status)
         joint_geometry_live_run(session, 1, false, JOINT_GEOMETRY_LIVE_NORMAL, false);
     }
     *status = native_kernel_syncobj_status(session, handle);
-    assert(*status == (public_geometry_mode == JOINT_CONTINUE_GL_TIMEOUT ? -ETIMEDOUT :
+    assert(*status == (joint_gl_timeout(public_geometry_mode) ? -ETIMEDOUT :
                        public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED : 1));
     ++sample_expected.waits;
     return 0;
@@ -2276,6 +2276,9 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     }
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY && !sample_expected.submits);
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
+    if (public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER)
+        assert(request->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
+                                        OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
     if (sample_live_directory) {
         char path[4096];
         const int path_length = snprintf(path, sizeof(path), "%s/original-inputs.json",
@@ -2629,13 +2632,24 @@ static void check_multisample_line_queries(bool es32)
     }
 }
 
+static void check_lost_geometry_context(PFNGLGETGRAPHICSRESETSTATUSPROC get_status, GLenum expected,
+                                        const unsigned *queries, unsigned previous)
+{
+    assert(*queries == previous && get_status() == expected && *queries == previous + 1);
+    assert(get_status() == GL_NO_ERROR && *queries == previous + 2);
+    GLint count = -1;
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
+    assert(count == -1 && glGetError() == GL_CONTEXT_LOST);
+}
+
 /* Public-entrypoint ES 3.2 geometry draw: the same five-stage draw
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
 static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
                                      const char *directory, enum joint_continuation_mode mode)
 {
-    const bool timeout = mode == JOINT_CONTINUE_GL_TIMEOUT;
+    const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
+    const bool timeout = joint_gl_timeout(mode);
     const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
     assert(!cancel || directory);
     public_geometry_mode = mode;
@@ -2644,7 +2658,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     struct st_manager manager;
     setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_geometry_draw, false, true, cancel, false);
+                                                                submit_public_es31_geometry_draw, false, true, cancel, scheduler);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     struct st_context_iface *peer = NULL;
@@ -2744,6 +2758,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
     unsigned phase = 0;
     if (cancel) {
+        GLboolean robust = !scheduler;
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
+        assert(glGetError() == GL_NO_ERROR && robust == scheduler);
         gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
         assert(get_status && get_status() == GL_NO_ERROR && public_geometry_reset_queries == 1);
         public_geometry_debug_scope(program, &phase, true);
@@ -2754,28 +2771,31 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel) {
         public_geometry_debug_scope(program, &phase, false);
-        assert(get_status() == (timeout ? GL_GUILTY_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET) &&
-               public_geometry_reset_queries == 2);
-        assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 3);
-        GLint count = -1;
-        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
-        assert(count == -1 && glGetError() == GL_CONTEXT_LOST);
+        /* Poll in both orders. Consuming one cause must leave the other pending. */
+        if (!scheduler)
+            check_lost_geometry_context(get_status, timeout ? GL_GUILTY_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET,
+                                        &public_geometry_reset_queries, 1);
         if (peer) {
             assert(st_api_make_current(peer, NULL, NULL));
             gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
-            assert(!public_geometry_peer_queries);
-            assert(get_status() == GL_INNOCENT_CONTEXT_RESET && public_geometry_peer_queries == 1);
-            assert(get_status() == GL_NO_ERROR && public_geometry_peer_queries == 2);
-            glGetIntegerv(GL_MAX_DRAW_BUFFERS, &count);
-            assert(count == -1 && glGetError() == GL_CONTEXT_LOST && public_geometry_reset_queries == 3);
+            check_lost_geometry_context(get_status, GL_INNOCENT_CONTEXT_RESET, &public_geometry_peer_queries, 0);
+            assert(public_geometry_reset_queries == (scheduler ? 1u : 3u));
+            if (scheduler) {
+                assert(st_api_make_current(context, NULL, NULL));
+                check_lost_geometry_context(get_status, GL_GUILTY_CONTEXT_RESET, &public_geometry_reset_queries, 1);
+                assert(public_geometry_peer_queries == 2);
+            }
         }
         joint_geometry_live_finish(session, 1);
         /* Lost contexts release their object namespace at destruction. */
-        if (peer)
+        if (peer && scheduler)
+            peer->destroy(peer);
+        else if (peer)
             context->destroy(context);
-        close_public_texture_context(&manager, peer ? peer : context);
+        close_public_texture_context(&manager, peer && !scheduler ? peer : context);
         assert(!compute_host_destroy(rendered_compute.host));
-        puts(timeout ? "OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout." :
+        puts(scheduler ? "OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout." :
+             timeout ? "OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout." :
                        "OpenGL ES 3.2 observed one administrative reset and lost its drawing context.");
         return 0;
     }
