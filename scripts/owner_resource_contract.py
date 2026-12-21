@@ -64,7 +64,7 @@ SAMPLE_JOINT_BUFFER_WORDS = [dict(word, value=31 if word['address'] == 0x4f8 els
                              for word in SAMPLE_JOINT_DITHER_WORDS]
 SAMPLE_JOINT_RESOURCE_PROFILE = PROFILE + '-sample-joint-resource-bounds-stage'
 SAMPLE_JOINT_RESOURCE_STAGE = SAMPLE_STAGE + '-joint-resource-bounds'
-SAMPLE_JOINT_RESOURCE_WORDS = [dict(word, value={0x368: 0x7bfe7ff, 0x3ac: 255, 0x4f8: 127}.get(
+SAMPLE_JOINT_RESOURCE_WORDS = [dict(word, value={0x368: 0xfbfe7ff, 0x3ac: 255, 0x4f8: 127}.get(
     word['address'], word['value'])) for word in SAMPLE_JOINT_BUFFER_WORDS]
 IMAGE_FLOAT_PROFILE = PROFILE + '-image-float-stage'
 IMAGE_FLOAT_STAGE = 'geometry-compute-sample-image-float'

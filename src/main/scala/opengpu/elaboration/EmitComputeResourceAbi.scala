@@ -43,7 +43,8 @@ object EmitComputeResourceAbi {
       "#define OPENGPU_COMPUTE_RESOURCE_JOINT_TESSELLATION_GEOMETRY_V1 (1u << 23)\n" +
       "#define OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_NAMESPACE_V1 (1u << 24)\n" +
       "#define OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1 (1u << 25)\n" +
-      "#define OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1 (1u << 26)\n#endif\n"
+      "#define OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1 (1u << 26)\n" +
+      "#define OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1 (1u << 27)\n#endif\n"
     val defaults = c.words(ComputeResourceProfile(GpuConfig(), 1, 8))
     val mobile = c.words(ComputeResourceProfile(GpuConfig(), 4, 32))
     val json = s"""{
@@ -62,6 +63,7 @@ object EmitComputeResourceAbi {
   "local_axis":"minimum of physical per-CU lane*warp capacity and the uint16 launch-axis encoding limit",
   "simt":"physical entry capacity of the existing controller; does not imply instruction-driven vector-branch execution",
   "buffer_transport_flags":{"texture_v1":${c.bufferTextures},"image_and_size_v1":${c.bufferImages}},
+  "image_dimensions_v1":${c.imageDimensions},
   "image_atomic_flags":{"integer":${c.imageAtomics},"float_exchange":${c.imageFloatExchange}},
   "buffer_transport_scope":"target5 sampler records and target5 GIU records plus metadata-only function27; each bit requires its actual command service; no GL capability claim",
   "scope":"read-only hardware quantities; not an API capability or full resource/visibility contract"

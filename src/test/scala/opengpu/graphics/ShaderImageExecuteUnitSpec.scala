@@ -223,6 +223,41 @@ class ShaderImageExecuteUnitSpec extends AnyFlatSpec {
     }
   }
 
+  it should "query selected mip dimensions without texel access or load credit" in {
+    simulate(new ShaderImageExecuteUnit(config)) { d =>
+      val t = new Driver(d)
+      def set(word: Int, value: Int): Unit = t.put(0x8000 + word * 4, value)
+      def query(target: Int, axis: Int, expected: Int): Unit = {
+        t.begin(27, pair = axis, dest = 5, rhs = Vector.fill(4)(control | target), mask = 1)
+        if (expected < 0) t.finish(code = -expected)
+        else t.finish(result = Some(Vector[BigInt](expected, 701, 702, 703)))
+        assert(!t.requests.exists(q => q.id == 1 || q.write))
+      }
+      for (target <- 0 to 3) {
+        t.descriptor(0, readable = target % 2 == 0, writable = target % 2 != 0)
+        set(15, 1); set(21, 1); set(20, target)
+        set(26, 4); set(27, if (target == 2) 4 else 2); set(30, 64)
+        set(23, 0x2000)
+        if (target == 1) { set(29, 5); set(34, 128) }
+        if (target == 2) set(34, 256)
+        if (target == 3) { set(28, 3); set(32, 128) }
+        t.invalidate()
+        query(target, 1, 4)
+        query(target, 2, if (target == 2) 4 else 2)
+        query(target, 3, if (target == 1) 5 else if (target == 3) 3 else -6)
+        query(target, 0, -6)
+        if (target == 1 || target == 3) {
+          set(18, 0); set(19, 1); t.invalidate()
+          query(0, 2, 2)
+          query(target, 3, -6)
+        }
+      }
+      t.begin(11, pair = 1, dest = 6, mask = 1); t.finish(code = 6)
+      t.descriptor(0); set(23, address(0, 0) + 127); t.invalidate()
+      query(0, 1, -4)
+    }
+  }
+
   it should "query immutable buffer image sizes without data traffic or captured tuple credits" in {
     simulate(new ShaderImageExecuteUnit(config)) { d =>
       val t = new Driver(d)

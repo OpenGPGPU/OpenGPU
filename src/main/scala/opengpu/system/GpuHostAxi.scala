@@ -111,6 +111,7 @@ class GpuHostAxi(
     graphicsUniformBoundsAvailable: Boolean = false,
     nativeFragmentBuffersAvailable: Boolean = false,
     nativeVertexBoundsAvailable: Boolean = false,
+    imageDimensionsAvailable: Boolean = false,
     computeTexelFetchBoundsAvailable: Boolean = false,
     graphicsTexelFetchBoundsAvailable: Boolean = false
 ) extends Module {
@@ -963,6 +964,7 @@ class GpuHostAxi(
               checkedComputeTexturesAvailable = computeTextureAvailable && jointTessellationGeometryProfile
                 .exists(p => (p.flags & TessellationJointGeometryHostProtocol.profileCheckedTextures) != 0),
               computeBufferBoundsAvailable = computeBufferBoundsAvailable,
+              imageDimensionsAvailable = imageDimensionsAvailable,
               computeTexelFetchBoundsAvailable = computeTexelFetchBoundsAvailable
             )
             .map(_.U(32.W))

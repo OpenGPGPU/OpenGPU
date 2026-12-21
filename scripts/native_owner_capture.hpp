@@ -451,7 +451,7 @@ struct JointGeometryCapture : Capture {
 #else
   static constexpr bool resource_bounds = false;
 #endif
-  static constexpr uint32_t sample_joint_resource_flags=resource_bounds?0x7bfe7ffu:0x1bfe7ffu;
+  static constexpr uint32_t sample_joint_resource_flags=resource_bounds?0xfbfe7ffu:0x1bfe7ffu;
   static constexpr std::array<uint32_t,8> sample_discovery{
     ordered_dither ? OPENGPU_NATIVE_SAMPLE_TRANSPORT_ORDERED_DITHER_MAGIC :
                      OPENGPU_NATIVE_SAMPLE_TRANSPORT_CENTER_COVERAGE_MAGIC,

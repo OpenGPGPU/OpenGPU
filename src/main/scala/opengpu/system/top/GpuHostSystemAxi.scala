@@ -153,6 +153,7 @@ class GpuHostSystemAxi(
     nativeSampleAlphaToCoverage: Boolean = false,
     computeBufferBoundsAvailable: Boolean = false,
     graphicsUniformBoundsAvailable: Boolean = false,
+    imageDimensionsAvailable: Boolean = false,
     computeTexelFetchBoundsAvailable: Boolean = false,
     graphicsTexelFetchBoundsAvailable: Boolean = false
 ) extends RawModule {
@@ -594,6 +595,7 @@ class GpuHostSystemAxi(
         computeTextureAvailable = computeTextureAvailable,
         atomicCounterAvailable = atomicCounterAvailable,
         computeBufferBoundsAvailable = computeBufferBoundsAvailable,
+        imageDimensionsAvailable = imageDimensionsAvailable,
         computeTexelFetchBoundsAvailable = computeTexelFetchBoundsAvailable,
         graphicsTexelFetchBoundsAvailable = graphicsTexelFetchBoundsAvailable,
         graphicsUniformBoundsAvailable = graphicsUniformBoundsAvailable,

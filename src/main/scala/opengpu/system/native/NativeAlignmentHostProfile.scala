@@ -28,6 +28,7 @@ final case class NativeAlignmentHostConfig(
     jointGeometryCheckedTextures: Boolean = false,
     nativeSampleAlphaToCoverage: Boolean = false,
     computeBufferBoundsAvailable: Boolean = false,
+    imageDimensionsAvailable: Boolean = false,
     computeTexelFetchBoundsAvailable: Boolean = false,
     graphicsTexelFetchBoundsAvailable: Boolean = false,
     graphicsUniformBoundsAvailable: Boolean = false
@@ -159,6 +160,7 @@ final case class NativeAlignmentHostConfig(
         jointTessellationGeometryAvailable = jointTessellationGeometryNative,
         checkedComputeTexturesAvailable = jointGeometryCheckedTextures,
         computeBufferBoundsAvailable = computeBufferBoundsAvailable,
+        imageDimensionsAvailable = imageDimensionsAvailable,
         computeTexelFetchBoundsAvailable = computeTexelFetchBoundsAvailable
       )
     ) ++
@@ -310,6 +312,7 @@ class NativeAlignmentHostSystemAxi(
       exposeJointPatchReplies = exposeJointPatchReplies,
       jointGeometryCheckedTextures = profile.jointGeometryCheckedTextures,
       computeBufferBoundsAvailable = profile.computeBufferBoundsAvailable,
+      imageDimensionsAvailable = profile.imageDimensionsAvailable,
       computeTexelFetchBoundsAvailable = profile.computeTexelFetchBoundsAvailable,
       graphicsTexelFetchBoundsAvailable = profile.graphicsTexelFetchBoundsAvailable,
       graphicsUniformBoundsAvailable = profile.graphicsUniformBoundsAvailable
