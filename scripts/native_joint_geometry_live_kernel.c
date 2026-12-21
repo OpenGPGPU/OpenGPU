@@ -1699,12 +1699,16 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
     joint_geometry_live_observe(session, index);
     if (vertex_fault) {
         const struct opengpu_fault_snapshot *fault = &session->gpu.hw.last_fault;
-        live_require(fault->error == -EIO && fault->joint_geometry_valid &&
-            fault->joint_geometry.status == 2 && fault->joint_geometry.fault_stage == 5 &&
-            fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR) &&
-            fault->owner_cookie == session->context.vm.owner_cookie &&
-            !session->gpu.hw.reset_pending && !session->context.vm.reset_lost &&
-            !session->context.vm.reset_status, "vertex read fault changed reset state or lost its owner");
+        live_require(fault->error == -EIO && fault->joint_geometry_valid,
+                     "missing vertex fault report");
+        live_require(fault->joint_geometry.status == 2 && fault->joint_geometry.fault_stage == 5,
+                     "unexpected vertex fault status or stage");
+        live_require(fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR),
+                     "unexpected vertex fault flags");
+        live_require(fault->owner_cookie == session->context.vm.owner_cookie,
+                     "vertex fault lost its owner");
+        live_require(!session->gpu.hw.reset_pending && !session->context.vm.reset_lost &&
+                     !session->context.vm.reset_status, "vertex read fault changed reset state");
     }
 }
 
