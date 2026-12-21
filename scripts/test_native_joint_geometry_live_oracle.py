@@ -1434,6 +1434,24 @@ class JointGeometryLiveOracle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changed its GUR'):
                 uniform_graph(read, roots, identity, bounded_draw=True)
             values[root] = (record[0] | 128, 64, record[2] | 128, *record[3:])
+        # Only the logical limit changes. The last cache line remains
+        # allocated and each stage still owns all twelve block records.
+        saved = values.copy()
+        short_records = []
+        for root, bindings in zip(roots, BINDINGS):
+            record = values[root][10] + 64 * slots[bindings.index(max(bindings))]
+            descriptor = values[record]
+            values[record] = (*descriptor[:9], descriptor[9] - 4, *descriptor[10:])
+            values[descriptor[8]] = values[descriptor[8]][:-1]
+            short_records.append(record)
+        uniform_graph(read, roots, identity, bounded_draw=True, short_uniforms=True)
+        for record in short_records:
+            short = values[record]
+            values[record] = saved[record]
+            with self.assertRaisesRegex(ValueError, 'changed its GUB'):
+                uniform_graph(read, roots, identity, bounded_draw=True, short_uniforms=True)
+            values[record] = short
+        values.update(saved)
         values.update(strict)
         control_table, eval_table = (values[root][10] for root in roots[1:3])
         shared_slot = slots[BINDINGS[1].index(23)]
@@ -1554,6 +1572,27 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 # Replacing the 2D size (1) with the buffer size (2) toggles these bits.
                 expected[offset + sample * 16 + 8] ^= 1 ^ 2
             self.assertEqual(expected, buffers)
+
+    def test_short_last_blocks_have_distinct_effects_on_all_four_attachments(self):
+        # The last word of each final block is XORed after the last multiply.
+        changes = {0}
+        mask = 0
+        for binding in (11, 23, 35, 47, 71):
+            last = 0x13579bdf + (1 + binding * 4112 + 4095) * 33
+            mask ^= last
+            changes |= {value ^ last for value in changes}
+        self.assertEqual(len(changes), 32)
+        offset = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
+        options = dict(pixel_mask=True, ordinary=True, checked_textures=True, buffer_textures=True)
+        for attachment in range(4):
+            full = expected_image(attachment, **options)
+            short = expected_image(attachment, short_uniforms=True, **options)
+            expected = bytearray(full)
+            for sample in (0, 2):
+                address = offset + sample * 16
+                pixel = struct.unpack_from('<4I', full, address)
+                struct.pack_into('<4I', expected, address, *(word ^ mask for word in pixel))
+            self.assertEqual(short, expected)
 
     def test_five_stage_precision_changes_only_selected_samples(self):
         offset = POINT_Y * ORDINARY_MASK_PITCH + POINT_X * 4 * 16
