@@ -99,7 +99,7 @@ MESA_READ_FAULT_MODES = {'vs': VERTEX_READ_FAULT, 'fs': FRAGMENT_READ_FAULT}
 MESA_RECOVERY_OPTIONS = {'vs': '--vertex-uniform-recovery', 'fs': '--fragment-uniform-recovery'}
 
 
-def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, bounded_draw=False, uniform_recovery=False,
+def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, bounded_draw=False, short_uniforms=False, uniform_recovery=False,
                    uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
                    instance_divisor=False, pixel_mask=False, gjp3_profile=False, gjp4_profile=False,
                    ordinary_domain=None, feedback_capture=False, feedback_append=False, attribute_capacity=False,
@@ -130,6 +130,8 @@ def docker_command(directory, name, timeout, recovery=False, *, mesa_root=None, 
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     if bounded_draw:
         environment['OPENGPU_TEST_JOINT_BOUNDED_DRAW'] = '1'
+    if short_uniforms:
+        environment['OPENGPU_TEST_JOINT_SHORT_UNIFORMS'] = '1'
     if tessellation_mode in FULL_COORDINATE_SCISSOR_MODES:
         environment['OPENGPU_TEST_FULL_COORDINATE_SCISSOR'] = '1'
     if tessellation_mode in DYNAMIC_LEVEL_MODES:
@@ -594,7 +596,7 @@ def exchange_read_cancel(session, bridge, running, timeout, identities, *, comma
 
 def exchange(directory, start, bridge, discovery, identities, timeout, recovery=False, *, mesa=False,
              uniform_recovery=False, uniform_stage='gs', vertex_mutation=False, patch_recipe=None, paired=False,
-             instance_divisor=False, pixel_mask=False, abi10_profile=False, bounded_draw=False, ordinary_domain=None,
+             instance_divisor=False, pixel_mask=False, abi10_profile=False, bounded_draw=False, short_uniforms=False, ordinary_domain=None,
              companion_read_stage=None, companion_read_fault=False, attribute_capacity=False, uniform_rebind=False,
              patch_endpoints=False, cross_context=False, hold_companion_read=False, tessellation_mode=None,
              paired_recovery=False, hold_patch_reply=None, patch_reply_recovery=None, patch_compute_first=False,
@@ -789,6 +791,8 @@ def exchange(directory, start, bridge, discovery, identities, timeout, recovery=
                     if stage_precision:
                         verify_stage_precision_programs(code)
                         row['stagePrecision'] = True
+                    if short_uniforms:
+                        row['shortUniforms'] = True
                     uniform_lines, tes_read = protected_graph(initial, regs, row_context, row, code,
                                                               abi10_profile=abi10_profile, bounded_draw=bounded_draw)
                     if projective_textures or volume_textures or projective_shadow_textures:
@@ -969,7 +973,7 @@ def exchange_feedback(directory, start, bridge, identities, timeout, domain, app
         stop_group(running)
 
 
-def run(build, dut, timeout, recovery=False, *, mesa=False, resource_bounds=False, bounded_draw=False, uniform_recovery=False, uniform_stage='gs',
+def run(build, dut, timeout, recovery=False, *, mesa=False, resource_bounds=False, bounded_draw=False, short_uniforms=False, uniform_recovery=False, uniform_stage='gs',
         vertex_mutation=False, patch_recipe=None, paired=False, instance_divisor=False, pixel_mask=False,
         gjp3_profile=False, gjp4_profile=False, ordinary_domain=None, feedback_capture=False, feedback_append=False,
         full_capacity=False, companion_read_stage=None, companion_read_fault=False, attribute_capacity=False,
@@ -1207,7 +1211,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, resource_bounds=Fals
             identities.update({path: digest(path) for path in (profile, directory / 'profile.bin')})
             with (directory / 'producer.log').open('xb') as log, \
                     (directory / 'executor.log').open('xb') as run_log:
-                command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root, bounded_draw=bounded_draw,
+                command = docker_command(directory, name, timeout, recovery, mesa_root=mesa_root, bounded_draw=bounded_draw, short_uniforms=short_uniforms,
                     uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                     vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                     instance_divisor=instance_divisor, pixel_mask=pixel_mask, gjp3_profile=gjp3_profile,
@@ -1260,7 +1264,7 @@ def run(build, dut, timeout, recovery=False, *, mesa=False, resource_bounds=Fals
                                        mesa=mesa, uniform_recovery=uniform_recovery, uniform_stage=uniform_stage,
                                        vertex_mutation=vertex_mutation, patch_recipe=patch_recipe, paired=paired,
                                        instance_divisor=instance_divisor, pixel_mask=pixel_mask,
-                                       abi10_profile=gjp3_profile or gjp4_profile, bounded_draw=bounded_draw,
+                                       abi10_profile=gjp3_profile or gjp4_profile, bounded_draw=bounded_draw, short_uniforms=short_uniforms,
                                        ordinary_domain=ordinary_domain,
                                        companion_read_stage=companion_read_stage,
                                        companion_read_fault=companion_read_fault, attribute_capacity=attribute_capacity,
@@ -1519,7 +1523,11 @@ def main():
                         help='require the combined GSS7/GJP6 bounded resource model')
     parser.add_argument('--bounded-draw', action='store_true',
                         help='select vertex, uniform and texel bounds on an ordinary buffer texture draw')
+    parser.add_argument('--short-uniforms', action='store_true',
+                        help='exclude the last UBO word in each stage of the bounded draw')
     args = parser.parse_args()
+    if args.short_uniforms and not args.bounded_draw:
+        parser.error('--short-uniforms requires --bounded-draw')
     if args.bounded_draw and (not args.resource_bounds or args.ordinary_buffer_textures is None):
         parser.error('--bounded-draw requires --resource-bounds and --ordinary-buffer-textures')
     if args.resource_bounds and not args.verilator:
@@ -1683,7 +1691,7 @@ def main():
                        shard_cache=args.shard_cache)
         return
     run(args.executor_build.resolve(strict=True), dut, args.timeout, args.recovery, resource_bounds=args.resource_bounds,
-        bounded_draw=args.bounded_draw,
+        bounded_draw=args.bounded_draw, short_uniforms=args.short_uniforms,
         mesa=mesa,
         uniform_recovery=args.original_uniform_recovery, uniform_stage=args.uniform_stage or 'gs',
         vertex_mutation=args.original_vertex_mutation, patch_recipe=args.patch_recipe,
