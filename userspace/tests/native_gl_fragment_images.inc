@@ -120,10 +120,10 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);"
         "%simageStore(dst,p,v);color=v;}", robust ? 320u : 310u, robust ?
-        /* Preserve all four components of each missed load. Keep the invalid
-         * stores ahead of a valid store at the original coordinate. */
-        "v+=imageLoad(a,ivec2(-1,p.y));v+=imageLoad(b,ivec2(4,p.y));"
-        "v+=imageLoad(d,ivec2(p.x-1,-1));v+=imageLoad(a,ivec2(p.x-1,4));"
+        /* OR before adding so nonzero missed loads cannot cancel each
+         * other modulo 2^32. Keep the valid store after all four misses. */
+        "uvec4 miss=imageLoad(a,ivec2(-1,p.y))|imageLoad(b,ivec2(4,p.y));"
+        "miss|=imageLoad(d,ivec2(p.x-1,-1))|imageLoad(a,ivec2(p.x-1,4));v+=miss;"
         "imageStore(dst,ivec2(-1,p.y),v);imageStore(dst,ivec2(4,p.y),v);"
         "imageStore(dst,ivec2(p.x-1,-1),v);imageStore(dst,ivec2(p.x-1,4),v);" :
         "v+=imageLoad(a,ivec2(-1,p.y));imageStore(dst,ivec2(4,p.y),v);");
