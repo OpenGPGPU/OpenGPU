@@ -25,6 +25,14 @@ static int submit_public_fragment_buffers(unsigned long request, void *argument)
         for (unsigned j = 0; j < i; ++j)
             assert(view->handle != views->storage[j].handle);
     }
+    if (short_fragment_output) {
+        const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)draw->plans;
+        const struct drm_opengpu_native_uniform_stage *u = &plan->draw.fragment_uniforms;
+        assert(u->active_mask == 1 && u->blocks[0].bytes == 4 && u->blocks[0].offset == 256);
+        for (unsigned i = 0; i < 4; ++i)
+            if (public_fragment_bindings[i] == 3)
+                assert(u->blocks[0].handle == views->storage[i].handle);
+    }
     public_fragment_views = *views;
     return submit_public_textured_draw(argument);
 }
@@ -166,9 +174,14 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
     glBindBufferBase(GL_ATOMIC_COUNTER_BUFFER, 1, buffers[4]);
     assert(glGetError() == GL_INVALID_VALUE);
 
-    const GLuint program = link_gl_program(
-        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
-        "#version 310 es\nprecision highp int;"
+    /* Same GEM and offset as InputBlock. Only X is visible through the
+     * UBO, while W in the original allocation contains 0xa5a5a5a5. */
+    if (robust)
+        glBindBufferRange(GL_UNIFORM_BUFFER, 5, buffers[0], 256, 4);
+    assert(glGetError() == GL_NO_ERROR);
+    char fragment[2048];
+    const int length = snprintf(fragment, sizeof(fragment),
+        "#version 310 es\nprecision highp int;%s"
         "layout(std430,binding=3) readonly buffer InputBlock {uint x;} src;"
         "layout(std430,binding=1) buffer ResultBlock {uint sum; uint old[4];} dst;"
         "layout(std430,binding=0) readonly buffer ExtraBlock {uint y;} extra;"
@@ -179,9 +192,14 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
         "stamp|=atomicCounterDecrement(c[1])<<4; stamp|=atomicCounter(c[2])<<8;"
         "stamp|=atomicCounterIncrement(c[3])<<12; stamp|=atomicCounterDecrement(c[4])<<16;"
         "stamp|=atomicCounter(c[5])<<20; stamp|=atomicCounterIncrement(c[6])<<24;"
-        "uint value=src.x|(extra.y<<4)|(scale.z<<8); uint old=atomicAdd(dst.sum,value);"
+        "uint value=src.x|(extra.y<<4)|(scale.z<<8);%s uint old=atomicAdd(dst.sum,value);"
         "uint prior=atomicCounterIncrement(c[7]); dst.old[prior]=old;"
-        "color=uvec4(value,old,prior,stamp);}", 1, NULL);
+        "color=uvec4(value,old,prior,stamp);}",
+        robust ? "layout(std140,binding=5) uniform ShortBlock {uvec4 data;} blockData;" : "",
+        robust ? "value+=blockData.data.x+blockData.data.w;" : "");
+    assert(length > 0 && (size_t)length < sizeof(fragment));
+    const GLuint program = link_gl_program(
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}", fragment, 1, NULL);
     const PFNGLGETPROGRAMRESOURCEINDEXPROC get_index =
         (PFNGLGETPROGRAMRESOURCEINDEXPROC)_glapi_get_proc_address("glGetProgramResourceIndex");
     const PFNGLGETPROGRAMRESOURCEIVPROC get_properties =
@@ -214,7 +232,7 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
         GLuint pixels[4][4];
         glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
         assert(glGetError() == GL_NO_ERROR);
-        const GLuint delta = 0x257;
+        const GLuint delta = robust ? 606 : 599;
         unsigned counters = 0, sums = 0, stamps[7] = {0};
         for (unsigned i = 0; i < ARRAY_SIZE(pixels); ++i) {
             const GLuint old = pixels[i][1], prior = pixels[i][2];

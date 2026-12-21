@@ -3,7 +3,7 @@ import json
 import struct
 
 from native_sample_owner_oracle import (GALLIUM_SAMPLE_IDENTITY, ROOT, catalog_fields, field, fields,
-    original_gem, public_gl_draw_completion, public_gl_draw_inputs, public_gl_sample_job,
+    gl_uniform_snapshot, original_gem, public_gl_draw_completion, public_gl_draw_inputs, public_gl_sample_job,
     public_multisample_writable, require)
 from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE
 
@@ -60,8 +60,9 @@ def fragment_buffer_views(initial, space, writable, root, buffers, *, robust=Fal
 def check_fragment_results(pixels, output, counter, *, robust=False):
     # The storage unit and the counter arbitrate independently. Neither the
     # raster order nor a common permutation across the two units is required.
-    require(len(pixels) == 4 and all(p[0] == 0x257 for p in pixels) and
-            sorted(p[1] for p in pixels) == [11, 610, 1209, 1808] and sorted(p[2] for p in pixels) == [0, 1, 2, 3],
+    delta = 606 if robust else 599
+    require(len(pixels) == 4 and all(p[0] == delta for p in pixels) and
+            sorted(p[1] for p in pixels) == [11 + delta * i for i in range(4)] and sorted(p[2] for p in pixels) == [0, 1, 2, 3],
             'wrong SSBO load or duplicate/missing fragment atomic result')
     # Check the return values separately. Increments return the prior value,
     # decrements the new value and read-only counter words must remain intact.
@@ -71,7 +72,7 @@ def check_fragment_results(pixels, output, counter, *, robust=False):
                 f'wrong return values from fragment counter {index}')
     require(all(p[3] >> 28 == 0 for p in pixels) and counter == (5, 5, 11, 7, 10, 6, 16, 4),
             'wrong fragment atomic counter result')
-    require(output[0] == 2407 and all(output[1 + p[2]] ==
+    require(output[0] == 11 + 4 * delta and all(output[1 + p[2]] ==
             (0xa5a5a5a5 if robust and p[2] == 3 else p[1]) for p in pixels),
             'fragment SSBO stores disagree with RGBA32UI results')
 
@@ -164,6 +165,18 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
                           field(state, catalog, 'fragment.shaderPc'), vertices, vertex_offset=0)
+    if robust:
+        uniform = field(state, catalog, 'fragment.uniforms.address')
+        table = uniform + 64
+        end = table + 24 * 64
+        require(struct.unpack('<16I', space.read(uniform, 64)) ==
+                (0x47555281, 64, 0x81, *GALLIUM_SAMPLE_IDENTITY, 1, 1, 0, 0,
+                 table, end & 0xffffffff, end >> 32, 0, 0, 0),
+                'wrong bounded fragment uniform root')
+        private = gl_uniform_snapshot(space, table, 0, 1, 4)
+        require(initial.read(private, 4) == struct.pack('<I', 7) and
+                all(b <= private or a >= private + 4 for a, b in writable),
+                'short fragment block lost its read-only X component')
     root = field(state, catalog, 'image.address')
     if images:
         # Require both out-of-range operations in the original RX as well as
