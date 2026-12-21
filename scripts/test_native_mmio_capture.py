@@ -77,7 +77,7 @@ def write_bodies(out):
     last=device.index('\n};',first)+3
     (out/'native_mmio_joint_scope_under_test.inc').write_text(device[first:last])
 
-def check_capture_parser(out,executor_root,env):
+def check_capture_parser(out,executor_root,env,sanitizers):
     # Use the same parser and physical-memory view as the real DUT executor.
     # The C control peer above supplies no rendered image or GPU qualification.
     source=out/'check.cpp'
@@ -379,7 +379,7 @@ int main(int argc,char **argv) {
 ''')
     local=['-DOPENGPU_TEST_JOINT_CAPTURE'] if executor_root==ROOT else []
     if executor_root==ROOT:local.append('-DOPENGPU_TEST_JOINT_GEOMETRY_CAPTURE')
-    subprocess.run(shlex.split(os.environ.get('CXX','c++'))+local+['-std=c++17','-O1','-Wall','-Wextra','-Werror',
+    subprocess.run(shlex.split(os.environ.get('CXX','c++'))+local+sanitizers+['-std=c++17','-O1','-Wall','-Wextra','-Werror',
         '-I'+str(executor_root/'scripts'),str(source),'-o',str(out/'check')],env=env,check=True)
     subprocess.run([str(out/'check'),str(out)],env=env,check=True)
 
@@ -395,8 +395,9 @@ if __name__=='__main__':
     parent=ROOT/'.artifacts';parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='native-mmio-',dir=parent) as directory:
         out=Path(directory);write_bodies(out)
-        flags=['-D_POSIX_C_SOURCE=200809L','-std=c11','-O1','-Wall','-Wextra','-Werror']
-        if os.environ.get('OPENGPU_TEST_SANITIZERS')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
+        sanitizers=(['-fsanitize=address,undefined','-fno-omit-frame-pointer']
+                    if os.environ.get('OPENGPU_TEST_SANITIZERS')=='1' else [])
+        flags=['-D_POSIX_C_SOURCE=200809L','-std=c11','-O1','-Wall','-Wextra','-Werror']+sanitizers
         includes=[out,ROOT/'driver',ROOT/'driver/tests',ROOT/'driver/tests/private_snapshot_stubs',
                   ROOT/'driver/tests/mmu_stubs',ROOT/'driver/tests/compute_submit_stubs']
         env=dict(os.environ,TMPDIR=directory)
@@ -406,7 +407,7 @@ if __name__=='__main__':
             ['-I'+str(p) for p in includes]+[
             '-fsyntax-only',str(ROOT/'scripts/native_joint_geometry_live_kernel.c')],env=env,check=True)
         subprocess.run([str(out/'test'),str(out)],env=env,check=True)
-        if args.executor_root:check_capture_parser(out,args.executor_root.resolve(strict=True),env)
+        if args.executor_root:check_capture_parser(out,args.executor_root.resolve(strict=True),env,sanitizers)
         if args.visibility_model:
             model=args.visibility_model.resolve(strict=True)
             verilator=subprocess.check_output(['verilator','--getenv','VERILATOR_ROOT'],text=True).strip()
