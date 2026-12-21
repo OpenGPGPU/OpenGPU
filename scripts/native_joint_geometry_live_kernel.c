@@ -1647,7 +1647,8 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
 {
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = mode == JOINT_CONTINUE_CANCEL || mode == JOINT_CONTINUE_GL_CANCEL || timeout;
-    live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || cancel)),
+    const bool vertex_fault = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
+    live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || vertex_fault || cancel)),
         "only the first draw can fault or be cancelled");
     live_prepare_continuation(session, directory, index);
     char name[96], path[4096];
@@ -1687,12 +1688,24 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
             query.status == OPENGPU_CONTEXT_RESET_NONE, "reset notification delivered twice");
         return;
     }
-    int error = mode == JOINT_CONTINUE_READ_FAULT
-        ? native_kernel_capture_joint_fragment_uniform_read_fault(session, index, path,
-            OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32)
-        : native_kernel_capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32);
-    live_require(!error, "continued joint geometry capture enqueue");
+    /* A vertex fetch and a VS uniform read share the vertex fault report.
+     * The controller selects the exact physical input line from the GND. */
+    int (*capture)(struct native_kernel_session *, unsigned, const char *, uint64_t, uint32_t) =
+        vertex_fault ? native_kernel_capture_joint_vertex_uniform_read_fault :
+        mode == JOINT_CONTINUE_READ_FAULT ? native_kernel_capture_joint_fragment_uniform_read_fault :
+        native_kernel_capture;
+    live_require(!capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32),
+                 "continued joint geometry capture enqueue");
     joint_geometry_live_observe(session, index);
+    if (vertex_fault) {
+        const struct opengpu_fault_snapshot *fault = &session->gpu.hw.last_fault;
+        live_require(fault->error == -EIO && fault->joint_geometry_valid &&
+            fault->joint_geometry.status == 2 && fault->joint_geometry.fault_stage == 5 &&
+            fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR) &&
+            fault->owner_cookie == session->context.vm.owner_cookie &&
+            !session->gpu.hw.reset_pending && !session->context.vm.reset_lost &&
+            !session->context.vm.reset_status, "vertex read fault changed reset state or lost its owner");
+    }
 }
 
 void joint_geometry_live_run(struct native_kernel_session *session,unsigned count,bool cpu_preflight,
