@@ -74,6 +74,7 @@ class SampleProtocolTests(unittest.TestCase):
         from native_fragment_buffer_oracle import check_fragment_results
 
         counter = (5, 5, 11, 7, 10, 6, 16, 4)
+        short_counter = (5, 5, 11, 7, 10, 6, 4, 12)
         stamps = (0xC6D3B81, 0xD6C4B72, 0xE6B5B63, 0xF6A6B54)
         for sums in permutations((11, 610, 1209, 1808)):
             for tickets in permutations(range(4)):
@@ -81,17 +82,22 @@ class SampleProtocolTests(unittest.TestCase):
                           for i, (value, ticket) in enumerate(zip(sums, tickets))]
                 output = [2407, *(sums[tickets.index(i)] for i in range(4))]
                 check_fragment_results(pixels, output, counter)
-                protected = [(606, 11 + (value - 11) // 599 * 606, ticket, stamp)
+                protected = [(606, 11 + (value - 11) // 599 * 606, ticket, stamp & 0xffffff)
                              for _, value, ticket, stamp in pixels]
                 full = [2435, *(protected[tickets.index(i)][1] for i in range(4))]
                 guarded = [*full[:4], 0xa5a5a5a5]
-                check_fragment_results(protected, guarded, counter, robust=True)
+                check_fragment_results(protected, guarded, short_counter, robust=True)
                 with self.assertRaises(ValueError):
-                    check_fragment_results(protected, full, counter, robust=True)
+                    check_fragment_results(protected, full, short_counter, robust=True)
                 with self.assertRaises(ValueError):
-                    check_fragment_results(pixels, guarded, counter, robust=True)
+                    check_fragment_results(pixels, guarded, short_counter, robust=True)
                 with self.assertRaises(ValueError):
                     check_fragment_results(pixels, [*output[:4], 0xa5a5a5a5], counter)
+        with self.assertRaises(ValueError):
+            check_fragment_results(protected, guarded, (*short_counter[:-1], 16), robust=True)
+        with self.assertRaises(ValueError):
+            check_fragment_results([(d, old, t, s | (12 << 24)) for d, old, t, s in protected],
+                                   guarded, short_counter, robust=True)
         for index in range(4):
             wrong = list(pixels)
             value = list(wrong[0])
