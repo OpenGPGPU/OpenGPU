@@ -189,7 +189,7 @@ and sync status then returned ready and signalled with `GL_CONTEXT_LOST`.
 The no-notification context skipped the ioctl and remained usable.
 
 The screen supports reset queries independently of robust buffer
-access. It rejects a robust pipe context with `EOPNOTSUPP`. The pinned
+access. The GSS6 profile rejects a robust pipe context with `EOPNOTSUPP`. The pinned
 state tracker rejects the corresponding flag with
 `ST_CONTEXT_ERROR_BAD_FLAG`. The explicit GLES 3.2 context exposes
 `GL_KHR_robustness`, leaves the robust-access bit clear, reports false
@@ -205,6 +205,33 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --public-gles32-robust-api-preflight
 python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
   --out .artifacts/mesa-patch-test
+```
+
+## Combined resource contexts
+
+On the combined GSS7/GJP6 model Gallium requires the ES 3.1 buffer
+texture path, the saved sample limits and current kernel support for
+vertex attributes, graphics uniform blocks, graphics texel fetches,
+fragment buffers, compute buffers and compute texel fetches. With any
+one query withheld the screen withdrew the capability and rejected
+robust context creation with `EOPNOTSUPP`. All six private setters
+rejected attempts to weaken a robust context with `EPERM`.
+
+GLES 3.1 enumerated `GL_KHR_robust_buffer_access_behavior`. A context
+created with `ST_CONTEXT_FLAG_ROBUST_ACCESS` reported true for
+`GL_CONTEXT_ROBUST_ACCESS_KHR` and selected both compute policies in
+the [device replay](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches).
+The resource preflight checked all six stages, including four fragment
+and four compute image uniforms. Explicit GLES 3.2 checked robust and
+ordinary context flags on the same screen with modeled reset events.
+Public graphics execution and other shader resource classes still need
+separate device checks.
+
+Use the [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds --public-gles31-resource-limits-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds --public-gles32-robust-api-preflight
 ```
 
 ## Reset delivery from a cancelled patch
