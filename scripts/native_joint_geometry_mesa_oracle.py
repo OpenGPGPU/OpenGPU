@@ -370,7 +370,7 @@ def uniform_bindings(upper_geometry_bindings):
     return BINDINGS
 
 
-def uniform_graph(read, roots, identity, *, bounded_draw=False, rebound=False, upper_geometry_bindings=False,
+def uniform_graph(read, roots, identity, *, bounded_draw=False, short_uniforms=False, rebound=False, upper_geometry_bindings=False,
                   low_tes_endpoint=False, level_index=None):
     layout_versions = (1, 3, 3, 2, 1)
     reflected_bindings = uniform_bindings(upper_geometry_bindings)
@@ -401,29 +401,31 @@ def uniform_graph(read, roots, identity, *, bounded_draw=False, rebound=False, u
         bindings = [(root[13], 31, None, default)]
         for slot, api_binding in zip(slots, reflected):
             window = windows.get(api_binding, api_binding)
-            expected = tuple(uniform_ubo_word(window, word) for word in range(4096))
+            count = 4095 if short_uniforms and api_binding == max(reflected) else 4096
+            expected = tuple(uniform_ubo_word(window, word) for word in range(count))
             bindings.append((root[10] + slot * 64, slot, api_binding, expected))
         for record, slot, api_binding, expected in bindings:
             binding = struct.unpack('<16I', read(record, 64))
             base = binding[8]
             end = base + len(expected) * 4
+            allocation_end = (end + 63) & ~63
             window = windows.get(api_binding, api_binding)
             mask = (1 << stage) if window is None else masks[window]
             require(base and not base & 255 and binding ==
                     (0x47554200 + version, 64, version, *identity, slot, mask,
-                     base, end, 0, base, end, 0, 1, 0), f'{NAMES[index]} changed its GUB bounds or owner')
+                     base, end, 0, base, allocation_end, 0, 1, 0), f'{NAMES[index]} changed its GUB bounds or owner')
             if window in placed:
                 require(placed[window] == (record, base), 'shared TCS/TES window must use one GUB3 entry')
             else:
                 require(read(base, end - base) == struct.pack(f'<{len(expected)}I', *expected),
                         f'{NAMES[index]} original API uniform window changed')
-                spans.append((base, end))
+                spans.append((base, allocation_end))
                 if window is not None:
                     placed[window] = (record, base)
             if stage in lines and slot == 31:
                 lines[stage]['default'] = end - 64
             if stage in lines and api_binding == final_bindings[stage]:
-                lines[stage]['ubo'] = end - 64
+                lines[stage]['ubo'] = allocation_end - 64
     spans.sort()
     require(all(left_end <= right for (_, left_end), (right, _) in zip(spans, spans[1:])),
             'different original uniform views overlap in the placed graph')
@@ -1350,6 +1352,7 @@ def protected_graph(memory, regs, context, row, code, *, abi10_profile=False, bo
                 f'invalid {name} code extent')
         require(read(pc, len(expected), 11) == expected, f'private RX code differs from original {name} GEM')
     uniform_lines = uniform_graph(read, roots, identity, bounded_draw=bounded_draw,
+                                  short_uniforms=row.get("shortUniforms", False),
                                   rebound=row.get('uniformRebound', False),
                                   upper_geometry_bindings='uniformRebound' in row and domain == 2,
                                   low_tes_endpoint=row.get('patchEndpoint') == 'low',
@@ -1464,14 +1467,15 @@ def patch_channels(recipe, endpoint=None, *, pixel_mask=False, attribute_capacit
     return tuple(channels)
 
 
-def uniform_stage_sums(rebound, upper_geometry_bindings):
+def uniform_stage_sums(rebound, upper_geometry_bindings, *, short_uniforms=False):
     windows = REBOUND_WINDOWS if rebound else {}
     sums = []
     for index, reflected in enumerate(uniform_bindings(upper_geometry_bindings)):
         fold = uniform_default_word(index, 0, rebound) ^ uniform_default_word(index, 1023, rebound)
         for binding in sorted(reflected):
             window = windows.get(binding, binding)
-            fold = ((fold * 33) ^ uniform_ubo_word(window, 0) ^ uniform_ubo_word(window, 4095)) & 0xffffffff
+            last = 0 if short_uniforms and binding == max(reflected) else uniform_ubo_word(window, 4095)
+            fold = ((fold * 33) ^ uniform_ubo_word(window, 0) ^ last) & 0xffffffff
         sums.append(fold)
     return sums
 
@@ -1828,7 +1832,7 @@ def varying_capacity_color(attachment, vertex_signature):
     return tuple(channels)
 
 
-def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divisor=False,
+def expected_image(attachment, *, short_uniforms=False, vertex_xor=0, patch_recipe=None, instance_divisor=False,
                    pixel_mask=False, ordinary=False, rendered=True, attribute_capacity=False,
                    uniform_rebound=False, upper_geometry_bindings=False, patch_endpoint=None,
                    primitive_id=0, tessellation_domain=None, tessellation_mode=None, ordinary_two_patches=False,
@@ -1839,8 +1843,8 @@ def expected_image(attachment, *, vertex_xor=0, patch_recipe=None, instance_divi
                    projective_textures=False, volume_textures=False,
                    projective_shadow_textures=False, texture_extents=False, varying_capacity=False, stage_precision=False):
     expected = bytearray([0xa5] * 4096)
-    sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings) if (
-        uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
+    sums = uniform_stage_sums(uniform_rebound, upper_geometry_bindings, short_uniforms=short_uniforms) if (
+        short_uniforms or uniform_rebound or upper_geometry_bindings) else STAGE_SUMS
     signature = sums[0]
     if attribute_capacity:
         signature = fold_vertex_attributes(signature, 254)
@@ -2279,6 +2283,7 @@ def verify_mesa_images(before, after, rows, row, writable, *, mode='normal'):
                     continue
                 else:
                     expected = expected_image(index, vertex_xor=row.get('vertexXor', 0),
+                                           short_uniforms=row.get('shortUniforms', False),
                                            patch_recipe=row.get('patchRecipe'),
                                            patch_endpoint=row.get('patchEndpoint'),
                                            instance_divisor=row.get('instanceDivisor', False),

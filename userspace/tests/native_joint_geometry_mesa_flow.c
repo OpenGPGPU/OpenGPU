@@ -462,7 +462,10 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
             assert(binding < 72 && !buffers[binding]);
             buffers[binding] = ubo.resource;
             offsets[binding] = 4 + binding * UBO_STRIDE;
-            sizes[binding] = UBO_BYTES;
+            /* Keep the seeded final W in the GEM but exclude it from
+             * the last API block in each stage. */
+            sizes[binding] = getenv("OPENGPU_TEST_JOINT_SHORT_UNIFORMS") && binding % 12 == 11 ?
+                UBO_BYTES - 4 : UBO_BYTES;
             if (binding == 71) {
                 rebound_stage = pipe_stages[s];
                 rebound_slot = slot + 1;
@@ -522,7 +525,7 @@ static struct opengpu_native_five_source *compile_sources(struct pipe_context *p
     struct pipe_constant_buffer current;
     assert(!opengpu_native_joint_geometry_uniform_binding(pipe, rebound_stage, rebound_slot, &current));
     assert(current.buffer == buffers[71] && current.buffer_offset == offsets[71] &&
-        current.buffer_size == UBO_BYTES);
+        current.buffer_size == sizes[71]);
     assert(!opengpu_native_joint_geometry_uniform_binding(pipe, PIPE_SHADER_FRAGMENT, 0, &current));
     assert(current.buffer_offset == 0 && current.buffer_size == sizeof(replacement_defaults));
     const void *current_defaults = pipe_opengpu_resource_map(opengpu_resource(current.buffer)->gpu);
