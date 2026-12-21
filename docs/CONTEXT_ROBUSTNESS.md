@@ -130,8 +130,19 @@ The completion race fixture runs the Linux watchdog and administrative
 abort with paired geometry and compute fences, including cases where
 either fence completes first. The watchdog preserves the original VM
 cookie and marks that context guilty and an unrelated context innocent
-before requesting reset. Administrative abort marks both unknown. Run
-the CPU fixture with `python3 -B scripts/test_unified_completion_race.py`.
+before requesting reset. Administrative abort marks both unknown.
+
+The fixture also injected a failed completion on either side of the pair.
+The first fence retained `-EIO` and the remaining command kept its watchdog.
+Two failed completions followed by a late watchdog produced no reset.
+With one command outstanding, both the watchdog and a synchronous
+`opengpu_hw_abort(..., -ETIMEDOUT)` attributed the reset to the original VM.
+An administrative abort instead reported unknown to both contexts. Each
+fence signalled once and released one reference. These checks use mock
+MMIO and inspect Linux context state before userspace polling.
+
+Run `python3 -B scripts/test_unified_completion_race.py`. For the Linux
+ASan and UBSan run, set `OPENGPU_TEST_SANITIZERS=1`.
 
 Gallium enables its device reset status callback when the hardware advertises
 safe unified reset and the Linux driver confirms context reset queries. The

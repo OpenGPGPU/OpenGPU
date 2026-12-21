@@ -311,6 +311,73 @@ static void geometry_words(u32 words[46], u32 status)
     words[5] = 9;
 }
 
+static void test_pair_fault_order(void)
+{
+    enum { BOTH_FAULT, WATCHDOG, ADMIN_ABORT, SYNC_TIMEOUT };
+    for (int action = BOTH_FAULT; action <= SYNC_TIMEOUT; ++action)
+    for (int first = 0; first < 2; ++first) {
+        struct dma_fence fences[2] = {0};
+        struct opengpu_tessellation_joint_geometry_completion report = {0};
+        struct opengpu_vm peer = {.owner_cookie = 43};
+        struct opengpu_vm owner = {.owner_cookie = 42, .reset_next = &peer};
+        struct opengpu_device g = {
+            .hw.unified_owner_cookie = owner.owner_cookie,
+            .hw.reset_contexts = &owner,
+            .hw.capabilities = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_UNIFIED_RESET,
+            .hw.regs_size = 0x5e8, .hw.unified_pair = true,
+            .hw.unified_fence = &fences[0], .hw.unified_command_id = 17,
+            .hw.unified_opcode = GPU_UCMD_OP_TESSELLATION,
+            .hw.companion_fence = &fences[1], .hw.companion_command_id = 18,
+            .hw.joint_geometry_pending_completion = &report,
+            .hw.joint_geometry_context = 42, .hw.joint_geometry_pass = 8,
+            .hw.joint_geometry_generation = 9, .hw.timeout_work = 100,
+        };
+        assert(!pthread_mutex_init(&g.hw.fence_lock, NULL));
+        atomic_store(&g.status_observers, 2);
+        geometry_words(g.geometry_words, 3);
+        g.geometry_words[1] = 3u | (6u << 3);
+        g.geometry_words[2] = 0x1240u;
+        for (int step = 0; step < (action == BOTH_FAULT ? 2 : 1); ++step) {
+            int index = first ^ step;
+            g.completion_override = index ?
+                18u | (GPU_UCMD_OP_KERNEL << 8) | (3u << 11) :
+                17u | (7u << 8) | (1u << 16) | (3u << 11);
+            atomic_store(&g.slot, 1);
+            assert(opengpu_hw_unified_drain(&g));
+            assert(g.recorded_fault_flags == OPENGPU_FAULT_COMPLETION_ERROR);
+            assert(g.recorded_owner_cookie == owner.owner_cookie);
+            assert(fences[index].error == -EIO && fences[index].signals == 1);
+            assert(fences[!index].signals == step && g.hw.timeout_work == (step ? 0 : 100));
+            assert(!atomic_load(&g.resets) && !owner.reset_lost && !peer.reset_lost);
+            assert(!owner.reset_status && !peer.reset_status);
+            if (!index)
+                assert(report.valid && report.fault_stage == 6 && report.fault_address == 0x1240u);
+        }
+        if (action == ADMIN_ABORT || action == SYNC_TIMEOUT)
+            opengpu_hw_abort(&g, action == ADMIN_ABORT ? -ECANCELED : -ETIMEDOUT);
+        /* A late watchdog after the second completion or abort owns no fence. */
+        opengpu_timeout_work((struct work_struct *)&g.hw.timeout_work);
+        assert(!g.hw.unified_pair && !g.hw.unified_fence && !g.hw.companion_fence);
+        assert(!g.hw.joint_geometry_pending_completion && !g.hw.aborting);
+        assert(fences[first].error == -EIO);
+        assert(fences[!first].error == (action == BOTH_FAULT ? -EIO :
+               action == ADMIN_ABORT ? -ECANCELED : -ETIMEDOUT));
+        for (int i = 0; i < 2; ++i)
+            assert(fences[i].signals == 1 && fences[i].puts == 1);
+        assert(atomic_load(&g.resets) == (action != BOTH_FAULT));
+        if (action == BOTH_FAULT) {
+            assert(!owner.reset_lost && !peer.reset_lost && !owner.reset_status && !peer.reset_status);
+        } else {
+            assert(g.requested_owner_cookie == owner.owner_cookie && owner.reset_lost && peer.reset_lost);
+            assert(owner.reset_status == (action == ADMIN_ABORT ? OPENGPU_CONTEXT_RESET_UNKNOWN :
+                                          OPENGPU_CONTEXT_RESET_GUILTY));
+            assert(peer.reset_status == (action == ADMIN_ABORT ? OPENGPU_CONTEXT_RESET_UNKNOWN :
+                                         OPENGPU_CONTEXT_RESET_INNOCENT));
+        }
+        assert(!pthread_mutex_destroy(&g.hw.fence_lock));
+    }
+}
+
 static void test_pair_reset(void)
 {
     for (unsigned mode = 0; mode < 6; ++mode) {
@@ -749,6 +816,7 @@ int main(void)
     test_geometry_completion();
     test_geometry_cleanup();
     test_pair_reset();
+    test_pair_fault_order();
     puts("completion race: PASS");
     return 0;
 }
