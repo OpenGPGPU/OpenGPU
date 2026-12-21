@@ -276,6 +276,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             p->param==OPENGPU_PARAM_CONTEXT_RESET_SUPPORT || p->param==OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES ||
             p->param==OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH || p->param==OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS ||
             p->param==OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS || p->param==OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS ||
+            p->param==OPENGPU_PARAM_IMAGE_DIMENSIONS ||
             p->param==OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS || p->param==OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES ||
             p->param==OPENGPU_PARAM_NATIVE_LAYOUT || (p->param>=OPENGPU_PARAM_NATIVE_CAPS_BASE &&
             p->param<OPENGPU_PARAM_NATIVE_CAPS_BASE+OPENGPU_PARAM_NATIVE_CAPS_WORDS) ||
@@ -316,6 +317,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
             p->value=fixture_native_layout;break;
 #endif
         case OPENGPU_PARAM_COMPUTE_LOCAL_ITEMS:p->value=limit_items;break;
+        case OPENGPU_PARAM_IMAGE_DIMENSIONS:p->value=0;break;
         case OPENGPU_PARAM_NATIVE_FRAGMENT_IMAGES:
         case OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS:
             p->value=native_fragment_buffer_reply;break;

@@ -215,6 +215,11 @@ static void public_gles_bounded_readback(void)
 }
 
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+static int omit_image_dimensions(unsigned param, uint64_t *value)
+{
+    return param == OPENGPU_PARAM_IMAGE_DIMENSIONS ? -EINVAL : sample_preflight_parameter(param, value);
+}
+
 static int (*original_screen_param)(struct pipe_screen *, enum pipe_cap);
 static enum pipe_cap missing_es32_cap;
 
@@ -279,6 +284,12 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         screen->get_param = original_screen_param;
     }
     original_screen_param = NULL;
+    uint32_t images = 0;
+    assert(screen->get_compute_param(screen, PIPE_SHADER_IR_TGSI, PIPE_COMPUTE_CAP_IMAGES_SUPPORTED,
+                                     &images) == sizeof(images) && images == 1);
+    native_parameter_query = omit_image_dimensions;
+    require_es32_rejection(manager, request);
+    native_parameter_query = sample_preflight_parameter;
 
     const enum pipe_shader_type stages[] = {PIPE_SHADER_COMPUTE, PIPE_SHADER_FRAGMENT};
     original_shader_param = screen->get_shader_param;

@@ -638,6 +638,14 @@ static int screen_get_compute_param(struct pipe_screen *screen,
 #endif
     if (!supported_ir || pipe_opengpu_screen_compute_limits(gpu, &items, &axis)) return 0;
     switch (param) {
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    case PIPE_COMPUTE_CAP_IMAGES_SUPPORTED: {
+        const uint32_t images = pipe_opengpu_screen_compute_image_backings(gpu) &&
+            opengpu_has_image_dimensions(pipe_opengpu_screen_fd(gpu));
+        if (result) memcpy(result, &images, sizeof(images));
+        return sizeof(images);
+    }
+#endif
     case PIPE_COMPUTE_CAP_GRID_DIMENSION: values[0] = 3; break;
     case PIPE_COMPUTE_CAP_MAX_GRID_SIZE:
         values[0] = values[1] = values[2] = UINT32_MAX; n = 3; break;

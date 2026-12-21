@@ -360,7 +360,7 @@ static void buffer_ioctl_checks(void)
     before=submitted;
     gpu.hw.compute_resource_flags&=~OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1;
     assert(opengpu_compute_launch_common(&drm,&launch,&file,NULL,0,NULL,&images)==-EOPNOTSUPP);
-    /* Ordinary target0 views remain admissible, but cannot authorize function27. */
+    /* A 2D view alone does not grant either query mode. */
     const struct drm_opengpu_compute_image_view saved_buffer=images.views[0];
     images.views[0]=(struct drm_opengpu_compute_image_view){.slot=13,
         .flags=OPENGPU_COMPUTE_IMAGE_READ,.storage_format=3,.image_format=3,
@@ -369,6 +369,14 @@ static void buffer_ioctl_checks(void)
     assert(opengpu_compute_launch_common(&drm,&launch,&file,NULL,0,NULL,&images)==-EINVAL);
     assert(submitted==before && !alloc_live);
     gpu.hw.compute_resource_flags|=OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1;
+    code[1]|=1u<<12;
+    assert(opengpu_compute_launch_common(&drm,&launch,&file,NULL,0,NULL,&images)==-EINVAL);
+    assert(submitted==before && !alloc_live);
+    gpu.hw.compute_resource_flags|=OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1;
+    assert(!opengpu_compute_launch_common(&drm,&launch,&file,NULL,0,NULL,&images));
+    assert(submitted==before+1 && !alloc_live);
+    before=submitted;
+    code[1]&=~(1u<<12);
     images.views[0]=saved_buffer;buffer_image_expected=1;
     assert(!opengpu_compute_launch_common(&drm,&launch,&file,NULL,0,NULL,&images));
     assert(submitted==before+1 && !alloc_live);

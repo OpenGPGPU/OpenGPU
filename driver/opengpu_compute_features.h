@@ -55,6 +55,18 @@ static inline bool opengpu_compute_buffer_images_supported(
              OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1);
 }
 
+static inline bool opengpu_image_dimensions_supported(
+    u32 flags, u32 capabilities, bool image_transport)
+{
+    return image_transport &&
+        (capabilities & (GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE)) ==
+            (GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_PROTECTED_VM_STATE) &&
+        (flags & (OPENGPU_COMPUTE_RESOURCE_IMAGE_COMMANDS |
+                  OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1)) ==
+            (OPENGPU_COMPUTE_RESOURCE_IMAGE_COMMANDS |
+             OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1);
+}
+
 /* GCR1 bit 25 covers all three compute publishers. A legacy transport or
  * a partial probe cannot authorize a different CONTROL word. */
 static inline bool opengpu_hw_compute_buffer_bounds_supported(
