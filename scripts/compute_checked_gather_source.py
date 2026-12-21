@@ -427,7 +427,21 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     if indirect:
         command, args, writable, inactive, _, registers = compute_capture(data, 14, profile)
         output = description['outputPhysical']
-        require(writable == [(output, output + 64)], 'unexpected indirect writable regions')
+        expected = [(output, output + 64)]
+        counter = description['gather'].get('counterPhysical')
+        if counter:
+            expected.append((counter + 16, counter + 20))
+            root, satp = registers[0x4a4], registers[0x14c]
+            require([registers[0x4a0 + i * 4] for i in range(7)] ==
+                    [0x201, root, root + 64, 0, context, 0, 0], 'wrong bounded GAM1 control or owner')
+            va = 0xb0000000 + 7 * 0x400000 + 16
+            record = (0x47534201, 64, 1, context, 0, 0, 0, 1, 1, 1, va, va + 4, 0, va - 16, va + 48, 0)
+            require(memory.read(translate(memory, satp, root, 15), 64) == struct.pack('<16I', *record) and
+                    translate(memory, satp, va, 15) == counter + 16 and
+                    any(a == counter and b == counter + 4096 for a, b, _ in memory.ranges) and
+                    memory.read(counter, 24) == struct.pack('<6I', 0, 0, 0, 0, 3, 19),
+                    'counter lost its one-word extent, original page or guard')
+        require(sorted(writable) == sorted(expected), 'unexpected indirect writable regions')
         check_indirect_counts(memory, context, args, writable, registers)
     else:
         command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
@@ -590,4 +604,15 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         else:
             gathered = (77, 77) if description['gather'].get('border') else (27, 43)
         expected = b''.join(struct.pack('<4I', value, BUFFER_RANGE_TEXELS, *gathered) for value in values)
-    verify_byte_changes(initial, returned, [(description['outputPhysical'], expected)])
+    output = description['outputPhysical']
+    changes = []
+    counter = description['gather'].get('counterPhysical')
+    if counter:
+        # The two even lanes may acquire the counter in either order.
+        first = struct.unpack('<I', returned.read(output + 12, 4))[0]
+        require(first in (46, 47), 'wrong first bounded counter increment')
+        expected = bytearray(expected)
+        struct.pack_into('<I', expected, 12, first)
+        struct.pack_into('<I', expected, 44, 93 - first)
+        changes.append((counter + 16, struct.pack('<I', 5)))
+    verify_byte_changes(initial, returned, [(output, expected), *changes])
