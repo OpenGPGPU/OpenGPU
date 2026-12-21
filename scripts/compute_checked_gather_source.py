@@ -426,6 +426,8 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     context = description['context']
     if indirect:
         command, args, writable, inactive, _, registers = compute_capture(data, 14, profile)
+        output = description['outputPhysical']
+        require(writable == [(output, output + 64)], 'unexpected indirect writable regions')
         check_indirect_counts(memory, context, args, writable, registers)
     else:
         command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)

@@ -217,7 +217,8 @@ static int public_compute_texture_wait(unsigned handle, int *result)
     assert(snapshot.code_bytes &&
            snapshot.context == rendered_compute.context && snapshot.texture_root && snapshot.storage_root &&
            !compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
-    puts("Default GLES 3.1 glDispatchCompute submitted the original buffer and gather views with a pending fence.");
+    puts(public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect submitted with a pending fence." :
+         "Default GLES 3.1 glDispatchCompute submitted the original buffer and gather views with a pending fence.");
     fflush(stdout);
     _Exit(0);
 }
@@ -486,7 +487,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         native_compute_job_finish(rendered_compute.host, directory, public_compute.indirect);
     assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
-    puts("Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
+    puts(public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect completed with observed context cleanup." :
+         "Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
     return 0;
 }
 

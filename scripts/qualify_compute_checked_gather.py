@@ -1272,8 +1272,9 @@ def main():
     for suffix, description in PUBLIC_COMPUTE_MODES.items():
         option = '--public-gles31-compute' + suffix
         mode = '--gles31-compute-textures' + suffix
+        dispatch = 'glDispatchComputeIndirect' if suffix == '-bounded-indirect' else 'glDispatchCompute'
         cases.add_argument(option + '-preflight', dest='gles_preflight', action='store_const', const=mode,
-                           help=f'check GLES 3.1 {description} submission through glDispatchCompute')
+                           help=f'check GLES 3.1 {description} submission through {dispatch}')
         cases.add_argument(option, dest='public_gles31_compute', action='store_const', const=mode,
                            help=f'replay GLES 3.1 {description} on the shared model')
     cases.add_argument('--public-gles31-textures', action='store_true',

@@ -668,8 +668,7 @@ void native_rendered_compute_capture(struct compute_host_session *compute, const
     struct compute_host_snapshot snapshot;
     uint64_t source, source_bytes, result, result_bytes;
     native_compute_snapshot(compute, &snapshot, indirect);
-    live_require(
-        !compute_host_original_physical(compute, input, &source, &source_bytes) &&
+    live_require(!compute_host_original_physical(compute, input, &source, &source_bytes) &&
         !compute_host_original_physical(compute, output, &result, &result_bytes), "compute attachment snapshot");
     char path[4096], *temporary;
     live_path(path, "oracle.json");
