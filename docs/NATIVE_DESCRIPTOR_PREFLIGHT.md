@@ -208,9 +208,9 @@ Each frame matched the four color attachments, depth, resolves and
 guards byte for byte.
 
 The opt-in GSS7/GJP6 resource profile combines all three GNP1 options
-(`0x7f`), GUC1 graphics uniform bounds (`0xff`) and both GCR1 compute
-policies (`0x07bfe7ff`). The native transport comparison tolerates GCR1 bits
-25 and 26 only with their required commands. It still checks the exact
+(`0x7f`), GUC1 graphics uniform bounds (`0xff`) and GCR1 compute
+bounds plus image dimensions (`0x0fbfe7ff`). The native transport comparison tolerates GCR1 bits
+25 through 27 only with their required commands. It still checks the exact
 underlying profile. Two inconsistent GCR1 reads fail sample discovery,
 even when both values would be valid separately. The unchanged original
 word drives compute capability queries.
@@ -310,7 +310,7 @@ import struct, sys
 from pathlib import Path
 from owner_resource_contract import SAMPLE_JOINT_DITHER_WORDS
 from native_joint_geometry_live_oracle import SAMPLE_INPUT_PROFILE
-caps = {0x368: 0x7bfe7ff, 0x3ac: 255, 0x4f8: 127}
+caps = {0x368: 0xfbfe7ff, 0x3ac: 255, 0x4f8: 127}
 words = [(w["address"], caps.get(w["address"], w["value"])) for w in SAMPLE_JOINT_DITHER_WORDS]
 words.extend((0x600 + i * 4, v) for i, v in enumerate(SAMPLE_INPUT_PROFILE))
 aux = [(0, 0x47550002), (0x60, 0x22c48040), (0x68, 0x160), (0x320, 1048576), (0x158, 0x02020810)]

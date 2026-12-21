@@ -214,8 +214,8 @@ address result returns the count directly; the texel memory owner is never
 offered a query. Inactive lanes retain their previous destination values, and
 descriptor faults/cancellation follow the existing drain/retirement path.
 Atomic consumers force ordinary read/write validation and cannot select query
-permissions. Only buffer target 5 supports this new query; it does not add
-image-size operations for targets 0–4 or enable any API capability.
+permissions. Only buffer target 5 supports the count encoding. Other supported targets
+use separately gated [image dimensions](SHADER_IMAGE_EXECUTION.md#image-dimensions).
 
 ## Validation
 

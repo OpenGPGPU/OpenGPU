@@ -751,11 +751,13 @@ The explicit ES path checks effective limits after Mesa reserves any
 SSBO slots for emulated counters. Fragment and compute each need four
 storage blocks, four image uniforms, eight counters and one counter
 buffer. Storage blocks also require Gallium's SSBO offset alignment.
-The two image flags use the ES typed image limits. This check does
+The image flags require the ES typed image limits and a positive
+`PIPE_COMPUTE_CAP_IMAGES_SUPPORTED` result. The driver requires both image
+backing support and protected dimension queries (GET_PARAM 19). This check does
 not establish desktop formatted stores or full image operation coverage.
 
 On the combined two-CU GSS7/GJP6 model, withholding any of the four
-capabilities above or SSBO alignment, reducing any of the eight limits
+capabilities above, dimension queries or SSBO alignment, reducing any of the eight limits
 by one, or removing all fragment storage caused an explicit 3.2 request
 to fail with `ST_CONTEXT_ERROR_BAD_VERSION`. The original context stayed
 current. Setting the opt-in to `0` also failed the request. Restoring
