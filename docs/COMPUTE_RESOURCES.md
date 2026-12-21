@@ -200,11 +200,22 @@ two gather components produced 40 and 43 in every lane, confirming that
 X contributed 13 and W contributed zero. The host fixture accepts the
 checked texture flag on this command without adding writable ranges.
 
+The robust GLES 3.1 `glDispatchComputeIndirect` case used the same shader
+and four-byte block. It placed counts (1, 1, 1) at byte 4092 of an 8192-byte
+buffer. The v2 ioctl captured the original guarded bytes and both read-only
+pages of the private count window. Opcode 14 and the shader kernarg used
+the same snapshot. Only the 64-byte output range was writable. Two-CU
+replay took 17,135 service cycles and verified the same results through
+SSBO readback, surrounding bytes, IRQ retirement and context cleanup.
+This case covers a CPU-initialized count buffer and one workgroup.
+
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds --dut "$DUT" --public-gles31-compute-offset --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-indirect --timeout 10800
+python3 -B scripts/test_compute_indirect_capture.py
 ```
 
 GCR1 bit 26 advertises bounded integer fetches from captured shader operands.
