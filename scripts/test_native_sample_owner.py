@@ -46,6 +46,32 @@ def joint_sample_profiles(*, joint_sample_inputs=False, ordered_dither=False, fr
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_robust_image_coordinates_require_both_neighboring_levels_and_all_operations(self):
+        from native_fragment_buffer_oracle import check_image_neighbors, check_image_operations
+        import struct
+
+        page = bytearray(4096)
+        for p in range(64):
+            struct.pack_into('<4I', page, 16 * p, *(0x42020000 + 256 * p + c for c in range(4)))
+        for p, offset in enumerate((1280, 1296, 1344, 1360)):
+            struct.pack_into('<4I', page, offset, *(0x63020000 + 256 * p + c for c in range(4)))
+        check_image_neighbors(page, 2)
+        with self.assertRaises(ValueError):
+            check_image_neighbors(page, 1)
+        for offset in (0, 960, 1023, 1280, 1311, 1344, 1375):
+            page[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check_image_neighbors(page, 2)
+            page[offset] ^= 1
+
+        load = struct.pack('<I', (9 << 26) | 0x2b)
+        store = struct.pack('<I', (10 << 26) | 0x2b)
+        check_image_operations(load * 4 + store * 2, robust=False)
+        check_image_operations(load * 7 + store * 5, robust=True)
+        for reads, writes in ((4, 2), (6, 5), (7, 4), (8, 5), (7, 6)):
+            with self.subTest(reads=reads, writes=writes), self.assertRaises(ValueError):
+                check_image_operations(load * reads + store * writes, robust=True)
+
     def test_fragment_image_loads_stores_and_untouched_border(self):
         from native_fragment_buffer_oracle import check_fragment_image_results
         import struct

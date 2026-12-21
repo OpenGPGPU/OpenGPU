@@ -1078,6 +1078,8 @@ def main(argv=None):
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
     mode.add_argument('--public-gles31-fragment-images', action='store_true',
                       help='replay loads and stores at mip level one across four fragment image units')
+    mode.add_argument('--public-gles32-robust-fragment-images', action='store_true',
+                      help='check all four level-one image edges and both neighboring mips in a robust context')
     mode.add_argument('--public-gles32-robust-fragment-buffers', action='store_true',
                       help='verify bounded fragment stores through a robust GLES 3.2 context')
     mode.add_argument('--public-gles31-fragment-buffers', action='store_true',
@@ -1832,17 +1834,22 @@ def main(argv=None):
         parser.error('GLES sample-rate replay requires shared Verilator discovery')
     draw = args.gallium_draw or args.gallium_draw_mask or args.gallium_draw_pixel_mask or args.gallium_draw_discard
     robust_buffers = args.public_gles32_robust_fragment_buffers
-    if robust_buffers or args.public_gles31_fragment_buffers or args.public_gles31_fragment_images:
+    robust_images = args.public_gles32_robust_fragment_images
+    images = args.public_gles31_fragment_images or robust_images
+    if robust_buffers or args.public_gles31_fragment_buffers or images:
         from native_fragment_buffer_oracle import verify_fragment_buffers, verify_fragment_images, verify_robust_buffers
-        images = args.public_gles31_fragment_images
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('fragment resources require the shared model, producer programs and a single sample')
-        verify_buffers = verify_robust_buffers if robust_buffers else verify_fragment_buffers
-        run(args, owner_profile=SAMPLE_JOINT_RESOURCE_PROFILE if robust_buffers else SAMPLE_JOINT_BUFFER_PROFILE, input_name='gl-vertex-inputs.json',
+        verify_case = verify_robust_buffers if robust_buffers else verify_fragment_buffers
+        if images:
+            verify_case = partial(verify_fragment_images, robust=robust_images)
+        profile = SAMPLE_JOINT_RESOURCE_PROFILE if robust_buffers or robust_images else SAMPLE_JOINT_BUFFER_PROFILE
+        run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=verify_fragment_images if images else verify_buffers, fragment_images=images,
+            verify_case=verify_case, fragment_images=images,
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
         print('Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
+              'Public GLES 3.2 robust fragment image edges, neighboring mips and cleanup: PASS' if robust_images else
               'Public GLES 3.1 fragment images matched original views, stores, pixels and cleanup: PASS' if images else
               'Public GLES 3.1 fragment buffers matched original views, pixels, SSBO stores, counter and cleanup: PASS')
         return
