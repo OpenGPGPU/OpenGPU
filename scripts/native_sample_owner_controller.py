@@ -492,7 +492,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                                     '3.2 typed-blit draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
-        if args.public_gles32_robust_fragment_buffers or (public_gles_textures and public_gles_textures.startswith('3.2 ')):
+        if (resource_bounds and fragment_buffers) or (public_gles_textures and public_gles_textures.startswith('3.2 ')):
             packet += observe_es32_capabilities(qualification.parent, directory, capability_inputs)
         elif public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
