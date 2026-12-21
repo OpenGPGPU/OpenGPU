@@ -85,5 +85,11 @@ def verify_public_patch_images(before, after, row, writable, *, rendered=False, 
                 for x in (1, 2):
                     for sample in range(4):
                         struct.pack_into('<4I', expected, ((4 * y + x) * 4 + sample) * 16, 255, 0, 0, 255)
-        require(after.read(image['allocation'], 4096) == expected,
-                f'wrong public patch MRT{attachment} samples or guard bytes')
+        actual = after.read(image['allocation'], 4096)
+        if actual != expected:
+            offset = next(i for i in range(4096) if actual[i] != expected[i])
+            start = offset & ~15
+            changed = [i for i in range(64) if actual[i*16:i*16+16] != expected[i*16:i*16+16]]
+            raise ValueError(f'wrong public patch MRT{attachment} samples or guard bytes at byte {offset}: '
+                             f'got {actual[start:start+16].hex()}, expected {expected[start:start+16].hex()}, '
+                             f'differing sample indices {changed}')
