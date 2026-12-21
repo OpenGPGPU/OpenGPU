@@ -129,7 +129,7 @@ int main(void)
     assert(!memcmp(out.sample_words,center_coverage,sizeof(center_coverage)));
     assert(!opengpu_native_sample_ordered_dither(&out));
     const u32 dither[]={0x47535307,8,7,2047,448,0x4d041004,0x7ff,7};
-    for(unsigned bounds=0;bounds<4;++bounds)for(unsigned joint=0;joint<2;++joint){
+    for(unsigned bounds=0;bounds<8;++bounds)for(unsigned joint=0;joint<2;++joint){
         const u32 flags=(joint?0x1bfe7ffu:0x1fffffu) | (bounds<<25);
         valid();memcpy(registers+0x520/4,dither,sizeof(dither));
         assert(probe(2,flags,caps,0x540,&out,&layered,&sample) && layered && sample && sample_reads==8);
@@ -189,7 +189,7 @@ int main(void)
     for(unsigned bit=0;bit<32;++bit){
         valid();memcpy(registers+0x520/4,dither,sizeof(dither));
         const u32 flags=0x7bfe7ffu^(1u<<bit);
-        if(bit==20 || bit==25 || bit==26)continue;
+        if(bit==20 || bit==25 || bit==26 || bit==27)continue;
         memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
         assert(!probe(2,flags,caps,0x540,&out,&layered,&sample) && !reads);
         assert(!memcmp(&before,&out,sizeof(out)) && !layered && sample);

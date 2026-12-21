@@ -129,6 +129,7 @@ object OwnerResourceProfile {
   val boundedResourceJointGeometryStage: NativeAlignmentHostConfig =
     boundedTexelJointGeometryStage.copy(
       computeBufferBoundsAvailable = true,
+      imageDimensionsAvailable = true,
       computeTexelFetchBoundsAvailable = true,
       graphicsUniformBoundsAvailable = true
     )

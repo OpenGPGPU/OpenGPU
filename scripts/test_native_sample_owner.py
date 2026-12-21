@@ -617,7 +617,7 @@ class SampleProtocolTests(unittest.TestCase):
         sample, joint = joint_sample_profiles(joint_sample_inputs=True, resource_bounds=True)
         wire = protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_RESOURCE_PROFILE, joint_profile=joint)
         self.assertEqual(wire[:12], b'OGNP0004' + struct.pack('<I', 116))
-        for address, value, mask in ((0x368, 0x7bfe7ff, 1 << 25), (0x3ac, 255, 128), (0x4f8, 127, 64)):
+        for address, value, mask in ((0x368, 0xfbfe7ff, 1 << 25), (0x3ac, 255, 128), (0x4f8, 127, 64)):
             for side in ('sample', 'joint'):
                 a, b = copy.deepcopy((sample, joint))
                 word = next(w for w in (a if side == 'sample' else b)['words'] if w['address'] == address)

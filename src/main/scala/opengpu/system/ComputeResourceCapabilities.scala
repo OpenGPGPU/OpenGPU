@@ -45,6 +45,7 @@ object ComputeResourceCapabilities {
   // profiles retain their original discovery words unless they opt in.
   val computeBufferBounds = 1 << 25
   val computeTexelFetchBounds = 1 << 26
+  val imageDimensions = 1 << 27
   val flags = 7 | wordAtomics
   val fields = Seq(
     "MAGIC",
@@ -85,8 +86,10 @@ object ComputeResourceCapabilities {
       jointTessellationGeometryAvailable: Boolean = false,
       checkedComputeTexturesAvailable: Boolean = false,
       computeBufferBoundsAvailable: Boolean = false,
+      imageDimensionsAvailable: Boolean = false,
       computeTexelFetchBoundsAvailable: Boolean = false
   ): Seq[BigInt] = {
+    require(!imageDimensionsAvailable || imageAvailable, "image dimensions require images")
     require(!imageAtomicAvailable || imageAvailable, "image atomics require images")
     require(!imageFloatExchangeAvailable || imageAtomicAvailable, "float image exchange requires image atomics")
     require(!storageAtomicAvailable || storageAvailable, "storage atomics require storage")
@@ -144,7 +147,12 @@ object ComputeResourceCapabilities {
           0
       ) | (
         if (imageAvailable)
-          imageCommands | bufferImages
+          imageCommands | bufferImages | (
+            if (imageDimensionsAvailable)
+              imageDimensions
+            else
+              0
+          )
         else
           0
       ) | (

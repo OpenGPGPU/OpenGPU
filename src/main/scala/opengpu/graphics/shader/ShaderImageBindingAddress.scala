@@ -38,8 +38,8 @@ class ShaderImageBindingAddressRequest extends Bundle {
     */
   val requireReadWrite = Bool()
 
-  /** Buffer imageSize validates the complete view without reading texel data. It accepts either binding access mode and
-    * never authorizes an atomic.
+  /** imageSize validates the complete view without reading texel data. It accepts either binding access mode and never
+    * authorizes an atomic.
     */
   val sizeQuery = Bool()
   val shaderTarget = UInt(3.W)
@@ -50,7 +50,7 @@ class ShaderImageBindingAddressRequest extends Bundle {
   /** Signed shader coordinates retain their complete two's-complement bits. Negative coordinates compare out of bounds
     * before any narrowing.
     */
-  val x = UInt(32.W)
+  val x = UInt(32.W) // For size queries: 0 count, 1 width, 2 height, 3 depth/layers.
   val y = UInt(32.W)
   val z = UInt(32.W)
   val imageBinding = new ShaderImageBindingSnapshot
@@ -115,14 +115,14 @@ class ShaderImageBindingAddress(p: TextureImageAddressConfig = TextureImageAddre
   address.io.in.bits.view := view
   address.io.in.bits.x := Mux(request.sizeQuery, 0.U, request.x)
   address.io.in.bits.y := Mux(request.sizeQuery, 0.U, request.y)
-  address.io.in.bits.z := Mux(!request.sizeQuery && view.target === TextureImageTarget.image3D.U, selectedLayer, 0.U)
+  address.io.in.bits.z := Mux(view.target === TextureImageTarget.image3D.U, selectedLayer, 0.U)
   address.io.in.bits.layer := Mux(
-    !request.sizeQuery && view.target === TextureImageTarget.array2D.U,
+    view.target === TextureImageTarget.array2D.U,
     selectedLayer,
     0.U
   )
   address.io.in.bits.face := Mux(
-    !request.sizeQuery && view.target === TextureImageTarget.cube.U,
+    view.target === TextureImageTarget.cube.U,
     selectedLayer(2, 0),
     0.U
   )
@@ -162,7 +162,14 @@ class ShaderImageBindingAddress(p: TextureImageAddressConfig = TextureImageAddre
           Mux(request.isWrite, binding.writable, binding.readable)
         )
       )
-      val queryType = !request.sizeQuery || (buffer && !request.isWrite && !request.requireReadWrite)
+      val validAxis = Mux(
+        buffer,
+        request.x === 0.U,
+        effectiveTarget <= TextureImageTarget.image3D.U && (request.x === 1.U || request.x === 2.U ||
+          (request.x === 3.U && (effectiveTarget === TextureImageTarget.array2D.U ||
+            effectiveTarget === TextureImageTarget.image3D.U)))
+      )
+      val queryType = !request.sizeQuery || (validAxis && !request.isWrite && !request.requireReadWrite)
       val shaderType = request.shaderTarget === effectiveTarget &&
         request.colorType === TextureImageFormat.kind(binding.imageFormat) &&
         (request.sizeQuery || request.isWrite || request.hasFormatQualifier) &&
@@ -206,7 +213,15 @@ class ShaderImageBindingAddress(p: TextureImageAddressConfig = TextureImageAddre
           assert(address.io.out.bits.bytes === TextureImageFormat.bytes(binding.imageFormat))
           result.validTexel := true.B; result.address := address.io.out.bits.address
           result.allocationBase := view.allocationBase; result.allocationLimit := view.allocationLimit
-          result.size := Mux(request.sizeQuery, view.bufferTexels, 0.U)
+          when(request.sizeQuery) {
+            result.size := MuxLookup(request.x, view.bufferTexels)(
+              Seq(
+                1.U -> view.texWidth,
+                2.U -> view.texHeight,
+                3.U -> Mux(view.target === TextureImageTarget.array2D.U, view.layers, view.texDepth)
+              )
+            )
+          }
         }
         phase := State.finish
       }

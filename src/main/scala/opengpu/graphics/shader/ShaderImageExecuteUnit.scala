@@ -18,7 +18,7 @@ object ShaderImageOpcode {
   // Functions 12/13 are fragment derivatives, 14..26 retain their existing
   // storage/counter/patch/atomic encodings. A query takes direct operands,
   // without consuming or producing the captured load/store tuple credits.
-  def size(i: UInt): Bool = function(i, 27) && i(14, 12) === 0.U
+  def size(i: UInt): Bool = function(i, 27) && !i(14)
   // Reserved for an explicitly enabled internal image-atomic path. This is not
   // included in the default decoder or advertised instruction set.
   def atomic(i: UInt): Bool = function(i, 23)
@@ -184,8 +184,15 @@ class ShaderImageExecuteUnit(
       // Validate every participating tuple before the first lane can store.
       val bad = VecInit((0 until config.lanes).map { l =>
         val w = values(warp)(l); val required = Mux(store, 15.U, Mux(atomic, 7.U, 3.U))
+        val target = right(l)(2, 0)
+        val dimensions = target === TextureImageTarget.array2D.U || target === TextureImageTarget.image3D.U
+        val validAxis = Mux(
+          pair === 0.U,
+          target === TextureImageTarget.buffer.U,
+          target <= TextureImageTarget.image3D.U && (pair =/= 3.U || dimensions)
+        )
         val queryBad = right(l)(31, 14).orR || right(l)(13, 6) >= TextureImageFormat.formats.size.U ||
-          right(l)(2, 0) =/= TextureImageTarget.buffer.U
+          !validAxis
         val tupleBad = (valid(warp)(l) & required) =/= required || w(3).orR ||
           w(1)(31, 14).orR || w(1)(13, 6) >= TextureImageFormat.formats.size.U
         mask(l) && Mux(sizeQuery, queryBad, tupleBad)
@@ -241,7 +248,7 @@ class ShaderImageExecuteUnit(
           request.shaderTarget := controls(2, 0); request.colorType := controls(4, 3)
           request.hasFormatQualifier := controls(5);
           request.shaderFormat := controls(6 + TextureImageFormat.width - 1, 6)
-          request.x := Mux(sizeQuery, 0.U, left(selected)); request.y := Mux(sizeQuery, 0.U, right(selected))
+          request.x := Mux(sizeQuery, pair, left(selected)); request.y := Mux(sizeQuery, 0.U, right(selected))
           request.z := Mux(sizeQuery, 0.U, w(2))
           request.rgba := Mux(sizeQuery, 0.U.asTypeOf(request.rgba), VecInit(w.slice(4, 8)))
         }

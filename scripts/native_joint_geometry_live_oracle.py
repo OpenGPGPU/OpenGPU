@@ -159,7 +159,7 @@ def profile_words(profile, *, pixel_mask=False, feedback=False, full_capacity=Fa
                 'DUT discovery lacks the exact GAB1 advanced blend record')
     if sample_transport:
         require(checked_textures and advanced_blend, 'joint sample discovery requires advanced blend and checked geometry')
-        resource_flags = 0x7bfe7ff if resource_bounds else 0x1bfe7ff
+        resource_flags = 0xfbfe7ff if resource_bounds else 0x1bfe7ff
         expected_sample = (SAMPLE_JOINT_RESOURCE_WORDS if resource_bounds else
                            SAMPLE_JOINT_BUFFER_WORDS if fragment_buffers else
                            SAMPLE_JOINT_DITHER_WORDS if ordered_dither else SAMPLE_JOINT_GEOMETRY_WORDS)

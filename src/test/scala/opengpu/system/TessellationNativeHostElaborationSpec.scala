@@ -800,7 +800,7 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
     val profile = OwnerResourceProfile.boundedResourceJointGeometryStage
     assert(profile.computeUnits == 2 && profile.nativeSampleTransport && profile.jointGeometryCheckedTextures)
     assert(profile.requiredDiscovery == previous.requiredDiscovery.map {
-      case (0x368, _) => 0x368 -> BigInt(0x7bfe7ff)
+      case (0x368, _) => 0x368 -> BigInt(0xfbfe7ff)
       case (0x3ac, _) => 0x3ac -> BigInt(255)
       case (0x4f8, _) => 0x4f8 -> BigInt(127)
       case other      => other
@@ -812,7 +812,7 @@ class TessellationNativeHostElaborationSpec extends AnyFlatSpec {
         graphicsUniformBoundsAvailable = uniforms
       )
       val words = alternate.requiredDiscovery.toMap
-      assert(words(0x368) == (0x1bfe7ff | (if (buffers) 1 << 25 else 0) | (if (texels) 1 << 26 else 0)))
+      assert(words(0x368) == (0x9bfe7ff | (if (buffers) 1 << 25 else 0) | (if (texels) 1 << 26 else 0)))
       assert(words(0x3ac) == (if (uniforms) 255 else 127))
       assert(words(0x4f8) == 127)
     }

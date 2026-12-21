@@ -11,8 +11,8 @@
 #include "opengpu_native_preflight_features.h"
 #include "opengpu_uniform_abi.h"
 
-/* Compare the native transport profile independently of the two optional
- * compute policies. Keep unsupported combinations visible to the exact
+/* Compare the native transport profile independently of optional
+ * compute and image capabilities. Keep unsupported combinations visible to the exact
  * profile checks. Discovery and GET_PARAM retain the original GCR1 word. */
 static inline u32 opengpu_native_profile_flags(u32 flags)
 {
@@ -22,6 +22,8 @@ static inline u32 opengpu_native_profile_flags(u32 flags)
         flags &= ~OPENGPU_COMPUTE_RESOURCE_BUFFER_BOUNDS_V1;
     if (flags & OPENGPU_COMPUTE_RESOURCE_TEXTURE_COMMANDS)
         flags &= ~OPENGPU_COMPUTE_RESOURCE_TEXEL_FETCH_BOUNDS_V1;
+    if (flags & OPENGPU_COMPUTE_RESOURCE_IMAGE_COMMANDS)
+        flags &= ~OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1;
     return flags;
 }
 
