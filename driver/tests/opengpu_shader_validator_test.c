@@ -3024,6 +3024,23 @@ int main(void)
         assert(!fpu_valid(fsw_branch, 4));
     }
 
+    /* A register survives a join only if defined on both paths. Include
+     * f0 (not a zero register) and the high bit f31. */
+    for (unsigned reg = 0; reg < 32; ++reg) {
+        const unsigned other = (reg + 1) % 32;
+        uint32_t join[] = {
+            flw(reg, 1, 0),
+            branch(0, 0, 0, 8),
+            flw(other, 1, 4),
+            fsw(reg, 1, 8),
+            OPENGPU_SHADER_CEASE,
+        };
+
+        assert(fpu_valid(join, 5));
+        join[3] = fsw(other, 1, 8);
+        assert(!fpu_valid(join, 5));
+    }
+
     /* Scalar FP-to-FP arithmetic defines its destination f-register. */
     {
         const uint32_t fp_arith[] = {
