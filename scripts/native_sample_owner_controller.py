@@ -656,9 +656,12 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if fragment_buffers:
-                label = 'image' if fragment_images else 'SSBO and counter'
-                confirmation = ('Robust GLES 3.2 short SSBO readback passed.' if resource_bounds else
-                                f'Default GLES 3.1 fragment {label} readback passed.')
+                if resource_bounds:
+                    label = 'fragment image' if fragment_images else 'short SSBO'
+                    confirmation = f'Robust GLES 3.2 {label} readback passed.'
+                else:
+                    label = 'image' if fragment_images else 'SSBO and counter'
+                    confirmation = f'Default GLES 3.1 fragment {label} readback passed.'
                 require(confirmation in
                         (directory / 'bridge.log').read_text().splitlines(),
                         'Mesa did not confirm fragment color and resource readback')
