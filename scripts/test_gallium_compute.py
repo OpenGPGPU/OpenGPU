@@ -63,9 +63,6 @@ def main():
         (ROOT / "userspace/gallium/opengpu_vs_emit.c", []),
         (ROOT / "userspace/pipe_opengpu.c", primitives),
         (ROOT / "userspace/opengpu.c", primitives),
-        # The draw error path calls Mesa's debug callback even in this
-        # small fixture. u_debug.c uses POSIX strcasecmp.
-        (mesa / "src/util/u_debug.c", ["-include", "strings.h"]),
         (mesa / "src/gallium/auxiliary/tgsi/tgsi_parse.c", ["-Wno-sign-compare"]),
         (mesa / "src/gallium/auxiliary/tgsi/tgsi_build.c", ["-Wno-sign-compare"]),
     ]
