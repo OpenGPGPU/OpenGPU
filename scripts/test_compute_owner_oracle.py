@@ -157,6 +157,25 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_partial_storage_vector_preserves_three_excluded_words(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='storage-tail-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            memory(initial)
+            description = dict(outputPhysical=0x2000, gather=dict(bounded=1), shortStorage=True)
+            seed = 0xdeadbeef
+            expected = b''.join(struct.pack('<4I', (red + seed + seed) & 0xffffffff, 65536, seed + 7, 83)
+                                for red in (11, 37, 0)) + struct.pack('<4I', 0, seed, seed, seed)
+            memory(returned, expected)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (8, 48, 52, 56, 60):
+                memory(returned, expected, [(0x2000 + offset, 1)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+
     def test_compute_offset_results_and_guards(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
