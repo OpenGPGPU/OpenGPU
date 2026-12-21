@@ -222,10 +222,14 @@ For the bounded CPU variant of the recipe below, set
 `OPENGPU_TEST_JOINT_BOUNDED_DRAW=1` alongside the CPU preflight variable
 and use `--ordinary-buffer-textures-1`. For device replay, build as in
 [the shared model instructions](LOCAL_QUALIFICATION_ENVIRONMENT.md)
-with `--resource-bounds` selecting the combined profile. The first draw
-keeps strict defaults. The second checks input version 0x82, tagged
-GUR and GXR roots and unchanged binding records. The GLES compute
-control runs with default context policy on the same configuration.
+with `--resource-bounds` selecting the combined profile. Both original triangle PATCHES draws retired in
+98,844 service cycles each on the two-CU GJP6 device. The first used
+strict defaults. The second checked input version 0x82, tagged GUR and
+GXR roots and unchanged binding records. Both verified stage texture
+bindings, four multisampled color attachments and acknowledged cleanup.
+These draws check policy propagation with valid inputs. The separate
+[compute replay](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
+checked both ends of a buffer view and two out-of-range coordinates.
 
 ```sh
 for mode in '' '--bounded-draw'; do
