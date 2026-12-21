@@ -544,6 +544,8 @@ class ExecutorTests(unittest.TestCase):
             self.assertIn(source, files)
             self.assertIn(source, q.checker_files('compute'))
         self.assertIn('scripts/native_fragment_buffer_oracle.py', files)
+        for name in ('native_public_geometry', 'native_joint_geometry_live', 'native_joint_geometry_mesa'):
+            self.assertIn(f'scripts/{name}_oracle.py', files)
 
     def test_graphics_sample_exact_factory_driver_and_mandatory_producer_closure(self):
         kind='native-sample-graphics';path,record=self.sample_fixture(kind)

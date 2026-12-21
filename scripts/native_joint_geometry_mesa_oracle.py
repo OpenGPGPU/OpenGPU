@@ -171,7 +171,7 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
                  patch_recipe=None, instance_divisor=False, pixel_mask=False, ordinary_domain=None,
                  attribute_capacity=False, uniform_rebind=False, patch_endpoints=False, cross_context=False,
                  tessellation_mode=None, paired_recovery=False, compressed_recovery=False, precision_recovery=False,
-                 volume_recovery=False, cancel_held_read=False,
+                 volume_recovery=False, cancel_held_read=False, ordinary_retry=False,
                  indexed_blend=False, advanced_blend=None,
                  advanced_srgb=False, advanced_barrier=False, polygon_offset=False, joint_sample_inputs=None,
                  attachmentless_sample_mode=None, joint_dither=None, joint_alpha_to_coverage=False):
@@ -265,7 +265,10 @@ def mesa_records(value, memory, *, preflight=False, uniform_recovery=False, vert
     rows, allocations = [], set()
     backing = {(start, end) for start, end, _ in memory.ranges}
     expected_images = 0 if attachmentless else 1 if advanced_blend else 4
-    for index, row in enumerate(records):
+    require(type(ordinary_retry) is bool and (not ordinary_retry or
+            (ordinary_domain == 1 and count == 1 and not preflight and not advanced_blend)),
+            'retry must describe the second live triangle draw separately')
+    for index, row in enumerate(records, start=int(ordinary_retry)):
         require(type(row) is dict and set(row) == row_fields,
                 'invalid Mesa geometry record fields')
         domain = ordinary_domain if ordinary else index // per_domain

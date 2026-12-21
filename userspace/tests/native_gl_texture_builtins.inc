@@ -2283,7 +2283,8 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY &&
            (!index || (recovery && index == 1 && sample_expected.waits == 1)));
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
-    if (recovery || public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER)
+    const bool bounded = recovery || public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER;
+    if (bounded)
         assert(request->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
                                         OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
     if (sample_live_directory) {
@@ -2295,7 +2296,17 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         assert(layout);
         const struct opengpu_native_frame_resource *resources =
             (const void *)(uintptr_t)request->joint.resources;
-        fprintf(layout, "{\"context\":%u,\"cpuPreflight\":false,\"galliumInputs\":true,"
+        fputc('{', layout);
+        if (bounded) {
+            const struct drm_opengpu_native_draw_plan *plans = (const void *)(uintptr_t)request->joint.draw_plans;
+            uint64_t address, size;
+            assert(request->joint.draw_count == 1 && !plans->bindings[0].offset &&
+                   plans->bindings[0].bytes == sizeof(gl_positions));
+            assert(!native_kernel_original_physical(session, plans->bindings[0].handle, &address, &size) &&
+                   size == 4096);
+            fprintf(layout, "\"vertexAllocation\":%llu,", (unsigned long long)address);
+        }
+        fprintf(layout, "\"context\":%u,\"cpuPreflight\":false,\"galliumInputs\":true,"
             "\"ordinaryDraw\":true,\"records\":[{\"record\":%u,\"domain\":1,\"pass\":%u,"
             "\"generation\":%u,\"images\":[", public_geometry_context_id, index, index + 1, index + 1);
         unsigned image_index = 0;
