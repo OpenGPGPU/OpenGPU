@@ -142,7 +142,12 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     glClearBufferuiv(GL_COLOR, 0, (GLuint[4]){0});
-    const GLuint vertex = bind_gl_triangle();
+    /* A partial integer Z must decode to zero as a whole. Consuming its
+     * three low bytes instead would clip the top of the triangle. */
+    const GLint positions[] = {-1, -1, 0, 0, 3, -1, 0, 0, -1, 3, 0x010101, 0};
+    const GLuint vertex = robust ? bind_gl_positions(positions, 43, 16, 2) : bind_gl_triangle();
+    if (robust)
+        glVertexAttribPointer(0, 4, GL_INT, GL_FALSE, 16, NULL);
     glViewport(0, 0, 2, 2);
 
     const GLenum targets[] = {GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER,
@@ -199,7 +204,8 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
         robust ? "value+=blockData.data.x+blockData.data.w;" : "");
     assert(length > 0 && (size_t)length < sizeof(fragment));
     const GLuint program = link_gl_program(
-        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}", fragment, 1, NULL);
+        robust ? "#version 310 es\n in vec4 a0; void main(){gl_Position=vec4(a0.xyz,1.0);}" :
+                 "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}", fragment, 1, NULL);
     const PFNGLGETPROGRAMRESOURCEINDEXPROC get_index =
         (PFNGLGETPROGRAMRESOURCEINDEXPROC)_glapi_get_proc_address("glGetProgramResourceIndex");
     const PFNGLGETPROGRAMRESOURCEIVPROC get_properties =

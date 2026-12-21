@@ -1148,14 +1148,15 @@ def public_gl_draw_inputs(initial, space, writable, description, programs, verte
                           instance_data=None, instance_divisor=1, components=4, first_vertex=0,
                           instance_stride=16, instance_format=0, attr_format=0, attr_elem_bytes=4,
                           first_index=0, instance_offset=None, attribute2_data=None,
-                          attribute2_stride=16, attribute2_format=0):
+                          attribute2_stride=16, attribute2_format=0, short_vertex_bytes=0):
     instance_offset = vertex_offset if instance_offset is None else instance_offset
     count = vertex('INPUT_COUNT')
     index_count = count if index_count is None else index_count
     position_count = count if position_count is None else position_count
     slots = 3 if attribute2_data is not None else (1 if instance_data is None else 2)
     require(vertex('ATTRIBUTESLOTS') == slots and count == index_count and count and
-            len(vertices) == (position_count - 1) * vertex_stride + attr_elem_bytes * components and
+            0 <= short_vertex_bytes < attr_elem_bytes * components and
+            len(vertices) + short_vertex_bytes == (position_count - 1) * vertex_stride + attr_elem_bytes * components and
             vertex('INPUT_FIRSTVERTEX') == first_vertex and vertex('INPUT_BASEVERTEX') == base_vertex and
             vertex('INPUT_FIRSTINDEX') == first_index and
             vertex('INPUT_RESTART') == restart and vertex('INPUT_INSTANCES') == instances and

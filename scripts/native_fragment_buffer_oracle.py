@@ -163,8 +163,12 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
         'fragment.identity.context', 'fragment.identity.pass', 'fragment.identity.generation')) ==
         (4, 0, 1, 1, 0, 0, 1 if images else 2, *GALLIUM_SAMPLE_IDENTITY), 'wrong typed fragment resource state')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+    if robust:
+        vertices = struct.pack('<12i', -1, -1, 0, 0, 3, -1, 0, 0, -1, 3, 0x010101, 0)[:43]
+        require(vertex('INPUT_VERSION') == 0x82, 'missing bounded input-v2 vertex policy')
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
-                          field(state, catalog, 'fragment.shaderPc'), vertices, vertex_offset=0)
+                          field(state, catalog, 'fragment.shaderPc'), vertices, vertex_offset=0,
+                          attr_format=13 if robust else 0, short_vertex_bytes=5 if robust else 0)
     if robust:
         uniform = field(state, catalog, 'fragment.uniforms.address')
         table = uniform + 64
