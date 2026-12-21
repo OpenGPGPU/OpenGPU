@@ -311,16 +311,18 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles3
 On the combined two-CU GSS7/GJP6 model, a robust GLES 3.2 context ran
 a 2×2 ESSL 3.20 draw with four RGBA32UI images. Each binding selected
 the 4×4 level between independently seeded 8×8 and 2×2 levels. The
-protected program contained seven loads and five stores. Each fragment
+protected program contained seven loads, five stores and two dimension
+queries. Each fragment
 read and wrote at −1 and 4 on each axis, keeping the other coordinate
 in range. Combining the four missed loads with bitwise OR before adding
 to the valid color made any nonzero component observable.
 
-All four pixels matched the three valid sources. Only the center 2×2
+All four pixels matched the three valid sources with 4 added to red and
+green from `imageSize(dst)` on the write-only level. Only the center 2×2
 texels of binding 1 changed. The original allocations and Mesa readback
 agreed across all twelve levels after the barrier and completion.
 This covers single-sample 2D unsigned integer loads and stores. Image
-atomics, size queries and other targets need separate checks.
+atomics and other targets need separate device checks.
 
 The straight-line fragment storage compiler reuses a temporary component
 under register pressure only when no later instruction reads its current

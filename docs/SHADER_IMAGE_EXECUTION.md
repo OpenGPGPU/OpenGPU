@@ -900,3 +900,32 @@ sbt -J-Xmx7G -J-Xss6M -Dopengpu.productQualification=0 -Dopengpu.simJobs=4 \
   'testOnly opengpu.graphics.NativeBinnedGraphicsJobReaderSpec opengpu.graphics.NativeLayeredGraphicsJobReaderSpec' \
   'testOnly opengpu.graphics.NativeBinnedGraphicsHostAxiSpec -- -z "preflight GIR2" -z "execute a fragment image store"'
 ```
+
+## Image dimensions
+
+Fragment and compute TGSI RESQ lower each requested component to CUSTOM1
+function 27. The existing buffer count uses funct3 0. Values 1 and 2
+return width and height of the selected mip for 2D, 2D array, cube and
+3D images. Value 3 returns the array layer count or mip depth for 3D.
+A single slice bound as 2D has no third component. A cube returns two
+components. The image unit checks the captured binding with either read
+or write permission and returns metadata without fetching a texel.
+
+GCR1 bit 27 controls these additional encodings independently of the
+buffer count. Linux checks the transport capability and the protected
+program's resource grants. The combined two-CU GSS7/GJP6 profile enables
+the feature. The [robust fragment draw](CONTEXT_ROBUSTNESS.md#robust-fragment-image-boundaries)
+checks a write-only 2D mip. The compute unit test distinguishes the axes
+on an 8×1 view under physical and Sv32 addressing. Compiler acceptance
+for other shapes does not establish end-to-end GLES coverage.
+
+Use the [local environment](LOCAL_QUALIFICATION_ENVIRONMENT.md) and set
+`DUT` to the combined resource-bounds model. Run the Mesa compiler test
+in the pinned Linux environment with a writable temporary build path.
+
+```sh
+sbt -batch 'testOnly opengpu.graphics.ShaderImageExecuteUnitSpec opengpu.core.GpuComputeUnitImageSpec opengpu.core.frontend.decode.ImageExecutionAvailabilityDecodeSpec'
+python3 -B scripts/test_gallium_typed_images.py --sanitize --build /tmp/typed
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles32-resource-bounds-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles32-robust-fragment-images
+```
