@@ -771,7 +771,7 @@ def check_timeout_peer(packet, memory, context, satp, writable):
             require(not leaf & 1 or leaf >> 10 != root >> 12, 'active mapping aliases timeout peer')
 
 
-def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
+def run_public_geometry_live(args, es32=False, reset=None):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
@@ -796,10 +796,18 @@ def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
+    cancel = reset is not None
+    require(not cancel or (es32 and reset in ('admin', 'watchdog', 'scheduler')),
+            'invalid GLES geometry reset mode')
+    timed_out = reset in ('watchdog', 'scheduler')
+    generation = strict_json(regular(qualification.parent / 'generation.json'))
+    bounds = generation.get('resource_bounds', False)
+    require(reset != 'scheduler' or bounds is True, 'robust scheduler draw requires combined bounds')
+    owner_profile = SAMPLE_JOINT_RESOURCE_PROFILE if bounds else SAMPLE_JOINT_GEOMETRY_PROFILE
     selected, identities, advanced_blend, sample_transport = verilator_qualification(
-        qualification.parent, joint_rtl)
+        qualification.parent, joint_rtl, ordered_dither=bounds, fragment_buffers=bounds, resource_bounds=bounds)
     require(selected == executor and sample_transport,
-            'geometry draw replay requires the exact shared GSS6 and joint geometry executor')
+            'geometry draw replay requires the exact shared sample and joint geometry executor')
     command = strict_json(regular(args.bridge_command))
     require(type(command) is list and command and all(type(x) is str and x for x in command) and
             any('{ipc}' in x for x in command), 'bridge command must consume exact active IPC directory')
@@ -839,12 +847,12 @@ def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
                            env=env, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout, check=True)
         discovery = profile_words(strict_json(directory / 'joint-probe.json'), pixel_mask=True,
                                   checked_textures=True, advanced_blend=advanced_blend,
-                                  sample_transport=sample_transport)
+                                  sample_transport=sample_transport, ordered_dither=bounds,
+                                  fragment_buffers=bounds, resource_bounds=bounds)
         atomic(joint / 'profile.bin', discovery.packet())
         joint_profile = strict_json(regular(qualification.parent / 'profile.json'))
         packet = bridge_profile_bytes(strict_json(directory / 'sample-probe.json'),
-                                      owner_profile=SAMPLE_JOINT_GEOMETRY_PROFILE,
-                                      joint_profile=joint_profile)
+                                      owner_profile=owner_profile, joint_profile=joint_profile)
         packet += observe_graphics_capabilities(qualification.parent, directory, identities,
                                                 kind='fixed-depth-filtering')
         if es32:
@@ -879,12 +887,12 @@ def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
             owned_writable(rows, row, writable)
             mode = '--active-joint-geometry-owner-series'
             if timed_out:
-                require(es32 and cancel, 'timeout replay requires a cancelled ES 3.2 draw')
                 peer = regular(session / 'timeout-peer.vm')
                 identities[peer] = joint_digest(peer)
                 with SparseMemory(memory) as initial:
                     check_timeout_peer(peer.read_bytes(), initial, context, regs[0x14c], writable)
-                mode = '--active-joint-geometry-timeout-peer'
+                mode = ('--active-joint-geometry-scheduler-peer' if reset == 'scheduler' else
+                        '--active-joint-geometry-timeout-peer')
             running = subprocess.Popen([executor, mode, str(memory), str(results), str(session), '1'],
                                        stdout=output, stderr=subprocess.STDOUT, env=env,
                                        start_new_session=True)
@@ -968,7 +976,8 @@ def run_public_geometry_live(args, es32=False, cancel=False, timed_out=False):
             check_inputs(identities)
             atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
-        confirmation = ('OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.'
+        confirmation = ('OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.'
+                        if reset == 'scheduler' else 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.'
                         if timed_out else 'OpenGL ES 3.2 observed one administrative reset and lost its drawing context.'
                         if cancel else f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.')
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
@@ -1754,6 +1763,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 timeout draw',
                       help='abort a live GLES 3.2 geometry draw with a modeled timeout and check both contexts')
+    mode.add_argument('--public-gles32-scheduler-timeout-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 scheduler timeout draw',
+                      help='time out a robust GLES 3.2 scheduler job and check independent reset causes')
     mode.add_argument('--public-gles32-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 geometry draw',
                       help='replay a public GLES 3.2 geometry draw through the joint route')
@@ -1926,12 +1938,16 @@ def main(argv=None):
                   'and observed cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 reset draw':
-            run_public_geometry_live(args, es32=True, cancel=True)
+            run_public_geometry_live(args, es32=True, reset='admin')
             print('Public GLES 3.2 held read, cancellation drain, one reset notification and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 timeout draw':
-            run_public_geometry_live(args, es32=True, cancel=True, timed_out=True)
+            run_public_geometry_live(args, es32=True, reset='watchdog')
             print('Public GLES 3.2 held read, timeout abort, guilty and innocent resets and cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 scheduler timeout draw':
+            run_public_geometry_live(args, es32=True, reset='scheduler')
+            print('Robust GLES 3.2 scheduler timeout, idle peer then issuer reset delivery and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 geometry draw':
             run_public_geometry_live(args, es32=True)
