@@ -109,6 +109,37 @@ class ReplayCleanupTests(unittest.TestCase):
 
 
 class VertexFetchOracleTests(unittest.TestCase):
+    def test_short_vertex_requires_exact_view_and_original_bytes(self):
+        positions = struct.pack('<12i', -1, -1, 0, 0, 3, -1, 0, 0, -1, 3, 0x010101, 0)[:43]
+        contents = {4096: positions, 8192: b'vert', 12288: b'frag'}
+        memory = Mock(ranges=[(p, p + 4096, 0) for p in contents])
+        memory.read.side_effect = lambda p, n: contents[p][:n]
+        space = Mock()
+        space.physical.side_effect = lambda p, n, **kwargs: p
+        description = dict(bindings=[dict(physical=4096, bytes=4096)], programs=[
+            dict(allocation=dict(physical=p, bytes=4096), offset=0, entry=0, codeBytes=4)
+            for p in (8192, 12288)])
+        fields = dict(ATTRIBUTESLOTS=1, INPUT_COUNT=3, INPUT_INSTANCES=1, INPUT_ATTRIBUTES0_ENABLED=1,
+                      INPUT_ATTRIBUTES0_COMPONENTS=4, INPUT_ATTRIBUTES0_FORMAT=13, INPUT_BINDINGS0_STRIDE=16,
+                      INPUT_BINDINGS0_BASE=4096, INPUT_BINDINGS0_LIMIT=4096 + 43, SHADERPC=8192, INPUT_VERSION=0x82)
+
+        def check(missing):
+            oracle.public_gl_draw_inputs(memory, space, [], description, [b'vert', b'frag'],
+                lambda key: fields.get(key, 0), 12288, positions, vertex_offset=0,
+                attr_format=13, short_vertex_bytes=missing)
+
+        check(5)
+        with self.assertRaises(ValueError):
+            check(0)
+        for length in (40, 44, 48):
+            fields['INPUT_BINDINGS0_LIMIT'] = 4096 + length
+            with self.assertRaises(ValueError):
+                check(5)
+        fields['INPUT_BINDINGS0_LIMIT'] = 4096 + 43
+        contents[4096] = positions[:-3] + bytes(3)
+        with self.assertRaises(ValueError):
+            check(5)
+
     def test_restart_precedes_signed_bias_and_resets_topology(self):
         from native_vertex_fetch_oracle import FORMATS, index_stream, triangles
 
