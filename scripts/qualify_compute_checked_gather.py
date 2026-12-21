@@ -154,7 +154,13 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
     publication = gles_compute == '--gles31-compute-textures-flow'
-    driver = ('compute_indirect_draw_driver' if indirect_layouts or publication else
+    short_indirect = (gles_compute or gles_preflight) == '--gles31-compute-textures-bounded-indirect'
+    if short_indirect:
+        for dependency in ('compute_owner_driver.cpp', 'compute_owner_phase.hpp', 'compute_indirect_capture.hpp'):
+            path = regular(source / 'scripts' / dependency)
+            identities[path] = digest(path)
+    driver = ('compute_indirect_owner_driver' if short_indirect else
+              'compute_indirect_draw_driver' if indirect_layouts or publication else
               'compute_rendered_attachment_driver' if rendered_samples else 'compute_owner_driver')
     if rendered_samples or indirect_layouts or publication:
         for dependency in ('compute_owner_driver.cpp', 'native_sample_owner_runtime.hpp'):
@@ -1135,20 +1141,27 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
             verify_outputs = verify_compute
+            indirect_command = None
             execution = [executor, '--active-owner', session / 'union.memory']
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
                 description['gather'] = strict_json(session / 'gather-input.json')
                 suffix = mode.removeprefix('--gles31-compute-textures')
-                require(suffix in PUBLIC_COMPUTE_MODES and all(
+                indirect = suffix == '-bounded-indirect'
+                if indirect:
+                    execution[1] = '--active-short-indirect'
+                require(suffix in PUBLIC_COMPUTE_MODES and
+                    description['gather'].get('bounded') == int(indirect or suffix == '-bounded') and all(
                     description['gather'].get(key) == int(suffix == option)
                     for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'),
-                                        ('msaa', '-msaa'), ('offset', '-offset'), ('bounded', '-bounded'))),
+                                        ('msaa', '-msaa'), ('offset', '-offset'))),
                     'compute inputs disagree with the requested GLES case')
                 flow = suffix == '-flow'
                 with SparseMemory(session / 'union.memory') as initial:
                     command = public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
-                                                  observed, flow=flow)
+                                                  observed, flow=flow, indirect=indirect)
+                    if indirect:
+                        indirect_command = command
                     if flow:
                         inputs['originals.bytes'] = input_digest(session / 'originals.bytes')
                         originals = Originals((session / 'originals.bytes').read_bytes())
@@ -1179,7 +1192,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
-                                              verify_outputs=verify_outputs)
+                                              verify_outputs=verify_outputs, indirect_command=indirect_command)
         print(f"{case} passed original output, guards, retirement and cleanup in "
               f"{returned['serviceCycles']} service cycles.", flush=True)
     except BaseException:

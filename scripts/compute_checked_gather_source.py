@@ -403,9 +403,33 @@ def verify_offset_program(program):
             f'wrong signed compute offsets or sample order {captures}, {reads}')
 
 
-def public_gles31_ready(memory, description, data, profile, *, flow=False):
-    command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
+def check_indirect_counts(memory, context, args, writable, registers):
+    source, snapshot = args['source'], args['snapshot']
+    require([args[k] for k in ('version', 'flags', 'context', 'size', 'offset', 'snapshot_size',
+                               'va', 'snapshot_offset', 'x', 'y', 'z')] ==
+            [2, 1, context, 8192, 4092, 8192, 0xb2000000, 4092, 1, 1, 1] and args['handle'] > 0,
+            'wrong original indirect source or grid')
+    require(source != snapshot and all(
+        any(a == base and b == base + 8192 for a, b, _ in memory.ranges) and
+        all(end <= base or start >= base + 8192 for start, end in writable)
+        for base in (source, snapshot)), 'indirect counts lost their separate read-only extents')
+    counts = struct.pack('<3I', 1, 1, 1)
+    require(memory.read(source, 8192) == b'\x6b' * 4092 + counts + b'\x6b' * 4088 and
+            memory.read(snapshot + 4092, 12) == counts, 'indirect counts or source guards differ')
+    va = args['va']
+    require([registers[k] for k in (0xf4, 0xfc, 0x104, 0xd0)] == [va, 8192, 4092, va + 4092] and
+            all(translate(memory, registers[0x14c], va + offset, 3) == snapshot + offset
+                for offset in (4092, 4103)), 'indirect dispatch and kernarg must share the private counts')
+
+
+def public_gles31_ready(memory, description, data, profile, *, flow=False, indirect=False):
     context = description['context']
+    if indirect:
+        from compute_indirect_oracle import capture
+        command, args, writable, inactive, _, registers = capture(data, 14, profile)
+        check_indirect_counts(memory, context, args, writable, registers)
+    else:
+        command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
     satp = registers[0x14c]
     require(satp == registers[0x150] and len(inactive) == 1 and context != inactive[0][0] and
             (satp >> 22) & 511 != (inactive[0][1] >> 22) & 511 and

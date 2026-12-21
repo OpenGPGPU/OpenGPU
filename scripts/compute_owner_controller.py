@@ -270,7 +270,7 @@ def unchanged_inputs(directory, inputs):
 
 
 def finish_compute_session(directory, bridge, running, timeout, description, inputs, check_qualification,
-                           *, image_source_fault=False, storage_view_fault=False, verify_outputs=verify):
+                           *, image_source_fault=False, storage_view_fault=False, verify_outputs=verify, indirect_command=None):
     """Verify execution, byte guards and producer cleanup before authorizing release."""
     wait_file(directory / 'record-0.held.json', bridge, running, timeout)
     held = strict_json(directory / 'record-0.held.json')
@@ -278,11 +278,23 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
     if image_source_fault:
         from compute_image_source import source_read_fault_proof
         source_read_fault_proof(held)
-    held_response = failed_held_bytes(held) if failed else held_bytes(held)
+    if indirect_command is not None:
+        import compute_indirect_protocol as protocol
+        require(not failed and held['commandId'] == indirect_command and held['resultStatus'] == 0,
+                'unexpected indirect completion')
+        held_response = protocol.held_bytes(held)
+    else:
+        held_response = failed_held_bytes(held) if failed else held_bytes(held)
     atomic(directory / 'record-0.held.response', held_response)
     wait_file(directory / 'record-0.retired.json', bridge, running, timeout)
     returned = strict_json(directory / 'record-0.retired.json')
-    response = failed_retired_bytes(returned, held) if failed else retired_bytes(returned, held)
+    if indirect_command is not None:
+        for receipt in (held, returned):
+            require(all(receipt[k] == 0 for k in ('physicalReadFaults', 'injectedReadFaults', 'physicalWriteFaults')),
+                    'unexpected indirect memory fault')
+        response = protocol.retired_bytes(returned, held)
+    else:
+        response = failed_retired_bytes(returned, held) if failed else retired_bytes(returned, held)
     if image_source_fault:
         source_read_fault_proof(returned, held)
     unchanged_inputs(directory, inputs)
