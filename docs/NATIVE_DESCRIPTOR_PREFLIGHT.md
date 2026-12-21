@@ -241,6 +241,21 @@ These draws check policy propagation with valid inputs. The separate
 [compute replay](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
 checked both ends of a buffer view and two out-of-range coordinates.
 
+The public robust GLES 3.1 draw used an RGB32F view of 65,536 texels
+at offset 4092. Both private GXR1 roots carried the bounded policy.
+Each adjacent guard texel contained 0.5 in all channels. The vertex
+shader added green from index −1 to the last green value of 0.125.
+The fragment shader added that result to red from indices 0, 65535,
+−1 and 65536. The two-CU device and API readback matched RGBA8 red
+values 64, 128, 32 and 32 across the 4×1 frame. The multisample and
+gather channels, original read-only views and cleanup also passed.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-bounded-textures --timeout 10800
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_native_sample_owner_oracle.py
+```
+
 ```sh
 for mode in '' '--bounded-draw'; do
   python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --resource-bounds $mode \
