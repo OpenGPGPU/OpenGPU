@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from compute_checked_gather_source import verify_flow_program, verify_offset_program, verify_public_gles31
+from compute_checked_gather_source import check_indirect_counts, verify_flow_program, verify_offset_program, verify_public_gles31
 from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, LOOP_BARRIER_CASE, SHARED_BARRIER_MASK_CASE,
                                  STORAGE_LOOP_CASE, STORAGE_LOOP_SCHEMA, WORKGROUP_BARRIER_CASES)
 from compute_owner_oracle import SparseMemory, expected_shared, fp32_fma_bits, verify, union_original_memory
@@ -30,6 +30,37 @@ def memory(path, output=None, corrupt=()):
 
 
 class OracleTests(unittest.TestCase):
+    def test_cross_page_indirect_counts(self):
+        va = 0xb2000000
+        args = dict(version=2, flags=1, context=7, handle=8, size=8192, offset=4092,
+                    snapshot_size=8192, va=va, snapshot_offset=4092, x=1, y=1, z=1,
+                    source=0x4000, snapshot=0x6000)
+        registers = {0xf4: va, 0xfc: 8192, 0x104: 4092, 0xd0: va + 4092, 0x14c: 0x80400001}
+        data = bytearray(0x8000)
+        data[0x4000:0x6000] = b'\x6b' * 8192
+        for base in (0x4000, 0x6000):
+            struct.pack_into('<3I', data, base + 4092, 1, 1, 1)
+        struct.pack_into('<I', data, 0x1000 + (va >> 22) * 4, 2 << 10 | 1)
+        struct.pack_into('<II', data, 0x2000, 6 << 10 | 0x243, 7 << 10 | 0x243)
+
+        class Counts:
+            ranges = [(0x4000, 0x6000, 0), (0x6000, 0x8000, 0)]
+
+            @staticmethod
+            def read(address, size):
+                return data[address:address + size]
+
+        check_indirect_counts(Counts, 7, args, [], registers)
+        for address in (0x4000, 0x4ffc, 0x5004, 0x6ffc, 0x7004, 0x2000, 0x2004):
+            data[address] ^= 4
+            with self.assertRaises(ValueError):
+                check_indirect_counts(Counts, 7, args, [], registers)
+            data[address] ^= 4
+        with self.assertRaises(ValueError):
+            check_indirect_counts(Counts, 7, args, [(0x7000, 0x7004)], registers)
+        with self.assertRaises(ValueError):
+            check_indirect_counts(Counts, 7, args, [], {**registers, 0xd0: va})
+
     def test_fp32_exact_fused_rounding(self):
         # Fixed bit patterns include ties on both sides of the normal
         # threshold, exact cancellation and a product that overflows alone.
