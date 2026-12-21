@@ -2843,10 +2843,11 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
         resource->screen != ctx->screen ||
         !resource->width0 || resource->width0 > UINT16_MAX ||
         !resource->height0 ||
-        resource->depth0 != 1 ||
         templ->u.tex.level > resource->last_level ||
         templ->u.tex.first_layer != templ->u.tex.last_layer ||
-        templ->u.tex.first_layer >= resource->array_size)
+        (resource->target == PIPE_TEXTURE_3D ?
+            (resource->array_size != 1 || !resource->depth0) :
+            (resource->depth0 != 1 || templ->u.tex.first_layer >= resource->array_size)))
         return NULL;
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
     const struct opengpu_resource *image = opengpu_resource(resource);
@@ -2856,7 +2857,8 @@ static struct pipe_surface *create_surface(struct pipe_context *ctx,
             resource->target, resource->nr_samples, resource->nr_storage_samples, resource->bind));
     layer_attachment = (mip_attachment || (native_attachment &&
         image->image.target == OPENGPU_TEXTURE_IMAGE_LEVEL_TARGET_2D_MS_ARRAY)) &&
-        opengpu_gallium_layer_attachment_target(resource->target) &&
+        (image->joint_color ? opengpu_gallium_color_plane_target(resource->target) :
+                              opengpu_gallium_layer_attachment_target(resource->target)) &&
         templ->u.tex.level < image->image.levels &&
         templ->u.tex.first_layer < image->image.level[templ->u.tex.level].planes;
 #endif
