@@ -114,7 +114,8 @@ int main(int argc,char **argv) {
 #else
     constexpr bool joint_then_sample=false;
 #endif
-    const bool timeout_peer=mode=="--active-joint-geometry-timeout-peer";
+    const bool watchdog=mode=="--active-joint-geometry-timeout-peer";
+    const bool timeout_peer=watchdog || mode=="--active-joint-geometry-scheduler-peer";
     const bool joint_geometry=mode=="--active-joint-geometry-owner-series" || continuation || joint_then_sample || timeout_peer;
     if(mode=="--active-series" || mode=="--active-owner-series" || joint || joint_geometry) {
       const bool cleanup=mode!="--active-series";
@@ -167,7 +168,7 @@ int main(int argc,char **argv) {
           }
         }
         const auto [read_faults,write_faults]=active_records(sim,agent,bus,memory,output,session,first,count,std::cout,
-          response_timeout,cleanup?&pte:nullptr,continuation,timeout_peer);
+          response_timeout,cleanup?&pte:nullptr,continuation,watchdog);
         if(cleanup)cleanup_records(sim,agent,bus,memory,session,pte,count,response_timeout,read_faults,write_faults,idle_asid);
         sim.model->final();
       };

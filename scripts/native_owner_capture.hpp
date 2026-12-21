@@ -688,8 +688,8 @@ struct OwnerResetTrace {
         actions[n].value==value && actions[n].mask==mask,"reset trace changed an original MMIO observation");
     };
     if(phase==ResetPhase::watchdog_request) {
-      // The timeout worker enters unified reset directly. Only administrative
-      // abort masks IRQs and checks for a completion before these two writes.
+      // The timeout worker enters reset directly. Both scheduler timeout
+      // and administrative abort mask IRQs and poll for a completion first.
       require(actions.size()==2,"reset request differs from the original watchdog");
       write(0,GPU_REG_UCMD_RESET,GPU_UCMD_RESET_REQUEST);
       write(1,GPU_REG_IRQ,GPU_IRQ_ENABLE);
