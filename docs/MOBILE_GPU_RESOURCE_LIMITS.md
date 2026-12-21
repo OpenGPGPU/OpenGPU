@@ -747,15 +747,26 @@ tables from the model. Reset queries require unified reset and an affirmative
 Linux context reset support query. The native host fixture derives the
 query result from the same capability bit as the Linux ioctl.
 
-On the combined two-CU GSS7/GJP6 model, withholding any one of the four
-Gallium capabilities caused an explicit 3.2 request to fail with
-`ST_CONTEXT_ERROR_BAD_VERSION`. The original 3.2 context stayed current.
-Setting the opt-in to `0` also failed the request. Restoring it allowed a
-robust context followed by an ordinary one. With the variable unset the
-default resource and version checks passed at GLES 3.1.
+The explicit ES path checks effective limits after Mesa reserves any
+SSBO slots for emulated counters. Fragment and compute each need four
+storage blocks, four image uniforms, eight counters and one counter
+buffer. Storage blocks also require Gallium's SSBO offset alignment.
+The two image flags use the ES typed image limits. This check does
+not establish desktop formatted stores or full image operation coverage.
 
-The opt-in still sets four shader flags for atomic counters, storage
-blocks, image load/store and image size. Per-stage limits still apply.
+On the combined two-CU GSS7/GJP6 model, withholding any of the four
+capabilities above or SSBO alignment, reducing any of the eight limits
+by one, or removing all fragment storage caused an explicit 3.2 request
+to fail with `ST_CONTEXT_ERROR_BAD_VERSION`. The original context stayed
+current. Setting the opt-in to `0` also failed the request. Restoring
+it allowed a robust context followed by an ordinary one. With the
+variable unset the default checks passed at GLES 3.1.
+
+Only the native test producer builds Mesa with `OPENGPU_TEST_GSS6`.
+Its `test-gss6` selector preserves old draw fixtures with zero fragment
+storage. The preflight accepted that simulated profile and rejected the
+selector on the combined screen. Legacy tests do not qualify GLES 3.2.
+
 Default GLES 3.2 and robust buffer access behavior remain unqualified.
 The [combined context checks](CONTEXT_ROBUSTNESS.md#combined-resource-contexts)
 reproduce negotiation. Device replay also passed the
