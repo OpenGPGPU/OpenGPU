@@ -136,6 +136,27 @@ class OracleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)
 
+    def test_indirect_counter_accepts_only_two_in_range_increments(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='counter-tail-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(outputPhysical=0x2000, gather=dict(bounded=1, counterPhysical=0x1000))
+            memory(initial, corrupt=[(0x1010, 3), (0x1014, 19)])
+            for first, second in ((3, 4), (4, 3)):
+                expected = b''.join(struct.pack('<4I', red, 65536, 40, 43 + old)
+                                    for red, old in zip((11, 37, 0, 0), (first, 0, second, 0)))
+                valid = [(0x1010, 5), (0x1014, 19)]
+                memory(returned, expected, valid)
+                with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    verify_public_gles31(before, after, description)
+                # Duplicate old values, excluded lanes, final count and neighboring word.
+                for address in (0x200c, 0x202c, 0x201c, 0x203c, 0x1010, 0x1014):
+                    memory(returned, expected, [*valid, (address, 1)])
+                    with self.subTest(address=address), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                        with self.assertRaises(ValueError):
+                            verify_public_gles31(before, after, description)
+
     def test_compute_offset_results_and_guards(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
