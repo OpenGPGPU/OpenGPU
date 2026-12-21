@@ -9,7 +9,8 @@ static struct {
     bool msaa;
     bool flow;
     bool offset;
-    bool bounded, indirect;
+    bool bounded, indirect, short_counter;
+    uint64_t counter_physical;
     unsigned missing_cap;
     bool published;
     void *storage[ARRAY_SIZE(bos)];
@@ -82,6 +83,14 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             request == DRM_IOCTL_OPENGPU_COMPUTE_INDIRECT_RESOURCES ? argument : NULL;
         assert(!!args == public_compute.indirect);
         if (args) {
+            const struct drm_opengpu_compute_counter_source *counter = &args->resources.source;
+            assert(!!counter->handle == public_compute.short_counter);
+            if (public_compute.short_counter) {
+                uint64_t bytes;
+                assert(counter->offset == 16 && counter->count == 1 &&
+                       !compute_host_original_physical(rendered_compute.host, counter->handle,
+                                                       &public_compute.counter_physical, &bytes) && bytes == 4096);
+            }
             const GLuint counts[] = {1, 1, 1};
             assert(args->version == OPENGPU_COMPUTE_INDIRECT_VERSION2 &&
                    args->v2.flags == OPENGPU_COMPUTE_INDIRECT_KERNARG_COUNTS &&
@@ -196,10 +205,11 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         assert(length > 0 && (size_t)length < sizeof(path));
         FILE *metadata = fopen(path, "wx");
         assert(metadata && fprintf(metadata, "{\"physical\":%llu,\"bytes\":%llu,\"signed\":%d,\"float\":%d,"
-                                   "\"border\":%d,\"msaa\":%d,\"offset\":%d,\"bounded\":%d}\n",
+                                   "\"border\":%d,\"msaa\":%d,\"offset\":%d,\"bounded\":%d,\"counterPhysical\":%llu}\n",
                                    (unsigned long long)physical, (unsigned long long)bytes,
                                    public_compute.buffer_signed, public_compute.buffer_float,
-                                   public_compute.border, public_compute.msaa, public_compute.offset, public_compute.bounded) > 0 &&
+                                   public_compute.border, public_compute.msaa, public_compute.offset, public_compute.bounded,
+                                   (unsigned long long)public_compute.counter_physical) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1, public_compute.flow, public_compute.indirect);
@@ -312,19 +322,23 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "precision highp int; precision highp float; layout(local_size_x=4) in;"
         "layout(binding=0) uniform highp %sBuffer bufferView;"
         "layout(binding=1) uniform highp %s gatherView;"
-        "%slayout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
+        "%s%slayout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,%s).r;"
         "uvec4 gathered; %s %s}",
         public_compute.msaa ? "#extension GL_OES_texture_storage_multisample_2d_array : require\n" : "",
         public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
         public_compute.msaa ? "sampler2DMSArray" : "usampler2D",
+        public_compute.short_counter ? "layout(binding=0,offset=0) uniform highp atomic_uint c[2];" : "",
         public_compute.bounded ? "layout(std140,binding=5) uniform ShortBlock { uvec4 data; } ub;" : "",
         public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
         /* Lanes 0..3 read first, last, -1 and count, respectively. */
         public_compute.bounded ? "int(lane&1u)*(count-1+2*int(lane>>1u))-int(lane>>1u)" :
                                  "int(lane&1u)*(count-1)",
         gather_fetch,
+        public_compute.short_counter ?
+            "uint old=atomicCounterIncrement(c[lane&1u]);"
+            "pixels[lane]=uvec4(value,uint(count),gathered.x+ub.data.x,gathered.y+ub.data.w+old);" :
         public_compute.bounded ? "pixels[lane]=uvec4(value,uint(count),gathered.x+ub.data.x,gathered.y+ub.data.w);" :
         public_compute.flow ? loop : public_compute.buffer_float ?
             "pixels[lane]=uvec4(floatBitsToUint(value),uint(count),gathered.xy);" :
@@ -352,6 +366,15 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         glBufferData(GL_UNIFORM_BUFFER, 256 + sizeof(seed), NULL, GL_STATIC_DRAW);
         glBufferSubData(GL_UNIFORM_BUFFER, 256, sizeof(seed), seed);
         glBindBufferRange(GL_UNIFORM_BUFFER, 5, block, 256, 4);
+        assert(glGetError() == GL_NO_ERROR);
+    }
+    GLuint counter = 0;
+    if (public_compute.short_counter) {
+        const GLuint seed[] = {0, 0, 0, 0, 3, 19};
+        glGenBuffers(1, &counter);
+        glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, counter);
+        glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(seed), seed, GL_DYNAMIC_COPY);
+        glBindBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, counter, 16, 4);
         assert(glGetError() == GL_NO_ERROR);
     }
     GLuint data[2], textures[2];
@@ -468,6 +491,15 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             plain_expected[8] = plain_expected[12] = 0;
             for (unsigned lane = 0; lane < 4; ++lane)
                 plain_expected[4 * lane + 2] += 13;
+        }
+        if (public_compute.short_counter) {
+            /* Even lanes receive 3 and 4 in either order. Odd lanes must return zero. */
+            assert((words[3] == 46 && words[11] == 47) || (words[3] == 47 && words[11] == 46));
+            plain_expected[3] = words[3];
+            plain_expected[11] = words[11];
+            glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, counter);
+            const GLuint *values = map_buffer_range(GL_ATOMIC_COUNTER_BUFFER, 16, 8, GL_MAP_READ_BIT);
+            assert(values && values[0] == 5 && values[1] == 19 && unmap_buffer(GL_ATOMIC_COUNTER_BUFFER));
         }
         static const GLuint expected_flow[16] = {
             65547, 0xdeadbeef, 0xdeadbeef, 27,

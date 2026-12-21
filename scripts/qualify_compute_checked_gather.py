@@ -35,7 +35,9 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
+INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 PUBLIC_COMPUTE_MODES = {
+    '-bounded-counter': 'indirect dispatch with a one-word atomic counter binding',
     '': 'buffer lookup and gather',
     '-bounded-indirect': 'robust short uniform and cross-page indirect dispatch counts',
     '-bounded': 'robust context RGB32UI fetch with two out-of-view lanes',
@@ -155,7 +157,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
     publication = gles_compute == '--gles31-compute-textures-flow'
-    short_indirect = (gles_compute or gles_preflight) == '--gles31-compute-textures-bounded-indirect'
+    short_indirect = (gles_compute or gles_preflight or '').removeprefix('--gles31-compute-textures') in INDIRECT_COMPUTE_SUFFIXES
     if short_indirect:
         for dependency in ('compute_owner_driver.cpp', 'compute_owner_phase.hpp', 'compute_indirect_capture.hpp'):
             path = regular(source / 'scripts' / dependency)
@@ -1148,10 +1150,11 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
                 description['gather'] = strict_json(session / 'gather-input.json')
                 suffix = mode.removeprefix('--gles31-compute-textures')
-                indirect = suffix == '-bounded-indirect'
+                indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
                 if indirect:
                     execution[1] = '--active-short-indirect'
                 require(suffix in PUBLIC_COMPUTE_MODES and
+                    bool(description['gather'].get('counterPhysical')) == (suffix == '-bounded-counter') and
                     description['gather'].get('bounded') == int(indirect or suffix == '-bounded') and all(
                     description['gather'].get(key) == int(suffix == option)
                     for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'),
@@ -1273,7 +1276,7 @@ def main():
     for suffix, description in PUBLIC_COMPUTE_MODES.items():
         option = '--public-gles31-compute' + suffix
         mode = '--gles31-compute-textures' + suffix
-        dispatch = 'glDispatchComputeIndirect' if suffix == '-bounded-indirect' else 'glDispatchCompute'
+        dispatch = 'glDispatchComputeIndirect' if suffix in INDIRECT_COMPUTE_SUFFIXES else 'glDispatchCompute'
         cases.add_argument(option + '-preflight', dest='gles_preflight', action='store_const', const=mode,
                            help=f'check GLES 3.1 {description} submission through {dispatch}')
         cases.add_argument(option, dest='public_gles31_compute', action='store_const', const=mode,
@@ -2315,6 +2318,7 @@ def main():
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
+            '--gles31-compute-textures-bounded-counter',
             '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-resource-bounds'):
         args.resource_bounds = True
     elif args.resource_bounds and not (
