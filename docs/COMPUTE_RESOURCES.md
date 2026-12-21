@@ -184,13 +184,21 @@ done
 The [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
 accepts a GLES 3.1 dispatch from a [robust context](CONTEXT_ROBUSTNESS.md#combined-resource-contexts).
 The strict offset and bounded fetch cases passed two-CU Verilator replay
-in 16,311 and 15,741 service cycles respectively. Both checked original
+in 16,311 and 16,564 service cycles respectively. Both checked original
 output, guards, retirement and cleanup. The bounded case
 uses a 65,536-texel RGB32UI view with nonzero texels immediately outside
 each end. The device returned red values 11, 37, 0 and 0 for
 coordinates 0, 65535, -1 and 65536. The replay also verified the protected
 GXR2 policy, size, gather results and surrounding memory. GSM1 control
 was `0x201` for the robust dispatch and `0x101` for the strict dispatch.
+
+The same robust dispatch bound four bytes at offset 256 of a std140
+`uvec4` seeded with 13, 29, 41 and 53. The Linux uniform ioctl retained
+the source offset and length. The captured GUM1 control was `0x501`
+and the private GUB1 record ended at byte four. Adding X and W to the
+two gather components produced 40 and 43 in every lane, confirming that
+X contributed 13 and W contributed zero. The host fixture accepts the
+checked texture flag on this command without adding writable ranges.
 
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py

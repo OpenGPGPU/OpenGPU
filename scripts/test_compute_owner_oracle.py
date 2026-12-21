@@ -94,8 +94,13 @@ class OracleTests(unittest.TestCase):
             memory(returned, expected)
             with SparseMemory(initial) as before, SparseMemory(returned) as after:
                 verify_public_gles31(before, after, description)
-            for offset in (0, 16, 32, 48, 64):
-                memory(returned, expected, [(0x2000 + offset, 91)])
+            # Missing X drops 13 from the first gather result. Reading
+            # past the four-byte block adds the original 53 to the second.
+            mutations = [(offset, 91) for offset in (0, 16, 32, 48, 64)]
+            for lane in range(4):
+                mutations.extend(((16 * lane + 8, 40 ^ 27), (16 * lane + 12, 43 ^ 96)))
+            for offset, mask in mutations:
+                memory(returned, expected, [(0x2000 + offset, mask)])
                 with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)

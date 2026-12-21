@@ -200,10 +200,12 @@ four bytes and the four-stage joint path. A five-stage program used five
 distinct offsets with lengths 4, 8, 12, 16 and 20 bytes on one GEM.
 The previous capture retained its original views. Strict retry, failed
 capture and final release preserved the expected reference counts.
-These CPU checks cover source preparation. Executing the exact short
-Mesa draw on RTL through a public robust context remains open.
-[Compute checks](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds)
-include direct and indirect dispatch.
+These CPU checks cover source preparation. Separate two-CU device
+replays verified short [fragment](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw)
+and [compute](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
+blocks through robust GLES contexts. The five-stage short draw and
+[short indirect compute launch](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds)
+still need device verification.
 
 In the same Mesa environment, run the ordinary and sample commands above
 and the following tests. Extract both reference emitters in the checkout
