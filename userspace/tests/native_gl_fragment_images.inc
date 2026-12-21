@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 /* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
 static struct drm_opengpu_compute_uniform_view public_image_views[4];
+static bool robust_fragment_images;
 
 static int submit_public_fragment_images(unsigned long request, void *argument)
 {
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
     const struct drm_opengpu_submit_native_binned *draw = argument;
-    assert(draw->version == OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION && !draw->flags &&
+    const unsigned flags = robust_fragment_images ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS |
+        OPENGPU_VERTEX_ATTRIBUTE_BOUNDS | OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS | OPENGPU_FRAGMENT_BUFFER_BOUNDS : 0;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION && draw->flags == flags &&
            draw->plan_count == 1 && draw->reserved[1]);
     const struct drm_opengpu_native_fragment_resources *res = (const void *)(uintptr_t)draw->reserved[1];
     assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
@@ -42,16 +45,25 @@ static int wait_public_fragment_images(unsigned handle, int *status)
     return 0;
 }
 
-static int public_es31_fragment_images(const char *graphics_profile, const char *compute_profile,
-                                      const char *directory)
+static int public_fragment_images(const char *graphics_profile, const char *compute_profile,
+                                  const char *directory, bool robust)
 {
+    robust_fragment_images = robust;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
-                                                             submit_public_fragment_images, false);
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+        submit_public_fragment_images, false, robust, false, robust);
     native_sync_wait = wait_public_fragment_images;
-    check_default_es31_version(&manager);
+    if (robust) {
+        gl_require_integer(GL_MAJOR_VERSION, 3);
+        gl_require_integer(GL_MINOR_VERSION, 2);
+        GLboolean enabled = GL_FALSE;
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &enabled);
+        assert(glGetError() == GL_NO_ERROR && enabled);
+    } else {
+        check_default_es31_version(&manager);
+    }
     check_graphics_storage_limits(&manager, true);
     /* Mesa counts the four compute and four fragment image uniforms. */
     gl_require_integer(GL_MAX_COMBINED_IMAGE_UNIFORMS, 8);
@@ -65,6 +77,7 @@ static int public_es31_fragment_images(const char *graphics_profile, const char 
     assert(bind_image && storage && barrier);
 
     GLuint framebuffer, textures[4], texels[4][16][4];
+    GLuint lower[4][64][4], upper[4][4][4];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
@@ -79,14 +92,26 @@ static int public_es31_fragment_images(const char *graphics_profile, const char 
             for (unsigned c = 0; c < 4; ++c)
                 texels[i][p][c] = 0x81000000u + (i << 16) + (p << 8) + c;
         glBindTexture(GL_TEXTURE_2D, textures[i]);
-        storage(GL_TEXTURE_2D, 2, GL_RGBA32UI, 8, 8);
+        storage(GL_TEXTURE_2D, robust ? 3 : 2, GL_RGBA32UI, 8, 8);
+        if (robust) {
+            /* A linear address computed before checking Y would land in
+             * the last row of level zero or the first row of level two. */
+            for (unsigned p = 0; p < 64; ++p)
+                for (unsigned c = 0; c < 4; ++c) {
+                    lower[i][p][c] = 0x42000000u + (i << 16) + (p << 8) + c;
+                    if (p < 4)
+                        upper[i][p][c] = 0x63000000u + (i << 16) + (p << 8) + c;
+                }
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 8, 8, GL_RGBA_INTEGER, GL_UNSIGNED_INT, lower[i]);
+            glTexSubImage2D(GL_TEXTURE_2D, 2, 0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, upper[i]);
+        }
         glTexSubImage2D(GL_TEXTURE_2D, 1, 0, 0, 4, 4, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels[i]);
         bind_image(i, textures[i], 1, GL_FALSE, 0, i == 1 ? GL_WRITE_ONLY : GL_READ_ONLY, GL_RGBA32UI);
         assert(glGetError() == GL_NO_ERROR);
     }
-    const GLuint program = link_gl_program(
-        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}",
-        "#version 310 es\nprecision highp int;"
+    char fs[2048];
+    const int length = snprintf(fs, sizeof(fs),
+        "#version %u es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
         "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
         "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
@@ -94,10 +119,18 @@ static int public_es31_fragment_images(const char *graphics_profile, const char 
         "layout(location=0) out uvec4 color;"
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);"
-        /* If X wraps to an adjacent row, the negative load reads a nonzero
-         * right border and the one-past store damages a left border. */
-        "v+=imageLoad(a,ivec2(-1,p.y));"
-        "imageStore(dst,ivec2(4,p.y),v);imageStore(dst,p,v);color=v;}", 1, NULL);
+        "%simageStore(dst,p,v);color=v;}", robust ? 320u : 310u, robust ?
+        /* Observe each missed load in a different channel. Keep all four
+         * invalid stores ahead of a valid store at the original coordinate. */
+        "v.r+=imageLoad(a,ivec2(-1,p.y)).r;v.g+=imageLoad(b,ivec2(4,p.y)).g;"
+        "v.b+=imageLoad(d,ivec2(p.x-1,-1)).b;v.a+=imageLoad(a,ivec2(p.x-1,4)).a;"
+        "imageStore(dst,ivec2(-1,p.y),v);imageStore(dst,ivec2(4,p.y),v);"
+        "imageStore(dst,ivec2(p.x-1,-1),v);imageStore(dst,ivec2(p.x-1,4),v);" :
+        "v+=imageLoad(a,ivec2(-1,p.y));imageStore(dst,ivec2(4,p.y),v);");
+    assert(length > 0 && (size_t)length < sizeof(fs));
+    const GLuint program = link_gl_program(robust ?
+        "#version 320 es\n in vec4 a0; void main(){gl_Position=a0;}" :
+        "#version 310 es\n in vec4 a0; void main(){gl_Position=a0;}", fs, 1, NULL);
     glUseProgram(program);
     const char *names[] = {"b", "dst", "d", "a"};
     for (GLint i = 0; i < 4; ++i) {
@@ -125,11 +158,21 @@ static int public_es31_fragment_images(const char *graphics_profile, const char 
             }
         }
         for (unsigned i = 0; i < 4; ++i) {
-            GLuint result[16][4];
+            GLuint result[64][4];
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 1);
             assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
             glReadPixels(0, 0, 4, 4, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
-            assert(glGetError() == GL_NO_ERROR && !memcmp(result, texels[i], sizeof(result)));
+            assert(glGetError() == GL_NO_ERROR && !memcmp(result, texels[i], sizeof(texels[i])));
+            if (robust) {
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
+                assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+                glReadPixels(0, 0, 8, 8, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+                assert(glGetError() == GL_NO_ERROR && !memcmp(result, lower[i], sizeof(lower[i])));
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 2);
+                assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+                glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+                assert(glGetError() == GL_NO_ERROR && !memcmp(result, upper[i], sizeof(upper[i])));
+            }
         }
     }
     for (unsigned i = 0; i < 4; ++i)
@@ -142,7 +185,7 @@ static int public_es31_fragment_images(const char *graphics_profile, const char 
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default GLES 3.1 fragment image readback passed." :
-                     "Default GLES 3.1 fragment image submission passed CPU preflight.");
+    printf("%s fragment image %s passed.\n", robust ? "Robust GLES 3.2" : "Default GLES 3.1",
+           directory ? "readback" : "submission CPU preflight");
     return 0;
 }
