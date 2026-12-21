@@ -185,7 +185,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    printf("%s fragment image %s passed.\n", robust ? "Robust GLES 3.2" : "Default GLES 3.1",
-           directory ? "readback" : "submission CPU preflight");
+    printf("%s fragment image %s\n", robust ? "Robust GLES 3.2" : "Default GLES 3.1",
+           directory ? "readback passed." : "submission passed CPU preflight.");
     return 0;
 }
