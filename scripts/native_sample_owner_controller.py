@@ -398,7 +398,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
             'ordinary Gallium texture replay requires the shared Verilator model')
     if joint_rtl is not None:
         from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs,
-            observe_graphics_capabilities, verilator_qualification)
+            observe_es32_capabilities, observe_graphics_capabilities, verilator_qualification)
         joint_rtl = joint_rtl.resolve(strict=True)
         require(qualification == qualification.parent.resolve(strict=True) / 'executor.json' and backend in (None, 'verilator'),
                 'wrong shared Verilator qualification')
@@ -492,8 +492,9 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                                     '3.2 typed-blit draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
-        if public_gles_textures in ('3.2 region-copy draw', '3.2 multisample-copy draw') or (
-                public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2'))):
+        if args.public_gles32_robust_fragment_buffers or (public_gles_textures and public_gles_textures.startswith('3.2 ')):
+            packet += observe_es32_capabilities(qualification.parent, directory, capability_inputs)
+        elif public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='texture-formats')
         if blend_draws or dual_stage_msaa or typed_mrt is not None or public_gles_textures in ('3.1 dual-stage-indexed draw',
@@ -786,7 +787,7 @@ def run_public_geometry_live(args, es32=False, fault=None):
     from native_joint_geometry_mesa_oracle import mesa_records, verify_geometry_continuation
     from native_sample_graphics_controller import wait_cleanup
     from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest as joint_digest,
-                                                    exchange_read_cancel, observe_graphics_capabilities,
+                                                    exchange_read_cancel, observe_es32_capabilities, observe_graphics_capabilities,
                                                     verilator_qualification)
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
@@ -859,6 +860,7 @@ def run_public_geometry_live(args, es32=False, fault=None):
         packet += observe_graphics_capabilities(qualification.parent, directory, identities,
                                                 kind='fixed-depth-filtering')
         if es32:
+            packet += observe_es32_capabilities(qualification.parent, directory, identities)
             packet += observe_graphics_capabilities(qualification.parent, directory, identities, kind='raster')
         atomic(directory / 'profile.bin', packet)
         identities[directory / 'profile.bin'] = joint_digest(directory / 'profile.bin')

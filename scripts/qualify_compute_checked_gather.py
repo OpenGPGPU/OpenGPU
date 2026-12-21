@@ -31,7 +31,7 @@ from native_vertex_fetch_oracle import INDEX_WIDTHS
 from owner_process_lifetime import CleanupIncomplete, remove_container, stop_group
 from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE
 from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest, link_verilator_program,
-    observe_graphics_capabilities, regular, require, verilator_qualification)
+    observe_es32_capabilities, observe_graphics_capabilities, regular, require, verilator_qualification)
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
@@ -206,8 +206,8 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', *GLES32_FRAGMENT_DRAWS,
                          '--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
-    if gles_preflight in ('--gles32-region-copy-draw', '--gles32-multisample-copy-draw'):
-        extra += observe_graphics_capabilities(build, directory, identities, kind='texture-formats')
+    if gles_preflight and gles_preflight.startswith('--gles32-'):
+        extra += observe_es32_capabilities(build, directory, identities)
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
     combined_profile = bool(rendered_samples or indirect_layouts or gles_preflight or gles_live or gles_compute or

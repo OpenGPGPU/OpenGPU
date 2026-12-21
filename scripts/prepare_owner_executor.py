@@ -215,6 +215,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-es-tessellation-shader.patch',
     'scripts/patches/mesa-22.3.6-es32-version-gates.patch',
     'scripts/patches/mesa-22.3.6-tessellation-limits.patch',
+    'scripts/patches/mesa-22.3.6-es32-discovery.patch',
     'scripts/patches/mesa-22.3.6-stage-link-limits.patch',
     'scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch',
     'scripts/patches/mesa-22.3.6-cso-stage-callbacks.patch',
@@ -227,7 +228,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/native_fragment_buffer_oracle.py', 'scripts/native_public_geometry_oracle.py',
     'scripts/native_joint_geometry_live_oracle.py', 'scripts/native_joint_geometry_mesa_oracle.py',
     'userspace/tests/native_gl_instancing.inc', 'userspace/tests/native_gl_multisample.inc',
-    'userspace/tests/native_gl_typed_mrt.inc',
+    'userspace/tests/native_gl_typed_mrt.inc', 'userspace/tests/native_gl_debug.inc',
     'userspace/tests/native_sample_essl/extended-multiply.vert', 'userspace/tests/native_sample_essl/typed-rgb.frag',
     'userspace/tests/native_gl_visibility.inc')
 BLIT_CHECKERS = (
