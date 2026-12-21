@@ -76,6 +76,26 @@ class SampleProtocolTests(unittest.TestCase):
             with self.subTest(reads=reads, writes=writes), self.assertRaises(ValueError):
                 check_image_operations(load * reads + store * writes + width + height, robust=True)
 
+    def test_volume_neighbors_use_four_base_slices_and_one_final_slice(self):
+        from native_fragment_buffer_oracle import check_image_neighbors
+        import struct
+
+        page = bytearray(8192)
+        for z in range(4):
+            for p in range(64):
+                struct.pack_into('<4I', page, z * 1024 + p * 16,
+                                 *(0x42000000 + z * 0x100000 + 256 * p + c for c in range(4)))
+        for p, offset in enumerate((4608, 4624, 4672, 4688)):
+            struct.pack_into('<4I', page, offset, *(0x63000000 + 256 * p + c for c in range(4)))
+        check_image_neighbors(page, 0, volume=True)
+        for offset in (0, 1024, 2048, 3072, 4095, 4608, 4639, 4672, 4703):
+            page[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check_image_neighbors(page, 0, volume=True)
+            page[offset] ^= 1
+        with self.assertRaises(ValueError):
+            check_image_neighbors(page, 0, 2)
+
     def test_array_image_layer_selection_dimensions_and_mip_guards(self):
         from native_fragment_buffer_oracle import (check_image_neighbors, check_image_operations,
                                                    check_fragment_image_results)
