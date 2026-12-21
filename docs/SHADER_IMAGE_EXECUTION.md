@@ -915,7 +915,8 @@ GCR1 bit 27 controls these additional encodings independently of the
 buffer count. Linux checks the transport capability and the protected
 program's resource grants. The combined two-CU GSS7/GJP6 profile enables
 the feature. The [robust fragment draw](CONTEXT_ROBUSTNESS.md#robust-fragment-image-boundaries)
-checks a write-only 2D mip. The compute unit test distinguishes the axes
+checks a write-only 2D mip, a two-layer array and a 3D mip with half
+the base depth. The compute unit test distinguishes the axes
 on an 8×1 view under physical and Sv32 addressing. Compiler acceptance
 for other shapes does not establish end-to-end GLES coverage.
 
