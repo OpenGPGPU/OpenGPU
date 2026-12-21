@@ -1361,8 +1361,12 @@ struct opengpu_shader_fragment_buffers {
     opengpu_shader_u32 readable, writable;
     bool counter;
     opengpu_shader_u32 image_readable, image_writable;
-    opengpu_shader_u32 image_atomics, image_float_exchange, buffer_images;
+    opengpu_shader_u32 image_atomics, image_float_exchange, buffer_images, image_dimensions;
 };
+
+/* Bit zero preserves the original boolean buffer query contract. */
+#define OPENGPU_SHADER_BUFFER_COUNT 1u
+#define OPENGPU_SHADER_IMAGE_DIMENSIONS 2u
 
 static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer_images_proofs(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
@@ -1376,7 +1380,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     bool image_atomics_enabled, bool storage_atomics_enabled, bool counter_enabled,
     bool uniform_enabled, opengpu_shader_u32 shared_base,
     opengpu_shader_u32 shared_bytes, opengpu_shader_u32 shared_lanes,
-    bool buffer_image_size_enabled, bool shared_atomics_enabled,
+    unsigned image_query_modes, bool shared_atomics_enabled,
     bool native_graphics_profile, bool geometry_profile, struct opengpu_shared_own_proof *proofs,
     const opengpu_shader_u32 *checked_texture_units, bool fragment_interpolation,
     const struct opengpu_shader_fragment_buffers *buffers)
@@ -1422,14 +1426,15 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
     if (native_graphics_profile && (all_kernarg_writable || fragment_ops_enabled ||
         texture_enabled || word_atomics_enabled || storage_enabled || image_enabled ||
         image_atomics_enabled || storage_atomics_enabled || counter_enabled ||
-        shared_base || shared_bytes || shared_lanes || buffer_image_size_enabled || shared_atomics_enabled))
+        shared_base || shared_bytes || shared_lanes || image_query_modes || shared_atomics_enabled))
         return false;
     const bool fragment_images = buffers && (buffers->image_readable || buffers->image_writable);
     if (buffers && (((buffers->readable | buffers->writable |
                       buffers->image_readable | buffers->image_writable) & ~15u) ||
         ((buffers->image_atomics | buffers->image_float_exchange) &
             ~(buffers->image_readable & buffers->image_writable)) ||
-        (buffers->buffer_images & ~(buffers->image_readable | buffers->image_writable)) ||
+        (buffers->image_dimensions & buffers->buffer_images) ||
+        ((buffers->buffer_images | buffers->image_dimensions) & ~(buffers->image_readable | buffers->image_writable)) ||
         !(buffers->readable || buffers->writable || buffers->counter || fragment_images)))
         return false;
     if (checked_texture && !native_graphics_profile &&
@@ -2398,10 +2403,12 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                 break;
             }
             if (function == 27u) {
-                /* A metadata-only buffer size query takes direct operands;
-                 * it neither consumes parameter nor grants load-result credit. */
-                if (!((image_enabled && buffer_image_size_enabled) || (buffers && buffers->buffer_images)) ||
-                    !unmasked || funct3 || !state.vector_length ||
+                /* Direct operands, no load-result credit. GIU1 checks the
+                 * selected unit, target and axis independently per lane. */
+                const unsigned mode = funct3 ? OPENGPU_SHADER_IMAGE_DIMENSIONS : OPENGPU_SHADER_BUFFER_COUNT;
+                const bool fragment_query = buffers && (funct3 ? buffers->image_dimensions : buffers->buffer_images);
+                if (!(fragment_query || (image_enabled && (image_query_modes & mode))) ||
+                    !unmasked || funct3 > 3u || !state.vector_length ||
                     !vector_defined[rs1] || !vector_defined[rs2]) return false;
                 vector_defined[rd] = true;
                 state.vector_packet_valid &= ~(1u << rd);
@@ -2620,7 +2627,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_resources_check
     bool image_atomics_enabled, bool storage_atomics_enabled, bool counter_enabled,
     bool uniform_enabled, opengpu_shader_u32 shared_base,
     opengpu_shader_u32 shared_bytes, opengpu_shader_u32 shared_lanes,
-    bool buffer_image_size_enabled, bool shared_atomics_enabled,
+    unsigned image_query_modes, bool shared_atomics_enabled,
     const opengpu_shader_u32 *checked_texture_units)
 {
     struct opengpu_shared_own_proof *proofs = NULL;
@@ -2648,7 +2655,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_resources_check
         texture_backings_disjoint, storage_enabled, image_enabled,
         image_atomics_enabled, storage_atomics_enabled, counter_enabled,
         uniform_enabled, shared_base, shared_bytes, shared_lanes,
-        buffer_image_size_enabled, shared_atomics_enabled, false, false, proofs, checked_texture_units, false, NULL);
+        image_query_modes, shared_atomics_enabled, false, false, proofs, checked_texture_units, false, NULL);
     /* Discovered shared resources must not replace the legacy storage SIMT
      * dialect's launch-sized lane proof. Retry the complete program with
      * shared instructions closed, so an invalid shared access or shared SIMT
@@ -2663,7 +2670,7 @@ static inline bool opengpu_shader_validate_words_profile_runtime_resources_check
             input_read_mask, output_write_mask, word_atomics_enabled,
             texture_backings_disjoint, storage_enabled, image_enabled,
             image_atomics_enabled, storage_atomics_enabled, counter_enabled,
-            uniform_enabled, 0, 0, 0, buffer_image_size_enabled,
+            uniform_enabled, 0, 0, 0, image_query_modes,
             false, false, false, NULL, checked_texture_units, false, NULL);
 #ifdef __KERNEL__
     kfree(proofs);
@@ -3333,8 +3340,8 @@ static inline bool opengpu_compute_shader_validate_words_shared_resources(
 }
 
 /* Linux's retained-resource caller also supplies the discovered target5 image
- * version. An old image command owner must not authorize function27. The
- * checked image owner still rejects nonbuffer image-size operations. */
+ * version. An old image command owner must not authorize function27. This
+ * compatibility wrapper only admits buffer counts. */
 static inline bool opengpu_compute_shader_validate_words_discovered_resources(
     const opengpu_shader_u32 *words, opengpu_shader_u32 word_count,
     opengpu_shader_u64 kernarg_size, opengpu_shader_u32 local_items,
@@ -3360,7 +3367,7 @@ static inline bool opengpu_compute_shader_validate_words_checked_textures(
     bool storage_enabled, bool image_enabled, bool image_atomics_enabled,
     bool storage_atomics_enabled, bool counter_enabled, bool uniform_enabled,
     opengpu_shader_u32 shared_base, opengpu_shader_u32 shared_bytes,
-    opengpu_shader_u32 shared_lanes, bool buffer_image_size_enabled, bool shared_atomics_enabled,
+    opengpu_shader_u32 shared_lanes, unsigned image_query_modes, bool shared_atomics_enabled,
     const opengpu_shader_u32 *checked_texture_units)
 {
     return opengpu_shader_validate_words_profile_runtime_resources_checked_textures(
@@ -3369,7 +3376,7 @@ static inline bool opengpu_compute_shader_validate_words_checked_textures(
         (opengpu_shader_u32 *)0, word_atomics_enabled, texture_enabled,
         storage_enabled, image_enabled, image_atomics_enabled,
         storage_atomics_enabled, counter_enabled, uniform_enabled,
-        shared_base, shared_bytes, shared_lanes, buffer_image_size_enabled, shared_atomics_enabled,
+        shared_base, shared_bytes, shared_lanes, image_query_modes, shared_atomics_enabled,
         checked_texture_units);
 }
 

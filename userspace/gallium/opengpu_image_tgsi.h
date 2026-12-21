@@ -63,9 +63,12 @@ static inline int opengpu_emit_image(struct build *b, const struct opengpu_image
     unsigned target = images->targets[index];
     unsigned controls = target | opengpu_buffer_native_kind(format) << 3 | 1u << 5 | format << 6;
     if (query) {
-        if (target != 5 || d->WriteMask != 1) return -1; /* function27 is the versioned buffer query */
+        const unsigned axes = target == 5 ? 1 : target == 1 || target == 3 ? 3 : 2;
+        if (!d->WriteMask || d->WriteMask & ~((1u << axes) - 1)) return -1;
         ops->splat(b, 24, index); ops->splat(b, 23, controls);
-        ops->resource(b, 27, 0, 26, 24, 23);
+        for (unsigned c = 0; c < axes; ++c)
+            if (d->WriteMask & (1u << c))
+                ops->resource(b, 27, target == 5 ? 0 : c + 1, 26 + c, 24, 23);
         images->queries |= 1u << index;
         return 0;
     }

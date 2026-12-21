@@ -826,6 +826,14 @@ static void test_native_fragment_images(void)
         {0x010072d7u,0x5e003157u,p0,p1,p2,resource_texture(true,23,0,3,2,2),OPENGPU_SHADER_CEASE},
         {0x010072d7u,0x5e003157u,resource_texture(true,27,0,3,2,2),OPENGPU_SHADER_CEASE}
     };
+    for(unsigned axis=0;axis<8;axis++)for(unsigned grant=0;grant<4;grant++){
+        const uint32_t q[]={0x010072d7u,0x5e003157u,resource_texture(true,27,axis,3,2,2),OPENGPU_SHADER_CEASE};
+        const struct opengpu_shader_fragment_buffers permissions={
+            .image_writable=1,.buffer_images=grant&1,.image_dimensions=grant>>1};
+        assert(opengpu_native_shader_validate_words_resources_checked(
+            q,4,16384,128,1,1,0,0,1,true,false,false,false,false,false,NULL,false,&permissions)==
+            (axis<4 && grant==(axis?2u:1u)));
+    }
     const unsigned lengths[]={7,8,7,4};
     for(unsigned op=0;op<4;op++){
         for(unsigned mask=0;mask<256;mask++){

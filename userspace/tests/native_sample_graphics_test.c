@@ -53,7 +53,7 @@ static void discovery(void)
     assert(!opengpu_native_sample_runtime_read(0x540,NULL,read_word,&out));
     assert(opengpu_native_sample_center_coverage(&out.limits) &&
            opengpu_native_sample_ordered_dither(&out.limits) && !opengpu_native_sample_runtime_validate(&out));
-    for(unsigned bits=0;bits<4;++bits){
+    for(unsigned bits=0;bits<8;++bits){
         observed[2].value=0x1bfe7ffu|(bits<<25);
         for(unsigned i=0;i<112;++i){
             if(observed[i].address==0x3ac)observed[i].value=255;
@@ -68,7 +68,7 @@ static void discovery(void)
         reads=0;
         assert(opengpu_native_sample_runtime_read(0x540,NULL,change_compute_policy,&out)==-EPROTO);
         assert(!memcmp(&out,&before,sizeof(out)));
-        observed[2].value|=1u<<27;
+        observed[2].value|=1u<<28;
         reads=fail_read=optional=0;
         assert(opengpu_native_sample_runtime_read(0x540,NULL,read_word,&out)==-EPROTO && reads==2 && !optional);
     }
@@ -84,7 +84,7 @@ static void discovery(void)
             OPENGPU_QUERY_CAPABILITIES + 4u * OPENGPU_QUERY_CAPABILITY_FEATURES_WORD &&
             (1u << bit) == OPENGPU_QUERY_COUNTED;
         const int error = opengpu_native_sample_runtime_decode(observed,117,&out);
-        if (observed[i].address==0x368 && (bit==25 || bit==26)) {
+        if (observed[i].address==0x368 && (bit==25 || bit==26 || bit==27)) {
             assert(!error && out.observed[i].value==observed[i].value && !out.limits.texel_fetch_bounds);
             assert(!opengpu_native_sample_runtime_validate(&out));
         } else if (observed[i].address==0x3ac && bit==7) {

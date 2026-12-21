@@ -169,7 +169,7 @@ int main(void)
         valid();memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
         const u32 flags=0x1fffff^(1u<<test);
         if(test==20 || test==21)continue; /* absence and the exact R32F successor are separate contracts */
-        if(test==25 || test==26){
+        if(test==25 || test==26 || test==27){
             assert(probe(2,flags,caps,0x540,&out,&layered,&sample) && sample && layered);
             assert(!out.texel_fetch_bounds && !out.vertex_bounds && !out.uniform_bounds);
             continue;
@@ -179,7 +179,7 @@ int main(void)
     }
     for(unsigned test=0;test<32;++test)if(test!=21){
         valid();memset(&out,0x5a,sizeof(out));before=out;layered=false;sample=true;
-        if(test==25 || test==26){
+        if(test==25 || test==26 || test==27){
             assert(probe(2,0x3fffff^(1u<<test),caps,0x540,&out,&layered,&sample) && sample && layered);
             continue;
         }

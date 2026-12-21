@@ -48,6 +48,27 @@ int main(int argc,char **argv)
         assert(opengpu_compute_shader_validate_words_images(program.code,program.words,64,4,false,true));
         cs_frontend_destroy(frontend);
     }
+    for (unsigned t = 0; t < 5; ++t) {
+        char source[4096], dump[4096];
+        snprintf(source,sizeof(source),"%s/%s-size.comp",argv[1],targets[t]);
+        snprintf(dump,sizeof(dump),"%s/%s-size",argv[1],targets[t]);
+        void *frontend = cs_frontend_compile_buffers(source,dump);
+        struct opengpu_cs_program p;
+        assert(frontend && !opengpu_cs_emit(cs_frontend_tokens(frontend), &p));
+        assert(!p.image_reads && p.image_queries && p.image_writes && !(p.image_queries & p.image_writes));
+        unsigned axes = 0;
+        for (unsigned i = 0; i < p.words; ++i) {
+            uint32_t w = p.code[i];
+            if ((w & 127) == 0x2b && w >> 26 == 27) axes |= 1u << ((w >> 12) & 7);
+        }
+        assert(axes == (!t ? 1 : t == 2 || t == 4 ? 14 : 6));
+        for (unsigned modes = 0; modes < 4; ++modes)
+            assert(opengpu_compute_shader_validate_words_checked_textures(p.code,p.words,64,4,
+                false,false,false,false,true,false,false,false,false,0,0,0,modes,false,NULL) ==
+                !!(modes & (t ? OPENGPU_SHADER_IMAGE_DIMENSIONS : OPENGPU_SHADER_BUFFER_COUNT)));
+        cs_frontend_destroy(frontend);
+    }
+    puts("real Mesa: five imageSize targets and independent query admission PASS");
     puts("real Mesa: 65 original typed ESSL programs -> native words/reflection/production validator PASS (CPU compile only)");
     return 0;
 }

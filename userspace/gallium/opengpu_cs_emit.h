@@ -13,7 +13,7 @@ struct opengpu_cs_program {
     unsigned constant_bytes[13]; /* static byte endpoints: defaults, then UBOs */
     uint32_t textures; /* statically indexed sampler views, including TXQ */
     unsigned texture_kind[32]; /* native float0/uint1/sint2 return class */
-    unsigned image_reads, image_writes, image_queries; /* typed image indices0..3; query is target5 */
+    unsigned image_reads, image_writes, image_queries; /* typed image indices0..3 */
     unsigned image_format[4]; /* native format qualifier; separate13-format policy */
     unsigned counter_reads, counter_writes; /* independent HW counter binding0 */
     unsigned storage_atomics; /* checked RMW bindings0..3; requires discovery */

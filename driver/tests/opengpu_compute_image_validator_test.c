@@ -91,7 +91,17 @@ int main(void)
         uint32_t query[] = {vl4, encoded, OPENGPU_SHADER_CEASE};
         assert(valid(query,3));
         assert(!opengpu_compute_shader_validate_words(query,3,64,4));
-        query[1] = image(27,1,2,1,1); assert(!valid(query,3));
+        for(unsigned axis=0;axis<8;++axis){
+            unsigned word = 0;
+            assert(opengpu_image_size_instruction(&word,axis,2,1,1,1)==(axis<4));
+            query[1]=image(27,axis,2,1,1);
+            assert(word==(axis<4?query[1]:0));
+            assert(valid(query,3)==(axis==0));
+            for(unsigned modes=0;modes<4;++modes)
+                assert(opengpu_compute_shader_validate_words_checked_textures(query,3,64,4,
+                    false,false,false,false,true,false,false,false,false,0,0,0,modes,false,NULL)==
+                    (axis<4 && !!(modes & (axis?2:1))));
+        }
         query[1] = encoded & ~(1u<<25); assert(!valid(query,3));
         query[1] = image(27,0,2,3,1); assert(!valid(query,3));
         query[1] = image(27,0,2,1,3); assert(!valid(query,3));
