@@ -10,6 +10,7 @@ static struct {
     bool flow;
     bool offset;
     bool bounded;
+    unsigned missing_cap;
     bool published;
     void *storage[ARRAY_SIZE(bos)];
     bool owned[ARRAY_SIZE(bos)];
@@ -39,6 +40,14 @@ static int public_compute_refcount(unsigned handle)
 
 static bool public_compute_textures_request(unsigned long request, void *argument, int *error)
 {
+    if (public_compute.missing_cap && request == DRM_IOCTL_OPENGPU_GET_PARAM) {
+        struct drm_opengpu_param *param = argument;
+        if (param->param == public_compute.missing_cap) {
+            param->value = 0;
+            *error = 0;
+            return true;
+        }
+    }
     if (request == DRM_IOCTL_OPENGPU_INVALIDATE && public_compute.flow) {
         const struct drm_opengpu_invalidate *publish = argument;
         if (publish->context_id != rendered_compute.context)
@@ -196,6 +205,20 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         GLboolean robust = GL_FALSE;
         glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
         assert(glGetError() == GL_NO_ERROR && robust);
+        const unsigned caps[] = {
+            OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS, OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS,
+            OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS, OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS,
+            OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS, OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS,
+        };
+        struct pipe_screen *screen = manager.screen;
+        for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) {
+            public_compute.missing_cap = caps[i];
+            assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
+            errno = 0;
+            assert(!screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) && errno == EOPNOTSUPP);
+        }
+        public_compute.missing_cap = 0;
+        assert(screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
         int (*const policies[])(struct pipe_context *, int) = {
             opengpu_pipe_set_compute_buffer_bounds, opengpu_pipe_set_compute_texel_fetch_bounds,
             opengpu_pipe_set_graphics_uniform_bounds, opengpu_pipe_set_vertex_attribute_bounds,
