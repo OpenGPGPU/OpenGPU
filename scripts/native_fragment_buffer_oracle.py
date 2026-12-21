@@ -5,7 +5,7 @@ import struct
 from native_sample_owner_oracle import (GALLIUM_SAMPLE_IDENTITY, ROOT, catalog_fields, field, fields,
     original_gem, public_gl_draw_completion, public_gl_draw_inputs, public_gl_sample_job,
     public_multisample_writable, require)
-from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_BOUNDS_PROFILE
+from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE
 
 
 def fragment_buffer_views(initial, space, writable, root, buffers, *, robust=False):
@@ -146,7 +146,7 @@ def verify_fragment_images(initial, returned, description, programs, capture_dat
 
 def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images, robust=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
-        observed_profile, 1, owner_profile=SAMPLE_JOINT_BOUNDS_PROFILE if robust else SAMPLE_JOINT_BUFFER_PROFILE,
+        observed_profile, 1, owner_profile=SAMPLE_JOINT_RESOURCE_PROFILE if robust else SAMPLE_JOINT_BUFFER_PROFILE,
         samples=1, draw_height=2, draw_width=2)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     draw_fields = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')
