@@ -125,7 +125,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "uvec4 miss=imageLoad(a,ivec2(-1,p.y))|imageLoad(b,ivec2(4,p.y));"
         "miss|=imageLoad(d,ivec2(p.x-1,-1))|imageLoad(a,ivec2(p.x-1,4));v+=miss;"
         "imageStore(dst,ivec2(-1,p.y),v);imageStore(dst,ivec2(4,p.y),v);"
-        "imageStore(dst,ivec2(p.x-1,-1),v);imageStore(dst,ivec2(p.x-1,4),v);" :
+        "imageStore(dst,ivec2(p.x-1,-1),v);imageStore(dst,ivec2(p.x-1,4),v);"
+        "v.xy+=uvec2(imageSize(dst));" :
         "v+=imageLoad(a,ivec2(-1,p.y));imageStore(dst,ivec2(4,p.y),v);");
     assert(length > 0 && (size_t)length < sizeof(fs));
     const GLuint program = link_gl_program(robust ?
@@ -153,7 +154,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         for (unsigned i = 0; i < 4; ++i) {
             const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
             for (unsigned c = 0; c < 4; ++c) {
-                texels[1][p][c] = texels[source[c]][p][c];
+                texels[1][p][c] = texels[source[c]][p][c] + (robust && c < 2 ? 4u : 0u);
                 assert(pixels[i][c] == texels[1][p][c]);
             }
         }
