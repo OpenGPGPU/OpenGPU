@@ -228,6 +228,9 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     (void)screen;
     switch (param) {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+    /* Keep indexed TCS level stores scalar. GLSL vector insertion would
+     * overwrite levels owned by other invocations of the same patch. */
+    case PIPE_CAP_NIR_COMPACT_ARRAYS:
     case PIPE_CAP_GLSL_TESS_LEVELS_AS_INPUTS:
         return opengpu_screen_joint_frame_limits(screen) != NULL;
     case PIPE_CAP_MAX_VERTEX_ELEMENT_SRC_OFFSET:
