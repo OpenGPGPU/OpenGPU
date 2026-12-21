@@ -306,6 +306,38 @@ python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles32-robust-fragment-buffers --timeout 10800
 ```
 
+### Robust fragment image boundaries
+
+On the combined two-CU GSS7/GJP6 model, a robust GLES 3.2 context ran
+a 2×2 ESSL 3.20 draw with four RGBA32UI images. Each binding selected
+the 4×4 level between independently seeded 8×8 and 2×2 levels. The
+protected program contained seven loads and five stores. Each fragment
+read and wrote at −1 and 4 on each axis, keeping the other coordinate
+in range. Combining the four missed loads with bitwise OR before adding
+to the valid color made any nonzero component observable.
+
+All four pixels matched the three valid sources. Only the center 2×2
+texels of binding 1 changed. The original allocations and Mesa readback
+agreed across all twelve levels after the barrier and completion.
+This covers single-sample 2D unsigned integer loads and stores. Image
+atomics, size queries and other targets need separate checks.
+
+The straight-line fragment storage compiler reuses a temporary component
+under register pressure only when no later instruction reads its current
+value before replacement. Linux ASan/UBSan tests filled v2–v21 and checked
+both a partial overwrite and a live swizzled read at the limit. The
+[combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
+also passed the robust SSBO regression above.
+
+```sh
+python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/graphics --native-kernel-root "$PWD"
+python3 -B scripts/test_native_sample_owner.py
+for mode in images-preflight images buffers; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles32-robust-fragment-$mode" || exit
+done
+```
+
 ## Reset delivery from a cancelled patch
 
 The two-CU GSS6/GJP6 replay held the first 64-byte read of a protected
