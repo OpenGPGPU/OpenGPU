@@ -1,0 +1,41 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1835,12 +1835,29 @@
+
+-   /* The opt-in permits testing stage-limited shader resources. Indexed
+-    * blending and image copy use Mesa's normal PIPE_CAP mappings. Reset
+-    * notification is independent of robust buffer access behavior. */
++   /* ES uses typed image views. Do not advertise the desktop formatted
++    * store capability. Check the effective limits after SSBO reservation
++    * for emulated counters, independently for each required stage. */
+    const char *es32 = getenv("OPENGPU_ES32_VERSION");
+-   if (!strcmp(screen->get_name(screen), "opengpu") &&
+-       es32 && !strcmp(es32, "1")) {
+-      extensions->ARB_shader_atomic_counters = GL_TRUE;
+-      extensions->ARB_shader_storage_buffer_object = GL_TRUE;
+-      extensions->ARB_shader_image_load_store = GL_TRUE;
+-      extensions->ARB_shader_image_size = GL_TRUE;
++   bool legacy = false;
++#ifdef OPENGPU_TEST_GSS6
++   /* Old draw fixtures have no fragment storage ABI. Never select this
++    * compatibility path for a partial or complete fragment profile. */
++   const struct gl_program_constants *fragment = &consts->Program[MESA_SHADER_FRAGMENT];
++   legacy = es32 && !strcmp(es32, "test-gss6") &&
++      !fragment->MaxAtomicCounters && !fragment->MaxAtomicBuffers &&
++      !fragment->MaxShaderStorageBlocks && !fragment->MaxImageUniforms;
++#endif
++   if (api == API_OPENGLES2 && (legacy || (es32 && !strcmp(es32, "1"))) &&
++       !strcmp(screen->get_name(screen), "opengpu")) {
++      const struct gl_program_constants *fs = &consts->Program[MESA_SHADER_FRAGMENT];
++      const struct gl_program_constants *cs = &consts->Program[MESA_SHADER_COMPUTE];
++      extensions->ARB_shader_atomic_counters = legacy ||
++         (extensions->ARB_shader_atomic_counters &&
++          fs->MaxAtomicCounters >= 8 && cs->MaxAtomicCounters >= 8 &&
++          fs->MaxAtomicBuffers && cs->MaxAtomicBuffers);
++      extensions->ARB_shader_storage_buffer_object = legacy ||
++         (extensions->ARB_shader_storage_buffer_object &&
++          fs->MaxShaderStorageBlocks >= 4 && cs->MaxShaderStorageBlocks >= 4);
++      extensions->ARB_shader_image_load_store = legacy ||
++         (fs->MaxImageUniforms >= 4 && cs->MaxImageUniforms >= 4);
++      extensions->ARB_shader_image_size = extensions->ARB_shader_image_load_store;
+       extensions->KHR_robustness =

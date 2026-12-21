@@ -223,12 +223,50 @@ static int omit_es32_cap(struct pipe_screen *screen, enum pipe_cap param)
     return param == missing_es32_cap ? 0 : original_screen_param(screen, param);
 }
 
+static int (*original_shader_param)(struct pipe_screen *, enum pipe_shader_type, enum pipe_shader_cap);
+static enum pipe_shader_type limited_stage;
+static const struct {
+    enum pipe_shader_cap cap;
+    int minimum;
+} es32_limits[] = {
+    {PIPE_SHADER_CAP_MAX_SHADER_BUFFERS, 4},
+    {PIPE_SHADER_CAP_MAX_SHADER_IMAGES, 4},
+    {PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS, 8},
+    {PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS, 1},
+};
+static unsigned limited_resource;
+
+static int reduce_es32_limit(struct pipe_screen *screen, enum pipe_shader_type stage, enum pipe_shader_cap cap)
+{
+    if (stage == limited_stage) {
+        for (unsigned i = 0; i < ARRAY_SIZE(es32_limits); ++i) {
+            if (cap != es32_limits[i].cap)
+                continue;
+            if (limited_resource == ARRAY_SIZE(es32_limits))
+                return 0;
+            if (limited_resource == i)
+                return es32_limits[i].minimum - 1;
+        }
+    }
+    return original_shader_param(screen, stage, cap);
+}
+
+static void require_es32_rejection(struct st_manager *manager, const struct st_context_attribs *request)
+{
+    const struct gl_context *current = _mesa_get_current_context();
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    assert(!st_api_create_context(manager, request, &error, NULL) && error == ST_CONTEXT_ERROR_BAD_VERSION);
+    assert(_mesa_get_current_context() == current);
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+}
+
 /* Keep the first context current across failed requests. Each negative
  * case removes just one discovery result from the same combined screen. */
 static void check_es32_discovery(struct st_manager *manager, const struct st_context_attribs *request)
 {
     static const enum pipe_cap required[] = {
-        PIPE_CAP_INDEP_BLEND_ENABLE, PIPE_CAP_INDEP_BLEND_FUNC,
+        PIPE_CAP_INDEP_BLEND_ENABLE, PIPE_CAP_INDEP_BLEND_FUNC, PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT,
         PIPE_CAP_COPY_BETWEEN_COMPRESSED_AND_PLAIN_FORMATS, PIPE_CAP_DEVICE_RESET_STATUS_QUERY,
     };
     struct pipe_screen *screen = manager->screen;
@@ -237,21 +275,37 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         missing_es32_cap = required[i];
         assert(original_screen_param(screen, missing_es32_cap));
         screen->get_param = omit_es32_cap;
-        enum st_context_error error = ST_CONTEXT_SUCCESS;
-        struct st_context_iface *unexpected = st_api_create_context(manager, request, &error, NULL);
+        require_es32_rejection(manager, request);
         screen->get_param = original_screen_param;
-        if (unexpected || error != ST_CONTEXT_ERROR_BAD_VERSION)
-            fprintf(stderr, "ES 3.2 accepted missing capability %u or returned error %d\n",
-                    (unsigned)missing_es32_cap, error);
-        assert(!unexpected && error == ST_CONTEXT_ERROR_BAD_VERSION);
-        gl_require_integer(GL_MAJOR_VERSION, 3);
-        gl_require_integer(GL_MINOR_VERSION, 2);
     }
     original_screen_param = NULL;
-    assert(!setenv("OPENGPU_ES32_VERSION", "0", 1));
+
+    const enum pipe_shader_type stages[] = {PIPE_SHADER_COMPUTE, PIPE_SHADER_FRAGMENT};
+    original_shader_param = screen->get_shader_param;
+    screen->get_shader_param = reduce_es32_limit;
+    for (unsigned i = 0; i < ARRAY_SIZE(stages); ++i) {
+        limited_stage = stages[i];
+        for (limited_resource = 0; limited_resource < ARRAY_SIZE(es32_limits); ++limited_resource) {
+            assert(original_shader_param(screen, limited_stage, es32_limits[limited_resource].cap) ==
+                   es32_limits[limited_resource].minimum);
+            require_es32_rejection(manager, request);
+        }
+    }
+    /* A completely absent fragment ABI must fail strict discovery too.
+     * Only the explicit legacy fixture may run on that profile. */
+    limited_stage = PIPE_SHADER_FRAGMENT;
+    limited_resource = ARRAY_SIZE(es32_limits);
+    require_es32_rejection(manager, request);
+    assert(!setenv("OPENGPU_ES32_VERSION", "test-gss6", 1));
     enum st_context_error error = ST_CONTEXT_SUCCESS;
-    assert(!st_api_create_context(manager, request, &error, NULL) && error == ST_CONTEXT_ERROR_BAD_VERSION);
-    gl_require_integer(GL_MINOR_VERSION, 2);
+    struct st_context_iface *legacy = st_api_create_context(manager, request, &error, NULL);
+    assert(legacy && error == ST_CONTEXT_SUCCESS);
+    legacy->destroy(legacy);
+    screen->get_shader_param = original_shader_param;
+    original_shader_param = NULL;
+    require_es32_rejection(manager, request);
+    assert(!setenv("OPENGPU_ES32_VERSION", "0", 1));
+    require_es32_rejection(manager, request);
     assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
 }
 
