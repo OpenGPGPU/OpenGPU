@@ -141,6 +141,7 @@ struct opengpu_hw {
      * unified submissions with -EIO until it is reloaded. */
     struct opengpu_vm *reset_contexts;
     u64 reset_owner_cookie;
+    u32 reset_command_id, reset_opcode;
     bool reset_pending;
     bool wedged;
     u32 active_completion_delay_ms;
