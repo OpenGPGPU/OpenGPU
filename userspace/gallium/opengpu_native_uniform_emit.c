@@ -52,6 +52,7 @@ struct build {
     uint32_t scalar_x10;
     unsigned uniform_address, uniform_selector;
     unsigned temp_decl[32], temp[32][4], next;
+    const struct tgsi_parse_context *cursor;
     unsigned constants[13], first[13], last[13];
     unsigned input[32][4], output[32][4], input_decl[32], output_decl[32], written[32];
     uint32_t immediate[16][4];
@@ -1082,6 +1083,47 @@ static int observe_sample_components(const struct tgsi_token *tokens, uint8_t *o
     return 0;
 }
 
+/* All sources have been copied to scratch before commit_result. On
+ * exhaustion, scan the validated straight-line buffer program for reads
+ * before the next write of each component. Count every source swizzle,
+ * including coordinates and stores whose masks differ from their inputs.
+ * These packets admit neither texture offsets nor indirect TEMP indices. */
+static unsigned reuse_fragment_temp(struct build *b, unsigned dst, unsigned mask)
+{
+    if (!b->fragment_buffers) return 0;
+    struct tgsi_parse_context rest = *b->cursor;
+    unsigned live[32] = {0}, written[32] = {0};
+    live[dst] = mask;
+    while (!tgsi_parse_end_of_tokens(&rest)) {
+        tgsi_parse_token(&rest);
+        if (rest.FullToken.Token.Type != TGSI_TOKEN_TYPE_INSTRUCTION) continue;
+        const struct tgsi_full_instruction *in = &rest.FullToken.FullInstruction;
+        for (unsigned i = 0; i < in->Instruction.NumSrcRegs; ++i) {
+            const struct tgsi_src_register *src = &in->Src[i].Register;
+            if (src->File != TGSI_FILE_TEMPORARY) continue;
+            const unsigned index = src->Index;
+            if (index >= 32) return 0;
+            const unsigned reads = (1u << src->SwizzleX) | (1u << src->SwizzleY) |
+                                   (1u << src->SwizzleZ) | (1u << src->SwizzleW);
+            live[index] |= reads & ~written[index];
+        }
+        const struct tgsi_dst_register *out = &in->Dst[0].Register;
+        if (in->Instruction.NumDstRegs && out->File == TGSI_FILE_TEMPORARY) {
+            if ((unsigned)out->Index >= 32) return 0;
+            written[out->Index] |= out->WriteMask;
+        }
+    }
+    for (unsigned i = 0; i < 32; ++i) {
+        for (unsigned c = 0; c < 4; ++c) {
+            if (!b->temp[i][c] || (live[i] & (1u << c))) continue;
+            unsigned reg = b->temp[i][c];
+            b->temp[i][c] = 0;
+            return reg;
+        }
+    }
+    return 0;
+}
+
 static int commit_result(struct build *b, const struct tgsi_full_instruction *in, unsigned mask)
 {
     const struct tgsi_dst_register *dst = &in->Dst[0].Register;
@@ -1096,7 +1138,10 @@ static int commit_result(struct build *b, const struct tgsi_full_instruction *in
             word(b, vec(0x04, 1, 22 + c, 27, 22 + c));   /* vfmin.vv */
         }
         if (dst->File == TGSI_FILE_TEMPORARY) {
-            if (!b->temp[i][c]) { if (b->next > 21) return -1; b->temp[i][c] = b->next++; }
+            if (!b->temp[i][c]) {
+                b->temp[i][c] = b->next <= 21 ? b->next++ : reuse_fragment_temp(b, i, mask);
+                if (!b->temp[i][c]) return -1;
+            }
             copy(b, b->temp[i][c], 22 + c);
         } else {
             unsigned array = b->output[i][c];
@@ -1422,6 +1467,7 @@ static int emit_mode(const void *tokens, const struct opengpu_native_uniform_lay
         packets_mode(tokens, layout->stage, v2 != NULL, texture != NULL,
             fragment_interpolation, ordinary != NULL, ordinary ? &b.broadcast_color : NULL, usage != NULL)) return -1;
     b.fragment_buffers = usage != NULL;
+    b.cursor = &parse;
     b.layout = *layout; b.next = 2;b.v2=v2; b.texture=texture;
     b.direct_textures = texture && (ordinary || (!layout->stage && next_stage == PIPE_SHADER_FRAGMENT));
     if (b.direct_textures && observe_sample_components(tokens, observed)) return -1;
