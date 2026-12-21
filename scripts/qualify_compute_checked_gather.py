@@ -55,9 +55,10 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-draw': 'two clipped triangles sharing an edge at large W',
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
-GLES32_RESET_DRAWS = {
+GLES32_FAULT_DRAWS = {
     '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on its original context',
     '--gles32-timeout-draw': 'expire the command watchdog during a held GLES 3.2 patch and check both contexts',
+    '--gles32-vertex-fault-draw': 'inject a physical vertex read error and retry the robust patch without reset',
     '--gles32-scheduler-timeout-draw': 'expire the scheduler job during a robust GLES 3.2 patch and poll the idle context first',
 }
 GLES32_FRAGMENT_DRAWS = {
@@ -576,7 +577,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                 return
             bridge = directory / 'gles-texture-bridge.json'
             session = '{ipc}/joint/session' if mode in (
-                '--gles31-geometry-draw', '--gles32-geometry-draw', *GLES32_RESET_DRAWS) else '{ipc}'
+                '--gles31-geometry-draw', '--gles32-geometry-draw', *GLES32_FAULT_DRAWS) else '{ipc}'
             bridge_args = ['{ipc}/profile.bin', *profiles[1:], session]
             atomic(bridge, json.dumps(container + executable + bridge_args).encode() + b'\n')
             build = dut / 'verilator'
@@ -589,7 +590,7 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                '--public-gles31-cube-array-texture-fetch'
                                if mode == '--gles31-cube-array-texture-fetch' else
                                '--public-' + mode[2:]
-                               if mode in GLES32_RESET_DRAWS else
+                               if mode in GLES32_FAULT_DRAWS else
                                '--public-gles32-geometry-draw'
                                if mode == '--gles32-geometry-draw' else
                                '--public-gles31-geometry-draw'
@@ -2306,7 +2307,7 @@ def main():
     cases.add_argument('--public-gles32-geometry-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-geometry-draw',
                        help='submit a geometry draw through default GLES 3.2')
-    for mode, help_text in GLES32_RESET_DRAWS.items():
+    for mode, help_text in GLES32_FAULT_DRAWS.items():
         cases.add_argument('--public-' + mode[2:], dest='gles_resource_draw',
                            action='store_const', const=mode, help=help_text)
     cases.add_argument('--public-gles32-geometry-draw', action='store_true',
@@ -2323,10 +2324,10 @@ def main():
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-resource-bounds',
-            '--gles32-scheduler-timeout-draw'):
+            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw'):
         args.resource_bounds = True
     elif args.resource_bounds and not (
-            args.case or args.gles_resource_draw in GLES32_RESET_DRAWS or args.public_gles32_geometry_draw or
+            args.case or args.gles_resource_draw in GLES32_FAULT_DRAWS or args.public_gles32_geometry_draw or
             args.gles_preflight in ('--gles32-robust-api', '--gles31-resource-limits') or
             (args.public_gles31_compute and args.public_gles31_compute != '--gles31-compute-textures-flow')):
         parser.error('--resource-bounds requires --case, standalone GLES compute, GLES 3.2 geometry, or robustness or limits preflight')

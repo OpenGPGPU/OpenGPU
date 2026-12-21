@@ -771,7 +771,7 @@ def check_timeout_peer(packet, memory, context, satp, writable):
             require(not leaf & 1 or leaf >> 10 != root >> 12, 'active mapping aliases timeout peer')
 
 
-def run_public_geometry_live(args, es32=False, reset=None):
+def run_public_geometry_live(args, es32=False, fault=None):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
@@ -780,10 +780,10 @@ def run_public_geometry_live(args, es32=False, reset=None):
     protected submission graph and the cleared targets, and drives the
     oracle/final cleanup handshake.
     """
-    from five_stage_frame_oracle import bits
-    from native_joint_geometry_live_oracle import (capture, cleanup_checked, owned_writable, physical,
+    from native_public_geometry_oracle import public_patch, verify_public_patch_images
+    from native_joint_geometry_live_oracle import (VERTEX_READ_FAULT, capture, cleanup_checked, physical,
                                                     profile_words, receipt_words, retired_receipt)
-    from native_joint_geometry_mesa_oracle import expected_image, mesa_records
+    from native_joint_geometry_mesa_oracle import mesa_records, verify_geometry_continuation
     from native_sample_graphics_controller import wait_cleanup
     from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest as joint_digest,
                                                     exchange_read_cancel, observe_graphics_capabilities,
@@ -796,13 +796,16 @@ def run_public_geometry_live(args, es32=False, reset=None):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
-    cancel = reset is not None
-    require(not cancel or (es32 and reset in ('admin', 'watchdog', 'scheduler')),
-            'invalid GLES geometry reset mode')
-    timed_out = reset in ('watchdog', 'scheduler')
+    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex')),
+            'invalid GLES geometry fault mode')
+    recovery = fault == 'vertex'
+    count = 2 if recovery else 1
+    timed_out = fault in ('watchdog', 'scheduler')
+    cancel = fault == 'admin' or timed_out
+    robust = recovery or fault == 'scheduler'
     generation = strict_json(regular(qualification.parent / 'generation.json'))
     bounds = generation.get('resource_bounds', False)
-    require(reset != 'scheduler' or bounds is True, 'robust scheduler draw requires combined bounds')
+    require(not robust or bounds is True, 'robust geometry requires combined bounds')
     owner_profile = SAMPLE_JOINT_RESOURCE_PROFILE if bounds else SAMPLE_JOINT_GEOMETRY_PROFILE
     selected, identities, advanced_blend, sample_transport = verilator_qualification(
         qualification.parent, joint_rtl, ordered_dither=bounds, fragment_buffers=bounds, resource_bounds=bounds)
@@ -864,122 +867,99 @@ def run_public_geometry_live(args, es32=False, reset=None):
             bridge = subprocess.Popen([x.replace('{ipc}', str(directory)) for x in command],
                                       env=env, stdout=log, stderr=subprocess.STDOUT,
                                       start_new_session=True)
-            memory = session / 'union.memory'
-            layout = session / 'original-inputs.json'
-            first = session / 'record-0.capture'
-            for path in (layout, memory, first):
-                wait_file(path, bridge, None, args.timeout)
-            with SparseMemory(memory) as initial:
-                context, rows = mesa_records(strict_json(layout), initial, pixel_mask=True,
-                                             ordinary_domain=1)
-            require(len(rows) == 1, 'geometry draw requires one joint record')
-            row = rows[0]
-            row['ordinaryGsDraw'] = True
-            identities.update({path: joint_digest(path) for path in (layout, memory, first)})
-            code_paths = [session / f'record-0-stage-{stage}.words' for stage in range(5)]
-            for path in code_paths:
-                wait_file(path, bridge, None, args.timeout)
-            code = [regular(path).read_bytes() for path in code_paths]
-            identities.update({path: joint_digest(path) for path in code_paths})
-            command_id, regs, writable, fault = capture(first.read_bytes(), discovery.discovery,
-                                                        context, row, mode='cancel' if cancel else 'normal')
-            require(not fault, 'geometry draw capture reported a fault')
-            owned_writable(rows, row, writable)
-            mode = '--active-joint-geometry-owner-series'
-            if timed_out:
-                peer = regular(session / 'timeout-peer.vm')
-                identities[peer] = joint_digest(peer)
+            prior = None
+            for index in range(count):
+                stem = f'record-{index}'
+                memory = results / (stem + '.before.memory') if index else session / 'union.memory'
+                layout = session / ('retry-inputs.json' if index else 'original-inputs.json')
+                packet = session / (stem + '.capture')
+                code_paths = [session / f'{stem}-stage-{stage}.words' for stage in range(5)]
+                inputs = [packet, layout, memory, *code_paths]
+                if index:
+                    upload = session / (stem + '.append.memory')
+                    mappings = session / (stem + '.append.ptes')
+                    inputs.extend((upload, mappings))
+                for path in inputs:
+                    wait_file(path, bridge, running, args.timeout)
+                    identities[path] = joint_digest(path)
+                code = [path.read_bytes() for path in code_paths]
+                description = strict_json(layout)
+                allocation = description.pop('vertexAllocation', None) if robust else None
+                require(not robust or allocation is not None, 'missing original robust vertex allocation')
+                inject = recovery and index == 0
+                case = 'cancel' if cancel else VERTEX_READ_FAULT if inject else 'normal'
                 with SparseMemory(memory) as initial:
-                    check_timeout_peer(peer.read_bytes(), initial, context, regs[0x14c], writable)
-                mode = ('--active-joint-geometry-scheduler-peer' if reset == 'scheduler' else
-                        '--active-joint-geometry-timeout-peer')
-            running = subprocess.Popen([executor, mode, str(memory), str(results), str(session), '1'],
-                                       stdout=output, stderr=subprocess.STDOUT, env=env,
-                                       start_new_session=True)
-            # Structure checks that are independent of the producer's
-            # vertex-payload conventions (the shared protected graph
-            # walk encodes the Mesa producer's patch layout).
-            with SparseMemory(memory) as initial:
-                satp = regs[0x14c]
-
-                def _read(address, count, permission=3):
-                    return initial.read(physical(initial, satp, address, count, permission), count)
-
-                def _words(address, count):
-                    return struct.unpack(f'<{count}I', _read(address, count * 4))
-
-                job = _words(regs[0xf4], 128)
-                require(job[:3] == (0x474e5108, 512, 3) and
-                        job[24:27] == (context, row['generation'], row['pass']) and
-                        all(job[i] == 1 for i in (17, 31, 34, 35, 40)) and job[36] == 2,
-                        'published GNQ lost its identity or domain')
-                entry = _words(job[28] + 64, 16)
-                require(entry[:5] == (0, 0, row['pass'], 0, 3) and entry[6:10] == (0, 1, 0, 1) and
-                        entry[11] == 1, 'published GVM lost the patch ordinal')
-                sequence = _words(job[16], 512)
-                require(sequence[:3] == (0x474e5408, 2048, 8) and sequence[16] == 1 and
-                        sequence[509] == entry[12], 'published GNT lost its patch range')
-                require(sequence[32:37] == (1, 3, 3, 1, 1), 'published GNT lost scissor state')
-                require(sequence[485:492] == (4, 4, bits(0.75), bits(0.25), 1, 0, 0),
-                        'published GNT lost viewport state')
-                source = _words(entry[12], 64)
-                require(source[0] == 0x47565301 and source[22] == 1 and
-                        source[32:37] == (1, 0, 1, 0, 1),
-                        'published GVS lost the patch slice')
-                root_line = physical(initial, satp, regs[0xf4], 64, 3)
-            if cancel:
-                require(es32 and satp == regs[0x150] and not root_line & 63,
-                        'reset requires the shared Sv32 root and original aligned GNQ')
-                exchange_read_cancel(session, bridge, running, args.timeout, identities, command=command_id,
-                                     index=0, satp=satp, read_line=root_line, previous=memory,
-                                     result=results / 'record-0.memory', verify=verify_cancelled_geometry)
-            else:
-                held_path = session / 'record-0.held.json'
-                wait_file(held_path, bridge, running, args.timeout)
-                held_words = receipt_words(strict_json(held_path), 'held', command_id, context, row,
-                                           mode='normal', read_fault_line=0)
-                check_inputs(identities)
-                atomic(session / 'record-0.held.response', b'OGJH0001' + held_words)
-                retired_path = session / 'record-0.retired.json'
-                wait_file(retired_path, bridge, running, args.timeout)
-                response = retired_receipt(strict_json(retired_path), held_words, command_id, context,
-                                           row, mode='normal', read_fault_line=0, companion_pending=False)
-                result = results / 'record-0.memory'
-                wait_file(result, bridge, running, args.timeout)
-                identities[result] = joint_digest(result)
-                with SparseMemory(memory) as before, SparseMemory(result) as after:
-                    for attachment, image in enumerate(row['images']):
-                        expected = expected_image(attachment, pixel_mask=True, ordinary=True,
-                                                  rendered=False)
-                        require(after.read(image['allocation'] + image['imageOffset'], 4096) == expected,
-                                'geometry draw changed a cleared target')
-                    spans = sorted((int(first), int(end)) for first, end in writable)
-                    for start, end, _ in before.ranges:
-                        cursor = start
-                        for span_start, span_end in spans:
-                            if span_end <= cursor or span_start >= end:
-                                continue
-                            if cursor < span_start:
-                                require(after.read(cursor, span_start - cursor) ==
-                                        before.read(cursor, span_start - cursor),
-                                        'geometry draw changed protected memory outside its targets')
-                            cursor = max(cursor, span_end)
-                        if cursor < end:
-                            require(after.read(cursor, end - cursor) == before.read(cursor, end - cursor),
-                                    'geometry draw changed protected memory outside its targets')
-                check_inputs(identities)
-                atomic(session / 'record-0.retired.response', response)
-            atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', 1))
+                    context, (row,) = mesa_records(description, initial, pixel_mask=True,
+                                                   ordinary_domain=1, ordinary_retry=bool(index))
+                    command_id, regs, writable, write_fault = capture(packet.read_bytes(), discovery.discovery,
+                                                                      context, row, mode=case)
+                    require(not write_fault, 'geometry draw unexpectedly requested a write fault')
+                    satp = regs[0x14c]
+                    vertex = public_patch(initial, regs, context, row, code, writable, allocation)
+                    if index:
+                        require((context, satp, vertex, code) == original and command_id != first_command,
+                                'retry replaced the context, page tables, vertices or programs, or reused the command')
+                        with SparseMemory(result) as old, SparseMemory(upload) as added:
+                            verify_geometry_continuation(old, added, initial, mappings.read_bytes(), satp)
+                    else:
+                        original = (context, satp, vertex, code)
+                        first_command = command_id
+                        mode = ('--active-joint-geometry-continuation' if recovery else
+                                '--active-joint-geometry-owner-series')
+                        if timed_out:
+                            peer = regular(session / 'timeout-peer.vm')
+                            identities[peer] = joint_digest(peer)
+                            check_timeout_peer(peer.read_bytes(), initial, context, satp, writable)
+                            mode = ('--active-joint-geometry-scheduler-peer' if fault == 'scheduler' else
+                                    '--active-joint-geometry-timeout-peer')
+                        running = subprocess.Popen([executor, mode, str(memory), str(results), str(session), str(count)],
+                                                   stdout=output, stderr=subprocess.STDOUT, env=env,
+                                                   start_new_session=True)
+                    result = results / (stem + '.memory')
+                    if cancel:
+                        line = physical(initial, satp, regs[0xf4], 64, 3)
+                        exchange_read_cancel(session, bridge, running, args.timeout, identities, command=command_id,
+                                             index=index, satp=satp, read_line=line, previous=memory,
+                                             result=result, verify=verify_cancelled_geometry)
+                        continue
+                    if inject:
+                        plan = session / (stem + '.uniform-fault.plan')
+                        atomic(plan, b'OGJFP001' + struct.pack('<Q', vertex))
+                        identities[plan] = joint_digest(plan)
+                    held_path = session / (stem + '.held.json')
+                    wait_file(held_path, bridge, running, args.timeout)
+                    held = receipt_words(strict_json(held_path), 'held', command_id, context, row,
+                                         mode=case, read_fault_line=vertex if inject else 0)
+                    check_inputs(identities)
+                    atomic(session / (stem + '.held.response'), b'OGJH0001' + held)
+                    retired_path = session / (stem + '.retired.json')
+                    wait_file(retired_path, bridge, running, args.timeout)
+                    retired = strict_json(retired_path)
+                    response = retired_receipt(retired, held, command_id, context, row, mode=case,
+                                               read_fault_line=vertex if inject else 0, companion_pending=False)
+                    wait_file(result, bridge, running, args.timeout)
+                    identities[result] = joint_digest(result)
+                    with SparseMemory(result) as after:
+                        verify_public_patch_images(initial, after, row, writable, rendered=bool(index), previous=prior)
+                    check_inputs(identities)
+                    atomic(session / (stem + '.retired.response'), response)
+                    print(f'Public patch {index} ({case}) retired in {retired["serviceCycles"]} service cycles',
+                          flush=True)
+                    prior = row
+            atomic(session / 'oracle-authorized.response', b'OGJBA001' + struct.pack('<I', count))
             wait_cleanup(session / 'cleanup.json', bridge, running, args.timeout)
-            cleanup_checked(strict_json(session / 'cleanup.json'), 1)
+            cleanup_checked(strict_json(session / 'cleanup.json'), count)
             require(running.wait(timeout=args.timeout) == 0, 'DUT rejected geometry context cleanup')
             check_inputs(identities)
-            atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', 1))
+            atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', count))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
-        confirmation = ('OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.'
-                        if reset == 'scheduler' else 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.'
-                        if timed_out else 'OpenGL ES 3.2 observed one administrative reset and lost its drawing context.'
-                        if cancel else f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.')
+        confirmation = {
+            'vertex': 'Robust GLES 3.2 vertex fault and healthy redraw completed without reset.',
+            'scheduler': 'OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.',
+            'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
+            'admin': 'OpenGL ES 3.2 observed one administrative reset and lost its drawing context.',
+            None: f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.',
+        }[fault]
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
         for name in ('probe.log', 'bridge.log', 'execution.log'):
@@ -1763,6 +1743,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 timeout draw',
                       help='abort a live GLES 3.2 geometry draw with a modeled timeout and check both contexts')
+    mode.add_argument('--public-gles32-vertex-fault-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 vertex fault draw',
+                      help='retry a robust GLES 3.2 geometry draw after a physical vertex read error')
     mode.add_argument('--public-gles32-scheduler-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 scheduler timeout draw',
                       help='time out a robust GLES 3.2 scheduler job and check independent reset causes')
@@ -1938,15 +1921,19 @@ def main(argv=None):
                   'and observed cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 reset draw':
-            run_public_geometry_live(args, es32=True, reset='admin')
+            run_public_geometry_live(args, es32=True, fault='admin')
             print('Public GLES 3.2 held read, cancellation drain, one reset notification and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 timeout draw':
-            run_public_geometry_live(args, es32=True, reset='watchdog')
+            run_public_geometry_live(args, es32=True, fault='watchdog')
             print('Public GLES 3.2 held read, timeout abort, guilty and innocent resets and cleanup: PASS')
             return
+        if args.public_gles_textures == '3.2 vertex fault draw':
+            run_public_geometry_live(args, es32=True, fault='vertex')
+            print('Robust GLES 3.2 vertex fault, no reset and same-context redraw: PASS')
+            return
         if args.public_gles_textures == '3.2 scheduler timeout draw':
-            run_public_geometry_live(args, es32=True, reset='scheduler')
+            run_public_geometry_live(args, es32=True, fault='scheduler')
             print('Robust GLES 3.2 scheduler timeout, idle peer then issuer reset delivery and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 geometry draw':
