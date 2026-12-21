@@ -203,9 +203,30 @@ capture and final release preserved the expected reference counts.
 These CPU checks cover source preparation. Separate two-CU device
 replays verified short [fragment](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw)
 and [compute](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
-blocks through robust GLES contexts. The five-stage short draw and
+blocks through robust GLES contexts. The
 [short indirect compute launch](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds)
-still need device verification.
+still needs device verification.
+
+The combined two-CU GJP6 model retired an original Gallium triangle
+PATCHES draw in 98,708 service cycles. With the private bounds controls
+enabled, bindings 11, 23, 35, 47 and 71 each exposed 16,380 bytes of a
+16,384-byte block in VS, TCS, TES, GS and FS respectively. The final
+word remained nonzero in the backing GEM. Each protected record kept
+the shorter logical range and the complete last cache line. The other
+55 blocks and all five default ranges retained their full lengths.
+
+All four multisampled color attachments matched the result for five
+zero reads. The oracle tests distinguish all 32 combinations of visible
+and excluded final words and reject a restored full length at any stage.
+Only the triangle domain was replayed. Set `DUT` to the
+[combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches).
+
+```sh
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/qualify_native_joint_geometry_live.py --verilator --resource-bounds \
+  --bounded-draw --short-uniforms --ordinary-buffer-textures triangle \
+  --executor-build "$DUT/verilator" --dut-dir "$DUT/rtl" --timeout 14400
+```
 
 In the same Mesa environment, run the ordinary and sample commands above
 and the following tests. Extract both reference emitters in the checkout
