@@ -168,8 +168,12 @@ static struct compute_host_session *reset_host;
 static uint32_t reset_target, reset_host_context;
 static unsigned reset_queries;
 
+static bool omit_vertex_bounds;
+
 static int public_reset_parameter(unsigned param, uint64_t *value)
 {
+    if (omit_vertex_bounds && param == OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS)
+        return -EINVAL;
     if (param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
         return reset_host ? compute_host_query(reset_host, param, value) : -EINVAL;
     }
@@ -225,6 +229,8 @@ static int public_reset_status_preflight(const char *path, bool es)
     screen = sample_preflight_screen();
     assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    const bool capable = screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR);
+    omit_vertex_bounds = true;
     assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
     errno = 0;
     assert(!screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) && errno == EOPNOTSUPP);
@@ -239,6 +245,7 @@ static int public_reset_status_preflight(const char *path, bool es)
         (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address(
             es ? "glGetGraphicsResetStatus" : "glGetGraphicsResetStatusARB");
     assert(get_status);
+    omit_vertex_bounds = false;
     resource_ioctl = public_reset_ioctl;
     const struct {
         unsigned flags;
@@ -251,9 +258,10 @@ static int public_reset_status_preflight(const char *path, bool es)
         {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB},
     };
     for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+        const bool protected_access = capable && i >= 2;
         const struct st_context_attribs attributes = {
             .profile = es ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT,
-            .major = es ? 3 : 1, .minor = es ? 2 : 0, .flags = cases[i].flags,
+            .major = es ? 3 : 1, .minor = es ? 2 : 0, .flags = cases[i].flags | (protected_access ? ST_CONTEXT_FLAG_ROBUST_ACCESS : 0),
         };
         enum st_context_error error = ST_CONTEXT_SUCCESS;
         struct st_context_iface *context = st_api_create_context(&manager, &attributes, &error, NULL);
@@ -264,13 +272,13 @@ static int public_reset_status_preflight(const char *path, bool es)
         if (es) {
             gl_require_integer(GL_MAJOR_VERSION, 3);
             gl_require_integer(GL_MINOR_VERSION, 2);
-            assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
+            assert(!!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior") == capable);
             GLint flags = -1;
             glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
-            assert(glGetError() == GL_NO_ERROR && !(flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT));
-            GLboolean robust_access = GL_TRUE;
+            assert(glGetError() == GL_NO_ERROR && !!(flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT) == protected_access);
+            GLboolean robust_access = !protected_access;
             glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust_access);
-            assert(glGetError() == GL_NO_ERROR && !robust_access);
+            assert(glGetError() == GL_NO_ERROR && robust_access == protected_access);
         }
         reset_target = opengpu_gallium_context_id(context->pipe);
         if (es && !cases[i].flags) {

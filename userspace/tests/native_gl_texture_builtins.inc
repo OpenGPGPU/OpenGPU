@@ -2995,16 +2995,17 @@ static void check_default_es31_version(struct st_manager *manager)
     GLint count = 0;
     glGetIntegerv(GL_NUM_EXTENSIONS, &count);
     assert(get_string && count > 0 && glGetError() == GL_NO_ERROR);
-    bool geometry = false, tessellation = false;
+    bool geometry = false, tessellation = false, robust = false;
     for (GLint i = 0; i < count; ++i) {
         const char *name = (const char *)get_string(GL_EXTENSIONS, i);
         assert(name && glGetError() == GL_NO_ERROR);
         geometry |= !strcmp(name, "GL_OES_geometry_shader");
         tessellation |= !strcmp(name, "GL_OES_tessellation_shader");
-        assert(strcmp(name, "GL_ANDROID_extension_pack_es31a") &&
-               strcmp(name, "GL_KHR_robust_buffer_access_behavior"));
+        assert(strcmp(name, "GL_ANDROID_extension_pack_es31a"));
+        robust |= !strcmp(name, "GL_KHR_robust_buffer_access_behavior");
     }
     assert(geometry && tessellation);
+    assert(robust == manager->screen->get_param(manager->screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
     assert(!get_string(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE);
 }
 
