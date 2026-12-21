@@ -43,13 +43,16 @@ permissions, simultaneous old/new private copies, GEM close while jobs retain
 references, cross-entity ordinary/native ordering, cancellation, bounded
 timeouts, fault recovery and allocation/copy/lookup failures. The complete
 ARM64 kernel module also builds against the configured ARTI Linux 7.2 tree
-with GCC 15.2.0: all eighteen production objects, modpost and the final
+with GCC 15.2.0: all production objects, modpost and the final
 `gpu_drv.ko` link pass. The combined native/shared-atomic validator retains all
 four software branch scopes, eight physical SIMT entries and 255-entry native
-capacity. Packed state flags and a separate kernel range-transfer helper keep
+capacity. A 32-bit floating-point register definition mask per branch snapshot
+and a separate kernel range-transfer helper keep
 the complete module build free of frame-size warnings with
 `KCFLAGS=-Werror=frame-larger-than=2048`. The largest analyzer's GCC static stack
-usage, including saved registers, is 2144 bytes. The kernel source and configured
+usage, including saved registers, is 2032 bytes. The validator tests check all
+32 floating-point registers at branch joins and reject a register defined
+on just one path. The kernel source and configured
 build directories are read-only dependencies; module outputs belong in a
 temporary GPU-local directory. These checks do not demonstrate GPU execution.
 
@@ -69,9 +72,15 @@ directory inside the repository. Use GNU make and the same GCC 15.2.0 cross
 compiler as the configured kernel:
 
 ```sh
-/opt/homebrew/bin/gmake \
+mkdir -p .artifacts
+TASK_DIR=$(mktemp -d "$PWD/.artifacts/module.XXXXXXXX")
+mkdir "$TASK_DIR/tmp" "$TASK_DIR/out"
+git archive HEAD driver | tar -xf - -C "$TASK_DIR"
+cc -std=c11 -O2 -Wall -Wextra -Werror driver/tests/opengpu_shader_validator_test.c -o "$TASK_DIR/validator"
+"$TASK_DIR/validator"
+TMPDIR="$TASK_DIR/tmp" /opt/homebrew/bin/gmake \
   -C /Users/duckdonald/workspace/arti-work/arti-linux-build \
-  M=<GPU-local-archived-driver-directory> ARCH=arm64 \
+  M="$TASK_DIR/driver" MO="$TASK_DIR/out" KCONFIG_NOSILENTUPDATE=1 ARCH=arm64 \
   CROSS_COMPILE=/opt/homebrew/bin/aarch64-linux-gnu- \
   KCFLAGS='-fstack-usage -Werror=frame-larger-than=2048' -j2 gpu_drv.ko
 ```

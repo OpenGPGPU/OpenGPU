@@ -141,8 +141,26 @@ An administrative abort instead reported unknown to both contexts. Each
 fence signalled once and released one reference. These checks use mock
 MMIO and inspect Linux context state before userspace polling.
 
+### Paired command reset drain
+
+The Linux reset request saves the outstanding command ID, opcode and VM
+cookie under the fence lock. If geometry retired first, a stuck drain
+reports the remaining compute command. If both are outstanding the primary
+command identifies the pair. Repeating an abort while the drain is pending
+restores IRQs and polling without restarting the reset or its deadline.
+
+The host regression runs the production fault recorder, reset request,
+poll and deadline callbacks with simulated MMIO and work scheduling.
+Acknowledgement through either callback preserved the abort snapshot.
+Holding RESET_BUSY through the deadline produced one additional fault
+with `-EIO`, `RESET_TIMEOUT` and the original command identity. The device
+remained wedged. A repeated callback did not re-signal either fence or
+restore a consumed notification. This covers Linux state transitions only.
+
 Run `python3 -B scripts/test_unified_completion_race.py`. For the Linux
 ASan and UBSan run, set `OPENGPU_TEST_SANITIZERS=1`.
+
+### Gallium reset delivery
 
 Gallium enables its device reset status callback when the hardware advertises
 safe unified reset and the Linux driver confirms context reset queries. The
