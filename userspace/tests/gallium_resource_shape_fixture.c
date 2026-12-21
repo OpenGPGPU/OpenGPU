@@ -175,6 +175,10 @@ static void check_graphics_resource_limits(void)
     assert(screen_get_param(&sample.base, PIPE_CAP_SUPPORTED_PRIM_MODES) == triangles);
     assert(screen_get_param(&joint.base, PIPE_CAP_SUPPORTED_PRIM_MODES) == (triangles | (1u << PIPE_PRIM_PATCHES)));
     assert(screen_get_param(&joint.base, PIPE_CAP_SUPPORTED_PRIM_MODES_WITH_RESTART) == triangles);
+    assert(!screen_get_param(&legacy.base, PIPE_CAP_NIR_COMPACT_ARRAYS));
+    assert(!screen_get_param(&sample.base, PIPE_CAP_NIR_COMPACT_ARRAYS));
+    assert(screen_get_param(&joint.base, PIPE_CAP_NIR_COMPACT_ARRAYS));
+    assert(screen_get_param(&joint.base, PIPE_CAP_GLSL_TESS_LEVELS_AS_INPUTS));
     const enum pipe_format ms_format = PIPE_FORMAT_R8G8B8A8_UNORM;
     assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D_ARRAY, 2, 2, PIPE_BIND_SAMPLER_VIEW));
     compute_multisample = true;
