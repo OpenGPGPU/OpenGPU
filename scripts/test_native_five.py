@@ -981,7 +981,8 @@ def main():
             src = overlay / relative
             obj = out / (relative.stem + '.o')
             compiler = cxx if relative.suffix == '.cpp' else cc
-            run(compiler + flags(relative.relative_to('src')) + ['-I' + str(mesa / relative.parent), '-UNDEBUG',
+            fixture = ['-DOPENGPU_TEST_GSS6'] if relative.name == 'st_extensions.c' else []
+            run(compiler + fixture + flags(relative.relative_to('src')) + ['-I' + str(mesa / relative.parent), '-UNDEBUG',
                 '-ffunction-sections', '-fdata-sections'] + san +
                 ['-MMD', '-MF', obj.with_suffix('.d'), '-c', src, '-o', obj], obj.stem)
             objects.append(obj)
