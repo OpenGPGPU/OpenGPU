@@ -249,7 +249,8 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
 ### Robust fragment storage draw
 
 A public GLES 3.2 draw on the combined two-CU Verilator model bound
-16 bytes of a reflected 32-byte output SSBO. A four-byte std140 UBO
+16 bytes of a reflected 32-byte output SSBO. Its [43-byte vertex view](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-vertex-attributes)
+ended inside the last Z component. A four-byte std140 UBO
 shared a GEM and offset 256 with a 16-byte input SSBO. Its private
 GUR1 and GUB1 records retained the bounded policy and four-byte extent.
 X contributed 7 and W contributed zero despite the original word

@@ -100,8 +100,18 @@ an overflowing instance element affects only its binding.
 The policy does not relax alignment, layout, GEM extent, aliasing, scratch,
 array count, indirect argument or index stream checks. A fault on a valid
 read still aborts the draw. A protected nonempty draw needs a nonempty,
-mapped view for each used binding. This is a private control. Public
-robust contexts remain unavailable.
+mapped view for each used binding. A [public robust context](CONTEXT_ROBUSTNESS.md#combined-resource-contexts)
+selects this policy together with the other required controls.
+
+The [2×2 GLES 3.2 draw](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw)
+used three four-component scaled signed integer positions at stride 16.
+The combined two-CU device received a 43-byte view with private input
+version `0x82`. The last X and Y were complete. The three remaining bytes
+of Z were all `0x01`. The four expected pixels and atomic results passed
+with Z decoded as zero. Treating the partial bytes as an integer would
+have clipped the triangle. The shader supplied a constant W.
+Run the linked draw and `python3 -B scripts/test_native_sample_owner_oracle.py`
+to check the original bytes and reject changed view lengths.
 
 AXI discovery covered all four combinations of bits 4 and 5. The fetcher tests
 covered all 25 formats, cached partial tails, packed words, restart,
