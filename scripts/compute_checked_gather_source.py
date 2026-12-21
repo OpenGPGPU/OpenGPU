@@ -425,8 +425,7 @@ def check_indirect_counts(memory, context, args, writable, registers):
 def public_gles31_ready(memory, description, data, profile, *, flow=False, indirect=False):
     context = description['context']
     if indirect:
-        from compute_indirect_oracle import capture
-        command, args, writable, inactive, _, registers = capture(data, 14, profile)
+        command, args, writable, inactive, _, registers = compute_capture(data, 14, profile)
         check_indirect_counts(memory, context, args, writable, registers)
     else:
         command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)

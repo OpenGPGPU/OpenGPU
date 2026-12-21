@@ -172,11 +172,10 @@ int main(int argc,char **argv) {
   try {
     using namespace indirect_owner;
     const auto timeout=compute_response_timeout();
+    constexpr auto sram=compute_owner_factory()==OwnerFactory::sample_joint_geometry
+      ? Simulation::SramPresence::functional : Simulation::SramPresence::required;
     if(argc==3 && std::string(argv[1])=="--probe-profile") {
-      require(!std::filesystem::exists(argv[2]),"indirect probe output already exists");
-      Memory memory;Simulation sim(argc,argv);sim.reset();Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
-      const auto observed=probe_profile(sim,agent,bus,true,compute_owner_factory());
-      atomic_json(argv[2],[&](auto &out){profile_json(out,observed,true);});sim.model->final();return 0;
+      probe_compute_owner(argc,argv,sram);return 0;
     }
 #ifdef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
     require(argc==5 && std::string(argv[1])=="--active-short-indirect","expected short indirect session");
@@ -188,7 +187,7 @@ int main(int argc,char **argv) {
     Memory memory=Memory::read(argv[2]);verify_readonly(memory,memory,capture.writable);
     PtePages pte;capture.observe_contexts(memory,pte);
     require(std::filesystem::create_directory(output),"cannot create indirect output");
-    Simulation sim(argc,argv);sim.reset();Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+    Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
     const Mode mode{0,14,0,capture.arguments.context,1};
     const auto id=capture.command_id;
     auto held=hold_compute_record(sim,agent,bus,memory,capture,compute_indirect::completion(id),
@@ -210,7 +209,7 @@ int main(int argc,char **argv) {
     authorize(session/"phase-0",0,timeout);wait_input(session/"phase-0/union.memory",session/"phase-0",timeout);
     Memory memory=Memory::read((session/"phase-0/union.memory").string());
     require(std::filesystem::create_directory(output),"cannot create continuous output");
-    Simulation sim(argc,argv);sim.reset();Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);State state;
+    Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);State state;
     for(unsigned index=0;index<phase_count;index++) {
       const auto local=session/("phase-"+std::to_string(index)),result=output/("phase-"+std::to_string(index));
       if(index) {
