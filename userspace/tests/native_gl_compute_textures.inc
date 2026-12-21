@@ -9,7 +9,7 @@ static struct {
     bool msaa;
     bool flow;
     bool offset;
-    bool bounded, indirect, short_counter;
+    bool bounded, indirect, short_counter, short_storage;
     uint64_t counter_physical;
     unsigned missing_cap;
     bool published;
@@ -72,6 +72,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             return false;
         assert(binding->slot && binding->slot < ARRAY_SIZE(public_compute.handles) &&
                public_compute.owned[binding->handle]);
+        if (public_compute.short_storage && binding->type == OPENGPU_RESOURCE_COMPUTE_STORAGE)
+            assert(!binding->offset && binding->size == 52);
         public_compute.handles[binding->slot] = binding->handle;
         *error = compute_host_bind(rendered_compute.host, binding);
         return true;
@@ -322,7 +324,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "precision highp int; precision highp float; layout(local_size_x=4) in;"
         "layout(binding=0) uniform highp %sBuffer bufferView;"
         "layout(binding=1) uniform highp %s gatherView;"
-        "%s%slayout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
+        "%s%slayout(std430,binding=0) %sbuffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,%s).r;"
         "uvec4 gathered; %s %s}",
@@ -331,11 +333,16 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         public_compute.msaa ? "sampler2DMSArray" : "usampler2D",
         public_compute.short_counter ? "layout(binding=0,offset=0) uniform highp atomic_uint c[2];" : "",
         public_compute.bounded ? "layout(std140,binding=5) uniform ShortBlock { uvec4 data; } ub;" : "",
+        public_compute.short_storage ? "" : "writeonly ",
         public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
         /* Lanes 0..3 read first, last, -1 and count, respectively. */
         public_compute.bounded ? "int(lane&1u)*(count-1+2*int(lane>>1u))-int(lane>>1u)" :
                                  "int(lane&1u)*(count-1)",
         gather_fetch,
+        public_compute.short_storage ?
+            "uint y=pixels[lane].y; uint old=atomicAdd(pixels[lane].z,7u);"
+            "pixels[lane].x=value+y+old; pixels[lane].y=uint(count);"
+            "pixels[lane].w=gathered.x+gathered.y+ub.data.x+ub.data.w;" :
         public_compute.short_counter ?
             "uint old=atomicCounterIncrement(c[lane&1u]);"
             "pixels[lane]=uvec4(value,uint(count),gathered.x+ub.data.x,gathered.y+ub.data.w+old);" :
@@ -386,7 +393,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
             initial[i] = 0xdeadbeef;
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
+    if (public_compute.short_storage)
+        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, data[0], 0, 52);
+    else
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, data[0]);
     glBindBuffer(GL_TEXTURE_BUFFER_OES, data[1]);
     const GLuint guard[3] = {91, 92, 93};
     glBufferData(GL_TEXTURE_BUFFER_OES, SAMPLE_BUFFER_OFFSET + SAMPLE_BUFFER_BYTES +
@@ -491,6 +501,14 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             plain_expected[8] = plain_expected[12] = 0;
             for (unsigned lane = 0; lane < 4; ++lane)
                 plain_expected[4 * lane + 2] += 13;
+        }
+        if (public_compute.short_storage) {
+            for (unsigned lane = 0; lane < 3; ++lane) {
+                plain_expected[4 * lane] += 2u * initial[0];
+                plain_expected[4 * lane + 2] = initial[0] + 7u;
+                plain_expected[4 * lane + 3] = 27 + 43 + 13;
+            }
+            memcpy(plain_expected + 13, initial + 13, 3 * sizeof(GLuint));
         }
         if (public_compute.short_counter) {
             /* Even lanes receive 3 and 4 in either order. Odd lanes must return zero. */
