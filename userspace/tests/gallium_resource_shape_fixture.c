@@ -169,6 +169,12 @@ static void check_graphics_resource_limits(void)
     struct opengpu_screen legacy = {0};
     struct opengpu_screen sample = {.sample_frame = {.width = 640, .colors = 4}};
     struct opengpu_screen joint = {.joint_frame = {.width = 640, .colors = 4}};
+    const unsigned triangles = (1u << PIPE_PRIM_TRIANGLES) | (1u << PIPE_PRIM_TRIANGLE_STRIP) |
+                               (1u << PIPE_PRIM_TRIANGLE_FAN);
+    assert(screen_get_param(&legacy.base, PIPE_CAP_SUPPORTED_PRIM_MODES) == triangles);
+    assert(screen_get_param(&sample.base, PIPE_CAP_SUPPORTED_PRIM_MODES) == triangles);
+    assert(screen_get_param(&joint.base, PIPE_CAP_SUPPORTED_PRIM_MODES) == (triangles | (1u << PIPE_PRIM_PATCHES)));
+    assert(screen_get_param(&joint.base, PIPE_CAP_SUPPORTED_PRIM_MODES_WITH_RESTART) == triangles);
     const enum pipe_format ms_format = PIPE_FORMAT_R8G8B8A8_UNORM;
     assert(!screen_is_format_supported(&legacy.base, ms_format, PIPE_TEXTURE_2D_ARRAY, 2, 2, PIPE_BIND_SAMPLER_VIEW));
     compute_multisample = true;

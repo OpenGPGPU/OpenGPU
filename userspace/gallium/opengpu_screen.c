@@ -408,11 +408,19 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
         /* Native inputs and the staged vertex path retain byte strides. */
         return 2048;
     case PIPE_CAP_SUPPORTED_PRIM_MODES:
-    case PIPE_CAP_SUPPORTED_PRIM_MODES_WITH_RESTART:
+    case PIPE_CAP_SUPPORTED_PRIM_MODES_WITH_RESTART: {
         /* Strips and fans are expanded into bounded triangle-list uploads. */
-        return (1u << PIPE_PRIM_TRIANGLES) |
-               (1u << PIPE_PRIM_TRIANGLE_STRIP) |
-               (1u << PIPE_PRIM_TRIANGLE_FAN);
+        unsigned modes = (1u << PIPE_PRIM_TRIANGLES) |
+                         (1u << PIPE_PRIM_TRIANGLE_STRIP) |
+                         (1u << PIPE_PRIM_TRIANGLE_FAN);
+#ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
+        /* Keep original patch vertices out of Mesa's primitive converter.
+         * Joint draws have their own patch assembly and restart policy. */
+        if (param == PIPE_CAP_SUPPORTED_PRIM_MODES && opengpu_screen_joint_frame_limits(screen))
+            modes |= 1u << PIPE_PRIM_PATCHES;
+#endif
+        return modes;
+    }
     case PIPE_CAP_MAX_VARYINGS: {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
         const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
