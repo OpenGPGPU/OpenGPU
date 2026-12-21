@@ -93,6 +93,8 @@ static int fragment_image_permissions(const struct opengpu_native_job_source *s,
             if(!(features&OPENGPU_COMPUTE_RESOURCE_BUFFER_IMAGE_SIZE_V1))return -EOPNOTSUPP;
             profile->fragment_buffer_images|=bit;
         }
+        if(v->target!=OPENGPU_TEXTURE_BUFFER_TARGET && (features&OPENGPU_COMPUTE_RESOURCE_IMAGE_DIMENSIONS_V1))
+            profile->fragment_image_dimensions|=bit;
         if(!(features&OPENGPU_COMPUTE_RESOURCE_IMAGE_ATOMICS) ||
            !(profile->fragment_image_readable & profile->fragment_image_writable & bit))continue;
         if(v->image_format==OPENGPU_TEXTURE_FORMAT_R32UI || v->image_format==OPENGPU_TEXTURE_FORMAT_R32I)
