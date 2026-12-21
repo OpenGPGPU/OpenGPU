@@ -442,6 +442,8 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False):
 
     storage = description['storageRoot']
     descriptor = words(storage, 16)
+    require(registers[0x420] == (0x201 if bounded else 0x101),
+            'default GLES compute changed its storage bounds policy')
     require((registers[0x424], registers[0x430]) == (storage, context) and
             descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
             descriptor[11] - descriptor[10] == 64 and

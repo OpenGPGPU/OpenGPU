@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 PUBLIC_COMPUTE_MODES = {
     '': 'buffer lookup and gather',
-    '-bounded': 'private bounded RGB32UI fetch with two out-of-view lanes',
+    '-bounded': 'robust context RGB32UI fetch with two out-of-view lanes',
     '-i': 'signed RGB32I buffer lookup',
     '-f': 'floating-point RGB32F buffer lookup',
     '-border': 'integer border-color gather',
