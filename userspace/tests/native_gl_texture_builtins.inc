@@ -3018,6 +3018,8 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, NULL,
                                                              submit_public_es31_sampler_array, false);
     check_default_es31_version(&manager);
+    const bool fragment = opengpu_screen_sample_runtime(manager.screen)->limits.fragment_buffers;
+    assert(manager.screen->get_param(manager.screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR) == fragment);
     struct {
         GLenum name;
         GLint expected;
@@ -3072,7 +3074,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         {GL_MAX_SHADER_STORAGE_BLOCK_SIZE, 134217728, "MAX_SHADER_STORAGE_BLOCK_SIZE"},
         {GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, 256, "SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT"},
         {GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4, "MAX_COMPUTE_IMAGE_UNIFORMS"},
-        {GL_MAX_COMBINED_IMAGE_UNIFORMS, 4, "MAX_COMBINED_IMAGE_UNIFORMS"},
+        {GL_MAX_COMBINED_IMAGE_UNIFORMS, fragment ? 8 : 4, "MAX_COMBINED_IMAGE_UNIFORMS"},
         {GL_MAX_GEOMETRY_UNIFORM_BLOCKS_OES, 12, "MAX_GEOMETRY_UNIFORM_BLOCKS_OES"},
         {GL_MAX_GEOMETRY_UNIFORM_COMPONENTS_OES, 1024, "MAX_GEOMETRY_UNIFORM_COMPONENTS_OES"},
         {GL_MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS_OES, 50176, "MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS_OES"},
@@ -3116,7 +3118,7 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         assert(error == GL_NO_ERROR && value == limits[i].expected);
         printf("%s %d\n", limits[i].label, value);
     }
-    check_graphics_storage_limits(&manager, false);
+    check_graphics_storage_limits(&manager, fragment);
     check_stage_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();
