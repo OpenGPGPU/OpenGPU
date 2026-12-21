@@ -90,7 +90,7 @@ class OracleTests(unittest.TestCase):
             initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
             memory(initial)
             description = dict(outputPhysical=0x2000, gather={'bounded': 1})
-            expected = b''.join(struct.pack('<4I', red, 65536, 27, 43) for red in (11, 37, 0, 0))
+            expected = b''.join(struct.pack('<4I', red, 65536, 40, 43) for red in (11, 37, 0, 0))
             memory(returned, expected)
             with SparseMemory(initial) as before, SparseMemory(returned) as after:
                 verify_public_gles31(before, after, description)

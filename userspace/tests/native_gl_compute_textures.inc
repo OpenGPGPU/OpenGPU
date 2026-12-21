@@ -75,23 +75,39 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         *error = compute_host_bind(rendered_compute.host, binding);
         return true;
     }
-    if (request == DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES) {
-        const struct drm_opengpu_compute_resources *submit = argument;
-        const struct drm_opengpu_compute *launch = &submit->launch;
+    if (request == DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES ||
+        request == DRM_IOCTL_OPENGPU_COMPUTE_UNIFORM_RESOURCES) {
+        const bool bounded = request == DRM_IOCTL_OPENGPU_COMPUTE_UNIFORM_RESOURCES;
+        assert(bounded == public_compute.bounded);
+        const struct drm_opengpu_compute_uniform_resources *gum = bounded ? argument : NULL;
+        const struct drm_opengpu_compute_resources *submit = bounded ? NULL : argument;
+        if (gum) {
+            const struct drm_opengpu_compute_uniform_view *block = &gum->blocks[0];
+            const GLuint seed[] = {13, 29, 41, 53};
+            assert(gum->version == OPENGPU_COMPUTE_UNIFORM_VERSION && gum->active_mask == 1 &&
+                   !gum->defaults.handle && block->offset == 256 && block->bytes == 4 &&
+                   block->handle < ARRAY_SIZE(public_compute.storage) && public_compute.owned[block->handle] &&
+                   !memcmp((char *)public_compute.storage[block->handle] + block->offset, seed, sizeof(seed)));
+            assert(gum->resources.resource_flags == (OPENGPU_COMPUTE_COUNTER_RESOURCE_STORAGE |
+                   OPENGPU_COMPUTE_RESOURCE_CHECKED_TEXTURE_VIEWS) && gum->resources.texture_count == 2);
+        } else {
+            assert(submit->view_count == 2 && submit->version == (public_compute.border ?
+                   OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION : OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION));
+        }
+        const struct drm_opengpu_compute *launch = gum ? &gum->resources.launch : &submit->launch;
+        const struct drm_opengpu_compute_storage_binding *bindings = gum ? gum->resources.bindings : submit->bindings;
         const uint32_t grid[] = {1, 1, 1}, local[] = {4, 1, 1};
-        assert(launch->flags == (public_compute.bounded ?
+        assert(launch->flags == (bounded ?
             (OPENGPU_COMPUTE_TEXEL_FETCH_BOUNDS | OPENGPU_COMPUTE_BUFFER_BOUNDS) : 0));
         assert(rendered_compute.context && launch->context_id == rendered_compute.context &&
                !rendered_compute.syncobj && launch->out_syncobj &&
                !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
-               (public_compute.border ? submit->version == OPENGPU_COMPUTE_TEXTURE_BORDER_VERSION :
-                submit->version == OPENGPU_COMPUTE_TEXTURE_CHECKED_VERSION) && submit->view_count == 2 &&
-               submit->bindings[0].slot && (submit->bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE) &&
-               !submit->bindings[1].slot && !submit->bindings[2].slot && !submit->bindings[3].slot);
+               bindings[0].slot && (bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE) &&
+               !bindings[1].slot && !bindings[2].slot && !bindings[3].slot);
         const unsigned entry_stride = public_compute.border ?
             sizeof(struct drm_opengpu_compute_checked_texture_border_view) :
             sizeof(struct drm_opengpu_compute_checked_texture_view);
-        const char *entries = (const char *)(uintptr_t)submit->views;
+        const char *entries = (const char *)(uintptr_t)(gum ? gum->resources.textures : submit->views);
         const struct drm_opengpu_compute_checked_texture_view *first = (const void *)entries;
         const struct drm_opengpu_compute_checked_texture_view *second = (const void *)(entries + entry_stride);
         const struct drm_opengpu_compute_texture_view *buffer = &first->view;
@@ -125,10 +141,10 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         }
         assert(buffer->slot < ARRAY_SIZE(public_compute.handles) &&
                gather->slot < ARRAY_SIZE(public_compute.handles) &&
-               submit->bindings[0].slot < ARRAY_SIZE(public_compute.handles));
+               bindings[0].slot < ARRAY_SIZE(public_compute.handles));
         public_compute.buffer = public_compute.handles[buffer->slot];
         public_compute.gather = public_compute.handles[gather->slot];
-        public_compute.output = public_compute.handles[submit->bindings[0].slot];
+        public_compute.output = public_compute.handles[bindings[0].slot];
         assert(public_compute.buffer && public_compute.gather && public_compute.output);
         if (public_compute.msaa) {
             /* OpenGL has no upload entry point for multisample storage. Seed
@@ -145,7 +161,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
                     pixel[3] = 255;
                 }
         }
-        *error = compute_host_submit_resources(rendered_compute.host, submit);
+        *error = gum ? compute_host_submit_uniforms(rendered_compute.host, gum) :
+                       compute_host_submit_resources(rendered_compute.host, submit);
         if (!*error)
             rendered_compute.syncobj = launch->out_syncobj;
         return true;
@@ -280,18 +297,20 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         "precision highp int; precision highp float; layout(local_size_x=4) in;"
         "layout(binding=0) uniform highp %sBuffer bufferView;"
         "layout(binding=1) uniform highp %s gatherView;"
-        "layout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
+        "%slayout(std430,binding=0) writeonly buffer Output { uvec4 pixels[]; };"
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,%s).r;"
         "uvec4 gathered; %s %s}",
         public_compute.msaa ? "#extension GL_OES_texture_storage_multisample_2d_array : require\n" : "",
         public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
         public_compute.msaa ? "sampler2DMSArray" : "usampler2D",
+        public_compute.bounded ? "layout(std140,binding=5) uniform ShortBlock { uvec4 data; } ub;" : "",
         public_compute.buffer_float ? "float" : public_compute.buffer_signed ? "int" : "uint",
         /* Lanes 0..3 read first, last, -1 and count, respectively. */
         public_compute.bounded ? "int(lane&1u)*(count-1+2*int(lane>>1u))-int(lane>>1u)" :
                                  "int(lane&1u)*(count-1)",
         gather_fetch,
+        public_compute.bounded ? "pixels[lane]=uvec4(value,uint(count),gathered.x+ub.data.x,gathered.y+ub.data.w);" :
         public_compute.flow ? loop : public_compute.buffer_float ?
             "pixels[lane]=uvec4(floatBitsToUint(value),uint(count),gathered.xy);" :
             "pixels[lane]=uvec4(uint(value),uint(count),gathered.xy);");
@@ -310,6 +329,16 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     assert(linked && glGetError() == GL_NO_ERROR);
     glUseProgram(program);
 
+    if (public_compute.bounded) {
+        GLuint block;
+        const GLuint seed[] = {13, 29, 41, 53};
+        glGenBuffers(1, &block);
+        glBindBuffer(GL_UNIFORM_BUFFER, block);
+        glBufferData(GL_UNIFORM_BUFFER, 256 + sizeof(seed), NULL, GL_STATIC_DRAW);
+        glBufferSubData(GL_UNIFORM_BUFFER, 256, sizeof(seed), seed);
+        glBindBufferRange(GL_UNIFORM_BUFFER, 5, block, 256, 4);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     GLuint data[2], textures[2];
     glGenBuffers(ARRAY_SIZE(data), data);
     glGenTextures(ARRAY_SIZE(textures), textures);
@@ -406,8 +435,11 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
-        if (public_compute.bounded)
+        if (public_compute.bounded) {
             plain_expected[8] = plain_expected[12] = 0;
+            for (unsigned lane = 0; lane < 4; ++lane)
+                plain_expected[4 * lane + 2] += 13;
+        }
         static const GLuint expected_flow[16] = {
             65547, 0xdeadbeef, 0xdeadbeef, 27,
             196762, 196762, 0xdeadbeef, 28,
