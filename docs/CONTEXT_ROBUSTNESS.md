@@ -312,8 +312,7 @@ On the combined two-CU GSS7/GJP6 model, a robust GLES 3.2 context ran
 a 2×2 ESSL 3.20 draw with four RGBA32UI images. Each binding selected
 the 4×4 level between independently seeded 8×8 and 2×2 levels. The
 protected program contained seven loads, five stores and two dimension
-queries. Each fragment
-read and wrote at −1 and 4 on each axis, keeping the other coordinate
+queries. Each fragment read and wrote at −1 and 4 on each axis, keeping the other coordinate
 in range. Combining the four missed loads with bitwise OR before adding
 to the valid color made any nonzero component observable.
 
@@ -321,8 +320,24 @@ All four pixels matched the three valid sources with 4 added to red and
 green from `imageSize(dst)` on the write-only level. Only the center 2×2
 texels of binding 1 changed. The original allocations and Mesa readback
 agreed across all twelve levels after the barrier and completion.
-This covers single-sample 2D unsigned integer loads and stores. Image
-atomics and other targets need separate device checks.
+
+Two additional 2×2 draws used four two-layer arrays and four 3D textures
+respectively. The arrays kept two layers across all mips. The volumes
+had depths 4, 2 and 1. Each shader read both planes of level one, combined
+loads from Z = −1 and 2 with bitwise OR, and attempted stores at those
+same out-of-range coordinates. The protected program contained five loads,
+three stores and three dimension queries. The returned color included
+(4, 4, 2) from the write-only destination. Only its center 2×2 texels in
+plane 1 changed. The missing reads returned zero and the missed writes
+left the neighboring planes and mips intact. The original GEMs matched
+Mesa framebuffer readback across 24 array planes and 28 volume slices.
+
+Gallium selects a single 3D color slice by the chosen mip's plane count.
+The surface callback accepted the last valid slice at depths 5, 2 and 1
+and rejected the next slice, ranges spanning two slices, multisampling
+and missing render-target permission. This covers single-sample RGBA32UI
+image operations and color readback. Image atomics, cube targets and
+drawing directly into a volume slice need separate device checks.
 
 The straight-line fragment storage compiler reuses a temporary component
 under register pressure only when no later instruction reads its current
@@ -334,6 +349,12 @@ also passed the robust SSBO regression above.
 ```sh
 python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/graphics --native-kernel-root "$PWD"
 python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_gallium_resource_shapes.py
+python3 -B scripts/test_gallium_transfers.py
+for mode in layers depth; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles32-robust-image-$mode" || exit
+done
 for mode in images-preflight images buffers; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-robust-fragment-$mode" || exit
