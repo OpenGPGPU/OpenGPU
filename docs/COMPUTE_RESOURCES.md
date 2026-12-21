@@ -172,15 +172,15 @@ done
 ## Bounded compute texel fetches
 
 The [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
-also accepts a GLES 3.1 dispatch with the private Gallium fetch control.
+accepts a GLES 3.1 dispatch from a [robust context](CONTEXT_ROBUSTNESS.md#combined-resource-contexts).
 The strict offset and bounded fetch cases passed two-CU Verilator replay
 in 16,311 and 15,741 service cycles respectively. Both checked original
 output, guards, retirement and cleanup. The bounded case
 uses a 65,536-texel RGB32UI view with nonzero texels immediately outside
 each end. The device returned red values 11, 37, 0 and 0 for
 coordinates 0, 65535, -1 and 65536. The replay also verified the protected
-GXR2 policy, size, gather results and surrounding memory. This control
-does not enable a public robust context.
+GXR2 policy, size, gather results and surrounding memory. GSM1 control
+was `0x201` for the robust dispatch and `0x101` for the strict dispatch.
 
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
@@ -224,8 +224,7 @@ and exercised direct and indirect legacy commands. The Linux and Mesa
 22.3.6 tests checked the original ESSL 3.20 direct and indirect submissions,
 capability loss, retry and restoration of strict roots with modeled kernel
 services. [Graphics submissions](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
-use a separate capability and flag. Original Mesa compute command replay
-on RTL and the public robust context remain open.
+use a separate capability and flag.
 
 Run the following in the [local qualification environments](LOCAL_QUALIFICATION_ENVIRONMENT.md).
 
