@@ -26,12 +26,15 @@ def fragment_buffer_views(initial, space, writable, root, buffers, *, robust=Fal
     pages = set()
     # Device slots follow the linked resource index, independent of the
     # source declaration order and of the application's GL binding points.
-    seeds = ((5,), (11,), (2,), (7,), (1, 9, 11, 3, 14, 6, 12, 0))
+    counter_tail = (0, 12) if robust else (12, 0)
+    seeds = ((5,), (11,), (2,), (7,), (1, 9, 11, 3, 14, 6, *counter_tail))
     for index, binding in enumerate([*bindings, 4]):
         seed = seeds[binding]
         address = counter if index == 4 else storage + 64 * index
         offset = 16 if index == 4 else 256
-        length = 32 if binding == 4 or (binding == 1 and not robust) else 16
+        length = 32 if binding == 1 and not robust else 16
+        if binding == 4:
+            length = 28 if robust else 32
         view = views[index]
         page, size = original_gem(initial, view['allocation'])
         write = binding in (1, 4)
@@ -66,11 +69,13 @@ def check_fragment_results(pixels, output, counter, *, robust=False):
             'wrong SSBO load or duplicate/missing fragment atomic result')
     # Check the return values separately. Increments return the prior value,
     # decrements the new value and read-only counter words must remain intact.
-    expected = ([1, 2, 3, 4], [5, 6, 7, 8], [11] * 4, [3, 4, 5, 6], [10, 11, 12, 13], [6] * 4, [12, 13, 14, 15])
+    expected = ([1, 2, 3, 4], [5, 6, 7, 8], [11] * 4, [3, 4, 5, 6], [10, 11, 12, 13], [6] * 4,
+                [0] * 4 if robust else [12, 13, 14, 15])
     for index, values in enumerate(expected):
         require(sorted((p[3] >> (4 * index)) & 15 for p in pixels) == values,
                 f'wrong return values from fragment counter {index}')
-    require(all(p[3] >> 28 == 0 for p in pixels) and counter == (5, 5, 11, 7, 10, 6, 16, 4),
+    tail = (4, 12) if robust else (16, 4)
+    require(all(p[3] >> 28 == 0 for p in pixels) and counter == (5, 5, 11, 7, 10, 6, *tail),
             'wrong fragment atomic counter result')
     require(output[0] == 11 + 4 * delta and all(output[1 + p[2]] ==
             (0xa5a5a5a5 if robust and p[2] == 3 else p[1]) for p in pixels),
@@ -215,6 +220,6 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
         allowed.extend((result + offset, result + offset + 32) for offset in (80, 144))
     else:
         allowed.extend(((result, result + (16 if robust else 20)), (counter, counter + 8),
-                        (counter + 12, counter + 20), (counter + 24, counter + 32)))
+                        (counter + 12, counter + 20), (counter + 24, counter + (28 if robust else 32))))
     public_gl_draw_completion(initial, returned, command, space, job, get, vertex, writable, allowed)
     return command

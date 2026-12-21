@@ -15,7 +15,7 @@ static int submit_public_fragment_buffers(unsigned long request, void *argument)
            draw->plan_count == 1 && draw->reserved[1]);
     const struct drm_opengpu_native_fragment_buffers *views = (const void *)(uintptr_t)draw->reserved[1];
     assert(views->readable == 15);
-    assert(views->counter.handle && views->counter.offset == 16 && views->counter.bytes == 32);
+    assert(views->counter.handle && views->counter.offset == 16 && views->counter.bytes == (short_fragment_output ? 28 : 32));
     for (unsigned i = 0; i < 4; ++i) {
         const struct drm_opengpu_compute_uniform_view *view = &views->storage[i];
         const bool output = public_fragment_bindings[i] == 1;
@@ -161,14 +161,15 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
     words[1][64] = 11;
     words[2][64] = 5;
     words[3][64] = 2;
-    const GLuint initial[] = {1, 9, 11, 3, 14, 6, 12, 0};
+    /* Keep the ticket in range and seed the excluded increment with 12. */
+    const GLuint initial[] = {1, 9, 11, 3, 14, 6, robust ? 0 : 12, robust ? 12 : 0};
     memcpy(&words[4][4], initial, sizeof(initial));
     glGenBuffers(ARRAY_SIZE(buffers), buffers);
     for (unsigned i = 0; i < ARRAY_SIZE(buffers); ++i) {
         glBindBuffer(targets[i], buffers[i]);
         glBufferData(targets[i], sizeof(words[i]), words[i], GL_DYNAMIC_COPY);
         /* Reflection still describes the complete block, even with a short binding. */
-        const GLsizeiptr range = robust && i == 1 ? 16 : sizes[i];
+        const GLsizeiptr range = robust && i == 1 ? 16 : robust && i == 4 ? 28 : sizes[i];
         glBindBufferRange(targets[i], bindings[i], buffers[i], offsets[i], range);
     }
     assert(glGetError() == GL_NO_ERROR);
@@ -196,12 +197,12 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
         "void main(){uint stamp=atomicCounterIncrement(c[0]);"
         "stamp|=atomicCounterDecrement(c[1])<<4; stamp|=atomicCounter(c[2])<<8;"
         "stamp|=atomicCounterIncrement(c[3])<<12; stamp|=atomicCounterDecrement(c[4])<<16;"
-        "stamp|=atomicCounter(c[5])<<20; stamp|=atomicCounterIncrement(c[6])<<24;"
+        "stamp|=atomicCounter(c[5])<<20; stamp|=atomicCounterIncrement(c[%u])<<24;"
         "uint value=src.x|(extra.y<<4)|(scale.z<<8);%s uint old=atomicAdd(dst.sum,value);"
-        "uint prior=atomicCounterIncrement(c[7]); dst.old[prior]=old;"
+        "uint prior=atomicCounterIncrement(c[%u]); dst.old[prior]=old;"
         "color=uvec4(value,old,prior,stamp);}",
         robust ? "layout(std140,binding=5) uniform ShortBlock {uvec4 data;} blockData;" : "",
-        robust ? "value+=blockData.data.x+blockData.data.w;" : "");
+        robust ? 7u : 6u, robust ? "value+=blockData.data.x+blockData.data.w;" : "", robust ? 6u : 7u);
     assert(length > 0 && (size_t)length < sizeof(fragment));
     const GLuint program = link_gl_program(
         robust ? "#version 310 es\n in vec4 a0; void main(){gl_Position=vec4(a0.xyz,1.0);}" :
@@ -253,10 +254,10 @@ static int public_fragment_buffers(const char *graphics_profile, const char *com
         }
         /* Increment returns old, decrement returns new. Each counter may
          * independently assign its four results to the four pixels. */
-        const unsigned expected[] = {15u << 1, 15u << 5, 1u << 11, 15u << 3, 15u << 10, 1u << 6, 15u << 12};
+        const unsigned expected[] = {15u << 1, 15u << 5, 1u << 11, 15u << 3, 15u << 10, 1u << 6, robust ? 1u : 15u << 12};
         assert(counters == 15 && sums == 15 && !memcmp(stamps, expected, sizeof(expected)));
         words[1][64] = 11 + 4 * delta;
-        const GLuint final[] = {5, 5, 11, 7, 10, 6, 16, 4};
+        const GLuint final[] = {5, 5, 11, 7, 10, 6, robust ? 4 : 16, robust ? 12 : 4};
         memcpy(&words[4][4], final, sizeof(final));
         for (unsigned i = 0; i < ARRAY_SIZE(buffers); ++i) {
             glBindBuffer(targets[i], buffers[i]);
