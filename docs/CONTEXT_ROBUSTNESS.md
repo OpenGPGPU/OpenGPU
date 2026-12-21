@@ -322,8 +322,29 @@ host fixture and a two-CU Verilator device. Workqueue scheduling and
 wall-clock expiry are modeled. The healthy control checks the cleared
 multisample attachments directly in device memory.
 
+### Scheduler timeout and recoverable vertex fault
+
+On the two-CU combined-bounds model, the Linux DRM scheduler timeout
+callback aborted a live robust GLES 3.2 patch. The idle context consumed
+its innocent notification first. The issuer still received its guilty
+notification once. Timer expiry was simulated.
+
+A physical read error on the original in-range vertex buffer retired
+with `-EIO`. The IRQ path preserved the decoded GNZ3 report (status 2,
+stage 5) in the owner's fault snapshot. Neither the fault nor the retry
+reported a reset. The same context, page table, linked programs and vertex
+allocation drew successfully into fresh four-sample targets. All four
+RGBA32UI attachments matched the central 2×2 scissor, including all
+16 covered samples per attachment, untouched pixels and guard bytes.
+
+Joint screens use compact NIR arrays so each control invocation writes
+one indexed outer tessellation level. Mesa 22.3.6's vector lowering
+otherwise replaces the whole vector on a dynamic store, overwriting
+other invocations' levels. The redraw uses the original indexed shader.
+These checks use opt-in GLES 3.2 and do not measure product throughput.
+
 ```sh
-for mode in reset timeout geometry; do
+for mode in reset timeout geometry scheduler-timeout vertex-fault; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-$mode-draw" || exit
 done
