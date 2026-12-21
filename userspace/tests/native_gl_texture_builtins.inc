@@ -101,24 +101,12 @@ static int wait_public_mrt_textures(unsigned handle, int *status)
     return 0;
 }
 
-static int public_geometry_parameter(unsigned param, uint64_t *value)
-{
-    if (param != OPENGPU_PARAM_CONTEXT_RESET_SUPPORT)
-        return sample_preflight_parameter(param, value);
-    const int error = sample_preflight_parameter(OPENGPU_PARAM_CAPABILITIES, value);
-    if (!error)
-        *value = !!(*value & OPENGPU_CAP_UNIFIED_RESET);
-    return error;
-}
-
 static struct st_context_iface *public_texture_context_ex(struct st_manager *manager, const char *path,
     const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32, bool notify, bool robust)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
-    if (notify)
-        native_parameter_query = public_geometry_parameter;
     sample_live_directory = directory;
     *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = desktop ? ST_PROFILE_DEFAULT : ST_PROFILE_OPENGL_ES2,

@@ -215,6 +215,46 @@ static void public_gles_bounded_readback(void)
 }
 
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+static int (*original_screen_param)(struct pipe_screen *, enum pipe_cap);
+static enum pipe_cap missing_es32_cap;
+
+static int omit_es32_cap(struct pipe_screen *screen, enum pipe_cap param)
+{
+    return param == missing_es32_cap ? 0 : original_screen_param(screen, param);
+}
+
+/* Keep the first context current across failed requests. Each negative
+ * case removes just one discovery result from the same combined screen. */
+static void check_es32_discovery(struct st_manager *manager, const struct st_context_attribs *request)
+{
+    static const enum pipe_cap required[] = {
+        PIPE_CAP_INDEP_BLEND_ENABLE, PIPE_CAP_INDEP_BLEND_FUNC,
+        PIPE_CAP_COPY_BETWEEN_COMPRESSED_AND_PLAIN_FORMATS, PIPE_CAP_DEVICE_RESET_STATUS_QUERY,
+    };
+    struct pipe_screen *screen = manager->screen;
+    original_screen_param = screen->get_param;
+    for (unsigned i = 0; i < ARRAY_SIZE(required); ++i) {
+        missing_es32_cap = required[i];
+        assert(original_screen_param(screen, missing_es32_cap));
+        screen->get_param = omit_es32_cap;
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *unexpected = st_api_create_context(manager, request, &error, NULL);
+        screen->get_param = original_screen_param;
+        if (unexpected || error != ST_CONTEXT_ERROR_BAD_VERSION)
+            fprintf(stderr, "ES 3.2 accepted missing capability %u or returned error %d\n",
+                    (unsigned)missing_es32_cap, error);
+        assert(!unexpected && error == ST_CONTEXT_ERROR_BAD_VERSION);
+        gl_require_integer(GL_MAJOR_VERSION, 3);
+        gl_require_integer(GL_MINOR_VERSION, 2);
+    }
+    original_screen_param = NULL;
+    assert(!setenv("OPENGPU_ES32_VERSION", "0", 1));
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    assert(!st_api_create_context(manager, request, &error, NULL) && error == ST_CONTEXT_ERROR_BAD_VERSION);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+    assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+}
+
 static int public_resource_bounds_preflight(const char *path)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -235,6 +275,8 @@ static int public_resource_bounds_preflight(const char *path)
         assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
         gl_require_integer(GL_MAJOR_VERSION, 3);
         gl_require_integer(GL_MINOR_VERSION, 2);
+        if (!i)
+            check_es32_discovery(&manager, &attrs);
         GLint flags = -1;
         GLboolean access = !robust;
         glGetIntegerv(GL_CONTEXT_FLAGS, &flags);

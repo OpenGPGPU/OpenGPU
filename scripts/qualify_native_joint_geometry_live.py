@@ -466,6 +466,12 @@ def observe_graphics_capabilities(build, directory, identities, *, kind='texture
     return data
 
 
+def observe_es32_capabilities(build, directory, identities):
+    """Supply both capability tables used by Mesa's indexed blend and copy gates."""
+    return b''.join(observe_graphics_capabilities(build, directory, identities, kind=kind)
+                    for kind in ('texture-formats', 'indexed-blend'))
+
+
 def check_producer_build(directory, identities, *, sanitize=True, mesa=False, vertex_mutation=False,
                          patch_endpoints=False):
     receipt = strict_json(regular(directory / 'build/producer-build.json'))

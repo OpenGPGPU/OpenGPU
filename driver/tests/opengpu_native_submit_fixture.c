@@ -700,6 +700,7 @@ int native_kernel_profile_query(const struct native_kernel_profile *p,uint32_t p
             value |= OPENGPU_DRIVER_FEATURE_NATIVE_INDEXED_BLEND;
     }
     else if(param==OPENGPU_PARAM_CAPABILITIES)value=p->capabilities;
+    else if(param==OPENGPU_PARAM_CONTEXT_RESET_SUPPORT)value=!!(p->capabilities & GPU_CAP_UNIFIED_RESET);
     else if(param==OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH && p->raster_line_width)value=p->raster_line_width;
     else if(param==OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES)value=opengpu_native_sample_center_coverage(&p->limits);
     else if(param==OPENGPU_PARAM_SHADER_CONFIG){

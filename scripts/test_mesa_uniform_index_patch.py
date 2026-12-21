@@ -15,6 +15,7 @@ from apply_mesa_gles_uniform_patch import (
     ES_GPU_SHADER5_PATCH, ES_GPU_SHADER5_POSTIMAGE, ES_CUBE_ARRAY_PATCH, ES_CUBE_ARRAY_POSTIMAGE,
     ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE, ES_TESSELLATION_SHADER_PATCH,
     ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_PATCH, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_PATCH,
+    ES32_DISCOVERY_PATCH, TESS_LIMITS_POSTIMAGE,
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
@@ -91,7 +92,15 @@ def main():
     assert hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE
     run(["patch", "-p1", "--batch", "--fuzz=0", "--directory", str(mesa), "--input", str(LEGACY_CONTEXT_PATCH)])
     # Upgrade the two pinned revisions that overstated buffer robustness.
+    def restore_old_gates():
+        run([*reverse, str(ES32_DISCOVERY_PATCH)])
+        assert hashlib.sha256(extensions.read_bytes()).hexdigest() == TESS_LIMITS_POSTIMAGE
+
+    restore_old_gates()
+    run(stage)
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
     for index in (1, 0):
+        restore_old_gates()
         if not index:
             run([*reverse, str(TESS_LIMITS_PATCH)])
         marker = b"      extensions->KHR_robustness = GL_TRUE;\n"
@@ -105,10 +114,12 @@ def main():
     assert hashlib.sha256((mesa / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE
     run(stage)
     assert hashlib.sha256((mesa / CSO_OBJECT).read_bytes()).hexdigest() == CSO_POSTIMAGE
+    restore_old_gates()
     run([*reverse, str(TESS_LIMITS_PATCH)])
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_VERSION_GATES_POSTIMAGE
     run(stage)
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    restore_old_gates()
     run([*reverse, str(TESS_LIMITS_PATCH)])
     run([*reverse, str(ES32_VERSION_GATES_PATCH)])
     run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
@@ -120,6 +131,7 @@ def main():
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == DEPTH_CUBE_POSTIMAGE
     run(stage)
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    restore_old_gates()
     run([*reverse, str(TESS_LIMITS_PATCH)])
     run([*reverse, str(ES32_VERSION_GATES_PATCH)])
     run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
@@ -137,6 +149,7 @@ def main():
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
     run([*reverse, str(CONTEXT_SAMPLE_SHADING_PATCH)])
     assert hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE
+    restore_old_gates()
     run([*reverse, str(TESS_LIMITS_PATCH)])
     run([*reverse, str(ES32_VERSION_GATES_PATCH)])
     run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
@@ -154,6 +167,7 @@ def main():
     run(stage)
     assert hashlib.sha256(context.read_bytes()).hexdigest() == SOURCES["st_context.c"][1]
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+    restore_old_gates()
     run([*reverse, str(TESS_LIMITS_PATCH)])
     run([*reverse, str(ES32_VERSION_GATES_PATCH)])
     run([*reverse, str(ES_TESSELLATION_SHADER_PATCH)])
