@@ -9,6 +9,10 @@ def write_bodies(out):
     hw=(ROOT/'driver/opengpu_hw.c').read_text()
     device=(ROOT/'driver/opengpu_device.h').read_text()
     compute=(ROOT/'driver/opengpu_compute.c').read_text()
+    scheduler=(ROOT/'driver/opengpu_scheduler.c').read_text()
+    first=scheduler.index('static enum drm_gpu_sched_stat\nopengpu_sched_timedout_job(')
+    last=scheduler.index('\n}\n',first)+2
+    (out/'native_mmio_sched_timeout_under_test.inc').write_text(scheduler[first:last])
     first=compute.index('int opengpu_compute_context_reset_ioctl(')
     last=compute.index('\n}\n',first)+2
     (out/'native_mmio_context_reset_under_test.inc').write_text(compute[first:last])
@@ -316,6 +320,14 @@ static void joint_geometry_capture(const std::filesystem::path &base) {
   const auto timeout_dir=base/"timeout";
   const auto timed=JointGeometryCapture::read((timeout_dir/"joint-geometry-cancel.capture").string());
   const auto timer=OwnerResetTrace::read(timeout_dir/"joint-geometry-cancel.request",ResetPhase::watchdog_request,timed.command_id);
+  const auto sched_dir=base/"scheduler";
+  const auto scheduled=JointGeometryCapture::read((sched_dir/"joint-geometry-cancel.capture").string());
+  const auto scheduler=OwnerResetTrace::read(sched_dir/"joint-geometry-cancel.request",ResetPhase::request_with_irq,scheduled.command_id);
+  rejects([&]{scheduler.validate(ResetPhase::watchdog_request,scheduled.command_id);});
+  auto skipped=scheduler;skipped.actions.erase(skipped.actions.begin()+1);
+  rejects([&]{skipped.validate(ResetPhase::request_with_irq,scheduled.command_id);});
+  auto completed=scheduler;completed.actions[1].value|=GPU_UCMD_STATUS_COMPLETION;
+  rejects([&]{completed.validate(ResetPhase::request_with_irq,scheduled.command_id);});
   rejects([&]{timer.validate(ResetPhase::request_with_irq,timed.command_id);});
   rejects([&]{request.validate(ResetPhase::watchdog_request,cancel.command_id);});
   auto reversed=timer;std::swap(reversed.actions[0],reversed.actions[1]);

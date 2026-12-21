@@ -1343,13 +1343,14 @@ static struct native_kernel_reset_receipt joint_geometry_reset_receipt(unsigned 
     live_require(receipt.record_index==index,"joint geometry reset record identity");
     return receipt;
 }
-static void joint_geometry_live_cancel(struct native_kernel_session *session,unsigned index,int reason)
+static void joint_geometry_live_cancel(struct native_kernel_session *session,unsigned index,
+    enum native_joint_abort_source source)
 {
     char name[96],path[4096];
     struct native_kernel_reset_receipt receipt=joint_geometry_reset_receipt(index,"held","OGJCH001");
     snprintf(name,sizeof(name),"record-%u.reset.request",index);
     live_path(path,name);
-    live_require(!native_kernel_abort_joint(session,&receipt,path,reason),"joint geometry command abort");
+    live_require(!native_kernel_abort_joint(session,&receipt,path,source),"joint geometry command abort");
     receipt=joint_geometry_reset_receipt(index,"ack","OGJCA001");
     snprintf(name,sizeof(name),"record-%u.reset.irq",index);
     live_path(path,name);
@@ -1644,7 +1645,7 @@ static void live_export_timeout_peer(struct native_kernel_session *session)
 void joint_geometry_live_continuation_draw(struct native_kernel_session *session, const char *directory,
     unsigned index, enum joint_continuation_mode mode)
 {
-    const bool timeout = mode == JOINT_CONTINUE_GL_TIMEOUT;
+    const bool timeout = joint_gl_timeout(mode);
     const bool cancel = mode == JOINT_CONTINUE_CANCEL || mode == JOINT_CONTINUE_GL_CANCEL || timeout;
     live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || cancel)),
         "only the first draw can fault or be cancelled");
@@ -1661,7 +1662,8 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
             "context was already lost before cancellation");
         live_require(!native_kernel_capture_joint_cancel(session, index, path,
             OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32), "continued joint cancellation capture");
-        joint_geometry_live_cancel(session, index, timeout ? -ETIMEDOUT : -ECANCELED);
+        joint_geometry_live_cancel(session, index, mode == JOINT_CONTINUE_GL_SCHEDULER ?
+            NATIVE_JOINT_SCHEDULER : timeout ? NATIVE_JOINT_WATCHDOG : NATIVE_JOINT_ADMIN);
         const struct native_kernel_record *record = native_session_record(session, index);
         live_require(record && record->verified && !record->freed && record->job->native_owner &&
             !session->gpu.hw.reset_pending && session->context.vm.reset_lost &&
@@ -1754,7 +1756,7 @@ void joint_geometry_live_run(struct native_kernel_session *session,unsigned coun
         else error=native_kernel_capture(session,i,path,paired?1000000:OPENGPU_TEST_GEOMETRY_DRAW_CYCLES,32);
         live_require(!error,"joint geometry capture enqueue");
         if(cancel) {
-            joint_geometry_live_cancel(session,i,-ECANCELED);
+            joint_geometry_live_cancel(session,i,NATIVE_JOINT_ADMIN);
             continue;
         }
         if(paired && !geometry_first)joint_geometry_live_drain_companion(session,i);

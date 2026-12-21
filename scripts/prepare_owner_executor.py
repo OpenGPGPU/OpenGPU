@@ -167,7 +167,7 @@ SAMPLE_GENERATED_INCLUDES = frozenset((
     'native_admission_under_test.inc', 'native_submit_under_test.inc',
     *(f'native_mmio_{name}_under_test.inc' for name in
       ('fault', 'fence', 'fault_record', 'job_id', 'complete', 'reset_request', 'reset_notify', 'context_reset',
-       'abort', 'timeout', 'reset_pending', 'result_error',
+       'abort', 'timeout', 'sched_timeout', 'reset_pending', 'result_error',
        'drain', 'irq', 'enable_irqs', 'quiesce', 'kick', 'set_satp', 'activate_locked',
        'busy', 'wait_idle', 'activate', 'enable', 'flush', 'flush_asid', 'disable',
         'submit', 'invalidate', 'joint_scope', 'joint_profile', 'joint_submit',
