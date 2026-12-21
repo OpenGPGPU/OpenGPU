@@ -202,9 +202,13 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
                                                                  false, false, false, public_compute.bounded);
     if (public_compute.bounded) {
         assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
-        GLboolean robust = GL_FALSE;
-        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
-        assert(glGetError() == GL_NO_ERROR && robust);
+        /* ES 3.1 exposes this query only with KHR_robustness. */
+        if (strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robustness")) {
+            GLboolean robust = GL_FALSE;
+            glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
+            assert(glGetError() == GL_NO_ERROR && robust);
+        }
+        assert(opengpu_pipe_vertex_attribute_bounds(context->pipe));
         const unsigned caps[] = {
             OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS, OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS,
             OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS, OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS,
