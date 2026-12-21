@@ -241,6 +241,8 @@ typedef int irqreturn_t;
 #undef opengpu_compute_context_reset_ioctl
 #include "native_mmio_abort_under_test.inc"
 #include "native_mmio_timeout_under_test.inc"
+enum drm_gpu_sched_stat { DRM_GPU_SCHED_STAT_NOMINAL, DRM_GPU_SCHED_STAT_RESET };
+#include "native_mmio_sched_timeout_under_test.inc"
 #undef opengpu_hw_abort
 #undef opengpu_hw_complete
 #include "native_mmio_reset_pending_under_test.inc"
@@ -1040,15 +1042,17 @@ static int native_mmio_reset_trace(struct native_mmio_state *m,const char *path,
 int native_kernel_cancel_joint(struct native_kernel_session *s,
     const struct native_kernel_reset_receipt *held,const char *request_trace)
 {
-    return native_kernel_abort_joint(s,held,request_trace,-ECANCELED);
+    return native_kernel_abort_joint(s,held,request_trace,NATIVE_JOINT_ADMIN);
 }
 int native_kernel_abort_joint(struct native_kernel_session *s,
-    const struct native_kernel_reset_receipt *held,const char *request_trace,int reason)
+    const struct native_kernel_reset_receipt *held,const char *request_trace,enum native_joint_abort_source source)
 {
-    if(reason!=-ECANCELED && reason!=-ETIMEDOUT)return -EINVAL;
+    if(source!=NATIVE_JOINT_ADMIN && source!=NATIVE_JOINT_WATCHDOG && source!=NATIVE_JOINT_SCHEDULER)
+        return -EINVAL;
+    const int reason=source==NATIVE_JOINT_ADMIN?-ECANCELED:-ETIMEDOUT;
     struct native_kernel_record *r=native_mmio_reset_record(s,held);
     struct opengpu_device *gpu=r?&s->gpu:NULL;
-    if(!r || !request_trace || r->drained || gpu->hw.reset_pending || gpu->hw.aborting ||
+    if(!r || !request_trace || r->job->gpu!=gpu || r->drained || gpu->hw.reset_pending || gpu->hw.aborting ||
         gpu->hw.active_fence || gpu->hw.unified_fence!=r->hardware ||
         (r->job->joint_geometry_report ? gpu->hw.joint_geometry_pending_completion!=r->job->joint_geometry_report
                                        : gpu->hw.joint_pending_completion!=r->job->joint_report) ||
@@ -1069,17 +1073,23 @@ int native_kernel_abort_joint(struct native_kernel_session *s,
     size_t start=m->count;
     unsigned pops=m->pops;
     m->recording_reset=true;
-    if(r->joint_timeout){
+    if(source==NATIVE_JOINT_WATCHDOG){
         /* Model expiry of the work armed by the production kick. The original
          * watchdog chooses the failing fences, error, owner and reset flags. */
         gpu->hw.timeout_work.delay=0;
         opengpu_timeout_work(&gpu->hw.timeout_work);
+    }else if(source==NATIVE_JOINT_SCHEDULER){
+        /* Dispatch the queued job while its command watchdog is still armed. */
+        if(opengpu_sched_timedout_job(&r->job->base)!=DRM_GPU_SCHED_STAT_RESET){
+            m->recording_reset=false;
+            return -EIO;
+        }
     }else native_mmio_abort_actual(gpu,reason);
     m->recording_reset=false;
     const struct opengpu_fault_snapshot *fault=&gpu->hw.last_fault;
     const u32 flags=OPENGPU_FAULT_VALID|OPENGPU_FAULT_ABORTED|OPENGPU_FAULT_RESET_ISSUED|
         (reason==-ETIMEDOUT?OPENGPU_FAULT_TIMEOUT:0);
-    if(!m->issued_reset || !gpu->hw.reset_pending || m->pops!=pops || gpu->hw.aborting ||
+    if(!m->issued_reset || !gpu->hw.reset_pending || m->pops!=pops || gpu->hw.aborting || gpu->hw.timeout_work.delay ||
         gpu->hw.unified_fence || gpu->hw.joint_pending_completion || gpu->hw.joint_geometry_pending_completion ||
         gpu->hw.native_pending_owner || !dma_fence_is_signaled(r->hardware) || r->hardware->error!=reason ||
         !fault->sequence || fault->error!=reason ||
@@ -1090,7 +1100,7 @@ int native_kernel_abort_joint(struct native_kernel_session *s,
         fault->status || fault->bytes_processed)return -EIO;
     if(r->companion_owner && (gpu->hw.companion_fence || !dma_fence_is_signaled(r->companion_hardware) ||
         r->companion_hardware->error!=reason))return -EIO;
-    return native_mmio_reset_trace(m,request_trace,r->joint_timeout?"OGJTQ001":"OGJCQ001",held->command_id,start);
+    return native_mmio_reset_trace(m,request_trace,source==NATIVE_JOINT_WATCHDOG?"OGJTQ001":"OGJCQ001",held->command_id,start);
 }
 static bool native_mmio_aborted_fence(struct native_kernel_session *s,struct native_kernel_record *r)
 {

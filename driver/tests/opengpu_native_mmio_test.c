@@ -841,8 +841,9 @@ static void test_joint_geometry_context_switch(const char *directory)
     assert(!native_kernel_session_destroy(s) && !live_allocations && !fixture_buffers);
     puts("joint geometry context switch: separate SATP, fault, fence and ASID cleanup PASS (CPU peer)");
 }
-static void test_joint_geometry_cancel(const char *directory,int reason)
+static void test_joint_geometry_cancel(const char *directory,enum native_joint_abort_source source)
 {
+    const int reason=source==NATIVE_JOINT_ADMIN?-ECANCELED:-ETIMEDOUT;
     const u32 owner=reason==-ETIMEDOUT?OPENGPU_CONTEXT_RESET_GUILTY:OPENGPU_CONTEXT_RESET_UNKNOWN;
     const u32 peer=reason==-ETIMEDOUT?OPENGPU_CONTEXT_RESET_INNOCENT:OPENGPU_CONTEXT_RESET_UNKNOWN;
     struct native_kernel_session *s=test_joint_geometry_session();
@@ -866,22 +867,30 @@ static void test_joint_geometry_cancel(const char *directory,int reason)
     };
     struct native_kernel_reset_receipt wrong=held;
     wrong.external_drained=1;
-    assert(native_kernel_cancel_joint(s,&wrong,request)==-EINVAL);
+    assert(native_kernel_abort_joint(s,&wrong,request,source)==-EINVAL);
     s->gpu.hw.unified_owner_cookie=s->alternate_context.vm.owner_cookie;
-    assert(native_kernel_cancel_joint(s,&held,request)==-EINVAL);
+    assert(native_kernel_abort_joint(s,&held,request,source)==-EINVAL);
     assert(!record->hardware->signaled && !s->gpu.hw.reset_pending);
     s->gpu.hw.unified_owner_cookie=s->context.vm.owner_cookie;
-    assert(native_kernel_abort_joint(s,&held,request,-EIO)==-EINVAL);
+    assert(native_kernel_abort_joint(s,&held,request,(enum native_joint_abort_source)-1)==-EINVAL);
     if(reason==-ETIMEDOUT){
         const unsigned long armed=s->gpu.hw.timeout_work.delay;
         assert(armed==msecs_to_jiffies(OPENGPU_DRAW_WAIT_MS));
         s->gpu.hw.timeout_work.delay=0;
-        assert(native_kernel_abort_joint(s,&held,request,reason)==-EINVAL);
+        assert(native_kernel_abort_joint(s,&held,request,source)==-EINVAL);
         assert(!record->hardware->signaled && !s->gpu.hw.reset_pending);
         s->gpu.hw.timeout_work.delay=armed;
     }
-    assert(!native_kernel_abort_joint(s,&held,request,reason));
+    assert(!native_kernel_abort_joint(s,&held,request,source));
     assert(!s->gpu.hw.timeout_work.delay);
+    assert(native_kernel_abort_joint(s,&held,request,source)==-EINVAL);
+    if(source==NATIVE_JOINT_SCHEDULER){
+        /* A late command timer cannot reissue the scheduler's reset. */
+        const u64 sequence=s->gpu.hw.last_fault.sequence;
+        const size_t count=native_mmio_state(&s->gpu)->count;
+        opengpu_timeout_work(&s->gpu.hw.timeout_work);
+        assert(s->gpu.hw.last_fault.sequence==sequence && native_mmio_state(&s->gpu)->count==count);
+    }
     assert(s->gpu.hw.reset_pending && dma_fence_is_signaled(record->hardware) &&
         record->hardware->error==reason && !s->gpu.hw.joint_geometry_pending_completion);
     /* Only a timeout assigns guilt. The owner can poll while reset is
@@ -1628,11 +1637,14 @@ int main(int argc,char **argv)
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-fragment-fault",NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
     test_joint_geometry_context_switch(argv[1]);
-    test_joint_geometry_cancel(argv[1],-ECANCELED);
+    test_joint_geometry_cancel(argv[1],NATIVE_JOINT_ADMIN);
     char timeout_dir[4096];
     test_path(timeout_dir,sizeof(timeout_dir),argv[1],"timeout");
     assert(!mkdir(timeout_dir,0700));
-    test_joint_geometry_cancel(timeout_dir,-ETIMEDOUT);
+    test_joint_geometry_cancel(timeout_dir,NATIVE_JOINT_WATCHDOG);
+    test_path(timeout_dir,sizeof(timeout_dir),argv[1],"scheduler");
+    assert(!mkdir(timeout_dir,0700));
+    test_joint_geometry_cancel(timeout_dir,NATIVE_JOINT_SCHEDULER);
     test_joint_geometry_pair(PAIR_COMPUTE_FIRST);
     test_joint_geometry_pair(PAIR_GEOMETRY_FIRST);
     test_joint_geometry_pair(PAIR_QUEUE_FULL);

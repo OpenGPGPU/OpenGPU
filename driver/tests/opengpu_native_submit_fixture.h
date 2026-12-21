@@ -87,8 +87,11 @@ int native_kernel_capture_joint_patch_failure(struct native_kernel_session *,uns
     const char *path,uint64_t cycle_budget,uint32_t hold_cycles,uint32_t status);
 int native_kernel_cancel_joint(struct native_kernel_session *,
     const struct native_kernel_reset_receipt *,const char *request_trace);
+enum native_joint_abort_source {
+    NATIVE_JOINT_ADMIN, NATIVE_JOINT_WATCHDOG, NATIVE_JOINT_SCHEDULER
+};
 int native_kernel_abort_joint(struct native_kernel_session *,
-    const struct native_kernel_reset_receipt *,const char *request_trace,int reason);
+    const struct native_kernel_reset_receipt *,const char *request_trace,enum native_joint_abort_source);
 int native_kernel_drain_joint_reset(struct native_kernel_session *,
     const struct native_kernel_reset_receipt *,const char *irq_trace);
 int native_kernel_observe_joint_reset_retired(struct native_kernel_session *,
