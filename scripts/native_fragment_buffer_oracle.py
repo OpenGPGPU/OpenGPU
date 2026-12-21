@@ -101,7 +101,10 @@ def check_image_neighbors(page, binding):
 
 
 def check_image_operations(program, *, robust):
-    operations = [word >> 26 for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
+    resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
+    operations = [word >> 26 for word in resources]
+    axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
+    require(axes == ([1, 2] if robust else []), 'wrong fragment image size axes')
     # Three source reads and one destination store, plus the missed coordinates.
     require((operations.count(9), operations.count(10)) == ((7, 5) if robust else (4, 2)),
             'missing fragment image load or store')
@@ -147,11 +150,11 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False)
     return pages[1] + 1024
 
 
-def check_fragment_image_results(pixels, output):
+def check_fragment_image_results(pixels, output, *, robust=False):
     require(len(pixels) == 4, 'expected four active fragment pixels')
     expected = bytearray(image_contents(1))
     for pixel, p in zip(pixels, (5, 6, 9, 10)):
-        values = tuple(0x81000000 + (binding << 16) + (p << 8) + c
+        values = tuple(0x81000000 + (binding << 16) + (p << 8) + c + (4 if robust and c < 2 else 0)
                        for c, binding in enumerate((3, 0, 2, 3)))
         require(pixel == values, 'fragment image loads differ from the independent texel coordinates')
         struct.pack_into('<4I', expected, p * 16, *values)
@@ -229,7 +232,7 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
     if returned is not None:
         pixels = [struct.unpack('<4I', returned.read(color + offset, 16)) for offset in (0, 16, 64, 80)]
         if images:
-            check_fragment_image_results(pixels, returned.read(result, 256))
+            check_fragment_image_results(pixels, returned.read(result, 256), robust=robust)
         else:
             check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
                                    struct.unpack('<8I', returned.read(counter, 32)), robust=robust)

@@ -67,10 +67,14 @@ class SampleProtocolTests(unittest.TestCase):
         load = struct.pack('<I', (9 << 26) | 0x2b)
         store = struct.pack('<I', (10 << 26) | 0x2b)
         check_image_operations(load * 4 + store * 2, robust=False)
-        check_image_operations(load * 7 + store * 5, robust=True)
+        width, height = (struct.pack('<I', (27 << 26) | (axis << 12) | 0x2b) for axis in (1, 2))
+        check_image_operations(load * 7 + store * 5 + width + height, robust=True)
+        for invalid in (b'', width, height, width * 2, height * 2, width + height * 2):
+            with self.subTest(axes=invalid), self.assertRaises(ValueError):
+                check_image_operations(load * 7 + store * 5 + invalid, robust=True)
         for reads, writes in ((4, 2), (6, 5), (7, 4), (8, 5), (7, 6)):
             with self.subTest(reads=reads, writes=writes), self.assertRaises(ValueError):
-                check_image_operations(load * reads + store * writes, robust=True)
+                check_image_operations(load * reads + store * writes + width + height, robust=True)
 
     def test_fragment_image_loads_stores_and_untouched_border(self):
         from native_fragment_buffer_oracle import check_fragment_image_results
@@ -85,6 +89,13 @@ class SampleProtocolTests(unittest.TestCase):
             original[i] = pixel
         image = bytearray().join(struct.pack('<4I', *v) for v in original)
         check_fragment_image_results(pixels, image)
+        with self.assertRaises(ValueError):
+            check_fragment_image_results(pixels, image, robust=True)
+        sized = [(r + 4, g + 4, b, a) for r, g, b, a in pixels]
+        sized_image = image.copy()
+        for i, pixel in zip(active, sized):
+            struct.pack_into('<4I', sized_image, 16 * i, *pixel)
+        check_fragment_image_results(sized, sized_image, robust=True)
         for i in range(0, 256, 4):
             image[i] ^= 1
             with self.subTest(offset=i), self.assertRaises(ValueError):
@@ -617,7 +628,8 @@ class SampleProtocolTests(unittest.TestCase):
         sample, joint = joint_sample_profiles(joint_sample_inputs=True, resource_bounds=True)
         wire = protocol.bridge_profile_bytes(sample, owner_profile=SAMPLE_JOINT_RESOURCE_PROFILE, joint_profile=joint)
         self.assertEqual(wire[:12], b'OGNP0004' + struct.pack('<I', 116))
-        for address, value, mask in ((0x368, 0xfbfe7ff, 1 << 25), (0x3ac, 255, 128), (0x4f8, 127, 64)):
+        for address, value, mask in ((0x368, 0xfbfe7ff, 1 << 25), (0x368, 0xfbfe7ff, 1 << 27),
+                                     (0x3ac, 255, 128), (0x4f8, 127, 64)):
             for side in ('sample', 'joint'):
                 a, b = copy.deepcopy((sample, joint))
                 word = next(w for w in (a if side == 'sample' else b)['words'] if w['address'] == address)
