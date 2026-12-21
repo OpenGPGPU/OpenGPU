@@ -2291,13 +2291,14 @@ def main():
                         help='consume GPU-written arguments through the default OpenGL entry points')
     parser.add_argument('--timeout', type=int, default=1080)
     parser.add_argument('--resource-bounds', action='store_true',
-                        help='use the combined GSS7/GJP6 resource model for gather or standalone GLES compute')
+                        help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute or robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles31_compute) == '--gles31-compute-textures-bounded':
         args.resource_bounds = True
-    elif args.resource_bounds and not (args.case or (args.public_gles31_compute and
-                                                  args.public_gles31_compute != '--gles31-compute-textures-flow')):
-        parser.error('--resource-bounds requires --case or a standalone public GLES compute dispatch')
+    elif args.resource_bounds and not (
+            args.case or args.gles_preflight in ('--gles32-robust-api', '--gles31-resource-limits') or
+            (args.public_gles31_compute and args.public_gles31_compute != '--gles31-compute-textures-flow')):
+        parser.error('--resource-bounds requires --case, standalone GLES compute, or robustness or limits preflight')
     cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
                     args.public_gles_typed_mrt or args.gallium_typed_rgb) else
              ['indirect-draw-args'] if args.indirect_draw_args else
