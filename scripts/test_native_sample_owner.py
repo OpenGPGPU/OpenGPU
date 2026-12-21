@@ -76,6 +76,54 @@ class SampleProtocolTests(unittest.TestCase):
             with self.subTest(reads=reads, writes=writes), self.assertRaises(ValueError):
                 check_image_operations(load * reads + store * writes + width + height, robust=True)
 
+    def test_array_image_layer_selection_dimensions_and_mip_guards(self):
+        from native_fragment_buffer_oracle import (check_image_neighbors, check_image_operations,
+                                                   check_fragment_image_results)
+        import struct
+
+        page = bytearray(4096)
+        for z in (0, 1):
+            for start, side, seed in ((z * 1024, 8, 0x42010000), (2560 + z * 128, 2, 0x63010000)):
+                for p in range(side * side):
+                    offset = start + (p // side) * max(side * 16, 64) + (p % side) * 16
+                    struct.pack_into('<4I', page, offset,
+                                     *(seed + z * 0x100000 + 256 * p + c for c in range(4)))
+        check_image_neighbors(page, 1, 2)
+        for offset in (0, 1023, 1024, 2047, 2560, 2655, 2688, 2783):
+            page[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check_image_neighbors(page, 1, 2)
+            page[offset] ^= 1
+
+        words = [9 << 26] * 5 + [10 << 26] * 3 + [(27 << 26) | (axis << 12) for axis in (1, 2, 3)]
+        program = b''.join(struct.pack('<I', word | 0x2b) for word in words)
+        check_image_operations(program, robust=True, layered=True)
+        for i in range(0, len(program), 4):
+            with self.subTest(missing=i), self.assertRaises(ValueError):
+                check_image_operations(program[:i] + program[i+4:], robust=True, layered=True)
+        with self.assertRaises(ValueError):
+            check_image_operations(program[:-4] + program[-8:-4], robust=True, layered=True)
+
+        image = bytearray(256)
+        pixels = []
+        for p in range(16):
+            if p in (5, 6, 9, 10):
+                values = tuple(v + 256*p for v in (0x81130004, 0x81000005, 0x81120004, 0x81130003))
+                pixels.append(values)
+            else:
+                values = tuple(0x81110000 + 256*p + c for c in range(4))
+            struct.pack_into('<4I', image, p * 16, *values)
+        check_fragment_image_results(pixels, image, robust=True, layered=True)
+        for offset in range(0, 256, 4):
+            image[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check_fragment_image_results(pixels, image, robust=True, layered=True)
+            image[offset] ^= 1
+        for c, delta in enumerate((-0x100000, 0x100000, -2, -0x100000)):
+            wrong = [tuple(v + (delta if k == c else 0) for k, v in enumerate(pixel)) for pixel in pixels]
+            with self.subTest(channel=c), self.assertRaises(ValueError):
+                check_fragment_image_results(wrong, image, robust=True, layered=True)
+
     def test_fragment_image_loads_stores_and_untouched_border(self):
         from native_fragment_buffer_oracle import check_fragment_image_results
         import struct

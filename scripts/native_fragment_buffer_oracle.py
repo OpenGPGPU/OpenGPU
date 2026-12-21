@@ -82,35 +82,36 @@ def check_fragment_results(pixels, output, counter, *, robust=False):
             'fragment SSBO stores disagree with RGBA32UI results')
 
 
-def image_contents(binding):
+def image_contents(binding, layer=0):
     """Original level-one GL_RGBA32UI texels, before execution."""
-    return struct.pack('<64I', *(0x81000000 + (binding << 16) + (p << 8) + c
+    return struct.pack('<64I', *(0x81000000 + (layer << 20) + (binding << 16) + (p << 8) + c
                                 for p in range(16) for c in range(4)))
 
 
-def check_image_neighbors(page, binding):
-    """Level zero ends at byte 1024 and level two starts at byte 1280."""
-    for offset, width, seed in ((0, 8, 0x42000000), (1280, 2, 0x63000000)):
+def check_image_neighbors(page, binding, layers=1):
+    """Each mip contains all its array planes, with rows aligned to 64 bytes."""
+    for offset, width, seed in ((0, 8, 0x42000000), (1280 * layers, 2, 0x63000000)):
         pitch = max(64, width * 16)
-        for y in range(width):
-            row = offset + y * pitch
-            expected = tuple(seed + (binding << 16) + ((y * width + x) << 8) + c
-                             for x in range(width) for c in range(4))
-            require(struct.unpack_from(f'<{4 * width}I', page, row) == expected,
-                    'wrong original neighboring image level')
+        for z in range(layers):
+            for y in range(width):
+                row = offset + (z * width + y) * pitch
+                expected = tuple(seed + (z << 20) + (binding << 16) + ((y * width + x) << 8) + c
+                                 for x in range(width) for c in range(4))
+                require(struct.unpack_from(f'<{4 * width}I', page, row) == expected,
+                        'wrong original neighboring image level')
 
 
-def check_image_operations(program, *, robust):
+def check_image_operations(program, *, robust, layered=False):
     resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
     operations = [word >> 26 for word in resources]
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
-    require(axes == ([1, 2] if robust else []), 'wrong fragment image size axes')
+    require(axes == ([1, 2, 3] if layered else [1, 2] if robust else []), 'wrong fragment image size axes')
     # Three source reads and one destination store, plus the missed coordinates.
-    require((operations.count(9), operations.count(10)) == ((7, 5) if robust else (4, 2)),
+    require((operations.count(9), operations.count(10)) == ((5, 3) if layered else (7, 5) if robust else (4, 2)),
             'missing fragment image load or store')
 
 
-def fragment_image_views(initial, space, writable, root, views, *, robust=False):
+def fragment_image_views(initial, space, writable, root, views, *, robust=False, layered=False):
     """Match the immutable GIR1 table to independently identified source GEMs."""
     require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
     table = root + 64
@@ -121,40 +122,44 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False)
     private = space.physical(root, 1088)
     require(all(end <= private or start >= private + 1088 for start, end in writable),
             'fragment image metadata must be private read-only memory')
-    contents = [image_contents(i) for i in range(4)]
+    layers = 2 if layered else 1
+    offset, length = 1024 * layers, 256 * layers
+    contents = [b''.join(image_contents(i, z) for z in range(layers)) for i in range(4)]
     pages = {}
     for unit, view in enumerate(views):
         page, size = original_gem(initial, view['allocation'])
-        require(size == 4096 and page not in pages.values() and view['offset'] == 1024 and view['bytes'] == 256,
+        require(size == 4096 and page not in pages.values() and view['offset'] == offset and view['bytes'] == length,
                 'wrong original fragment mip view')
-        data = initial.read(page + 1024, 256)
+        data = initial.read(page + offset, length)
         require(data in contents, 'wrong original fragment image contents')
         binding = contents.index(data)
         if robust:
-            check_image_neighbors(initial.read(page, size), binding)
+            check_image_neighbors(initial.read(page, size), binding, layers)
         require(binding not in pages, 'repeated original fragment image binding')
         pages[binding] = page
         write = binding == 1
         record = struct.unpack('<64I', space.read(table + unit * 256, 256))
         base = record[25]
         expected = (0x47495501, 256, 1, *ident, unit, 1, 1, 2, int(not write), int(write),
-                    26, 26, 1, 1, 1, 1, 0, 0, 0, 1, base, base + 256, 0, base,
-                    4, 4, 1, 1, 64, 0, 0, 0, 0, 0, 0, 16) + (0,) * 26
-        require(record == expected and space.physical(base, 256, writable=write) == page + 1024,
+                    26, 26, 1, 1, 1, 1, int(layered), 0, int(layered), 1, base, base + length, 0, base,
+                    4, 4, 1, layers, 64, 0, 0, 0, 256 if layered else 0, 0, 0, 16) + (0,) * 26
+        require(record == expected and space.physical(base, length, writable=write) == page + offset,
                 'wrong GIU1 stage, access, level, format, pitch, bounds or original backing')
         if write:
-            public_multisample_writable(space, writable, base, base + 256)
+            public_multisample_writable(space, writable, base, base + length)
         else:
             require(all(end <= page or start >= page + size for start, end in writable),
                     'read-only image has write authority')
-    return pages[1] + 1024
+    return pages[1] + offset + (layers - 1) * 256
 
 
-def check_fragment_image_results(pixels, output, *, robust=False):
+def check_fragment_image_results(pixels, output, *, robust=False, layered=False):
     require(len(pixels) == 4, 'expected four active fragment pixels')
-    expected = bytearray(image_contents(1))
+    expected = bytearray(image_contents(1, int(layered)))
+    dimensions = (4, 4, 2, 0) if layered else (4, 4, 0, 0) if robust else (0, 0, 0, 0)
+    planes = (1, 0, 1, 1) if layered else (0, 0, 0, 0)
     for pixel, p in zip(pixels, (5, 6, 9, 10)):
-        values = tuple(0x81000000 + (binding << 16) + (p << 8) + c + (4 if robust and c < 2 else 0)
+        values = tuple(0x81000000 + (planes[c] << 20) + (binding << 16) + (p << 8) + c + dimensions[c]
                        for c, binding in enumerate((3, 0, 2, 3)))
         require(pixel == values, 'fragment image loads differ from the independent texel coordinates')
         struct.pack_into('<4I', expected, p * 16, *values)
@@ -170,12 +175,12 @@ def verify_robust_buffers(initial, returned, description, programs, capture_data
                         images=False, robust=True)
 
 
-def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile, *, robust=False):
+def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile, *, robust=False, layered=False):
     return _verify_draw(initial, returned, description, programs, capture_data, observed_profile,
-                        images=True, robust=robust)
+                        images=True, robust=robust, layered=layered)
 
 
-def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images, robust=False):
+def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images, robust=False, layered=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
         observed_profile, 1, owner_profile=SAMPLE_JOINT_RESOURCE_PROFILE if robust else SAMPLE_JOINT_BUFFER_PROFILE,
         samples=1, draw_height=2, draw_width=2)
@@ -215,8 +220,9 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
                 'short fragment block lost its read-only X component')
     root = field(state, catalog, 'image.address')
     if images:
-        check_image_operations(programs[1], robust=robust)
-        result = fragment_image_views(initial, space, writable, root, description['image_views'], robust=robust)
+        check_image_operations(programs[1], robust=robust, layered=layered)
+        result = fragment_image_views(initial, space, writable, root, description['image_views'],
+                                      robust=robust, layered=layered)
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
     require(len(description['colors']) == 1, 'expected one original GLES integer renderbuffer')
@@ -232,7 +238,7 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
     if returned is not None:
         pixels = [struct.unpack('<4I', returned.read(color + offset, 16)) for offset in (0, 16, 64, 80)]
         if images:
-            check_fragment_image_results(pixels, returned.read(result, 256), robust=robust)
+            check_fragment_image_results(pixels, returned.read(result, 256), robust=robust, layered=layered)
         else:
             check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
                                    struct.unpack('<8I', returned.read(counter, 32)), robust=robust)
