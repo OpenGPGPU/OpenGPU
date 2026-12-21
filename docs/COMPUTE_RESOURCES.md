@@ -216,6 +216,13 @@ received zero. The public buffer readback and independent memory check
 both observed 5 in the bound word and 19 in its excluded neighbor.
 The same two-CU model retired the dispatch in 18,182 service cycles.
 
+The direct storage variant bound 52 bytes of a 64-byte SSBO. The first
+three vectors allowed a Y load, a Z atomic add and X, Y and W stores.
+In the fourth vector only X remained in range. Its result included zero
+from both the Y load and the atomic return. Y, Z and W retained their
+guard values in device memory and API readback. The two-CU replay passed
+output, retirement and cleanup checks in 16,393 service cycles.
+
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-preflight
@@ -223,6 +230,7 @@ python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds --dut "$D
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-indirect --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-counter --timeout 10800
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-storage --timeout 10800
 python3 -B scripts/test_compute_indirect_capture.py
 ```
 
