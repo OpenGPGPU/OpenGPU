@@ -1,14 +1,17 @@
 --- a/src/mesa/state_tracker/st_manager.c
 +++ b/src/mesa/state_tracker/st_manager.c
-@@ -1042,3 +1042,10 @@
-    }
--
-+
-+   if ((attribs->flags & ST_CONTEXT_FLAG_ROBUST_ACCESS) &&
-+       !strcmp(smapi->screen->get_name(smapi->screen), "opengpu") &&
-+       !smapi->screen->get_param(smapi->screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR)) {
-+      *error = ST_CONTEXT_ERROR_BAD_FLAG;
-+      return NULL;
-+   }
-+
-    _mesa_initialize(attribs->options.mesa_extension_override);
+@@ -28,1 +28,2 @@
++#include <errno.h>
+ #include "main/mtypes.h"
+@@ -1078,4 +1079,10 @@
++   /* Core robust access does not require the stronger buffer behavior extension. */
++   const bool opengpu_robust = (ctx_flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) &&
++      !strcmp(smapi->screen->get_name(smapi->screen), "opengpu");
++   if (opengpu_robust)
++      errno = 0;
+    pipe = smapi->screen->context_create(smapi->screen, NULL, ctx_flags);
+    if (!pipe) {
+-      *error = ST_CONTEXT_ERROR_NO_MEMORY;
++      *error = opengpu_robust && errno == EOPNOTSUPP ?
++         ST_CONTEXT_ERROR_BAD_FLAG : ST_CONTEXT_ERROR_NO_MEMORY;
+       return NULL;

@@ -214,6 +214,51 @@ static void public_gles_bounded_readback(void)
     assert(glGetError() == GL_NO_ERROR);
 }
 
+#ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
+static int public_resource_bounds_preflight(const char *path)
+{
+    assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
+           !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
+    sample_preflight_load(path);
+    assert(profile);
+    struct pipe_screen *screen = sample_preflight_screen();
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
+    for (unsigned i = 0; i < 3; ++i) {
+        const bool robust = i == 1;
+        const struct st_context_attribs attrs = {
+            .profile = ST_PROFILE_OPENGL_ES2, .major = 3, .minor = 2,
+            .flags = robust ? ST_CONTEXT_FLAG_ROBUST_ACCESS : 0,
+        };
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(&manager, &attrs, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        gl_require_integer(GL_MAJOR_VERSION, 3);
+        gl_require_integer(GL_MINOR_VERSION, 2);
+        GLint flags = -1;
+        GLboolean access = !robust;
+        glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &access);
+        assert(glGetError() == GL_NO_ERROR && access == robust);
+        assert(!!(flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT) == robust);
+        assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
+        uint32_t selected = 0;
+        assert(!opengpu_native_graphics_flags(ctx->pipe, &selected));
+        assert(!opengpu_native_fragment_buffer_flags(ctx->pipe, false, &selected));
+        assert(selected == (robust ? OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
+            OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS | OPENGPU_FRAGMENT_BUFFER_BOUNDS : 0));
+        assert(st_api_make_current(NULL, NULL, NULL));
+        ctx->destroy(ctx);
+    }
+    native_parameter_query = NULL;
+    screen->destroy(screen);
+    native_kernel_profile_destroy(profile);
+    no_leaks();
+    puts("GLES 3.2 ordinary, robust and ordinary contexts from joint and compute discovery: PASS");
+    return 0;
+}
+#endif
+
 static int public_reset_status_preflight(const char *path, bool es)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -229,7 +274,7 @@ static int public_reset_status_preflight(const char *path, bool es)
     screen = sample_preflight_screen();
     assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
-    const bool capable = screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR);
+    const bool capable = es && opengpu_has_vertex_attribute_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(screen)));
     omit_vertex_bounds = true;
     assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
     errno = 0;
@@ -272,7 +317,7 @@ static int public_reset_status_preflight(const char *path, bool es)
         if (es) {
             gl_require_integer(GL_MAJOR_VERSION, 3);
             gl_require_integer(GL_MINOR_VERSION, 2);
-            assert(!!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior") == capable);
+            assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
             GLint flags = -1;
             glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
             assert(glGetError() == GL_NO_ERROR && !!(flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT) == protected_access);

@@ -65,6 +65,7 @@ GLES_RENDERED_DEPTH = {
     for bits in (16, 24) for comparison in ('lequal', 'gequal')
 }
 GLES_RESOURCE_DRAWS = {
+    '--gles32-robust-fragment-buffers': 'a robust fragment store at the end of a short SSBO view',
     '--gles31-fragment-buffers': 'fragment SSBO load, atomic add, indexed store and a hardware atomic counter',
     '--gles31-fragment-images': 'four fragment image units with level-one loads and stores',
     **GLES_BLEND_DRAWS,
@@ -1706,7 +1707,7 @@ def main():
                        const='--gles31-uploads', help='check all five uncompressed texture groups with one Mesa build')
     for option, description in GLES_RESOURCE_DRAWS.items():
         public = '--public-' + option[2:]
-        version = '3.2' if option in GLES32_FRAGMENT_DRAWS else '3.1'
+        version = '3.2' if option.startswith('--gles32-') else '3.1'
         cases.add_argument(public + '-preflight', dest='gles_preflight',
                            action='store_const', const=option, help=f'submit a GLES {version} draw with {description}')
         cases.add_argument(public, dest='gles_resource_draw',
@@ -2271,6 +2272,9 @@ def main():
                        help='replay a public GLES 3.1 first-vertex draw on the shared model')
     cases.add_argument('--public-gles31-geometry-draw', action='store_true',
                        help='replay a public GLES 3.1 geometry draw on the shared model')
+    cases.add_argument('--public-gles32-resource-bounds-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles32-resource-bounds',
+                       help='require robust context creation from combined discovery')
     cases.add_argument('--public-gles32-robust-api-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-robust-api',
                        help='check bounded GLES 3.2 readback, reset notification and lost-context polling')
@@ -2293,7 +2297,8 @@ def main():
     parser.add_argument('--resource-bounds', action='store_true',
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute or robustness and limits preflight')
     args = parser.parse_args()
-    if (args.gles_preflight or args.public_gles31_compute) == '--gles31-compute-textures-bounded':
+    if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
+            '--gles31-compute-textures-bounded', '--gles32-robust-fragment-buffers', '--gles32-resource-bounds'):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_preflight in ('--gles32-robust-api', '--gles31-resource-limits') or

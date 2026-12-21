@@ -201,7 +201,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
                                                                  false, false, false, public_compute.bounded);
     if (public_compute.bounded) {
-        assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
+        assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
         GLboolean robust = GL_FALSE;
         glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
         assert(glGetError() == GL_NO_ERROR && robust);
@@ -218,7 +218,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             assert(!screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) && errno == EOPNOTSUPP);
         }
         public_compute.missing_cap = 0;
-        assert(screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
+        assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
         int (*const policies[])(struct pipe_context *, int) = {
             opengpu_pipe_set_compute_buffer_bounds, opengpu_pipe_set_compute_texel_fetch_bounds,
             opengpu_pipe_set_graphics_uniform_bounds, opengpu_pipe_set_vertex_attribute_bounds,

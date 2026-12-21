@@ -1,0 +1,14 @@
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -1042,3 +1042,10 @@
+    }
+-
++
++   if ((attribs->flags & ST_CONTEXT_FLAG_ROBUST_ACCESS) &&
++       !strcmp(smapi->screen->get_name(smapi->screen), "opengpu") &&
++       !smapi->screen->get_param(smapi->screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR)) {
++      *error = ST_CONTEXT_ERROR_BAD_FLAG;
++      return NULL;
++   }
++
+    _mesa_initialize(attribs->options.mesa_extension_override);
