@@ -1023,7 +1023,7 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
     u32 command_id, opcode, actual_id, actual_opcode, delay;
     u64 expected_bytes;
     struct opengpu_tessellation_completion tessellation;
-    struct opengpu_tessellation_joint_geometry_completion joint_geometry = {0};
+    const struct opengpu_tessellation_joint_geometry_completion *joint_geometry = NULL;
     struct opengpu_native_completion native;
     bool tessellation_valid = false, native_valid = false, native_expected = false;
     bool joint_report_pending, joint_report_invalid;
@@ -1091,6 +1091,8 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
                 processed, gpu->hw.regs_size, gpu->hw.joint_geometry_context,
                 gpu->hw.joint_geometry_pass, gpu->hw.joint_geometry_generation, gpu,
                 opengpu_mmio_read_callback, gpu->hw.joint_geometry_pending_completion);
+        if (geometry_valid)
+            joint_geometry = gpu->hw.joint_geometry_pending_completion;
     } else if (!joint_report_pending &&
         GPU_UCMD_COMPLETION_OPCODE(completion) == GPU_UCMD_OP_TESSELLATION) {
         tessellation_valid = opengpu_tessellation_completion_capture(
@@ -1169,8 +1171,8 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
                 gpu->hw.last_fault.tessellation = tessellation;
                 gpu->hw.last_fault.tessellation_valid = true;
             }
-            if (geometry_valid && actual_id == command_id && actual_opcode == opcode) {
-                gpu->hw.last_fault.joint_geometry = joint_geometry;
+            if (joint_geometry && actual_id == command_id && actual_opcode == opcode) {
+                gpu->hw.last_fault.joint_geometry = *joint_geometry;
                 gpu->hw.last_fault.joint_geometry_valid = true;
             }
             dev_err(gpu->dev,

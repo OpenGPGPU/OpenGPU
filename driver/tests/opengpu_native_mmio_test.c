@@ -700,6 +700,11 @@ static void test_joint_geometry_negative_completion(struct native_kernel_session
     assert(report->fault_stage==((held.gnz3[1]>>3)&7));
     assert(report->fault_address==0);
     assert(report->retired_ranges==held.gnz3[7]);
+    const struct opengpu_fault_snapshot *fault=&s->gpu.hw.last_fault;
+    assert(fault->joint_geometry_valid && fault->joint_geometry.valid);
+    assert(fault->joint_geometry.status==report->status);
+    assert(fault->joint_geometry.fault_stage==report->fault_stage);
+    assert(fault->joint_geometry.retired_ranges==report->retired_ranges);
     assert(record->hardware->error==-EIO);
     struct native_kernel_observed_receipt observed=test_observed(held);
     observed.held.gnz3[45]=1;
