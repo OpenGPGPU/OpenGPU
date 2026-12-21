@@ -210,7 +210,10 @@ static void opengpu_reset_work(struct work_struct *work)
     hw = container_of(to_delayed_work(work), struct opengpu_hw, reset_work);
     gpu = container_of(hw, struct opengpu_device, hw);
     spin_lock_irqsave(&gpu->hw.fence_lock, flags);
-    if (!gpu->hw.reset_pending) {
+    /* A poll can acknowledge a drain while its deadline callback waits
+     * for this lock. Workqueue dispatch cleared our pending bit, so a
+     * queued deadline here belongs to a later reset. Leave it untouched. */
+    if (!gpu->hw.reset_pending || delayed_work_pending(&gpu->hw.reset_work)) {
         spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
         return;
     }

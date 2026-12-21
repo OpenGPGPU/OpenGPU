@@ -19,7 +19,19 @@
 typedef uint64_t u64;
 #define OPENGPU_DRAW_WAIT_MS 100u
 #define OPENGPU_HW_POLL_INTERVAL_MS 1u
-#define spin_lock_irqsave(lock,flags) do { (flags)=0; pthread_mutex_lock(lock); } while (0)
+static _Thread_local bool pause_at_lock;
+static atomic_bool callback_entered, resume_callback;
+static void fixture_lock(pthread_mutex_t *lock)
+{
+    if (pause_at_lock) {
+        pause_at_lock = false;
+        atomic_store(&callback_entered, true);
+        while (!atomic_load(&resume_callback))
+            sched_yield();
+    }
+    pthread_mutex_lock(lock);
+}
+#define spin_lock_irqsave(lock,flags) do { (flags)=0; fixture_lock(lock); } while (0)
 #define spin_unlock_irqrestore(lock,flags) do { (void)(flags); pthread_mutex_unlock(lock); } while (0)
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define to_delayed_work(w) (w)
@@ -184,6 +196,7 @@ static void cancel_delayed_work_sync(int *work)
     }
     cancel_delayed_work(work);
 }
+#define delayed_work_pending(work) (__atomic_load_n((work), __ATOMIC_SEQ_CST) != 0)
 #define system_dfl_wq NULL
 #define msecs_to_jiffies(ms) (ms)
 static void mod_delayed_work(void *queue, int *work, u32 delay)
@@ -192,6 +205,76 @@ static void mod_delayed_work(void *queue, int *work, u32 delay)
     __atomic_store_n(work, (int)delay, __ATOMIC_SEQ_CST);
 }
 #include "drain_under_test.inc"
+
+/* Linux clears WORK_STRUCT_PENDING before entering a work function. */
+static void dispatch_reset(struct opengpu_device *g)
+{
+    assert(__atomic_exchange_n(&g->hw.reset_work, 0, __ATOMIC_SEQ_CST) > 0);
+    opengpu_reset_work((struct work_struct *)&g->hw.reset_work);
+}
+
+static void *delayed_reset(void *arg)
+{
+    pause_at_lock = true;
+    dispatch_reset(arg);
+    return NULL;
+}
+
+static void test_reset_rearm(void)
+{
+    for (int busy = 0; busy < 2; ++busy) {
+        struct dma_fence first = {0}, second = {0};
+        struct opengpu_vm old = {.owner_cookie = 41};
+        struct opengpu_vm current = {.owner_cookie = 42, .reset_next = &old};
+        struct opengpu_device g = {
+            .hw.capabilities = GPU_CAP_UNIFIED_COMMANDS | GPU_CAP_UNIFIED_RESET,
+            .hw.reset_contexts = &old, .hw.unified_owner_cookie = old.owner_cookie,
+            .hw.unified_fence = &first, .hw.unified_command_id = 17,
+            .hw.unified_opcode = GPU_UCMD_OP_TESSELLATION,
+        };
+        pthread_t worker;
+        const struct opengpu_fault_snapshot *fault = &g.hw.last_fault;
+
+        assert(!pthread_mutex_init(&g.hw.fence_lock, NULL));
+        atomic_store(&g.status_observers, 2);
+        atomic_store(&callback_entered, false);
+        atomic_store(&resume_callback, false);
+        opengpu_timeout_work((struct work_struct *)&g.hw.timeout_work);
+        assert(old.reset_status == OPENGPU_CONTEXT_RESET_GUILTY);
+        assert(!pthread_create(&worker, NULL, delayed_reset, &g));
+        while (!atomic_load(&callback_entered))
+            sched_yield();
+
+        /* The poller acknowledges the first drain after its deadline work
+         * was dequeued. A fresh VM then times out before that work takes the lock. */
+        assert(!opengpu_hw_unified_reset_pending(&g));
+        assert(!g.hw.reset_pending && !g.hw.wedged);
+        old.reset_status = 0;
+        g.hw.reset_contexts = &current;
+        g.hw.unified_owner_cookie = current.owner_cookie;
+        g.hw.unified_fence = &second;
+        g.hw.unified_command_id = 18;
+        g.hw.unified_opcode = GPU_UCMD_OP_KERNEL;
+        opengpu_timeout_work((struct work_struct *)&g.hw.timeout_work);
+        g.reset_busy = busy;
+        const int reads = atomic_load(&g.status_observers);
+        atomic_store(&resume_callback, true);
+        assert(!pthread_join(worker, NULL));
+        assert(g.hw.reset_pending && !g.hw.wedged && g.hw.reset_work == OPENGPU_RESET_WAIT_MS);
+        assert(atomic_load(&g.status_observers) == reads);
+        assert(fault->sequence == 2 && fault->error == -ETIMEDOUT);
+
+        dispatch_reset(&g);
+        assert(!g.hw.reset_pending && g.hw.wedged == busy);
+        assert(fault->sequence == (busy ? 3u : 2u) && fault->error == (busy ? -EIO : -ETIMEDOUT));
+        assert(fault->owner_cookie == current.owner_cookie && fault->command_id == 18);
+        assert(fault->opcode == GPU_UCMD_OP_KERNEL && !!(fault->flags & OPENGPU_FAULT_RESET_TIMEOUT) == busy);
+        assert(current.reset_status == OPENGPU_CONTEXT_RESET_GUILTY && !old.reset_status);
+        assert(first.signals == 1 && second.signals == 1 && first.puts == 1 && second.puts == 1);
+        assert(atomic_load(&g.resets) == 2);
+        assert(!pthread_mutex_destroy(&g.hw.fence_lock));
+    }
+}
 
 static void test_joint_profile(void)
 {
@@ -370,7 +453,7 @@ static void test_pair_fault_order(void)
                 assert(!opengpu_hw_unified_reset_pending(&g));
                 assert(!g.hw.reset_work);
             } else {
-                opengpu_reset_work((struct work_struct *)&g.hw.reset_work);
+                dispatch_reset(&g);
             }
             assert(!g.hw.reset_pending && !g.hw.wedged);
             g.reset_busy = true;
@@ -446,7 +529,7 @@ static void test_pair_reset(void)
         assert(!owner.reset_status && owner.reset_lost && peer.reset_lost);
         assert(peer.reset_status == (error == -ETIMEDOUT ? OPENGPU_CONTEXT_RESET_INNOCENT :
                                     OPENGPU_CONTEXT_RESET_UNKNOWN));
-        opengpu_reset_work((struct work_struct *)&g.hw.reset_work);
+        dispatch_reset(&g);
         assert(!g.hw.reset_pending && g.hw.wedged && fault->error == -EIO);
         assert(fault->sequence == 2 && fault->owner_cookie == owner.owner_cookie);
         assert(fault->command_id == id && fault->expected_command_id == id);
@@ -615,6 +698,7 @@ static void *run(void *arg)
 
 int main(void)
 {
+    test_reset_rearm();
     /* This is the production drain body, including its held-slot lock and POP.
      * A native source-profile owner is necessary even on a large aperture. */
     for (unsigned scenario = 0; scenario < 11; ++scenario) {
