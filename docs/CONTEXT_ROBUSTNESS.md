@@ -249,8 +249,12 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
 ### Robust fragment storage draw
 
 A public GLES 3.2 draw on the combined two-CU Verilator model bound
-16 bytes of a reflected 32-byte SSBO. Four fragments in a 2×2 frame
-atomically added 599 to the first word. Counter tickets 0 through 2
+16 bytes of a reflected 32-byte output SSBO. A four-byte std140 UBO
+shared a GEM and offset 256 with a 16-byte input SSBO. Its private
+GUR1 and GUB1 records retained the bounded policy and four-byte extent.
+X contributed 7 and W contributed zero despite the original word
+`0xa5a5a5a5`. Four fragments in a 2×2 frame each atomically added
+606 to the first output word. Counter tickets 0 through 2
 selected in-range stores of the prior sums. Ticket 3 selected the first
 word outside the binding, which retained `0xa5a5a5a5`. Original pages,
 private limits, pixel values, counter, Mesa readback and cleanup passed.
