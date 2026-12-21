@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 PUBLIC_COMPUTE_MODES = {
     '': 'buffer lookup and gather',
+    '-bounded-indirect': 'robust short uniform and cross-page indirect dispatch counts',
     '-bounded': 'robust context RGB32UI fetch with two out-of-view lanes',
     '-i': 'signed RGB32I buffer lookup',
     '-f': 'floating-point RGB32F buffer lookup',
@@ -2298,7 +2299,8 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute or robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
-            '--gles31-compute-textures-bounded', '--gles32-robust-fragment-buffers', '--gles32-resource-bounds'):
+            '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
+            '--gles32-robust-fragment-buffers', '--gles32-resource-bounds'):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_preflight in ('--gles32-robust-api', '--gles31-resource-limits') or

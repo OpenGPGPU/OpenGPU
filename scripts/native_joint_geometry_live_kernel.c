@@ -595,7 +595,7 @@ void native_sample_gl_continue_draw_live(struct native_kernel_session *session, 
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "opengpu_compute_host_fixture.h"
 
-static struct compute_host_session *open_rendered_compute(const char *path, bool publish)
+static struct compute_host_session *open_rendered_compute(const char *path, bool publish, bool indirect)
 {
     FILE *f = fopen(path, "rb");
     live_require(f != NULL, "compute discovery open");
@@ -623,7 +623,8 @@ static struct compute_host_session *open_rendered_compute(const char *path, bool
     }
     live_end(f);
     live_require(!compute_host_allocation_base(0x30000000), "disjoint compute allocation range");
-    struct compute_host_session *compute = publish ? compute_host_open_buffer_publication(words, 122) :
+    struct compute_host_session *compute = indirect ? compute_host_open_indirect(words, 122) :
+                                                    publish ? compute_host_open_buffer_publication(words, 122) :
                                                     compute_host_open(words, 122);
     live_require(compute && !compute_host_enable_checked_gather(compute, gather, sizeof(gather) / sizeof(gather[0])) &&
         !compute_host_enable_sample_profile(compute, sample, OPENGPU_PARAM_NATIVE_SAMPLE_WORDS),
@@ -633,21 +634,41 @@ static struct compute_host_session *open_rendered_compute(const char *path, bool
 
 struct compute_host_session *native_rendered_compute_open(const char *path)
 {
-    return open_rendered_compute(path, false);
+    return open_rendered_compute(path, false, false);
 }
 
 struct compute_host_session *native_published_compute_open(const char *path)
 {
-    return open_rendered_compute(path, true);
+    return open_rendered_compute(path, true, false);
+}
+
+struct compute_host_session *native_indirect_compute_open(const char *path)
+{
+    return open_rendered_compute(path, false, true);
+}
+
+void native_compute_snapshot(struct compute_host_session *compute, struct compute_host_snapshot *snapshot, bool indirect)
+{
+    live_require(!compute_host_begin_execution(compute), "compute execution");
+    if (indirect) {
+        struct compute_host_indirect_snapshot args;
+        live_require(!compute_host_indirect_snapshot_get(compute, &args) &&
+            args.source_offset == 4092 && args.snapshot_offset == 4092 &&
+            args.grid[0] == 1 && args.grid[1] == 1 && args.grid[2] == 1, "compute indirect snapshot");
+        *snapshot = args.resources;
+    } else {
+        live_require(!compute_host_snapshot_get(compute, snapshot), "compute snapshot");
+    }
 }
 
 void native_rendered_compute_capture(struct compute_host_session *compute, const char *directory,
-    unsigned input, unsigned output, unsigned samples, bool publish)
+    unsigned input, unsigned output, unsigned samples, bool publish, bool indirect)
 {
     live_set_directory(directory);
     struct compute_host_snapshot snapshot;
     uint64_t source, source_bytes, result, result_bytes;
-    live_require(!compute_host_begin_execution(compute) && !compute_host_snapshot_get(compute, &snapshot) &&
+    native_compute_snapshot(compute, &snapshot, indirect);
+    live_require(
         !compute_host_original_physical(compute, input, &source, &source_bytes) &&
         !compute_host_original_physical(compute, output, &result, &result_bytes), "compute attachment snapshot");
     char path[4096], *temporary;
@@ -665,7 +686,7 @@ void native_rendered_compute_capture(struct compute_host_session *compute, const
     live_path(path, "union.memory");
     live_require(!compute_host_export_memory(compute, path), "compute attachment upload");
     live_path(path, "record-0.capture");
-    live_require(!compute_host_capture(compute, path, 2000000, 37), "compute attachment enqueue capture");
+    live_require(!(indirect ? compute_host_capture_indirect : compute_host_capture)(compute, path, 2000000, 37), "compute attachment enqueue capture");
     if (publish) {
         live_path(path, "originals.bytes");
         live_require(!compute_host_export_originals(compute, path), "compute GEM export before publication");
@@ -678,10 +699,12 @@ void native_rendered_compute_capture(struct compute_host_session *compute, const
 #if defined(OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE) || defined(OPENGPU_TEST_GPU_INDIRECT_DRAW)
 #include "opengpu_compute_host_fixture.h"
 
-static struct compute_host_held_receipt rendered_compute_receipt(FILE *f)
+static struct compute_host_held_receipt rendered_compute_receipt(FILE *f, bool indirect)
 {
     struct compute_host_held_receipt receipt;
     receipt.command_id = live_u32(f);
+    if (indirect)
+        live_require(live_u32(f) == 14 && !live_u32(f), "indirect opcode and status");
     receipt.completion = live_u32(f);
     receipt.processed_bytes = live_u32(f);
     receipt.processed_bytes |= (uint64_t)live_u32(f) << 32;
@@ -692,26 +715,28 @@ static struct compute_host_held_receipt rendered_compute_receipt(FILE *f)
     return receipt;
 }
 
-int native_compute_job_retire(struct compute_host_session *compute, const char *directory)
+int native_compute_job_retire(struct compute_host_session *compute, const char *directory, bool indirect)
 {
     live_set_directory(directory);
     FILE *f = live_wait("record-0.held.response");
-    live_magic(f, "OGCMH001");
-    const struct compute_host_held_receipt held = rendered_compute_receipt(f);
+    live_magic(f, indirect ? "OGCIH001" : "OGCMH001");
+    const struct compute_host_held_receipt held = rendered_compute_receipt(f, indirect);
     live_end(f);
     char path[4096];
     live_path(path, "record-0.retire");
-    live_require(!compute_host_drain_held(compute, &held, path), "compute attachment IRQ drain");
+    live_require(!(indirect ? compute_host_drain_indirect(compute, &held, path, 0) :
+                             compute_host_drain_held(compute, &held, path)), "compute attachment IRQ drain");
     f = live_wait("record-0.retired.response");
-    live_magic(f, "OGCMR001");
-    struct compute_host_retired_receipt retired = {.held = rendered_compute_receipt(f)};
+    live_magic(f, indirect ? "OGCIR001" : "OGCMR001");
+    struct compute_host_retired_receipt retired = {.held = rendered_compute_receipt(f, indirect)};
     retired.status = live_u32(f);
     retired.irq = live_u32(f);
     retired.irq_asserted = live_u32(f);
     retired.external_drained = live_u32(f);
     live_end(f);
     int32_t status;
-    live_require(!compute_host_observe_retired(compute, &retired) &&
+    live_require(!(indirect ? compute_host_observe_indirect_retired(compute, &retired, 0) :
+                             compute_host_observe_retired(compute, &retired)) &&
         !compute_host_completion_status(compute, &status) && status == 1, "compute attachment retirement");
     return status;
 }
@@ -724,9 +749,9 @@ static void native_begin_compute_cleanup(void)
     live_end(f);
 }
 
-void native_compute_job_end_cleanup(struct compute_host_session *compute)
+void native_compute_job_end_cleanup(struct compute_host_session *compute, bool indirect)
 {
-    live_require(!compute_host_finish_observed(compute) &&
+    live_require(!(indirect ? compute_host_finish_indirect_observed(compute, 0) : compute_host_finish_observed(compute)) &&
         !compute_host_end_cleanup(compute), "compute job cleanup");
     FILE *f = live_wait("FINAL_RESPONSE");
     live_magic(f, "OGCMOK01");
@@ -747,10 +772,10 @@ void native_compute_job_begin_cleanup(struct compute_host_session *compute, cons
     live_require(!compute_host_begin_cleanup(compute, directory), "begin compute job cleanup");
 }
 
-void native_compute_job_finish(struct compute_host_session *compute, const char *directory)
+void native_compute_job_finish(struct compute_host_session *compute, const char *directory, bool indirect)
 {
     native_compute_job_begin_cleanup(compute, directory);
-    native_compute_job_end_cleanup(compute);
+    native_compute_job_end_cleanup(compute, indirect);
 }
 
 #ifdef OPENGPU_TEST_GPU_INDIRECT_DRAW
@@ -789,7 +814,7 @@ void native_indirect_arguments_import(struct compute_host_session *compute, cons
 void native_indirect_compute_finish(struct compute_host_session *compute, const char *directory)
 {
     live_set_directory(directory);
-    native_compute_job_end_cleanup(compute);
+    native_compute_job_end_cleanup(compute, false);
 }
 #endif
 

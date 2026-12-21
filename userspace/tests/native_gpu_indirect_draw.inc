@@ -172,7 +172,7 @@ static int capture_gpu_indirect_job(unsigned handle, int *status)
         _Exit(0);
     }
     native_indirect_arguments_ready(gpu_indirect.host, gpu_indirect.directory, gpu_indirect.arguments);
-    *status = native_compute_job_retire(gpu_indirect.host, gpu_indirect.directory);
+    *status = native_compute_job_retire(gpu_indirect.host, gpu_indirect.directory, false);
     native_indirect_arguments_import(gpu_indirect.host, gpu_indirect.directory);
     return 0;
 }
