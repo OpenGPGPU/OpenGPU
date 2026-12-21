@@ -173,20 +173,21 @@ done
 
 The [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
 also accepts a GLES 3.1 dispatch with the private Gallium fetch control.
-The strict offset and bounded fetch cases both passed Mesa submission
-preflight on modeled discovery with pending fences. The bounded case
+The strict offset and bounded fetch cases passed two-CU Verilator replay
+in 16,311 and 15,741 service cycles respectively. Both checked original
+output, guards, retirement and cleanup. The bounded case
 uses a 65,536-texel RGB32UI view with nonzero texels immediately outside
-each end. The device check expects red values 11, 37, 0 and 0 for
-coordinates 0, 65535, -1 and 65536, verifies the protected GXR2 policy,
-and checks the size, gather results and surrounding memory. This control
+each end. The device returned red values 11, 37, 0 and 0 for
+coordinates 0, 65535, -1 and 65536. The replay also verified the protected
+GXR2 policy, size, gather results and surrounding memory. This control
 does not enable a public robust context.
 
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds --dut "$DUT" --public-gles31-compute-offset --timeout 10800
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-compute-bounded --timeout 10800
 ```
-
 
 GCR1 bit 26 advertises bounded integer fetches from captured shader operands.
 `EmitGpuTop --compute-texel-fetch-bounds` requires `--compute-resources`.
