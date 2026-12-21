@@ -259,6 +259,21 @@ class GpuComputeUnitImageSpec extends AnyFlatSpec {
         }
         assert(t.requests.exists(_._1 == 6) == translated)
 
+        val dimensions = Vector(normal.head) ++ setup.take(4) ++ Vector(
+          image(27, pair = 1, rd = 10, vs1 = 2, vs2 = 3),
+          image(27, pair = 2, rd = 11, vs1 = 2, vs2 = 3),
+          cease
+        )
+        t.launch(program = dimensions, threads = 4)
+        t.finish(success = true)
+        assert(
+          t.writes.map { case (_, vd, words) => (vd, words) } ==
+            Vector(10 -> Vector.fill(4)(BigInt(8)), 11 -> Vector.fill(4)(BigInt(1)))
+        )
+        assert(!t.requests.exists { case (_, address, write) =>
+          write || (address >= t.texelPage && address < t.texelPage + 4096)
+        })
+
         t.launch(allowed = false, threads = 4)
         t.finish(success = false, fault = Some((BigInt(t.pc + 5 * 4), BigInt(2), setup(4))))
         assert(!t.requests.exists(_._1 >= 4) && t.writes.isEmpty)
