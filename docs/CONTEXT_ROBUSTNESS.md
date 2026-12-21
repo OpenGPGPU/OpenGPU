@@ -329,6 +329,20 @@ for mode in reset timeout geometry; do
 done
 python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
-OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_mmio_capture.py
 python3 -B scripts/test_unified_completion_race.py
+python3 -B scripts/test_gallium_resource_shapes.py
+```
+
+The Linux host check passed with the C MMIO fixture and the C++ capture
+parser both built with `-fsanitize=address,undefined -fno-omit-frame-pointer`.
+It exercises the production timeout callbacks with simulated workqueue
+dispatch and checks the recorded register accesses. The standalone
+`native_joint_geometry_live_kernel.c` check here is syntax-only. The live
+Mesa replay compiles its host bridge with both sanitizers and disables
+leak detection. Neither test instruments the GPU shader code or RTL.
+
+```sh
+OPENGPU_TEST_SANITIZERS=1 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
