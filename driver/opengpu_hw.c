@@ -150,28 +150,31 @@ void opengpu_hw_get_fault(struct opengpu_device *gpu,
  * refused with -EBUSY until that acknowledgement arrives; if it never does
  * (a hung engine or lower memory), the drain is abandoned and the device is
  * marked wedged so unified submissions fail with -EIO until it is reloaded.
+ *
+ * Called under fence_lock before another abort can claim the drain.
+ * The primary may already have retired, leaving only the compute companion.
  */
-static void opengpu_hw_unified_reset_request(struct opengpu_device *gpu, u64 owner_cookie)
+static void opengpu_hw_unified_reset_request_locked(struct opengpu_device *gpu,
+                                                    u64 owner_cookie, u32 id, u32 opcode)
 {
-    unsigned long flags;
-
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_RESET))
         return;
 
-    spin_lock_irqsave(&gpu->hw.fence_lock, flags);
-    if (!gpu->hw.reset_pending)
+    if (!gpu->hw.reset_pending) {
         gpu->hw.reset_owner_cookie = owner_cookie;
-    WRITE_ONCE(gpu->hw.reset_pending, true);
-    opengpu_reg_write(gpu, GPU_REG_UCMD_RESET, GPU_UCMD_RESET_REQUEST);
-    /* Abort disables the IRQ; re-enable it so the drain acknowledgement is
-     * delivered, and keep the progress poll running because emulated models
-     * only advance while the host touches device registers. */
+        gpu->hw.reset_command_id = id;
+        gpu->hw.reset_opcode = opcode;
+        WRITE_ONCE(gpu->hw.reset_pending, true);
+        opengpu_reg_write(gpu, GPU_REG_UCMD_RESET, GPU_UCMD_RESET_REQUEST);
+        mod_delayed_work(system_dfl_wq, &gpu->hw.reset_work,
+                         msecs_to_jiffies(OPENGPU_RESET_WAIT_MS));
+    }
+    /* A repeated abort masks IRQs and cancels polling. Restore both without
+     * restarting the drain or extending its deadline. Emulated devices may
+     * advance only while the host touches device registers. */
     opengpu_reg_write(gpu, GPU_REG_IRQ, GPU_IRQ_ENABLE);
-    mod_delayed_work(system_dfl_wq, &gpu->hw.reset_work,
-                     msecs_to_jiffies(OPENGPU_RESET_WAIT_MS));
     mod_delayed_work(system_dfl_wq, &gpu->hw.poll_work,
                      msecs_to_jiffies(OPENGPU_HW_POLL_INTERVAL_MS));
-    spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
 }
 
 /* True while a requested reset is still draining; clears the request once the
@@ -217,8 +220,8 @@ static void opengpu_reset_work(struct work_struct *work)
         opengpu_hw_record_fault_locked(
             gpu, -EIO,
             OPENGPU_FAULT_RESET_ISSUED | OPENGPU_FAULT_RESET_TIMEOUT,
-            gpu->hw.unified_command_id, gpu->hw.unified_opcode,
-            gpu->hw.unified_command_id, gpu->hw.unified_opcode,
+            gpu->hw.reset_command_id, gpu->hw.reset_opcode,
+            gpu->hw.reset_command_id, gpu->hw.reset_opcode,
             status, 0, 0, gpu->hw.reset_owner_cookie);
         WRITE_ONCE(gpu->hw.wedged, true);
     }
@@ -395,6 +398,7 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
 {
     struct dma_fence *unified, *companion;
     unsigned long unified_flags;
+    u32 id = 0, opcode = 0;
     u64 owner_cookie = 0;
 
     /* Exclude a completion from arming new delayed work after cancellation. */
@@ -417,8 +421,9 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
     gpu->hw.joint_geometry_pending_completion = NULL;
     if (unified || companion) {
         u32 fault_flags = OPENGPU_FAULT_ABORTED;
-        u32 id = unified ? gpu->hw.unified_command_id : gpu->hw.companion_command_id;
-        u32 opcode = unified ? gpu->hw.unified_opcode : GPU_UCMD_OP_KERNEL;
+
+        id = unified ? gpu->hw.unified_command_id : gpu->hw.companion_command_id;
+        opcode = unified ? gpu->hw.unified_opcode : GPU_UCMD_OP_KERNEL;
 
         owner_cookie = gpu->hw.unified_owner_cookie;
         if (error == -ETIMEDOUT)
@@ -443,13 +448,13 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
     if ((unified || companion) && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
                     GPU_UCMD_STATUS_COMPLETION))
         opengpu_reg_write(gpu, GPU_REG_UCMD_COMPLETION_POP, 1);
+    opengpu_hw_unified_reset_request_locked(gpu, owner_cookie, id, opcode);
     spin_unlock_irqrestore(&gpu->hw.fence_lock, unified_flags);
     if (unified)
         dma_fence_put(unified);
     if (companion)
         dma_fence_put(companion);
 
-    opengpu_hw_unified_reset_request(gpu, owner_cookie);
     opengpu_hw_complete(gpu, error ?: -ECANCELED);
     spin_lock_irqsave(&gpu->hw.fence_lock, unified_flags);
     gpu->hw.aborting--;
@@ -500,12 +505,10 @@ static void opengpu_timeout_work(struct work_struct *work)
             dma_fence_set_error(companion, -ETIMEDOUT);
             dma_fence_signal_locked(companion);
         }
+        opengpu_hw_unified_reset_request_locked(gpu, owner_cookie, id, opcode);
     }
     spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
     if (fence || companion) {
-        /* The timed-out command may still be executing, so recover the
-         * command path before the next submission. */
-        opengpu_hw_unified_reset_request(gpu, owner_cookie);
         if (fence)
             dma_fence_put(fence);
         if (companion)

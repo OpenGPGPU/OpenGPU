@@ -64,7 +64,7 @@ def write_bodies(out, compute_stage=False, full_profile=None):
         'fault_record': 'static void opengpu_hw_record_fault_locked(',
         'job_id': 'static u32 opengpu_next_job_id(',
         'reset_pending': 'static bool opengpu_hw_unified_reset_pending(',
-        'reset_request': 'static void opengpu_hw_unified_reset_request(',
+        'reset_request': 'static void opengpu_hw_unified_reset_request_locked(',
         'complete': 'static void opengpu_hw_complete(',
         'reset_notify': 'static void opengpu_hw_notify_context_reset_locked(',
         'abort': 'void opengpu_hw_abort(',

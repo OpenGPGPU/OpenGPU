@@ -23,6 +23,9 @@ typedef uint64_t u64;
 #define spin_unlock_irqrestore(lock,flags) do { (void)(flags); pthread_mutex_unlock(lock); } while (0)
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define to_delayed_work(w) (w)
+#include "snapshot.inc"
+#define WRITE_ONCE(field, value) ((field) = (value))
+#define dev_info(...) ((void)0)
 #define dev_err(...) ((void)0)
 struct dma_fence { int signals, error, puts; };
 struct work_struct { int unused; };
@@ -42,7 +45,10 @@ struct opengpu_hw {
     u32 unified_command_id, unified_opcode;
     u32 unified_completion_delay_ms, active_completion_delay_ms;
     unsigned int aborting;
-    bool reset_pending;
+    bool reset_pending, wedged;
+    u64 reset_owner_cookie;
+    u32 reset_command_id, reset_opcode;
+    int reset_work;
     struct opengpu_vm *reset_contexts;
     u64 unified_expected_bytes, unified_owner_cookie;
     void *native_pending_owner;
@@ -51,14 +57,7 @@ struct opengpu_hw {
     u32 joint_geometry_context, joint_geometry_pass, joint_geometry_generation;
     struct { bool available; } native_sources;
     u32 native_context, native_pass, native_generation;
-    struct {
-        bool native_valid;
-        struct opengpu_native_completion native;
-        bool tessellation_valid;
-        struct opengpu_tessellation_completion tessellation;
-        bool joint_geometry_valid;
-        struct opengpu_tessellation_joint_geometry_completion joint_geometry;
-    } last_fault;
+    struct opengpu_fault_snapshot last_fault;
     int timeout_work, completion_work, poll_work;
 };
 struct opengpu_device {
@@ -67,8 +66,7 @@ struct opengpu_device {
     atomic_int slot, pops, reads_after_pop, status_observers, doorbells, resets;
     u32 completion_override;
     u64 completion_data;
-    u32 recorded_fault_flags;
-    u64 recorded_owner_cookie, requested_owner_cookie;
+    bool reset_busy, irq_enabled;
     u32 words[12], native_words[12];
     unsigned native_reads;
     u32 joint_words[16], joint_profile[4];
@@ -92,7 +90,7 @@ static u32 opengpu_reg_read(struct opengpu_device *g, u32 reg)
         /* Give the other caller a chance to observe the same held slot. */
         for (int i = 0; i < 50 && atomic_load(&g->status_observers) < 2; i++)
             nanosleep(&delay, NULL);
-        return present ? GPU_UCMD_STATUS_COMPLETION : 0;
+        return g->reset_busy ? GPU_UCMD_STATUS_RESET_BUSY : present ? GPU_UCMD_STATUS_COMPLETION : 0;
     }
     if (reg == GPU_REG_UCMD_COMPLETION)
         return g->completion_override ? g->completion_override :
@@ -147,8 +145,15 @@ static u32 opengpu_reg_read(struct opengpu_device *g, u32 reg)
 static u32 opengpu_mmio_read_callback(void *g, u32 reg) { return opengpu_reg_read(g, reg); }
 static void opengpu_reg_write(struct opengpu_device *g, u32 reg, u32 value)
 {
-    if (reg == GPU_REG_IRQ)
+    if (reg == GPU_REG_IRQ) {
+        g->irq_enabled = !!(value & GPU_IRQ_ENABLE);
         return;
+    }
+    if (reg == GPU_REG_UCMD_RESET) {
+        assert(value == GPU_UCMD_RESET_REQUEST && g->hw.aborting && g->hw.reset_pending);
+        atomic_fetch_add(&g->resets, 1);
+        return;
+    }
     if (reg == GPU_REG_UCMD_SUBMIT) {
         assert(value == 1);
         assert(__atomic_load_n(&g->hw.timeout_work, __ATOMIC_SEQ_CST) == OPENGPU_DRAW_WAIT_MS);
@@ -165,18 +170,6 @@ static int opengpu_hw_unified_result_error(u32 opcode, u32 status)
 {
     (void)opcode;
     return status ? -EIO : 0;
-}
-static void opengpu_hw_record_fault_locked(struct opengpu_device *g, int error,
-    u32 flags, u32 actual_id, u32 opcode, u32 expected_id, u32 expected_opcode,
-    u32 status, u64 processed, u64 expected, u64 owner_cookie)
-{
-    (void)error; (void)actual_id; (void)opcode; (void)expected_id;
-    (void)expected_opcode; (void)status; (void)processed; (void)expected;
-    g->recorded_owner_cookie = owner_cookie;
-    g->hw.last_fault.tessellation_valid = false;
-    g->hw.last_fault.native_valid = false;
-    g->hw.last_fault.joint_geometry_valid = false;
-    g->recorded_fault_flags = flags;
 }
 static void dma_fence_set_error(struct dma_fence *f, int error) { f->error = error; }
 static void dma_fence_signal_locked(struct dma_fence *f) { f->signals++; }
@@ -197,12 +190,6 @@ static void mod_delayed_work(void *queue, int *work, u32 delay)
 {
     (void)queue;
     __atomic_store_n(work, (int)delay, __ATOMIC_SEQ_CST);
-}
-static void opengpu_hw_unified_reset_request(struct opengpu_device *g, u64 owner_cookie)
-{
-    g->requested_owner_cookie = owner_cookie;
-    assert(g->hw.aborting);
-    atomic_fetch_add(&g->resets, 1);
 }
 #include "drain_under_test.inc"
 
@@ -294,7 +281,7 @@ static void test_joint_completion(void)
                 result.resolved_bytes == ((19ull << 32) | 18));
         } else {
             assert(g.joint_reads == (mode == 4 || mode == 6 ? 12u : mode == 5 ? 1u : 0u));
-            assert(g.recorded_fault_flags & OPENGPU_FAULT_BYTES_MISMATCH);
+            assert(g.hw.last_fault.flags & OPENGPU_FAULT_BYTES_MISMATCH);
         }
         assert(!g.hw.last_fault.tessellation_valid && !g.hw.last_fault.native_valid);
         assert(!pthread_mutex_destroy(&g.hw.fence_lock));
@@ -344,8 +331,8 @@ static void test_pair_fault_order(void)
                 17u | (7u << 8) | (1u << 16) | (3u << 11);
             atomic_store(&g.slot, 1);
             assert(opengpu_hw_unified_drain(&g));
-            assert(g.recorded_fault_flags == OPENGPU_FAULT_COMPLETION_ERROR);
-            assert(g.recorded_owner_cookie == owner.owner_cookie);
+            assert(g.hw.last_fault.flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR));
+            assert(g.hw.last_fault.owner_cookie == owner.owner_cookie);
             assert(fences[index].error == -EIO && fences[index].signals == 1);
             assert(fences[!index].signals == step && g.hw.timeout_work == (step ? 0 : 100));
             assert(!atomic_load(&g.resets) && !owner.reset_lost && !peer.reset_lost);
@@ -368,11 +355,27 @@ static void test_pair_fault_order(void)
         if (action == BOTH_FAULT) {
             assert(!owner.reset_lost && !peer.reset_lost && !owner.reset_status && !peer.reset_status);
         } else {
-            assert(g.requested_owner_cookie == owner.owner_cookie && owner.reset_lost && peer.reset_lost);
+            assert(g.hw.reset_owner_cookie == owner.owner_cookie && owner.reset_lost && peer.reset_lost);
             assert(owner.reset_status == (action == ADMIN_ABORT ? OPENGPU_CONTEXT_RESET_UNKNOWN :
                                           OPENGPU_CONTEXT_RESET_GUILTY));
             assert(peer.reset_status == (action == ADMIN_ABORT ? OPENGPU_CONTEXT_RESET_UNKNOWN :
                                          OPENGPU_CONTEXT_RESET_INNOCENT));
+        }
+        if (action != BOTH_FAULT) {
+            /* Acknowledgement via either the poller or the deadline worker
+             * must preserve the abort diagnostic, even with a stale callback. */
+            const u64 sequence = g.hw.last_fault.sequence;
+            assert(g.hw.reset_pending && !g.hw.wedged);
+            if (first) {
+                assert(!opengpu_hw_unified_reset_pending(&g));
+                assert(!g.hw.reset_work);
+            } else {
+                opengpu_reset_work((struct work_struct *)&g.hw.reset_work);
+            }
+            assert(!g.hw.reset_pending && !g.hw.wedged);
+            g.reset_busy = true;
+            opengpu_reset_work((struct work_struct *)&g.hw.reset_work);
+            assert(!g.hw.wedged && g.hw.last_fault.sequence == sequence);
         }
         assert(!pthread_mutex_destroy(&g.hw.fence_lock));
     }
@@ -420,12 +423,39 @@ static void test_pair_reset(void)
         assert(geometry.signals == 1 && geometry.puts == 1 && geometry.error == (geometry_done ? 0 : error));
         assert(compute.signals == 1 && compute.puts == 1 && compute.error == (compute_done ? 0 : error));
         assert(atomic_load(&g.resets) == 1 && !g.hw.aborting);
-        assert(g.recorded_owner_cookie == owner.owner_cookie && g.requested_owner_cookie == owner.owner_cookie);
+        assert(g.hw.last_fault.owner_cookie == owner.owner_cookie && g.hw.reset_owner_cookie == owner.owner_cookie);
         assert(owner.reset_lost && peer.reset_lost);
         assert(owner.reset_status == (error == -ETIMEDOUT ? OPENGPU_CONTEXT_RESET_GUILTY :
                                      OPENGPU_CONTEXT_RESET_UNKNOWN));
         assert(peer.reset_status == (error == -ETIMEDOUT ? OPENGPU_CONTEXT_RESET_INNOCENT :
                                     OPENGPU_CONTEXT_RESET_UNKNOWN));
+        const struct opengpu_fault_snapshot *fault = &g.hw.last_fault;
+        const u32 id = geometry_done ? 18 : 17;
+        const u32 opcode = geometry_done ? GPU_UCMD_OP_KERNEL : GPU_UCMD_OP_TESSELLATION;
+        assert(fault->command_id == id && fault->opcode == opcode && fault->error == error);
+        assert(g.hw.reset_pending && g.hw.reset_work == OPENGPU_RESET_WAIT_MS);
+        g.reset_busy = true;
+        assert(opengpu_hw_unified_reset_pending(&g));
+        /* A second abort with no remaining fences has no owner. It must
+         * not replace the original request or reissue a consumed cause. */
+        owner.reset_status = 0;
+        g.hw.reset_work = 1; /* one tick remaining */
+        opengpu_hw_abort(&g, -ECANCELED);
+        assert(atomic_load(&g.resets) == 1 && g.hw.reset_work == 1);
+        assert(g.irq_enabled && g.hw.poll_work == OPENGPU_HW_POLL_INTERVAL_MS);
+        assert(!owner.reset_status && owner.reset_lost && peer.reset_lost);
+        assert(peer.reset_status == (error == -ETIMEDOUT ? OPENGPU_CONTEXT_RESET_INNOCENT :
+                                    OPENGPU_CONTEXT_RESET_UNKNOWN));
+        opengpu_reset_work((struct work_struct *)&g.hw.reset_work);
+        assert(!g.hw.reset_pending && g.hw.wedged && fault->error == -EIO);
+        assert(fault->sequence == 2 && fault->owner_cookie == owner.owner_cookie);
+        assert(fault->command_id == id && fault->expected_command_id == id);
+        assert(fault->opcode == opcode && fault->expected_opcode == opcode);
+        assert(fault->status == GPU_UCMD_STATUS_RESET_BUSY);
+        opengpu_reset_work((struct work_struct *)&g.hw.reset_work);
+        assert(fault->sequence == 2 && !owner.reset_status && g.hw.wedged);
+        assert(geometry.signals == 1 && compute.signals == 1);
+        assert(fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_RESET_ISSUED | OPENGPU_FAULT_RESET_TIMEOUT));
         assert(!pthread_mutex_destroy(&g.hw.fence_lock));
     }
 }
@@ -491,7 +521,7 @@ static void test_geometry_completion(void)
             unsigned reads = mode == 3 || mode == 7 || mode == 10 || mode == 11 ? 0u :
                 mode == 5 ? 1u : 46u;
             assert(g.geometry_reads == reads);
-            assert(g.recorded_fault_flags & OPENGPU_FAULT_BYTES_MISMATCH);
+            assert(g.hw.last_fault.flags & OPENGPU_FAULT_BYTES_MISMATCH);
         }
         assert(g.hw.last_fault.joint_geometry_valid == (mode == 1 || mode == 2));
         assert(!pthread_mutex_destroy(&g.hw.fence_lock));
@@ -522,7 +552,7 @@ static void test_geometry_cleanup(void)
         assert(fence.signals == 1 && fence.puts == 1);
         assert(fence.error == (timeout ? -ETIMEDOUT : -ECANCELED));
         assert(atomic_load(&g.pops) == (timeout ? 0 : 1));
-        assert(atomic_load(&g.resets) == 1);
+        assert(!atomic_load(&g.resets) && !g.hw.reset_pending);
         assert(!pthread_mutex_destroy(&g.hw.fence_lock));
     }
     {
@@ -618,7 +648,7 @@ int main(void)
         assert(opengpu_hw_unified_drain(&g));
         bool success = scenario == 0 || scenario == 8 || scenario == 10;
         if (f.error != (success ? 0 : -EIO) || f.signals != 1 || f.puts != 1)
-            fprintf(stderr,"native scenario=%u error=%d flags=%u reads=%u signals=%d puts=%d\n",scenario,f.error,g.recorded_fault_flags,g.native_reads,f.signals,f.puts);
+            fprintf(stderr,"native scenario=%u error=%d flags=%u reads=%u signals=%d puts=%d\n",scenario,f.error,g.hw.last_fault.flags,g.native_reads,f.signals,f.puts);
         assert(f.error == (success ? 0 : -EIO) && f.signals == 1 && f.puts == 1);
         unsigned reads = scenario == 1 || scenario == 2 || scenario == 4 || scenario == 6 ||
             scenario == 7 || scenario == 8 ? 0 : 12;
@@ -645,7 +675,7 @@ int main(void)
             assert(opengpu_hw_unified_drain(&g));
             assert(f.signals == 1 && f.puts == 1);
             assert(f.error == (i < 3 ? 0 : -EIO));
-            assert(!!(g.recorded_fault_flags & OPENGPU_FAULT_BYTES_MISMATCH) == (i >= 3));
+            assert(!!(g.hw.last_fault.flags & OPENGPU_FAULT_BYTES_MISMATCH) == (i >= 3));
             assert(pthread_mutex_destroy(&g.hw.fence_lock) == 0);
         }
     }
@@ -658,7 +688,7 @@ int main(void)
         g.completion_override = 17u | (GPU_UCMD_OP_COPY << 8) | (1u << 15);
         g.completion_data = 63; atomic_store(&g.slot, 1);
         assert(opengpu_hw_unified_drain(&g) && f.error == -EIO);
-        assert(g.recorded_fault_flags & OPENGPU_FAULT_BYTES_MISMATCH);
+        assert(g.hw.last_fault.flags & OPENGPU_FAULT_BYTES_MISMATCH);
         assert(pthread_mutex_destroy(&g.hw.fence_lock) == 0);
     }
     {
@@ -806,7 +836,7 @@ int main(void)
             fprintf(stderr, "FAIL i=%d pops=%d reads_after_pop=%d signals=%d puts=%d geometry=%d valid=%d reads=%u flags=%u error=%d results=%d,%d\n",
                 i, atomic_load(&g.pops), atomic_load(&g.reads_after_pop), f.signals,
                 f.puts, g.hw.last_fault.joint_geometry_valid, geometry_result.valid,
-                g.geometry_reads, g.recorded_fault_flags, f.error, x.result, y.result);
+                g.geometry_reads, g.hw.last_fault.flags, f.error, x.result, y.result);
             return 1;
         }
         assert(pthread_mutex_destroy(&g.hw.fence_lock) == 0);

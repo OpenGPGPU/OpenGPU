@@ -93,6 +93,7 @@ struct opengpu_device {
         struct opengpu_private_snapshot *feedback_owner;
         unsigned fence_lock;
         u64 unified_owner_cookie, reset_owner_cookie;
+        u32 reset_command_id, reset_opcode;
         struct opengpu_vm *reset_contexts;
 #ifdef OPENGPU_MMU_TEST_HW_EXTRA
         OPENGPU_MMU_TEST_HW_EXTRA
