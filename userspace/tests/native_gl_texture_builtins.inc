@@ -112,7 +112,7 @@ static int public_geometry_parameter(unsigned param, uint64_t *value)
 }
 
 static struct st_context_iface *public_texture_context_ex(struct st_manager *manager, const char *path,
-    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32, bool notify)
+    const char *directory, int (*submit)(unsigned long, void *), bool desktop, bool es32, bool notify, bool robust)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
@@ -125,6 +125,8 @@ static struct st_context_iface *public_texture_context_ex(struct st_manager *man
                                         .major = desktop ? 1 : (es32 ? 3 : 2),
                                         .minor = desktop ? 0 : (es32 ? 2 : 0),
                                         .flags = notify ? ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED : 0};
+    if (robust)
+        attribs.flags |= ST_CONTEXT_FLAG_ROBUST_ACCESS;
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *context = st_api_create_context(manager, &attribs, &error, NULL);
     assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
@@ -142,7 +144,7 @@ static struct st_context_iface *public_texture_context_ex(struct st_manager *man
 static struct st_context_iface *public_texture_context(struct st_manager *manager, const char *path,
     const char *directory, int (*submit)(unsigned long, void *), bool desktop)
 {
-    return public_texture_context_ex(manager, path, directory, submit, desktop, false, false);
+    return public_texture_context_ex(manager, path, directory, submit, desktop, false, false, false);
 }
 
 static void close_public_texture_context(struct st_manager *manager, struct st_context_iface *context)
@@ -1848,7 +1850,7 @@ static int public_multisample_texture(const char *graphics_profile, const char *
     if (copy)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_multisample_texture, false, copy, false);
+                                                                submit_public_es31_multisample_texture, false, copy, false, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, copy ? 2 : 1);
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
@@ -2625,7 +2627,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     struct st_manager manager;
     setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_geometry_draw, false, true, cancel);
+                                                                submit_public_es31_geometry_draw, false, true, cancel, false);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     struct st_context_iface *peer = NULL;
@@ -5523,7 +5525,7 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     if (es32)
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_fragment_draw, false, es32, false);
+                                                                submit_public_fragment_draw, false, es32, false, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, es32 ? 2 : 1);
 
