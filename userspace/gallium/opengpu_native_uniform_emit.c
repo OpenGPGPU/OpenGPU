@@ -1085,8 +1085,8 @@ static int observe_sample_components(const struct tgsi_token *tokens, uint8_t *o
 
 /* All sources have been copied to scratch before commit_result. On
  * exhaustion, scan the validated straight-line buffer program for reads
- * before the next write of each component. Count every source swizzle,
- * including coordinates and stores whose masks differ from their inputs.
+ * before the next write of each component. Use the consumed
+ * swizzles for moves and 2D coordinates, conservatively keep the rest.
  * These packets admit neither texture offsets nor indirect TEMP indices. */
 static unsigned reuse_fragment_temp(struct build *b, unsigned dst, unsigned mask)
 {
@@ -1103,8 +1103,14 @@ static unsigned reuse_fragment_temp(struct build *b, unsigned dst, unsigned mask
             if (src->File != TGSI_FILE_TEMPORARY) continue;
             const unsigned index = src->Index;
             if (index >= 32) return 0;
-            const unsigned reads = (1u << src->SwizzleX) | (1u << src->SwizzleY) |
-                                   (1u << src->SwizzleZ) | (1u << src->SwizzleW);
+            const unsigned op = in->Instruction.Opcode;
+            unsigned channels = op == TGSI_OPCODE_MOV ? in->Dst[0].Register.WriteMask : 15u;
+            if (in->Instruction.Memory && in->Memory.Texture == TGSI_TEXTURE_2D &&
+                ((op == TGSI_OPCODE_LOAD && i == 1) || (op == TGSI_OPCODE_STORE && i == 0)))
+                channels = 3;
+            unsigned reads = 0;
+            for (unsigned c = 0; c < 4; ++c)
+                if (channels & (1u << c)) reads |= 1u << source_component(src, c);
             live[index] |= reads & ~written[index];
         }
         const struct tgsi_dst_register *out = &in->Dst[0].Register;
