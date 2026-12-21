@@ -157,6 +157,13 @@ with `-EIO`, `RESET_TIMEOUT` and the original command identity. The device
 remained wedged. A repeated callback did not re-signal either fence or
 restore a consumed notification. This covers Linux state transitions only.
 
+A two-thread regression paused a dequeued deadline callback before it
+acquired the fence lock. The poller acknowledged that drain and a new VM
+timed out. The old callback left the new deadline armed without reading
+MMIO or changing the fault snapshot. Only the new callback checked
+RESET_BUSY. A cleared bit completed recovery and a held bit recorded
+the new VM's command and wedged the device. Both fences signalled once.
+
 Run `python3 -B scripts/test_unified_completion_race.py`. For the Linux
 ASan and UBSan run, set `OPENGPU_TEST_SANITIZERS=1`.
 
