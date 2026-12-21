@@ -209,29 +209,55 @@ python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
 
 ## Combined resource contexts
 
-On the combined GSS7/GJP6 model Gallium requires the ES 3.1 buffer
-texture path, the saved sample limits and current kernel support for
-vertex attributes, graphics uniform blocks, graphics texel fetches,
-fragment buffers, compute buffers and compute texel fetches. With any
-one query withheld the screen withdrew the capability and rejected
-robust context creation with `EOPNOTSUPP`. All six private setters
-rejected attempts to weaken a robust context with `EPERM`.
+Mesa forwards robust requests to Gallium independently of the stronger
+`GL_KHR_robust_buffer_access_behavior` extension, which remains absent.
+Before allocating a device context, Gallium requires support for vertex
+attributes, graphics uniform blocks, graphics texel fetches, fragment
+buffers, compute buffers and compute texel fetches. A missing capability
+returns `EOPNOTSUPP`, translated to `ST_CONTEXT_ERROR_BAD_FLAG` by the
+pinned state tracker. Private setters reject downgrades with `EPERM`.
 
-GLES 3.1 enumerated `GL_KHR_robust_buffer_access_behavior`. A context
-created with `ST_CONTEXT_FLAG_ROBUST_ACCESS` reported true for
-`GL_CONTEXT_ROBUST_ACCESS_KHR` and selected both compute policies in
-the [device replay](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches).
-The resource preflight checked all six stages, including four fragment
-and four compute image uniforms. Explicit GLES 3.2 checked robust and
-ordinary context flags on the same screen with modeled reset events.
-Public graphics execution and other shader resource classes still need
-separate device checks.
+The combined GSS7/GJP6 preflight created ordinary, robust and ordinary
+GLES 3.2 contexts on one screen. Both the robust access bit and
+`GL_CONTEXT_ROBUST_ACCESS_KHR` followed the request, as did the graphics
+submission flags. The separate reset test checked notification strategy
+and modeled causes. The GLES 3.1 boolean query requires
+`GL_KHR_robustness`, so the [compute test](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches)
+also checks the submitted policies and captured commands directly.
+
+Linux ASan/UBSan tests withheld each capability in turn. The 4×4 draw
+retained the 43-byte vertex and 12-byte counter views. Removing a
+graphics capability prevented submission. A reused compute context
+rechecked buffer support before rebinding. Restoring support allowed
+an indirect retry. In the pinned Mesa environment run
+
+```sh
+python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/graphics --native-kernel-root "$PWD"
+python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --sanitize --build /tmp/textures
+```
 
 Use the [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches).
 
 ```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles32-resource-bounds-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds --public-gles31-resource-limits-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds --public-gles32-robust-api-preflight
+```
+
+### Robust fragment storage draw
+
+A public GLES 3.2 draw on the combined two-CU Verilator model bound
+16 bytes of a reflected 32-byte SSBO. Four fragments in a 2×2 frame
+atomically added 599 to the first word. Counter tickets 0 through 2
+selected in-range stores of the prior sums. Ticket 3 selected the first
+word outside the binding, which retained `0xa5a5a5a5`. Original pages,
+private limits, pixel values, counter, Mesa readback and cleanup passed.
+The oracle tests permute sums and tickets independently and reject
+changes to the guard.
+
+```sh
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles32-robust-fragment-buffers --timeout 10800
 ```
 
 ## Reset delivery from a cancelled patch
