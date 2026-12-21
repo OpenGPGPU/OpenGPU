@@ -88,7 +88,26 @@ def image_contents(binding):
                                 for p in range(16) for c in range(4)))
 
 
-def fragment_image_views(initial, space, writable, root, views):
+def check_image_neighbors(page, binding):
+    """Level zero ends at byte 1024 and level two starts at byte 1280."""
+    for offset, width, seed in ((0, 8, 0x42000000), (1280, 2, 0x63000000)):
+        pitch = max(64, width * 16)
+        for y in range(width):
+            row = offset + y * pitch
+            expected = tuple(seed + (binding << 16) + ((y * width + x) << 8) + c
+                             for x in range(width) for c in range(4))
+            require(struct.unpack_from(f'<{4 * width}I', page, row) == expected,
+                    'wrong original neighboring image level')
+
+
+def check_image_operations(program, *, robust):
+    operations = [word >> 26 for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
+    # Three source reads and one destination store, plus the missed coordinates.
+    require((operations.count(9), operations.count(10)) == ((7, 5) if robust else (4, 2)),
+            'missing fragment image load or store')
+
+
+def fragment_image_views(initial, space, writable, root, views, *, robust=False):
     """Match the immutable GIR1 table to independently identified source GEMs."""
     require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
     table = root + 64
@@ -108,6 +127,8 @@ def fragment_image_views(initial, space, writable, root, views):
         data = initial.read(page + 1024, 256)
         require(data in contents, 'wrong original fragment image contents')
         binding = contents.index(data)
+        if robust:
+            check_image_neighbors(initial.read(page, size), binding)
         require(binding not in pages, 'repeated original fragment image binding')
         pages[binding] = page
         write = binding == 1
@@ -146,8 +167,9 @@ def verify_robust_buffers(initial, returned, description, programs, capture_data
                         images=False, robust=True)
 
 
-def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile):
-    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile, images=True)
+def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile, *, robust=False):
+    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile,
+                        images=True, robust=robust)
 
 
 def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images, robust=False):
@@ -168,13 +190,15 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
         'fragment.identity.context', 'fragment.identity.pass', 'fragment.identity.generation')) ==
         (4, 0, 1, 1, 0, 0, 1 if images else 2, *GALLIUM_SAMPLE_IDENTITY), 'wrong typed fragment resource state')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
-    if robust:
+    short_buffers = robust and not images
+    if short_buffers:
         vertices = struct.pack('<12i', -1, -1, 0, 0, 3, -1, 0, 0, -1, 3, 0x010101, 0)[:43]
+    if robust:
         require(vertex('INPUT_VERSION') == 0x82, 'missing bounded input-v2 vertex policy')
     public_gl_draw_inputs(initial, space, writable, description, programs, vertex,
                           field(state, catalog, 'fragment.shaderPc'), vertices, vertex_offset=0,
-                          attr_format=13 if robust else 0, short_vertex_bytes=5 if robust else 0)
-    if robust:
+                          attr_format=13 if short_buffers else 0, short_vertex_bytes=5 if short_buffers else 0)
+    if short_buffers:
         uniform = field(state, catalog, 'fragment.uniforms.address')
         table = uniform + 64
         end = table + 24 * 64
@@ -188,13 +212,8 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
                 'short fragment block lost its read-only X component')
     root = field(state, catalog, 'image.address')
     if images:
-        # Require both out-of-range operations in the original RX as well as
-        # the three source reads and the in-range destination store.
-        operations = [word >> 26 for (word,) in struct.iter_unpack('<I', programs[1])
-                      if word & 0x7f == 0x2b]
-        require(operations.count(9) == 4 and operations.count(10) == 2,
-                'missing fragment image load or store')
-        result = fragment_image_views(initial, space, writable, root, description['image_views'])
+        check_image_operations(programs[1], robust=robust)
+        result = fragment_image_views(initial, space, writable, root, description['image_views'], robust=robust)
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
     require(len(description['colors']) == 1, 'expected one original GLES integer renderbuffer')

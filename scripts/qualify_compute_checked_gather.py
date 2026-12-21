@@ -77,6 +77,7 @@ GLES_RENDERED_DEPTH = {
 GLES_RESOURCE_DRAWS = {
     '--gles31-bounded-textures': 'bounded RGB32F vertex and fragment buffer fetches',
     '--gles32-robust-fragment-buffers': 'a robust fragment store at the end of a short SSBO view',
+    '--gles32-robust-fragment-images': 'robust fragment image accesses at both X and Y boundaries between mips',
     '--gles31-fragment-buffers': 'fragment SSBO load, atomic add, indexed store and a hardware atomic counter',
     '--gles31-fragment-images': 'four fragment image units with level-one loads and stores',
     **GLES_BLEND_DRAWS,
@@ -2323,7 +2324,8 @@ def main():
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
-            '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-resource-bounds',
+            '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
+            '--gles32-resource-bounds',
             '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw'):
         args.resource_bounds = True
     elif args.resource_bounds and not (
