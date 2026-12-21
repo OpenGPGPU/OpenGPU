@@ -20,6 +20,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
+from native_public_geometry_oracle import vertex_line, verify_public_patch_images
+from native_joint_geometry_mesa_oracle import expected_image, mesa_records
 import native_sample_owner_oracle as oracle
 from native_sample_owner_protocol import profile_bytes
 from test_native_sample_owner import profile
@@ -27,6 +29,84 @@ from test_native_sample_submit_bridge import build_bridge
 from test_native_sample_gny2_oracle import fixture as completion_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class PublicPatchTests(unittest.TestCase):
+    def test_vertex_fault_requires_an_in_range_original_position(self):
+        ram = bytearray(16384)
+        struct.pack_into('<I', ram, 4096, 2 << 10 | 1)
+        struct.pack_into('<I', ram, 8192 + 16, 3 << 10 | 3)
+        struct.pack_into('<12f', ram, 12288, -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+        memory = Mock(ranges=[(12288, 16384, 0)])
+        memory.read.side_effect = lambda start, size: ram[start:start + size]
+        draw = [0] * 512
+        draw[0] = 0x474e4401
+        draw[35:38] = 1, 0, 4
+        draw[42] = 1
+        draw[185:190] = 16384, 0, 16384 + 48, 0, 16
+        draw[311] = 3
+        draw[325:328] = 1, 0, 0x82
+
+        def check(allocation=12288, writable=()):
+            return vertex_line(memory, 0x80400001, tuple(draw), allocation, writable)
+
+        self.assertEqual(check(), 12288)
+        for index, value in ((187, 16384 + 47), (189, 12), (311, 2), (317, 2), (322, 20480), (327, 2)):
+            original, draw[index] = draw[index], value
+            with self.subTest(word=index), self.assertRaises(ValueError):
+                check()
+            draw[index] = original
+        with self.assertRaises(ValueError):
+            check(allocation=4096)
+        with self.assertRaises(ValueError):
+            check(writable=((16383, 16384),))
+        ram[12288 + 47] ^= 1
+        with self.assertRaises(ValueError):
+            check()
+        ram[12288 + 47] ^= 1
+        ram[8192 + 16] |= 4
+        with self.assertRaisesRegex(ValueError, 'permissions'):
+            check()
+
+    def test_retry_requires_new_pass_and_all_four_multisample_targets(self):
+        bases = [4096 * i for i in range(1, 5)]
+        cleared = b''.join(expected_image(i, pixel_mask=True, ordinary=True, rendered=False) for i in range(4))
+        output = bytearray(cleared)
+        ranges = [(base, base + 4096, 0) for base in bases]
+        writable = [(base, base + 1024) for base in bases]
+        before, after = Mock(ranges=ranges), Mock(ranges=ranges)
+        before.read.side_effect = lambda start, size: cleared[start-4096:start-4096+size]
+        after.read.side_effect = lambda start, size: output[start-4096:start-4096+size]
+        images = [dict(allocation=base, allocationBytes=4096, imageOffset=0, imageBytes=1024) for base in bases]
+        raw = {'record': 1, 'domain': 1, 'pass': 2, 'generation': 2, 'images': images}
+        layout = dict(context=5, ordinaryDraw=True, galliumInputs=True, cpuPreflight=False, records=[raw])
+
+        def parse():
+            return mesa_records(layout, before, ordinary_domain=1, pixel_mask=True, ordinary_retry=True)
+
+        for key in ('record', 'pass', 'generation'):
+            raw[key] -= 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                parse()
+            raw[key] += 1
+        _, (row,) = parse()
+        verify_public_patch_images(before, after, row, writable)
+        for base in bases:
+            for pixel in (5, 6, 9, 10):
+                start = base - 4096 + 64 * pixel
+                output[start:start + 64] = struct.pack('<4I', 255, 0, 0, 255) * 4
+        verify_public_patch_images(before, after, row, writable, rendered=True)
+        with self.assertRaisesRegex(ValueError, 'failed attachment'):
+            verify_public_patch_images(before, after, row, writable, rendered=True, previous=row)
+        with self.assertRaises(ValueError):
+            verify_public_patch_images(before, after, row, writable)
+        for offset in (0, 5 * 64, 10 * 64 + 63, 1024, 4095):
+            for base in bases:
+                byte = base - 4096 + offset
+                output[byte] ^= 1
+                with self.subTest(base=base, offset=offset), self.assertRaises(ValueError):
+                    verify_public_patch_images(before, after, row, writable, rendered=True)
+                output[byte] ^= 1
 
 
 class ReplayCleanupTests(unittest.TestCase):

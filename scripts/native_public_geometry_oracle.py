@@ -51,6 +51,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation):
     require(source[0] == 0x47565301 and source[22] == 1 and source[32:37] == (1, 0, 1, 0, 1),
             'published GVS lost the patch slice')
     draw = words(source[24], 512)
+    require(draw[314:317] == (context, row['generation'], row['pass']),
+            'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
     frame = words(job[21], 512)

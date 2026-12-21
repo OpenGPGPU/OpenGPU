@@ -2744,7 +2744,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "#version 320 es\n"
         CHECK_TESS_OUTPUT_CONSTANTS
         "layout(vertices=3) out;"
-        "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position;"
+        "void main(){vec4 p=gl_in[0].gl_Position;"
+        "if(gl_InvocationID==1)p=gl_in[1].gl_Position;"
+        "if(gl_InvocationID==2)p=gl_in[2].gl_Position;"
+        "gl_out[gl_InvocationID].gl_Position=p;"
         "gl_TessLevelOuter[gl_InvocationID]=1.0;"
         "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}" :
         "#version 320 es\n"
