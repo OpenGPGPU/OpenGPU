@@ -282,6 +282,22 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds --public-gles32-robust-api-preflight
 ```
 
+### Robust compute image boundaries
+
+Robust GLES 3.1 and 3.2 contexts dispatched eight invocations over two
+8×1 images. The X coordinates were −1, 0, 1, 2, 5, 6, 7 and 8. Each
+invocation added one to R32UI, exchanged the previous bits into R32F
+and stored both old values to an SSBO seeded with 0xdeadbeef. At −1 and
+8 both operations returned zero and neither image changed from those
+accesses. The other six pairs matched the uploads. Both unused texels
+in each image and all surrounding bytes stayed intact.
+
+The submission selected compute buffer bounds for the 64-byte SSBO
+(GSM1 control 0x201). Image coordinates were checked against their own
+GIU1 descriptors. Both [dual-CU replays](COMPUTE_RESOURCES.md#public-compute-image-atomics)
+passed the memory checks, mapped SSBO readback, retirement and cleanup.
+This covers X bounds for two single-level formats.
+
 ### Robust fragment storage draw
 
 A public GLES 3.2 draw on the combined two-CU Verilator model bound
