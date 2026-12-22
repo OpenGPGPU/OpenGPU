@@ -265,6 +265,37 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_mip_plane_preserves_sibling_and_neighboring_levels(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-plane-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            for target, mip in ((1, 512), (3, 1024)):
+                description = dict(imageAtomics=True, imageBounds=True, imageTarget=target,
+                                   imageMip=True, imagePlane=True, inputPhysical=0x2000,
+                                   gather=dict(physical=0x2600), outputPhysical=0x2c00)
+                data = bytearray([0xa5] * 3136)
+                for base, first in ((mip, 10), (1536 + mip, 20)):
+                    for row in range(4):
+                        struct.pack_into('<2I', data, base + row * 64, first + 2 * row, first + 2 * row + 1)
+                memory(initial, data)
+                for row, old in ((128, 14), (192, 16)):
+                    struct.pack_into('<2I', data, mip + row, old + 1, old + 2)
+                    struct.pack_into('<2I', data, 1536 + mip + row, old, old + 1)
+                struct.pack_into('<16I', data, 3072, 0, 0, 0, 0, 14, 24, 15, 25,
+                                 16, 26, 17, 27, 0, 0, 0, 0)
+                memory(returned, data)
+                with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    verify_public_gles31(before, after, description)
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, dict(description, imagePlane=False))
+                for base in (mip, 1536 + mip):
+                    for offset in (-64, 0, 64, 128, 136, 196, 256):
+                        memory(returned, data, [(0x2000 + base + offset, 1)])
+                        with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                            with self.assertRaises(ValueError):
+                                verify_public_gles31(before, after, description)
+
     def test_compute_image_cube_bounds_require_six_distinct_faces(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
