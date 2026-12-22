@@ -1125,6 +1125,8 @@ def main(argv=None):
                       help='check four integer outputs with four image views and four SSBOs')
     mode.add_argument('--public-gles31-fragment-images', action='store_true',
                       help='replay loads and stores at mip level one across four fragment image units')
+    mode.add_argument('--public-gles32-robust-image-signed-atomics', action='store_true',
+                      help='check signed R32I image atomics, bounds and contention')
     mode.add_argument('--public-gles32-robust-image-atomics', action='store_true',
                       help='check R32UI atomic adds and both missed addresses')
     mode.add_argument('--public-gles32-robust-image-cube', action='store_true',
@@ -1911,7 +1913,8 @@ def main(argv=None):
     volume = args.public_gles32_robust_image_depth
     cube = args.public_gles32_robust_image_cube
     layered = args.public_gles32_robust_image_layers or volume or cube
-    atomic = args.public_gles32_robust_image_atomics
+    signed_atomic = args.public_gles32_robust_image_signed_atomics
+    atomic = signed_atomic or args.public_gles32_robust_image_atomics
     robust_images = args.public_gles32_robust_fragment_images or args.public_gles32_robust_combined_stores or layered or atomic
     stores = args.public_gles31_combined_stores or args.public_gles32_robust_combined_stores
     combined = args.public_gles31_combined_outputs or stores
@@ -1924,7 +1927,8 @@ def main(argv=None):
         generation = strict_json(regular(args.executor_qualification.absolute().parent / 'generation.json'))
         profile = fragment_profile(generation.get('resource_bounds', False), robust)
         verify_case = partial(verify_fragment_draw, images=images, robust=robust, owner_profile=profile,
-                              atomic=atomic, combined=combined, stores=stores, target=3 if volume else 2 if cube else int(layered))
+                              atomic=atomic, signed_atomic=signed_atomic, combined=combined, stores=stores,
+                              target=3 if volume else 2 if cube else int(layered))
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=verify_case, fragment_images=images, robust_fragment=robust,
@@ -1933,6 +1937,7 @@ def main(argv=None):
               'Default GLES 3.1 four contended SSBOs, indexed stores, images and MRT: PASS' if stores else
               'Default GLES 3.1 four images, four storage blocks and four colors: PASS' if combined else
               'Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
+              'Public GLES 3.2 robust R32I atomic bounds, old values and cleanup: PASS' if signed_atomic else
               'Public GLES 3.2 robust image atomic bounds, old values and cleanup: PASS' if atomic else
               'Public GLES 3.2 robust cube face bounds, dimensions and cleanup: PASS' if cube else
               'Public GLES 3.2 robust 3D mip depth, slice bounds and cleanup: PASS' if volume else

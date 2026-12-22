@@ -90,6 +90,7 @@ GLES_RENDERED_DEPTH = {
 GLES_RESOURCE_DRAWS = {
     '--gles31-bounded-textures': 'bounded RGB32F vertex and fragment buffer fetches',
     '--gles32-robust-fragment-buffers': 'a robust fragment store at the end of a short SSBO view',
+    '--gles32-robust-image-signed-atomics': 'R32I fragment atomic old values and bounds',
     '--gles32-robust-image-atomics': 'R32UI fragment atomic old values and bounds',
     '--gles32-robust-image-cube': 'robust cube image face bounds and dimensions',
     '--gles32-robust-image-depth': 'robust 3D image operations at both depth limits of a reduced mip',
@@ -2352,7 +2353,8 @@ def main():
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
-            '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics', '--gles32-resource-bounds',
+            '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics',
+            '--gles32-robust-image-signed-atomics', '--gles32-resource-bounds',
             '--gles32-fragment-ubo-fault-draw', '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
