@@ -1618,7 +1618,7 @@ int joint_geometry_context_reset(struct native_kernel_session *session, struct d
 
 /* An idle context never publishes SATP through a doorbell. Capture its
  * original VM before dispatch so cleanup can check its ASID separately. */
-static void live_export_timeout_peer(struct native_kernel_session *session)
+static void live_export_reset_peer(struct native_kernel_session *session)
 {
     const struct opengpu_vm *active = &session->context.vm;
     const struct opengpu_vm *idle = &session->alternate_context.vm;
@@ -1655,8 +1655,8 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
     snprintf(name, sizeof(name), "record-%u.capture", index);
     live_path(path, name);
     if (cancel) {
-        if (timeout)
-            live_export_timeout_peer(session);
+        if (timeout || mode == JOINT_CONTINUE_GL_CANCEL)
+            live_export_reset_peer(session);
         struct drm_opengpu_context_reset query = {.context_id = session->context.id};
         live_require(!joint_geometry_context_reset(session, &query) &&
             query.status == OPENGPU_CONTEXT_RESET_NONE && !session->context.vm.reset_lost,
