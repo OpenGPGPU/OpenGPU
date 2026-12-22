@@ -95,6 +95,27 @@ class PublicPatchTests(unittest.TestCase):
                 joint_uniform_source(memory, 8192, [])
             ram[index] ^= 1
 
+    def test_selector_fault_rejects_physical_aliases_across_distinct_virtual_pages(self):
+        ram = bytearray(8 * 4096)
+        struct.pack_into('<I', ram, 4096, 2 << 10 | 1)
+        memory = Mock()
+        memory.read.side_effect = lambda start, size: ram[start:start + size]
+        selectors = {4: 16 << 12, 5: 17 << 12, 3: 18 << 12}
+        blocks = [19 << 12, 19 << 12, 20 << 12]
+
+        def resolve(stage, pages):
+            for vpn, ppn in enumerate(pages, 16):
+                struct.pack_into('<I', ram, 8192 + 4 * vpn, ppn << 10 | 3)
+            return selector_line(memory, 0x80400001, blocks, selectors, stage, ())
+
+        for stage, page in ((4, 3), (5, 4), (3, 5)):
+            self.assertEqual(resolve(stage, (3, 4, 5, 6, 6)), page << 12)
+        for pages in ((3, 3, 5, 6, 7), (3, 4, 5, 4, 7), (3, 4, 5, 6, 5)):
+            with self.subTest(pages=pages), self.assertRaises(ValueError):
+                resolve(5, pages)
+        with self.assertRaises(ValueError):
+            resolve(2, (3, 4, 5, 6, 7))
+
     def test_joint_uniform_fault_uses_exact_read_only_line(self):
         ram = bytearray(16384)
         struct.pack_into('<I', ram, 4096, 2 << 10 | 1)
