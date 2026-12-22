@@ -328,16 +328,21 @@ struct compute_launch_diagnostics {
     GLuint id;
 };
 
+static void check_launch_message(GLenum source, GLenum severity, GLsizei length, const GLchar *message)
+{
+    assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
+    assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
+           strstr(message, strerror(EINVAL)));
+    assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
+}
+
 static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *user)
 {
     if (type != GL_DEBUG_TYPE_ERROR)
         return;
     struct compute_launch_diagnostics *seen = (void *)user;
-    assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
-    assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
-           strstr(message, strerror(EINVAL)));
-    assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
+    check_launch_message(source, severity, length, message);
     assert(!seen->count || seen->id == id);
     seen->id = id;
     ++seen->count;
@@ -353,7 +358,9 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
         (PFNGLPUSHDEBUGGROUPPROC)_glapi_get_proc_address("glPushDebugGroupKHR");
     const PFNGLPOPDEBUGGROUPPROC pop =
         (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroupKHR");
-    assert(callback && control && push && pop);
+    const PFNGLGETDEBUGMESSAGELOGPROC log =
+        (PFNGLGETDEBUGMESSAGELOGPROC)_glapi_get_proc_address("glGetDebugMessageLogKHR");
+    assert(callback && control && push && pop && log);
     struct compute_launch_diagnostics seen = {0};
     glEnable(GL_DEBUG_OUTPUT);
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
@@ -372,8 +379,27 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
         if (i == 1)
             pop();
     }
-    public_compute.reject_launch = false;
     callback(NULL, NULL);
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 0);
+    dispatch(2, 1, 1);
+    assert(glGetError() == GL_NO_ERROR && !rendered_compute.syncobj && seen.count == 2);
+    assert(public_compute.rejected == 4 && public_compute.released == 4);
+    public_compute.reject_launch = false;
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 1);
+    GLint required = 0;
+    glGetIntegerv(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, &required);
+    GLchar message[256];
+    assert(required > 1 && (size_t)required <= sizeof(message));
+    assert(!log(1, required - 1, NULL, NULL, NULL, NULL, NULL, message));
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 1);
+    GLenum source, type, severity;
+    GLuint id;
+    GLsizei bytes;
+    assert(log(1, required, &source, &type, &id, &severity, &bytes, message) == 1);
+    assert(bytes == required && !message[bytes - 1] && type == GL_DEBUG_TYPE_ERROR);
+    assert(id == seen.id);
+    check_launch_message(source, severity, bytes - 1, message);
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 0);
     glDisable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     glDisable(GL_DEBUG_OUTPUT);
 }
