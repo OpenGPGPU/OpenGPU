@@ -962,7 +962,7 @@ def run_public_geometry_live(args, es32=False, fault=None):
             'vertex': 'Robust GLES 3.2 vertex fault and healthy redraw completed without reset.',
             'scheduler': 'OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.',
             'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
-            'admin': 'OpenGL ES 3.2 observed one administrative reset and lost its drawing context.',
+            'admin': 'OpenGL ES 3.2 delivered the administrative reset once to each context.',
             None: f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.',
         }[fault]
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')

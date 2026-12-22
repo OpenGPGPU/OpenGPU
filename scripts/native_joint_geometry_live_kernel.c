@@ -1675,10 +1675,10 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
             live_require(session->context.vm.reset_status ==
                          (timeout ? OPENGPU_CONTEXT_RESET_GUILTY : OPENGPU_CONTEXT_RESET_UNKNOWN),
                          "reset notification lost before GL query");
-            if (timeout)
-                live_require(session->alternate_context.vm.reset_lost &&
-                             session->alternate_context.vm.reset_status == OPENGPU_CONTEXT_RESET_INNOCENT,
-                             "peer context did not retain an independent reset notification");
+            live_require(session->alternate_context.vm.reset_lost &&
+                         session->alternate_context.vm.reset_status ==
+                         (timeout ? OPENGPU_CONTEXT_RESET_INNOCENT : OPENGPU_CONTEXT_RESET_UNKNOWN),
+                         "peer context did not retain an independent reset notification");
             return;
         }
         live_require(!joint_geometry_context_reset(session, &query) &&
