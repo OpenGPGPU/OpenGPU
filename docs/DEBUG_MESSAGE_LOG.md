@@ -1,8 +1,8 @@
 # Bounded debug message log
 
-Status: standalone integrated component with directed tests on local main. It
-owns the ordered message store behind a debug output callback; API labels,
-groups, severity filtering and the driver entry points remain open.
+The RTL log and the [public Mesa debug log](#public-debug-log) are
+tested separately. The RTL cases cover bounded storage and filtering.
+The public cases cover API callbacks, driver errors and scoped filters.
 
 `DebugMessageLog` is a fixed-depth circular store of debug output records.
 
@@ -66,6 +66,12 @@ Reproduce with the [floating-point depth profile](SAMPLE_RATE_SHADING.md#public-
 ```sh
 "$OUT/producer/native-gl-vertex" --debug-object-preflight "$OUT/float-depth.bin"
 ```
+
+In the [shared-context preflight](DEBUG_LABELS_GROUPS.md#shared-objects-and-context-local-groups),
+the owner disabled marker 73 inside a group. The peer received that ID
+through its own callback. After destroying the peer, the owner still
+filtered the marker until it popped its group. The next insertion reached
+only the owner's callback.
 
 The [cancelled patch](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch)
 checks the order of group push, driver error and group pop. Mesa manages
