@@ -2176,7 +2176,7 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
 static unsigned public_geometry_context_id;
 static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
-static bool public_geometry_uniforms;
+static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
@@ -2254,6 +2254,26 @@ static int wait_public_geometry(unsigned handle, int *status)
     return 0;
 }
 
+static uint64_t public_patch_uniform_source(const struct drm_opengpu_submit_tessellation_joint_geometry *request,
+                                            unsigned index)
+{
+    const struct opengpu_protected_tessellation_joint_plan *plan = (const void *)(uintptr_t)request->joint.plans;
+    const struct opengpu_joint_geometry_plan *geometry = (const void *)(uintptr_t)request->geometry_plans;
+    assert(request->joint.range_count == 1 && plan && geometry);
+    const struct drm_opengpu_native_uniform_stage *stages[] = {
+        &plan->control_uniforms, &plan->evaluation_uniforms, &geometry->uniforms
+    };
+    const unsigned handle = plan->control_uniforms.blocks[0].handle;
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct drm_opengpu_compute_uniform_view *view = &stages[i]->blocks[0];
+        assert(stages[i]->active_mask == 1 && handle && view->handle == handle &&
+               view->offset == 256 && view->bytes == (index ? 32 : 16));
+    }
+    uint64_t physical, bytes;
+    assert(!native_kernel_original_physical(session, handle, &physical, &bytes) && bytes == 4096);
+    return physical;
+}
+
 static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
 {
     if (public_geometry_mode != JOINT_CONTINUE_NORMAL && ioctl == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
@@ -2276,6 +2296,8 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     if (bounded)
         assert(request->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
                                         OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
+    const uint64_t uniform_source = public_geometry_uniforms == JOINT_RANGE ?
+        public_patch_uniform_source(request, index) : 0;
     if (sample_live_directory) {
         char path[4096];
         const int path_length = snprintf(path, sizeof(path), "%s/%s-inputs.json",
@@ -2286,6 +2308,8 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         const struct opengpu_native_frame_resource *resources =
             (const void *)(uintptr_t)request->joint.resources;
         fputc('{', layout);
+        if (public_geometry_uniforms == JOINT_RANGE)
+            fprintf(layout, "\"uniformAllocation\":%llu,", (unsigned long long)uniform_source);
         if (bounded) {
             const struct drm_opengpu_native_draw_plan *plans = (const void *)(uintptr_t)request->joint.draw_plans;
             uint64_t address, size;
@@ -2675,10 +2699,21 @@ static void public_patch_targets(GLuint textures[4])
 /* Public-entrypoint ES 3.2 geometry draw: the same five-stage draw
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
+static void bind_patch_uniform_range(GLuint buffer, GLint size)
+{
+    glBindBufferRange(GL_UNIFORM_BUFFER, 7, buffer, 256, size);
+    GLint binding = -1, offset = -1, length = -1;
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 7, &binding);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_START, 7, &offset);
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, 7, &length);
+    assert(glGetError() == GL_NO_ERROR && binding == (GLint)buffer && offset == 256 && length == size);
+}
+
 static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
                                      const char *directory, enum joint_continuation_mode mode)
 {
     const bool uniforms = public_geometry_uniforms;
+    const bool range = public_geometry_uniforms == JOINT_RANGE;
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
     const bool recovery = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     const bool timeout = joint_gl_timeout(mode);
@@ -2815,12 +2850,23 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     GLuint offsets = 0;
     GLint pick = -1;
     if (uniforms) {
-        /* Index 1 gives zero translation. Index 0 shifts NDC X by +1. */
-        const GLfloat data[][4] = {{16, 32, -47, 99}, {4, 8, -12, 77}};
+        GLboolean robust = GL_FALSE;
+        glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
+        assert(glGetError() == GL_NO_ERROR && robust);
         glGenBuffers(1, &offsets);
         glBindBuffer(GL_UNIFORM_BUFFER, offsets);
-        glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
-        glBindBufferBase(GL_UNIFORM_BUFFER, 7, offsets);
+        if (range) {
+            /* The second vector is present even when it lies outside the binding.
+             * Clamping to the first would shift X by four and miss the scissor. */
+            const GLfloat data[18][4] = {[16] = {16, 32, -44, 99}, [17] = {4, 8, -11, 77}};
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
+            bind_patch_uniform_range(offsets, 16);
+        } else {
+            /* Index 1 gives zero translation. Index 0 shifts NDC X by +1. */
+            const GLfloat data[][4] = {{16, 32, -47, 99}, {4, 8, -12, 77}};
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER, 7, offsets);
+        }
         pick = glGetUniformLocation(program, "pick");
         assert(pick >= 0);
         glUniform1i(pick, 1);
@@ -2846,7 +2892,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         glDisable(GL_SCISSOR_TEST);
         public_patch_targets(retry);
         glEnable(GL_SCISSOR_TEST);
-        glUniform1i(pick, 0);
+        if (range)
+            bind_patch_uniform_range(offsets, 32);
+        else
+            glUniform1i(pick, 0);
         glDrawArrays(GL_PATCHES, 0, 3);
         glFinish();
         assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
@@ -2919,7 +2968,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :
+    puts(range ? (directory ? "GLES 3.2 joint uniform range and redraw passed." :
+                              "GLES 3.2 short uniform range submission passed.") :
+         uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :
                                  "GLES 3.2 joint uniform submission passed.") :
          recovery ? "Robust GLES 3.2 vertex fault and healthy redraw completed without reset." :
          directory ? "Opt-in OpenGL ES 3.2 geometry draw completed with device readback." :
