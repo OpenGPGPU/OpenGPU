@@ -3,7 +3,7 @@ import struct
 
 from compute_atomic_order import linearization
 from compute_counter_source import translate
-from compute_indirect_oracle import capture as compute_capture, executable_physical
+from compute_indirect_oracle import capture as compute_capture, executable_physical, executable_walk
 from compute_owner_cases import (BUFFER_TEXTURE_RANGE_CASE, CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
     CHECKED_GATHER_CUBE_CASE, CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES,
     CHECKED_GATHER_STENCIL_CASE)
@@ -468,6 +468,25 @@ def verify_fault_history(directory, held):
     require((directory / 'history.snapshot').read_bytes() == struct.pack('<8sQ', b'OGGDFS01', cycles),
             'Linux snapshot differs from GDF1')
     return cycles
+
+
+def public_walk_fault_plan(memory, recipe, originals, registers, level):
+    """Target only the AXI line containing the active PC's root or leaf PTE."""
+    satp = registers[0x14c]
+    require(level in ('root', 'leaf') and satp == registers[0x150], 'invalid walk target or owner')
+    root, leaf, code = executable_walk(memory, satp, registers[0xcc])
+    require(code == uint(recipe['codePhysical']), 'page walk does not reach submitted code')
+    tables = {root & ~4095, leaf & ~4095}
+    require(len(tables) == 2, 'page tables alias')
+    for page in tables:
+        require(0 < page < 1 << 32 and any((a, b) == (page, page + 4096) for a, b, _ in memory.ranges),
+                'walk lacks a complete physical table')
+        require(page + 4096 <= code or code + uint(recipe['codeBytes']) <= page, 'page table aliases code')
+        for obj in originals.objects.values():
+            start, end = obj.extent
+            require(page + 4096 <= start or end <= page, 'page table aliases original storage')
+    first = (root if level == 'root' else leaf) & ~63
+    return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
 
 
 def public_fetch_fault_plan(recipe, originals):
