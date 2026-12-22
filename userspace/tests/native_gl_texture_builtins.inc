@@ -5,18 +5,22 @@ static const GLuint public_border_uint[4] = {73, 11, 207, 199};
 static struct drm_opengpu_compute_uniform_view public_texture_views[2 * OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
 static unsigned public_texture_count, public_texture_color, public_mrt_colors[4];
 
-static int submit_public_textured_draw(struct drm_opengpu_submit_native_binned *request)
+static int submit_public_color_draw(struct drm_opengpu_submit_native_binned *request, unsigned *colors, unsigned count)
 {
+    unsigned found = 0;
     const struct opengpu_native_frame_resource *images = (const void *)(uintptr_t)request->resources;
     for (unsigned i = 0; i < request->resource_count; ++i) {
         if (images[i].role != OPENGPU_NATIVE_FRAME_RESOURCE_IMAGE)
             continue;
-        assert(!public_texture_color && !images[i].index && images[i].access == 3);
-        public_texture_color = images[i].gem_handle;
+        const unsigned slot = images[i].index;
+        assert(slot < count && !colors[slot] && images[i].access == 3 && images[i].gem_handle);
+        colors[slot] = images[i].gem_handle;
+        ++found;
     }
+    assert(found == count);
     const struct drm_opengpu_native_layered_draw_plan *plan = (const void *)(uintptr_t)request->plans;
     sample_live_plan = plan->draw;
-    assert(public_texture_color && !native_kernel_syncobj_register(session, request->out_syncobj));
+    assert(!native_kernel_syncobj_register(session, request->out_syncobj));
     const int error = native_kernel_submit(session, request, NULL, NULL);
     if (error) {
         errno = -error;
@@ -26,6 +30,11 @@ static int submit_public_textured_draw(struct drm_opengpu_submit_native_binned *
     sample_expected.syncobj = request->out_syncobj;
     ++sample_expected.submits;
     return 0;
+}
+
+static int submit_public_textured_draw(struct drm_opengpu_submit_native_binned *request)
+{
+    return submit_public_color_draw(request, &public_texture_color, 1);
 }
 
 static int submit_public_border_textures(unsigned long ioctl, void *argument)

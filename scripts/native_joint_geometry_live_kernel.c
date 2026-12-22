@@ -549,15 +549,20 @@ void native_sample_gl_vertex_live(struct native_kernel_session *session, const c
 }
 
 void native_sample_gl_images_live(struct native_kernel_session *session, const char *directory,
-    const struct drm_opengpu_native_draw_plan *plan, unsigned color,
-    const struct drm_opengpu_compute_uniform_view views[4])
+    const struct drm_opengpu_native_draw_plan *plan, const unsigned *colors,
+    const struct drm_opengpu_compute_uniform_view views[4], const struct drm_opengpu_compute_uniform_view *storage)
 {
-    const unsigned handles[] = {color, views[0].handle, views[1].handle, views[2].handle, views[3].handle};
+    const unsigned count = storage ? 4 : 1;
     live_set_directory(directory);
     publish_gl_buffer_views(session, "gl-fragment-images.json", views, 4, NULL);
-    publish_sample_gl_draw(session, 0, plan, 1, &color, 1, NULL, NULL);
+    if (storage)
+        publish_gl_buffer_views(session, "gl-fragment-storage.json", storage, 4, NULL);
+    publish_sample_gl_draw(session, 0, plan, 1, colors, count, NULL, NULL);
     live_run_record(session);
-    sample_gl_readback(session, handles, 5);
+    unsigned handles[8];
+    memcpy(handles, colors, count * sizeof(unsigned));
+    for (unsigned i = 0; i < 4; ++i) handles[count+i] = views[i].handle;
+    sample_gl_readback(session, handles, count + 4);
 }
 
 void native_sample_gl_buffers_live(struct native_kernel_session *session, const char *directory,
