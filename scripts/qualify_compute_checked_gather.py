@@ -230,7 +230,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', *GLES32_UNIFORM_DRAWS, *GLES32_FRAGMENT_DRAWS,
                          '--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
-    if gles_preflight and gles_preflight.startswith('--gles32-'):
+    if (gles_preflight or gles_compute or '').startswith('--gles32-'):
         extra += observe_es32_capabilities(build, directory, identities)
     wire = profile_bytes(observed) + (b'' if indirect_layouts else texture)
     profiles = {'profile.bin': wire}
@@ -1182,7 +1182,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
                 description['gather'] = strict_json(session / 'gather-input.json')
-                suffix = mode.removeprefix('--gles31-compute-textures')
+                suffix = mode.removeprefix('--gles31-compute-textures').removeprefix('--gles32-compute-textures')
                 description['shortStorage'] = suffix == '-bounded-storage'
                 description['imageAtomics'] = suffix == '-image-atomics'
                 indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
@@ -1308,6 +1308,10 @@ def main():
     cases.add_argument('--public-gles31-runtime-gather-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-runtime-gather',
                        help='submit runtime and independent gather offsets through default GLES 3.1')
+    for tail, dest in (('-preflight', 'gles_preflight'), ('', 'public_gles31_compute')):
+        cases.add_argument('--public-gles32-compute-image-atomics' + tail, dest=dest,
+                           action='store_const', const='--gles32-compute-textures-image-atomics',
+                           help='submit core ESSL 3.20 R32UI add and R32F exchange through GLES 3.2')
     for suffix, description in PUBLIC_COMPUTE_MODES.items():
         option = '--public-gles31-compute' + suffix
         mode = '--gles31-compute-textures' + suffix
@@ -2353,7 +2357,7 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
-            '--gles31-compute-textures-image-atomics',
+            '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',

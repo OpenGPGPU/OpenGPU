@@ -3,7 +3,7 @@ static struct {
     const char *directory;
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
-    bool image_atomics;
+    bool image_atomics, es32;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -257,7 +257,7 @@ static int public_compute_texture_wait(unsigned handle, int *result)
            snapshot.context == rendered_compute.context && snapshot.storage_root &&
            (public_compute.image_atomics ? snapshot.image_root : snapshot.texture_root) &&
            !compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
-    puts(public_compute.image_atomics ? "GLES 3.1 image atomics submitted with a pending fence." :
+    puts(public_compute.image_atomics ? "GLES image atomics submitted with a pending fence." :
          public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect submitted with a pending fence." :
          "Default GLES 3.1 glDispatchCompute submitted the original buffer and gather views with a pending fence.");
     fflush(stdout);
@@ -266,8 +266,9 @@ static int public_compute_texture_wait(unsigned handle, int *result)
 
 static GLuint dispatch_image_atomics(void)
 {
-    const char *source =
-        "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n"
+    const char *version = public_compute.es32 ? "#version 320 es\n" :
+        "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n";
+    const char *body =
         "precision highp int; precision highp float;"
         "layout(local_size_x=4) in;"
         "layout(binding=0,r32ui) coherent uniform highp uimage2D counter;"
@@ -277,6 +278,9 @@ static GLuint dispatch_image_atomics(void)
         "uint old=imageAtomicAdd(counter,p,1u);"
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}";
+    char source[1024];
+    int length = snprintf(source, sizeof(source), "%s%s", version, body);
+    assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
     glLinkProgram(program);
@@ -498,7 +502,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
-                                                                 false, false, false, public_compute.bounded);
+                                                                 false, public_compute.es32, false, public_compute.bounded);
     if (public_compute.bounded) {
         assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
         /* ES 3.1 exposes this query only with KHR_robustness. */
@@ -533,7 +537,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         }
     }
     gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MINOR_VERSION, public_compute.es32 ? 2 : 1);
     unsigned reserved;
     assert(!compute_host_context_create(rendered_compute.host, &reserved) &&
            reserved == opengpu_gallium_context_id(context->pipe));
@@ -618,7 +622,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         const GLuint *expected = public_compute.flow ? expected_flow :
                                  public_compute.msaa ? expected_msaa : plain_expected;
         assert(glGetError() == GL_NO_ERROR && !memcmp(words, expected, sizeof(words)));
-        puts("Default GLES 3.1 compute SSBO read back through the public API.");
+        puts("GLES compute SSBO read back through the public API.");
         fflush(stdout);
     }
     if (public_compute.flow)
@@ -627,7 +631,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         native_compute_job_finish(rendered_compute.host, directory, public_compute.indirect);
     assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
-    puts(public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect completed with observed context cleanup." :
+    puts(public_compute.es32 ? "GLES 3.2 image atomics completed with observed context cleanup." :
+         public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect completed with observed context cleanup." :
          "Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
     return 0;
 }
