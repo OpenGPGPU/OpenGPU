@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import vertex_line, verify_public_patch_images
+from native_public_geometry_oracle import joint_uniforms, vertex_line, verify_public_patch_images
 from native_joint_geometry_mesa_oracle import expected_image, mesa_records
 import native_sample_owner_oracle as oracle
 from native_sample_owner_protocol import profile_bytes
@@ -32,6 +32,36 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PublicPatchTests(unittest.TestCase):
+    def test_joint_uniform_selection_and_stage_sharing(self):
+        records = {}
+        identity = (1, 2, 3)
+        roots = (64, 128, 192)
+        for i, stage in enumerate((4, 5, 3)):
+            version, table, mask = (3, 4096, 48) if stage != 3 else (2, 8192, 8)
+            default = 256 + i * 64
+            records[roots[i]] = [0x47555280 + version, 64, 128 + version, *identity, stage, 1,
+                                 0, 0, table, table + 1536, 0, default, 1, 0]
+            for address, slot, bits, values in (
+                    (table, 0, mask, struct.unpack('<8I', struct.pack('<8f', 16, 32, -47, 99, 4, 8, -12, 77))),
+                    (default, 31, 1 << stage, (1,))):
+                base = address * 256
+                records[address] = [0x47554200 + version, 64, version, *identity, slot, bits, base,
+                                    base + len(values) * 4, 0, base, base + 64, 0, 1, 0]
+                records[base] = list(values)
+
+        def check(selector=1):
+            joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector)
+
+        check()
+        with self.assertRaises(ValueError):
+            check(0)
+        for address, index in ((64, 2), (128, 7), (192, 5), (4096, 7), (8192, 9),
+                               (4096 * 256, 4), (8192 * 256, 2), (320 * 256, 0)):
+            records[address][index] ^= 1
+            with self.subTest(address=address, index=index), self.assertRaises(ValueError):
+                check()
+            records[address][index] ^= 1
+
     def test_vertex_fault_requires_an_in_range_original_position(self):
         ram = bytearray(16384)
         struct.pack_into('<I', ram, 4096, 2 << 10 | 1)
@@ -107,6 +137,16 @@ class PublicPatchTests(unittest.TestCase):
                 with self.subTest(base=base, offset=offset), self.assertRaises(ValueError):
                     verify_public_patch_images(before, after, row, writable, rendered=True)
                 output[byte] ^= 1
+
+        with self.assertRaises(ValueError):
+            verify_public_patch_images(before, after, row, writable, rendered=True, shifted=True)
+        for base in bases:
+            for pixel in (5, 9):
+                start = base - 4096 + 64 * pixel
+                output[start:start + 64] = cleared[start:start + 64]
+        verify_public_patch_images(before, after, row, writable, rendered=True, shifted=True)
+        with self.assertRaises(ValueError):
+            verify_public_patch_images(before, after, row, writable, rendered=True)
 
 
 class ReplayCleanupTests(unittest.TestCase):

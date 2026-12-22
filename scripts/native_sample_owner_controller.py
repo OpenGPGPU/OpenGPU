@@ -775,13 +775,13 @@ def check_timeout_peer(packet, memory, context, satp, writable):
             require(not leaf & 1 or leaf >> 10 != root >> 12, 'active mapping aliases timeout peer')
 
 
-def run_public_geometry_live(args, es32=False, fault=None):
+def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=False):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
     kernel session exports the joint submission. This controller runs the
     shared Verilator executor in joint-geometry mode, verifies the
-    protected submission graph and the cleared targets, and drives the
+    protected submission graph and multisample targets, and drives the
     oracle/final cleanup handshake.
     """
     from native_public_geometry_oracle import public_patch, verify_public_patch_images
@@ -802,11 +802,12 @@ def run_public_geometry_live(args, es32=False, fault=None):
             'wrong shared Verilator qualification')
     require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex')),
             'invalid GLES geometry fault mode')
+    require(not uniforms or (es32 and fault is None), 'invalid indexed UBO replay')
     recovery = fault == 'vertex'
-    count = 2 if recovery else 1
+    count = 2 if recovery or uniforms else 1
     timed_out = fault in ('watchdog', 'scheduler')
     cancel = fault == 'admin' or timed_out
-    robust = recovery or fault == 'scheduler'
+    robust = recovery or uniforms or fault == 'scheduler'
     generation = strict_json(regular(qualification.parent / 'generation.json'))
     bounds = generation.get('resource_bounds', False)
     require(not robust or bounds is True, 'robust geometry requires combined bounds')
@@ -900,7 +901,8 @@ def run_public_geometry_live(args, es32=False, fault=None):
                                                                       context, row, mode=case)
                     require(not write_fault, 'geometry draw unexpectedly requested a write fault')
                     satp = regs[0x14c]
-                    vertex = public_patch(initial, regs, context, row, code, writable, allocation)
+                    vertex = public_patch(initial, regs, context, row, code, writable, allocation,
+                                          selector=1 - index if uniforms else None)
                     if index:
                         require((context, satp, vertex, code) == original and command_id != first_command,
                                 'retry replaced the context, page tables, vertices or programs, or reused the command')
@@ -909,7 +911,7 @@ def run_public_geometry_live(args, es32=False, fault=None):
                     else:
                         original = (context, satp, vertex, code)
                         first_command = command_id
-                        mode = ('--active-joint-geometry-continuation' if recovery else
+                        mode = ('--active-joint-geometry-continuation' if count == 2 else
                                 '--active-joint-geometry-owner-series')
                         if cancel:
                             peer = regular(session / 'timeout-peer.vm')
@@ -947,7 +949,8 @@ def run_public_geometry_live(args, es32=False, fault=None):
                     wait_file(result, bridge, running, args.timeout)
                     identities[result] = joint_digest(result)
                     with SparseMemory(result) as after:
-                        verify_public_patch_images(initial, after, row, writable, rendered=bool(index), previous=prior)
+                        verify_public_patch_images(initial, after, row, writable, rendered=uniforms or bool(index),
+                                                   shifted=uniforms and index == 1, previous=prior)
                     check_inputs(identities)
                     atomic(session / (stem + '.retired.response'), response)
                     print(f'Public patch {index} ({case}) retired in {retired["serviceCycles"]} service cycles',
@@ -965,7 +968,8 @@ def run_public_geometry_live(args, es32=False, fault=None):
             'scheduler': 'OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.',
             'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
             'admin': 'OpenGL ES 3.2 delivered the administrative reset once to each context.',
-            None: f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.',
+            None: ('GLES 3.2 joint uniform selection and redraw passed.' if uniforms else
+                   f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.'),
         }[fault]
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
@@ -1766,6 +1770,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-scheduler-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 scheduler timeout draw',
                       help='time out a robust GLES 3.2 scheduler job and check independent reset causes')
+    mode.add_argument('--public-gles32-joint-uniforms', dest='public_gles_textures',
+                      action='store_const', const='3.2 joint uniforms',
+                      help='verify runtime TCS, TES and GS uniform selection across two draws')
     mode.add_argument('--public-gles32-geometry-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 geometry draw',
                       help='replay a public GLES 3.2 geometry draw through the joint route')
@@ -1966,6 +1973,10 @@ def main(argv=None):
         if args.public_gles_textures == '3.2 scheduler timeout draw':
             run_public_geometry_live(args, es32=True, fault='scheduler')
             print('Robust GLES 3.2 scheduler timeout, idle peer then issuer reset delivery and cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 joint uniforms':
+            run_public_geometry_live(args, es32=True, uniforms=True)
+            print('GLES 3.2 joint UBO selection, shifted multisample coverage and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 geometry draw':
             run_public_geometry_live(args, es32=True)
