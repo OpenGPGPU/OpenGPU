@@ -423,6 +423,18 @@ def check_indirect_counts(memory, context, args, writable, registers):
                 for offset in (4092, 4103)), 'indirect dispatch and kernarg must share the private counts')
 
 
+def public_image_fault_plan(memory, description):
+    """Select the first R32UI source line after checking the public dispatch."""
+    first = uint(description.get('inputPhysical'))
+    require(description.get('imageAtomics') and not description.get('imageTarget') and
+            not description.get('imageBounds') and not description.get('imageContention') and
+            first and first % 64 == 0 and first + 64 <= 1 << 32,
+            'expected the aligned 2D public atomic source')
+    require(memory.read(first, 64)[:32] == struct.pack('<8I', 0, *range(0x3f800001, 0x3f800007), 0x80000000),
+            'fault line lacks the original R32UI texels')
+    return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
+
+
 def public_image_atomics_ready(memory, description, registers, writable, words):
     context = description['context']
     satp = registers[0x14c]
