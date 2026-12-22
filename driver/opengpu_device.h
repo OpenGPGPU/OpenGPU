@@ -101,6 +101,8 @@ struct opengpu_fault_snapshot {
     u32 flags;
     u32 expected_command_id;
     u32 expected_opcode;
+    u64 device_cycles;
+    bool device_cycles_valid;
     bool native_valid;
     struct opengpu_native_completion native;
     bool tessellation_valid;
@@ -129,6 +131,8 @@ struct opengpu_hw {
     u32 companion_command_id;
     /* Retain exact tag routing until both commands in a protected pair retire. */
     bool unified_pair;
+    /* Optional device-wide GDF1 reader, serialized by fence_lock after probe. */
+    bool fault_history;
     unsigned int aborting;
     struct opengpu_fault_snapshot last_fault;
     struct delayed_work timeout_work;
