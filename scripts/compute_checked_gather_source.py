@@ -465,9 +465,9 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
                 first = sign + 0x3f000000 + row * 4
                 require(memory.read(base + row * 64, 16) == struct.pack('<4I', *range(first, first + 4)),
                         'wrong mip 0 guard row')
-            for plane in range(layers):
-                require(memory.read(base + mip_offset + 256 + plane * 64, 4) ==
-                        struct.pack('<I', sign + 0x40000000 + plane), 'wrong mip 2 guard plane')
+            for guard_plane in range(layers):
+                require(memory.read(base + mip_offset + 256 + guard_plane * 64, 4) ==
+                        struct.pack('<I', sign + 0x40000000 + guard_plane), 'wrong mip 2 guard plane')
             base += mip_offset
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack('<8I', *pixels)
