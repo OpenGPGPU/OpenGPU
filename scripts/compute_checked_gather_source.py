@@ -448,10 +448,12 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
                 f'wrong image atomic descriptor, mapping or original pixels for unit {unit}')
     storage = description['storageRoot']
     descriptor = words(storage, 16)
-    require((registers[0x420], registers[0x424], registers[0x430]) == (257, storage, context) and
+    bounded = description.get('imageBounds')
+    control = 0x201 if bounded else 0x101
+    require((registers[0x420], registers[0x424], registers[0x430]) == (control, storage, context) and
             descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
             descriptor[11] - descriptor[10] == 64 and translate(memory, satp, descriptor[10], 15) == output and
-            memory.read(output, 64) == bytes(64), 'wrong original image atomic result buffer')
+            memory.read(output, 64) == (GUARD * 16 if bounded else bytes(64)), 'wrong original image atomic result buffer')
 
 
 def public_gles31_ready(memory, description, data, profile, *, flow=False, indirect=False):
@@ -638,12 +640,15 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         value = description['gather']['physical']
         old = struct.unpack('<8I', initial.read(counter, 32))
         previous = struct.unpack('<8I', initial.read(value, 32))
-        results = b''.join(struct.pack('<II', x, y) for x, y in zip(old, previous))
-        verify_byte_changes(initial, returned, [
-            (counter, struct.pack('<8I', *(x + 1 for x in old))),
-            (value, initial.read(counter, 32)),
-            (description['outputPhysical'], results),
-        ])
+        coordinates = (-1, 0, 1, 2, 5, 6, 7, 8) if description.get('imageBounds') else range(8)
+        results = bytearray(64)
+        changes = []
+        for lane, x in enumerate(coordinates):
+            if 0 <= x < 8:
+                struct.pack_into('<II', results, 8 * lane, old[x], previous[x])
+                changes.append((counter + 4 * x, struct.pack('<I', (old[x] + 1) & 0xffffffff)))
+                changes.append((value + 4 * x, struct.pack('<I', old[x])))
+        verify_byte_changes(initial, returned, [(description['outputPhysical'], results), *changes])
         return
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
     if description['gather'].get('bounded'):

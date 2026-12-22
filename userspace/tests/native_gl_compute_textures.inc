@@ -84,7 +84,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_compute *launch = &submit->launch;
         const uint32_t grid[] = {2, 1, 1}, local[] = {4, 1, 1};
         assert(public_compute.image_atomics && rendered_compute.context &&
-               launch->context_id == rendered_compute.context && !launch->flags &&
+               launch->context_id == rendered_compute.context &&
+               launch->flags == (public_compute.bounded ? OPENGPU_COMPUTE_BUFFER_BOUNDS : 0) &&
                !rendered_compute.syncobj && launch->out_syncobj &&
                !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
                !submit->texture_count && submit->bindings[0].slot == 35 &&
@@ -301,13 +302,16 @@ static GLuint dispatch_image_atomics(void)
         "layout(binding=0,r32ui) coherent uniform highp uimage2D counter;"
         "layout(binding=1,r32f) coherent uniform highp image2D valueImage;"
         "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
-        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=ivec2(contended ? 3 : int(i),0);"
+        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=ivec2(pixel(i),0);"
         "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}";
     char source[1024];
-    int length = snprintf(source, sizeof(source), "%sconst bool contended=%s;\n%s",
-                          version, public_compute.contended ? "true" : "false", body);
+    const char *coordinate = public_compute.bounded ? "int(i)-1+2*int(i>>2u)" :
+                             public_compute.contended ? "3" : "int(i)";
+    int length = snprintf(source, sizeof(source),
+                          "%sconst bool contended=%s;\nhighp int pixel(highp uint i){return %s;}\n%s",
+                          version, public_compute.contended ? "true" : "false", coordinate, body);
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
@@ -321,7 +325,10 @@ static GLuint dispatch_image_atomics(void)
     const PFNGLTEXSTORAGE2DPROC storage = (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
     const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
     assert(bind_image && storage && dispatch);
-    GLuint images[2], output, zeros[16] = {0};
+    GLuint images[2], output, initial[16] = {0};
+    if (public_compute.bounded)
+        for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
+            initial[i] = 0xdeadbeef;
     glGenTextures(2, images);
     for (unsigned unit = 0; unit < 2; ++unit) {
         GLenum format = unit ? GL_R32F : GL_R32UI;
@@ -336,7 +343,7 @@ static GLuint dispatch_image_atomics(void)
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zeros), zeros, GL_DYNAMIC_READ);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
     assert(glGetError() == GL_NO_ERROR);
     dispatch(2, 1, 1);
@@ -615,11 +622,11 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
         if (public_compute.image_atomics && !public_compute.contended) {
             for (unsigned i = 0; i < 8; ++i) {
-                plain_expected[2 * i] = image_atomic_seed(0, i);
-                plain_expected[2 * i + 1] = image_atomic_seed(1, i);
+                const int x = public_compute.bounded ? (int)i + (i < 4 ? -1 : 1) : (int)i;
+                for (unsigned unit = 0; unit < 2; ++unit)
+                    plain_expected[2 * i + unit] = x < 0 || x >= 8 ? 0 : image_atomic_seed(unit, x);
             }
-        }
-        if (public_compute.bounded) {
+        } else if (public_compute.bounded) {
             plain_expected[8] = plain_expected[12] = 0;
             for (unsigned lane = 0; lane < 4; ++lane)
                 plain_expected[4 * lane + 2] += 13;
