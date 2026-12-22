@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-PUBLIC_IMAGE_MODES = ('-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
+PUBLIC_IMAGE_MODES = ('-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
                       '-image-bounds-array-mip-plane', '-image-bounds-3d-mip-plane')
@@ -50,6 +51,7 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds-y': 'robust R32UI and R32F atomics across both Y boundaries',
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
+    '-image-read-fault': 'physical image read failure, failed fence and GLES debug callback',
     '-image-debug': 'rejected compute submissions, scoped driver diagnostics and successful retry',
     '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
     '-bounded-storage': 'SSBO reads, writes and atomic adds across a partial last vector',
@@ -1216,6 +1218,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             description = strict_json(session / 'oracle.json')
             verify_outputs = verify_compute
             indirect_command = None
+            public_image_fault = False
             execution = [executor, '--active-owner', session / 'union.memory']
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
@@ -1246,6 +1249,15 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 with SparseMemory(session / 'union.memory') as initial:
                     command = public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
                                                   observed, flow=flow, indirect=indirect)
+                    public_image_fault = suffix == '-image-read-fault'
+                    if public_image_fault:
+                        first = description['inputPhysical']
+                        require(first > 0 and first % 64 == 0 and first + 64 <= 1 << 32,
+                                'unaligned public atomic image fault line')
+                        plan = session / 'record-0.fault-plan'
+                        atomic(plan, struct.pack('<8sQQ', b'OGCFS001', first, first + 64))
+                        inputs[plan.name] = input_digest(plan)
+                        execution[1] = '--active-gles-image-read-fault'
                     if indirect:
                         indirect_command = command
                     if flow:
@@ -1278,6 +1290,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
+                                              public_image_fault=public_image_fault,
                                               verify_outputs=verify_outputs, indirect_command=indirect_command)
         print(f"{case} passed original output, guards, retirement and cleanup in "
               f"{returned['serviceCycles']} service cycles.", flush=True)
@@ -2407,6 +2420,7 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
+            '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',
             '--gles31-compute-textures-image-debug', '--gles32-compute-textures-image-debug',
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',

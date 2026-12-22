@@ -270,12 +270,13 @@ def unchanged_inputs(directory, inputs):
 
 
 def finish_compute_session(directory, bridge, running, timeout, description, inputs, check_qualification,
-                           *, image_source_fault=False, storage_view_fault=False, verify_outputs=verify, indirect_command=None):
+                           *, image_source_fault=False, public_image_fault=False, storage_view_fault=False, verify_outputs=verify, indirect_command=None):
     """Verify execution, byte guards and producer cleanup before authorizing release."""
     wait_file(directory / 'record-0.held.json', bridge, running, timeout)
     held = strict_json(directory / 'record-0.held.json')
-    failed = image_source_fault or storage_view_fault
-    if image_source_fault:
+    read_fault = image_source_fault or public_image_fault
+    failed = read_fault or storage_view_fault
+    if read_fault:
         from compute_image_source import source_read_fault_proof
         source_read_fault_proof(held)
     if indirect_command is not None:
@@ -295,11 +296,14 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
         response = protocol.retired_bytes(returned, held)
     else:
         response = failed_retired_bytes(returned, held) if failed else retired_bytes(returned, held)
-    if image_source_fault:
+    if read_fault:
         source_read_fault_proof(returned, held)
     unchanged_inputs(directory, inputs)
     with SparseMemory(directory / 'union.memory') as before, SparseMemory(directory / 'results/record-0.memory') as after:
-        if image_source_fault:
+        if public_image_fault:
+            from compute_owner_oracle import verify_byte_changes
+            verify_byte_changes(before, after, [])
+        elif image_source_fault:
             from compute_image_source import verify_source_read_fault
             verify_source_read_fault(before, after, description)
         else:

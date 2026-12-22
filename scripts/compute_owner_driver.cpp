@@ -422,14 +422,17 @@ int main(int argc,char **argv) {
       const std::string channel=argv[4];require(channel=="read" || channel=="write","unknown image reset response channel");
       active_image_recovery(argc,argv,argv[2],argv[3],response_timeout,false,channel=="read"?1:2);return 0;
     }
-    const bool source_fault=argc==5 && std::string(argv[1])=="--active-image-source-fault";
+    const bool public_fault=argc==5 && std::string(argv[1])=="--active-gles-image-read-fault";
+    const bool source_fault=public_fault || (argc==5 && std::string(argv[1])=="--active-image-source-fault");
     const bool storage_view_fault=argc==5 && std::string(argv[1])=="--active-storage-view-fault";
     const bool storage_ack_delay=argc==5 && std::string(argv[1])=="--active-storage-delayed-ack";
     const bool global_ack_delay=argc==5 && std::string(argv[1])=="--active-global-delayed-ack";
     const bool atomic_ack_delay=storage_ack_delay || global_ack_delay;
     require(argc==5 && (std::string(argv[1])=="--active-owner" || source_fault || storage_view_fault || atomic_ack_delay),
       "usage: compute_owner_driver --probe-profile NEW.json | --active-owner INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-storage-view-fault INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-storage-delayed-ack INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-global-delayed-ack INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-image-source-fault INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-image-source-recovery NEW_OUTPUT_DIR SESSION_DIR | --active-image-permission-recovery NEW_OUTPUT_DIR SESSION_DIR");
-    require(!(source_fault || storage_view_fault || atomic_ack_delay) || compute_owner_factory()==OwnerFactory::image_float_stage,
+    require(!public_fault || compute_owner_factory()==OwnerFactory::sample_joint_geometry,
+      "public image read fault requires the shared joint graphics factory");
+    require(public_fault || !(source_fault || storage_view_fault || atomic_ack_delay) || compute_owner_factory()==OwnerFactory::image_float_stage,
       "selected fault/ACK mode requires the distinct complete float factory");
     const std::filesystem::path output=argv[3],session=argv[4];
     require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session),"invalid compute session directory");

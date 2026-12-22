@@ -42,6 +42,8 @@ void native_rendered_draw_finish(struct native_kernel_session *, const char *dir
 #endif
 #if defined(OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE) || defined(OPENGPU_TEST_GPU_INDIRECT_DRAW)
 struct compute_host_session;
+int native_compute_job_retire_failed(struct compute_host_session *, const char *directory);
+void native_compute_job_finish_failed(struct compute_host_session *, const char *directory);
 int native_compute_job_retire(struct compute_host_session *, const char *directory, bool indirect);
 void native_compute_job_begin_cleanup(struct compute_host_session *, const char *directory);
 void native_compute_job_end_cleanup(struct compute_host_session *, bool indirect);
