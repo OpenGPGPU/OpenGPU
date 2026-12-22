@@ -309,6 +309,53 @@ class GpuCommandMmioSpec extends AnyFlatSpec {
     }
   }
 
+  it should "log accepted failures once without blocking completion retirement" in {
+    import GpuCommandMmioRegs._
+    simulate(new GpuCommandMmio(GpuConfig(lanes = 4, warps = 2), queueDepth = 2)) { dut =>
+      dut.io.reg.req.valid.poke(false.B); dut.io.reg.resp.ready.poke(true.B)
+      dut.io.command.ready.poke(false.B); dut.io.resetDone.poke(false.B)
+      val result = dut.io.completion
+      result.valid.poke(false.B)
+      dut.reset.poke(true.B); dut.clock.step(); dut.reset.poke(false.B)
+      assert(read(dut, FAULT_MAGIC) == 0x47444601)
+      def offer(id: Int, success: Boolean = false): Unit = {
+        result.bits.commandId.poke(id.U); result.bits.opcode.poke(14.U)
+        result.bits.status.poke((if (success) 0 else 5).U); result.bits.success.poke(success.B)
+        result.bits.bytesProcessed.poke(((BigInt(id) << 32) + id + 10).U)
+        result.valid.poke(true.B)
+      }
+      offer(0, success = true); result.ready.expect(true.B); dut.clock.step()
+      offer(1); result.ready.expect(false.B); dut.clock.step(4)
+      assert(read(dut, FAULT_STATUS) == 0)
+      for (id <- 1 to 9) {
+        offer(id)
+        write(dut, COMPLETION_POP, 1)
+        result.valid.poke(false.B)
+        assert(read(dut, COMPLETION) == (0x12e00 | id))
+        assert(read(dut, FAULT_STATUS) == (if (id < 8) id else if (id == 8) 24 else 56))
+      }
+      var previous = BigInt(0)
+      for (id <- 1 to 8) {
+        assert(read(dut, FAULT_COMPLETION) == (0x12e00 | id))
+        assert(read(dut, FAULT_BYTES_LO) == id + 10 && read(dut, FAULT_BYTES_HI) == id)
+        val time = read(dut, FAULT_TIME_LO)
+        assert(time > previous && read(dut, FAULT_TIME_HI) == 0)
+        previous = time
+        assert(read(dut, FAULT_TIME_LO) == time)
+        write(dut, FAULT_POP, 1)
+        assert(read(dut, FAULT_STATUS) == (if (id == 8) 0 else 40 - id))
+        dut.io.completionPending.expect(true.B)
+      }
+      for (addr <- FAULT_COMPLETION to FAULT_POP by 4) assert(read(dut, addr) == 0)
+      offer(10); write(dut, COMPLETION_POP, 1); result.valid.poke(false.B)
+      assert(read(dut, FAULT_STATUS) == 1)
+      write(dut, RESET, 1)
+      offer(11); result.ready.expect(true.B); dut.clock.step(); result.valid.poke(false.B)
+      dut.io.resetDone.poke(true.B); dut.clock.step(); dut.io.resetDone.poke(false.B)
+      assert(read(dut, FAULT_STATUS) == 0 && read(dut, FAULT_COMPLETION) == 0)
+    }
+  }
+
   it should "drain staged commands, reject submissions and drop completions during reset" in {
     simulate(new GpuCommandMmio(GpuConfig(lanes = 4, warps = 2), queueDepth = 2)) { dut =>
       dut.io.reg.req.valid.poke(false.B)

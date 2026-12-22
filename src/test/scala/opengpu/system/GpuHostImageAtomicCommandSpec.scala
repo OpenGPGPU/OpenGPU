@@ -149,6 +149,21 @@ class GpuHostImageAtomicCommandSpec extends AnyFlatSpec with GpuHostTestSupport 
         ) axiWrite(d, a, v)
         axiWrite(d, R.SUBMIT, 1)
         var complete = false
+        var failedRecord = Seq.empty[BigInt]
+        def captureFailure(result: BigInt): Unit = {
+          assert(axiRead(d, R.FAULT_STATUS) == 1)
+          failedRecord = (R.FAULT_COMPLETION to R.FAULT_TIME_HI by 4).map(a => axiRead(d, a))
+          assert(
+            failedRecord.take(3) == Seq(result, axiRead(d, R.COMPLETION_BYTES_LO), axiRead(d, R.COMPLETION_BYTES_HI))
+          )
+          assert(failedRecord(3) > 0 && failedRecord(4) == 0)
+        }
+        def drainAfterRetry(): Unit = {
+          assert(axiRead(d, R.FAULT_STATUS) == 1)
+          assert((R.FAULT_COMPLETION to R.FAULT_TIME_HI by 4).map(a => axiRead(d, a)) == failedRecord)
+          axiWrite(d, R.FAULT_POP, 1)
+          assert(axiRead(d, R.FAULT_STATUS) == 0)
+        }
         serviceMemoryMaster(
           d,
           line,
@@ -169,6 +184,8 @@ class GpuHostImageAtomicCommandSpec extends AnyFlatSpec with GpuHostTestSupport 
                   15
                 ) == !(denied || readFault || descriptorFault || descriptorDenied || pteFault)
               )
+              if (!result.testBit(15)) captureFailure(result)
+              else assert(axiRead(d, R.FAULT_STATUS) == 0)
               axiWrite(d, R.COMPLETION_POP, 1); complete = true
             }
             true
@@ -231,6 +248,7 @@ class GpuHostImageAtomicCommandSpec extends AnyFlatSpec with GpuHostTestSupport 
           assert(word(0x9048) == 22 && writes == 4)
           for (i <- 0 until 64 if i < 8 || i >= 12) assert(memory.getOrElse(BigInt(0x9040 + i), 0xa5) == 0xa5)
         }
+        if (failedRecord.nonEmpty) drainAfterRetry()
         if (!translated && !indirect && !readFault && !descriptorFault && !descriptorDenied) {
           axiWrite(d, RenderHostRegs.IRQ, 3)
           axiWrite(d, R.COMMAND_ID, 2); axiWrite(d, R.SUBMIT, 1)
@@ -304,6 +322,7 @@ class GpuHostImageAtomicCommandSpec extends AnyFlatSpec with GpuHostTestSupport 
               if ((axiRead(d, R.STATUS) & 2) != 0) {
                 val result = axiRead(d, R.COMPLETION)
                 assert((result & 255) == 4 && !result.testBit(15))
+                captureFailure(result)
                 axiWrite(d, R.COMPLETION_POP, 1); complete = true
               }
               true
@@ -326,6 +345,7 @@ class GpuHostImageAtomicCommandSpec extends AnyFlatSpec with GpuHostTestSupport 
               true
             })
           )(store) { complete }
+          drainAfterRetry()
           assert(word(0x9048) == afterFault + 12 && writes == writesAfterFault + 4)
         }
       }

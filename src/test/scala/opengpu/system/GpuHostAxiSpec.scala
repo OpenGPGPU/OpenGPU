@@ -124,7 +124,7 @@ class GpuHostAxiSpec extends AnyFlatSpec {
   // ---------------------------------------------------------------------------
   // AXI4 single-beat write: drives AW + W (WLAST=1) and consumes B.
   // ---------------------------------------------------------------------------
-  private def axiWrite(dut: GpuHostAxi, addr: Int, data: Int): Unit = {
+  private def axiWrite(dut: GpuHostAxi, addr: Int, data: Int, strobe: Int = 15): Unit = {
     dut.io.s_axi_awvalid.poke(true.B)
     dut.io.s_axi_awaddr.poke(addr.U)
     dut.io.s_axi_awlen.poke(0.U)
@@ -132,7 +132,7 @@ class GpuHostAxiSpec extends AnyFlatSpec {
     dut.io.s_axi_awburst.poke(0.U)
     dut.io.s_axi_wvalid.poke(true.B)
     dut.io.s_axi_wdata.poke(data.U)
-    dut.io.s_axi_wstrb.poke(0xf.U)
+    dut.io.s_axi_wstrb.poke(strobe.U)
     dut.io.s_axi_wlast.poke(true.B)
     dut.io.s_axi_bready.poke(true.B)
     var awDone = false; var wDone = false; var bDone = false
@@ -149,7 +149,10 @@ class GpuHostAxiSpec extends AnyFlatSpec {
       if (
         dut.io.s_axi_bvalid.peek().litToBoolean &&
         dut.io.s_axi_bready.peek().litToBoolean
-      ) bDone = true
+      ) {
+        respVar = dut.io.s_axi_bresp.peek().litValue
+        bDone = true
+      }
       dut.clock.step()
       if (awDone) dut.io.s_axi_awvalid.poke(false.B)
       if (wDone) dut.io.s_axi_wvalid.poke(false.B)
@@ -269,6 +272,8 @@ class GpuHostAxiSpec extends AnyFlatSpec {
       axiRead(dut, 0x11)
       assert(respVar == 2L, s"unaligned read must return SLVERR, got RRESP=$respVar")
 
+      axiRead(dut, 0x640)
+      assert(respVar == 2)
       // Out-of-map read -> SLVERR.
       axiRead(dut, 0x200)
       assert(respVar == 2L, s"out-of-map read must return SLVERR, got RRESP=$respVar")
@@ -321,6 +326,32 @@ class GpuHostAxiSpec extends AnyFlatSpec {
       assert(axiRead(dut, RenderHostRegs.SCANOUT_HEIGHT) == 16L)
       assert(axiRead(dut, RenderHostRegs.SCANOUT_STATUS) == 1L)
       assert((axiRead(dut, RenderHostRegs.STATUS) & 0x3) == 0L)
+    }
+  }
+
+  it should "expose failed command history independently of the live AXI completion" in {
+    simulate(new GpuHostAxi(unifiedCommandMmio = true)) { dut =>
+      val result = dut.io.gpuCompletion.get
+      result.valid.poke(false.B); dut.io.commandResetDone.get.poke(false.B)
+      dut.io.s_axi_aresetn.poke(false.B); dut.clock.step(2); dut.io.s_axi_aresetn.poke(true.B)
+      assert(axiRead(dut, 0x640) == 0x47444601 && respVar == 0)
+      result.bits.commandId.poke(42.U); result.bits.opcode.poke(0.U)
+      result.bits.success.poke(false.B); result.bits.status.poke(3.U)
+      result.bits.bytesProcessed.poke("h1234567887654321".U)
+      result.valid.poke(true.B); result.ready.expect(true.B); dut.clock.step(); result.valid.poke(false.B)
+      assert(axiRead(dut, 0x644) == 1)
+      assert(axiRead(dut, GpuCommandMmioRegs.COMPLETION_POP) == 0x640)
+      assert(axiRead(dut, GpuCommandMmioRegs.STATUS).testBit(1))
+      axiWrite(dut, GpuCommandMmioRegs.COMPLETION_POP, 1)
+      assert(axiRead(dut, 0x648) == 0x182a)
+      assert(axiRead(dut, 0x64c) == 0x87654321L && axiRead(dut, 0x650) == 0x12345678)
+      assert(axiRead(dut, 0x654) > 0 && axiRead(dut, 0x658) == 0)
+      for ((addr, value, mask) <- Seq((0x648, 1, 15), (0x65c, 1, 1), (0x65c, 3, 15), (0xe5c, 1, 15))) {
+        axiWrite(dut, addr, value, mask)
+        assert(respVar == 2 && axiRead(dut, 0x644) == 1)
+      }
+      axiWrite(dut, 0x65c, 1)
+      assert(respVar == 0 && axiRead(dut, 0x644) == 0 && axiRead(dut, 0x648) == 0)
     }
   }
 
