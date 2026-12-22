@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
 static struct drm_opengpu_compute_uniform_view public_image_views[4];
-static bool robust_fragment_images, fragment_image_atomics;
+static bool robust_fragment_images, fragment_image_atomics, combined_outputs;
 static GLenum fragment_image_target;
 
 static int submit_public_fragment_images(unsigned long request, void *argument)
@@ -13,7 +13,16 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
     assert(draw->version == OPENGPU_NATIVE_LAYERED_IMAGE_SUBMIT_VERSION && draw->flags == flags &&
            draw->plan_count == 1 && draw->reserved[1]);
     const struct drm_opengpu_native_fragment_resources *res = (const void *)(uintptr_t)draw->reserved[1];
-    assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
+    if (combined_outputs) {
+        public_fragment_views = res->buffers;
+        assert(res->buffers.readable == 15 && !res->buffers.writable && !res->buffers.counter.handle);
+        for (unsigned i = 0; i < 4; ++i) {
+            const struct drm_opengpu_compute_uniform_view *v = &res->buffers.storage[i];
+            assert(v->handle && v->offset == 256 && v->bytes == 16);
+        }
+    } else {
+        assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
+    }
     const bool volume = fragment_image_target == GL_TEXTURE_3D;
     const bool cube = fragment_image_target == GL_TEXTURE_CUBE_MAP;
     const bool array = fragment_image_target == GL_TEXTURE_2D_ARRAY;
@@ -42,7 +51,8 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
         for (unsigned j = 0; j < i; ++j) assert(v->slot != res->images[j].slot);
     }
     assert(writes == 1);
-    return submit_public_textured_draw(argument);
+    return combined_outputs ? submit_public_color_draw(argument, public_mrt_colors, 4) :
+                              submit_public_textured_draw(argument);
 }
 
 static int wait_public_fragment_images(unsigned handle, int *status)
@@ -50,8 +60,9 @@ static int wait_public_fragment_images(unsigned handle, int *status)
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
     assert(handle == sample_expected.syncobj && !native_kernel_syncobj_status(session, handle));
-    native_sample_gl_images_live(session, sample_live_directory, &sample_live_plan, public_texture_color,
-                                  public_image_views);
+    native_sample_gl_images_live(session, sample_live_directory, &sample_live_plan,
+                                 combined_outputs ? public_mrt_colors : &public_texture_color,
+                                 public_image_views, combined_outputs ? public_fragment_views.storage : NULL);
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == 1);
     ++sample_expected.waits;
@@ -102,10 +113,30 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     GLuint lower[4][6][64][4], upper[4][6][4][4];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    const unsigned count = combined_outputs ? 4 : 1;
+    GLuint colors[4], buffers[4];
+    GLenum targets[4];
+    for (unsigned i = 0; i < count; ++i) {
+        targets[i] = GL_COLOR_ATTACHMENT0 + i;
+        colors[i] = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, targets[i], GL_RENDERBUFFER, colors[i]);
+    }
+    glDrawBuffers(count, targets);
     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    glClearBufferuiv(GL_COLOR, 0, (GLuint[4]){0});
+    for (unsigned i = 0; i < count; ++i)
+        glClearBufferuiv(GL_COLOR, i, (GLuint[4]){0});
+    const GLuint seeds[] = {7, 19, 43, 101};
+    if (combined_outputs) {
+        glGenBuffers(4, buffers);
+        for (unsigned i = 0; i < 4; ++i) {
+            GLuint words[80];
+            memset(words, 0xa5, sizeof(words));
+            words[64] = seeds[i];
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[i]);
+            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(words), words, GL_STATIC_DRAW);
+            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, i, buffers[i], 256, 16);
+        }
+    }
     const GLuint vertex = bind_gl_triangle();
     glViewport(0, 0, 2, 2);
     /* Exercise the full public namespace with four active shader images.
@@ -175,7 +206,19 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     }
     char fs[2048];
     const char *type = cube ? "uimageCube" : volume ? "uimage3D" : "uimage2DArray";
-    const int length = fragment_image_atomics ? snprintf(fs, sizeof(fs),
+    const int length = combined_outputs ? snprintf(fs, sizeof(fs),
+        "#version 310 es\nprecision highp int;"
+        "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
+        "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
+        "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
+        "layout(rgba32ui,binding=2) readonly uniform highp uimage2D d;"
+        "layout(std430,binding=0) readonly buffer Data { uint value; } data[4];"
+        "layout(location=0) out uvec4 colors[4];"
+        "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
+        "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);imageStore(dst,p,v);"
+        "colors[0]=v+data[0].value;colors[1]=v+data[1].value;"
+        "colors[2]=v+data[2].value;colors[3]=v+data[3].value;}") :
+        fragment_image_atomics ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
         "layout(r32ui,binding=1) uniform highp uimage2D dst;"
@@ -248,7 +291,18 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
         GLuint pixels[4][4];
-        glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
+        for (unsigned slot = 0; slot < count; ++slot) {
+            glReadBuffer(targets[slot]);
+            glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
+            if (combined_outputs)
+                for (unsigned i = 0; i < 4; ++i)
+                    for (unsigned c = 0; c < 4; ++c) {
+                        const unsigned unit = c == 1 ? 0 : c == 2 ? 2 : 3;
+                        const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
+                        assert(pixels[i][c] == texels[unit][0][p][c] + seeds[slot]);
+                    }
+        }
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
         assert(glGetError() == GL_NO_ERROR);
         const unsigned source[] = {3, 0, 2, 3};
         unsigned tickets = 0, winner = 0;
@@ -271,7 +325,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                 const unsigned z = c == 1 ? 0 : layers - 1;
                 const unsigned dimension = robust && c < 2 ? 4u : layered && !cube && c == 2 ? 2u : 0u;
                 texels[1][layers - 1][p][c] = texels[source[c]][z][p][c] + dimension;
-                assert(pixels[i][c] == texels[1][layers - 1][p][c]);
+                if (!combined_outputs) assert(pixels[i][c] == texels[1][layers - 1][p][c]);
             }
         }
         if (fragment_image_atomics) {
@@ -309,10 +363,11 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     glDeleteTextures(4, textures);
     glDeleteBuffers(1, &vertex);
     glDeleteFramebuffers(1, &framebuffer);
-    glDeleteRenderbuffers(1, &color);
+    glDeleteRenderbuffers(count, colors);
+    if (combined_outputs) glDeleteBuffers(4, buffers);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    printf("%s fragment image %s\n", robust ? "Robust GLES 3.2" : "Default GLES 3.1",
-           directory ? "readback passed." : "submission passed CPU preflight.");
+    printf("%s fragment %s %s\n", robust ? "Robust GLES 3.2" : "Default GLES 3.1",
+           combined_outputs ? "combined output" : "image", directory ? "readback passed." : "submission passed CPU preflight.");
     return 0;
 }
