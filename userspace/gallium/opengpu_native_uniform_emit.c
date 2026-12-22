@@ -85,9 +85,11 @@ static void scalar(struct build *b, unsigned reg, uint32_t value)
 }
 static void splat(struct build *b, unsigned to, uint32_t value)
 {
-    /* vmv.v.i sign-extends a five-bit immediate. This covers the ordinary
-     * sampler slots (0..15) and the common sampling controls. */
-    if (b->direct_textures && (value <= 15u || value >= 0xfffffff0u))
+    /* vmv.v.i sign-extends five bits. Image RMW sequences repeatedly
+     * stage unit numbers, zeroes and small operands. Keep those in one
+     * word without touching the scalar scratch register. */
+    if ((b->direct_textures || b->usage.images.declared) &&
+        (value <= 15u || value >= 0xfffffff0u))
         word(b, vec(0x17, 3, to, value & 31u, 0));
     else {
         scalar(b, 10, value);
