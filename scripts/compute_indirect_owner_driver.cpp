@@ -119,41 +119,66 @@ void phase_cleanup(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,cons
         "\"pteClears\":"<<clears<<",\"shootdowns\":"<<shootdowns<<",\"publications\":"<<publications<<"}\n";
   });
 }
-// The Linux producer drives each diagnostic access. Reject any request
-// outside the expected probe or failed-completion sequence before touching AXI.
+// Validate the next Linux request before allowing it to reach AXI.
 template<class Sim>
-void history_accesses(ReplayBus<Sim> &bus,const std::filesystem::path &session,
+std::vector<Action> history_accesses(ReplayBus<Sim> &bus,const std::filesystem::path &session,
     std::chrono::milliseconds timeout,const ComputeHeld *held) {
-  const uint32_t addresses[]={GPU_REG_UCMD_COMPLETION_POP,GPU_REG_UCMD_FAULT_MAGIC,GPU_REG_UCMD_FAULT_STATUS,
-    GPU_REG_UCMD_FAULT_STATUS,GPU_REG_UCMD_FAULT_COMPLETION,GPU_REG_UCMD_FAULT_BYTES_LO,GPU_REG_UCMD_FAULT_BYTES_HI,
-    GPU_REG_UCMD_FAULT_TIME_LO,GPU_REG_UCMD_FAULT_TIME_HI,GPU_REG_UCMD_FAULT_POP,GPU_REG_UCMD_FAULT_STATUS};
-  uint32_t values[11]={};
-  for(unsigned i=held?3:0;i<(held?11u:3u);++i){
+  unsigned i=held?3:0;
+  auto access=[&](uint32_t address,uint32_t value=0u) {
     const auto stem="history-"+std::to_string(i);
     const auto path=session/(stem+".request");
     wait_input(path,session,timeout);
     std::ifstream in(path,std::ios::binary);magic(in,"OGGDFQ01");
-    const uint32_t address=addresses[i],write=i==9;
+    const bool write=value!=0;
     require(read_le(in,4)==i && read_le(in,4)==address && read_le(in,4)==write &&
-      read_le(in,4)==write && in.peek()==EOF,"invalid Linux GDF1 access");
-    if(write)bus.write(address,1);
-    else values[i]=bus.read(address);
+      read_le(in,4)==value && in.peek()==EOF,"invalid Linux IRQ/GDF1 access");
+    uint32_t result=0;
+    if(write)bus.write(address,value);
+    else result=bus.read(address);
     atomic_json(session/(stem+".response"),[&](auto &out){
-      out.write("OGGDFR01",8);write_le(out,i,4);write_le(out,address,4);write_le(out,values[i],4);
+      out.write("OGGDFR01",8);write_le(out,i,4);write_le(out,address,4);write_le(out,result,4);
     });
-  }
+    ++i;
+    return result;
+  };
   if(!held){
-    require(values[0]==GPU_REG_UCMD_FAULT_MAGIC && values[1]==GPU_UCMD_FAULT_MAGIC && !values[2],
+    require(access(GPU_REG_UCMD_COMPLETION_POP)==GPU_REG_UCMD_FAULT_MAGIC &&
+      access(GPU_REG_UCMD_FAULT_MAGIC)==GPU_UCMD_FAULT_MAGIC && !access(GPU_REG_UCMD_FAULT_STATUS),
       "Linux did not discover an empty GDF1 bank");
-    return;
+    return {};
   }
-  const uint64_t cycles=values[7]|(uint64_t(values[8])<<32);
-  require(values[3]==1 && values[4]==held->result.completion &&
-    (values[5]|(uint64_t(values[6])<<32))==held->result.processed_bytes &&
-    cycles>held->start_cycles && cycles<bus.cycles && !values[10],"GDF1 did not match held failure");
-  require(bus.read(GPU_REG_UCMD_COMPLETION)==held->result.completion &&
-    bus.read(GPU_REG_UCMD_STATUS)==held->result.status && bus.read(GPU_REG_IRQ)==held->result.irq,
-    "diagnostic POP disturbed command or IRQ");
+  const auto &r=held->result;
+  std::vector<Action> actions;
+  auto check=[&](uint32_t address,uint32_t expected,uint32_t mask=~0u){
+    require(access(address)==expected,"live IRQ read differs from held receipt");
+    actions.push_back({mask==~0u?Kind::check:Kind::poll,address,expected&mask,mask});
+  };
+  auto write=[&](uint32_t address,uint32_t value){
+    access(address,value);
+    actions.push_back({Kind::write,address,value,0});
+  };
+  check(GPU_REG_STATUS,r.legacy);
+  check(GPU_REG_IRQ,r.irq);
+  write(GPU_REG_IRQ,GPU_IRQ_ENABLE|GPU_IRQ_PENDING);
+  write(GPU_REG_IRQ,GPU_IRQ_ENABLE);
+  check(GPU_REG_UCMD_STATUS,r.status,GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY|GPU_UCMD_STATUS_RESET_BUSY);
+  check(GPU_REG_UCMD_COMPLETION,r.completion);
+  check(GPU_REG_UCMD_COMPLETION_BYTES_LO,uint32_t(r.processed_bytes));
+  check(GPU_REG_UCMD_COMPLETION_BYTES_HI,uint32_t(r.processed_bytes>>32));
+  if(held->failure!=ImageFailure::none){
+    require(access(GPU_REG_UCMD_FAULT_STATUS)==1 && access(GPU_REG_UCMD_FAULT_COMPLETION)==r.completion &&
+      access(GPU_REG_UCMD_FAULT_BYTES_LO)==uint32_t(r.processed_bytes) &&
+      access(GPU_REG_UCMD_FAULT_BYTES_HI)==uint32_t(r.processed_bytes>>32),"GDF1 did not match held failure");
+    uint64_t cycles=access(GPU_REG_UCMD_FAULT_TIME_LO);
+    cycles|=uint64_t(access(GPU_REG_UCMD_FAULT_TIME_HI))<<32;
+    require(cycles>held->start_cycles && cycles<bus.cycles,"invalid GDF1 cycle");
+    const auto irq=bus.read(GPU_REG_IRQ);
+    access(GPU_REG_UCMD_FAULT_POP,1);
+    require(!access(GPU_REG_UCMD_FAULT_STATUS) && bus.read(GPU_REG_UCMD_COMPLETION)==r.completion &&
+      bus.read(GPU_REG_UCMD_STATUS)==r.status && bus.read(GPU_REG_IRQ)==irq,"diagnostic POP disturbed command or IRQ");
+  }else require(!bus.read(GPU_REG_UCMD_FAULT_STATUS),"retry left GDF1 records");
+  write(GPU_REG_UCMD_COMPLETION_POP,1);
+  return actions;
 }
 
 template<class Sim,class CaptureType>
@@ -174,7 +199,7 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
     if(mode.status)arm_fault(agent,capture,session,timeout);
   }
   const bool failed_direct=mode.opcode==0 && mode.status==GPU_UCMD_KERNEL_EXECUTION_FAILED;
-  if(history && failed_direct)history_accesses(bus,session,timeout,nullptr);
+  if(history)history_accesses(bus,session,timeout,nullptr);
   if(failed_direct)arm_source_fault(agent,session,timeout);
   const auto expected=mode.opcode==14?compute_indirect::completion(capture.command_id,mode.status):
     (failed_direct?GPU_UCMD_KERNEL_EXECUTION_FAILED<<11:0x8000u)|capture.command_id;
@@ -185,15 +210,29 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
     else compute_json(out,r,capture.command_id,retired,failed_direct);
   };
   atomic_json(session/"record-0.held.json",[&](auto &out){report(out,held.result,false);});
-  if(history && failed_direct)history_accesses(bus,session,timeout,&held);
-  if(history && !failed_direct)require(!bus.read(GPU_REG_UCMD_FAULT_STATUS),"retry left GDF1 records");
+  std::vector<Action> live;
+  if(history){
+    require(sim.model->io_m_irq && agent.drained(),"live IRQ lost its held receipt");
+    traffic_unchanged(held.completed,agent.traffic);
+    live=history_accesses(bus,session,timeout,&held);
+  }
   wait_input(session/"record-0.retire",session,timeout);ComputeResult result;
   if constexpr(std::is_same_v<CaptureType,IndirectCapture>) {
     const auto retirement=IndirectRetirement::read((session/"record-0.retire").string());
     require(retirement.command_id==capture.command_id && retirement.status==mode.status,
       "indirect retirement changed the actual held identity/result");
     result=retire_compute_record(sim,agent,bus,memory,held,retirement);
-  }else result=retire_compute(sim,agent,bus,memory,held,ComputeRetirement::read((session/"record-0.retire").string()));
+  }else{
+    const auto retirement=ComputeRetirement::read((session/"record-0.retire").string());
+    if(history){
+      retirement.validate();
+      require(std::equal(live.begin(),live.end(),retirement.actions.begin(),retirement.actions.end(),
+        [](const Action &a,const Action &b){
+          return a.kind==b.kind && a.address==b.address && a.value==b.value && a.mask==b.mask;
+        }),"Linux retirement trace differs from live IRQ");
+      result=observe_compute_retirement(sim,agent,bus,memory,held);
+    }else result=retire_compute(sim,agent,bus,memory,held,retirement);
+  }
   if(mode.status)agent.disarm_read_faults();
   memory.write((output/"record-0.memory").string());
   atomic_json(output/"record-0.originals",[&](auto &out){originals.write_actual(out,memory);});

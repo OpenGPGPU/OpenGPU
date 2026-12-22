@@ -435,26 +435,36 @@ def image_recovery_identity(memory, recipe, originals):
 
 
 def verify_fault_history(directory, held):
-    """Match the Linux snapshot to all eleven live GDF1 transactions."""
-    addresses = (0x130, 0x640, 0x644, 0x644, 0x648, 0x64c, 0x650, 0x654, 0x658, 0x65c, 0x644)
+    """Check the Linux probe and IRQ against the held DUT, including both POPs on failure."""
+    failed = not held['completion'] & 0x8000
+    addresses = [0x130, 0x640, 0x644, 8, 12, 12, 12, 0x120, 0x124, 0x128, 0x12c]
+    writes = {5: 3, 6: 1}
+    if failed:
+        addresses.extend((*range(0x644, 0x660, 4), 0x644))
+        writes[17] = 1
+    writes[len(addresses)] = 1
+    addresses.append(0x130)
     values = []
-    expected = {'history.snapshot'}
+    expected = {'history.snapshot'} if failed else set()
     for index, address in enumerate(addresses):
-        write = int(index == 9)
+        write = writes.get(index, 0)
         request, response = (f'history-{index}.{suffix}' for suffix in ('request', 'response'))
         expected.update((request, response))
         require((directory / request).read_bytes() ==
-                struct.pack('<8s4I', b'OGGDFQ01', index, address, write, write), 'wrong GDF1 operation')
+                struct.pack('<8s4I', b'OGGDFQ01', index, address, bool(write), write), 'wrong GDF1 operation')
         data = (directory / response).read_bytes()
         require(len(data) == 20 and data[:16] == struct.pack('<8sII', b'OGGDFR01', index, address),
                 'wrong GDF1 response')
         values.append(struct.unpack_from('<I', data, 16)[0])
     require({p.name for p in directory.glob('history*')} == expected, 'unexpected GDF1 operation')
-    require(values[:4] == [0x640, 0x47444601, 0, 1] and values[9:] == [0, 0],
-            'GDF1 discovery, queue depth or POP mismatch')
-    require(values[4] == held['completion'] and values[5] | values[6] << 32 == held['processedBytes'],
-            'GDF1 record differs from the held command')
-    cycles = values[7] | values[8] << 32
+    receipt = [held['completion'], held['processedBytes'] & 0xffffffff, held['processedBytes'] >> 32]
+    require(values[:11] == [0x640, 0x47444601, 0, held['heldLegacyStatus'], held['heldIrq'],
+                            0, 0, held['heldStatus'], *receipt] and not values[-1],
+            'Linux probe or IRQ differs from held command')
+    if not failed:
+        return None
+    require(values[11:15] == [1, *receipt] and values[17:19] == [0, 0], 'wrong diagnostic record or POP')
+    cycles = values[15] | values[16] << 32
     require((directory / 'history.snapshot').read_bytes() == struct.pack('<8sQ', b'OGGDFS01', cycles),
             'Linux snapshot differs from GDF1')
     return cycles

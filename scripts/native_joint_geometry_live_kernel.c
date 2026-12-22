@@ -723,7 +723,7 @@ static uint32_t live_history_access(uint32_t address, uint32_t write, uint32_t v
 {
     char name[64], path[4096], *temporary;
     unsigned sequence = history_sequence++;
-    live_require(sequence < 11, "extra GDF1 operation");
+    live_require(sequence < 20, "extra GDF1 operation");
     snprintf(name, sizeof(name), "history-%u.request", sequence);
     live_path(path, name);
     FILE *f = native_mmio_file(path, &temporary);
@@ -754,9 +754,10 @@ void native_compute_history_start(struct compute_host_session *compute)
 void native_compute_history_finish(struct compute_host_session *compute)
 {
     uint64_t cycles;
-    live_require(history_sequence == 11 && !compute_host_history_finish(compute, &cycles) &&
+    live_require(!compute_host_history_finish(compute, &cycles) && history_sequence == (cycles ? 20u : 12u) &&
                  cycles == history_cycles, "Linux fault snapshot differs from GDF1");
     char path[4096], *temporary;
+    if (!cycles) return;
     live_path(path, "history.snapshot");
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f && fwrite("OGGDFS01", 1, 8, f) == 8 && !native_mmio_le(f, cycles, 8) &&

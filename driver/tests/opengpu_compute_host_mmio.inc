@@ -50,6 +50,7 @@ static u32 opengpu_reg_read(struct opengpu_device *gpu,u32 address)
  if(m->history && (address==GPU_REG_UCMD_COMPLETION_POP ||
     (address>=GPU_REG_UCMD_FAULT_MAGIC && address<=GPU_REG_UCMD_FAULT_TIME_HI)))
   return m->history(address,0,0);
+ if(m->history)m->regs[address/4]=m->history(address,0,0);
  u32 value=m->regs[address/4],mask=~0u,kind=3;
  if(address==GPU_REG_UCMD_STATUS){kind=2;mask=GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY|GPU_UCMD_STATUS_RESET_BUSY;
   if(!(value&GPU_UCMD_STATUS_COMPLETION))mask|=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_OVERFLOW|GPU_UCMD_STATUS_RESET_REJECTED;}
@@ -58,8 +59,9 @@ static u32 opengpu_reg_read(struct opengpu_device *gpu,u32 address)
 static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
 {
  struct compute_mmio_state *m=compute_mmio_state(gpu);
- if(m->history && address==GPU_REG_UCMD_FAULT_POP){
-  m->history(address,1,value);return;
+ if(m->history){
+  m->history(address,1,value);
+  if(address==GPU_REG_UCMD_FAULT_POP)return;
  }
  compute_mmio_action(m,1,address,value,0);
  if(address==GPU_REG_UCMD_RESET){

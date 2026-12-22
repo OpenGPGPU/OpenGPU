@@ -1263,11 +1263,12 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
             atomic(local / 'BEGIN_CLEANUP', cleanup_authorization() if index else phase.cleanup_authorization(0))
             wait_file(local / 'cleanup.json', bridge, running, timeout)
             cleanup = strict_json(local / 'cleanup.json')
-            if not index:
-                if history:
-                    from compute_checked_gather_source import verify_fault_history
-                    cycles = verify_fault_history(local, held)
+            if history:
+                from compute_checked_gather_source import verify_fault_history
+                cycles = verify_fault_history(local, held)
+                if not index:
                     print(f"GDF1 acceptance cycle {cycles}, Linux diagnostic POP verified.", flush=True)
+            if not index:
                 ack = phase.phase_response(cleanup, command=command, context=recipe['context'], index=0)
                 require(cleanup['publications'] == 3, 'expected both images and SSBO to be published')
                 cleaned = stack.enter_context(SparseMemory(destination / 'cleanup.memory'))

@@ -34,29 +34,42 @@ class TransportTests(unittest.TestCase):
         from compute_checked_gather_source import verify_fault_history
         root = Path(__file__).resolve().parents[1] / '.artifacts'
         root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='gdf-', dir=root) as tmp:
-            directory = Path(tmp)
-            held = dict(completion=0x811, processedBytes=0)
-            values = [0x640, 0x47444601, 0, 1, 0x811, 0, 0, 43, 1, 0, 0]
-            addresses = [0x130, 0x640, 0x644, *range(0x644, 0x660, 4), 0x644]
-            for i, (address, value) in enumerate(zip(addresses, values, strict=True)):
-                (directory / f'history-{i}.request').write_bytes(
-                    struct.pack('<8s4I', b'OGGDFQ01', i, address, i == 9, i == 9))
-                (directory / f'history-{i}.response').write_bytes(
-                    struct.pack('<8sIII', b'OGGDFR01', i, address, value))
-            cycles = (1 << 32) + 43
+        for failed in (True, False):
+            with tempfile.TemporaryDirectory(prefix='gdf-', dir=root) as tmp:
+                self.check_live_irq(Path(tmp), failed, verify_fault_history)
+
+    def check_live_irq(self, directory, failed, verify_fault_history):
+        held = dict(completion=0x811 if failed else 0x8011, processedBytes=0,
+                    heldLegacyStatus=0, heldIrq=3, heldStatus=2)
+        values = [0x640, 0x47444601, 0, 0, 3, 0, 0, 2, held['completion'], 0, 0]
+        addresses = [0x130, 0x640, 0x644, 8, 12, 12, 12, 0x120, 0x124, 0x128, 0x12c]
+        writes = {5: 3, 6: 1}
+        if failed:
+            values.extend([1, 0x811, 0, 0, 43, 1, 0, 0])
+            addresses.extend([*range(0x644, 0x660, 4), 0x644])
+            writes[17] = 1
+        writes[len(values)] = 1
+        addresses.append(0x130)
+        values.append(0)
+        for i, (address, value) in enumerate(zip(addresses, values, strict=True)):
+            (directory / f'history-{i}.request').write_bytes(
+                struct.pack('<8s4I', b'OGGDFQ01', i, address, i in writes, writes.get(i, 0)))
+            (directory / f'history-{i}.response').write_bytes(
+                struct.pack('<8sIII', b'OGGDFR01', i, address, value))
+        cycles = (1 << 32) + 43
+        if failed:
             (directory / 'history.snapshot').write_bytes(struct.pack('<8sQ', b'OGGDFS01', cycles))
-            self.assertEqual(verify_fault_history(directory, held), cycles)
-            for path in directory.iterdir():
-                data = path.read_bytes()
-                for offset in range(0, len(data), 4):
-                    with self.subTest(file=path.name, offset=offset), self.assertRaises(ValueError):
-                        path.write_bytes(data[:offset] + bytes([data[offset] ^ 1]) + data[offset+1:])
-                        verify_fault_history(directory, held)
-                path.write_bytes(data)
-            (directory / 'history-11.request').touch()
-            with self.assertRaises(ValueError):
-                verify_fault_history(directory, held)
+        self.assertEqual(verify_fault_history(directory, held), cycles if failed else None)
+        for path in directory.iterdir():
+            data = path.read_bytes()
+            for offset in range(0, len(data), 4):
+                with self.subTest(file=path.name, offset=offset), self.assertRaises(ValueError):
+                    path.write_bytes(data[:offset] + bytes([data[offset] ^ 1]) + data[offset+1:])
+                    verify_fault_history(directory, held)
+            path.write_bytes(data)
+        (directory / f'history-{len(values)}.request').touch()
+        with self.assertRaises(ValueError):
+            verify_fault_history(directory, held)
 
     def test_fetch_fault_excludes_public_allocations_and_truncated_lines(self):
         from compute_checked_gather_source import public_fetch_fault_plan
