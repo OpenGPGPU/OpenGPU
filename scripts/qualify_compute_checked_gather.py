@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 PUBLIC_COMPUTE_MODES = {
+    '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
     '-bounded-storage': 'SSBO reads, writes and atomic adds across a partial last vector',
     '-bounded-counter': 'indirect dispatch with a one-word atomic counter binding',
     '': 'buffer lookup and gather',
@@ -2351,6 +2352,7 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
+            '--gles31-compute-textures-image-atomics',
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
