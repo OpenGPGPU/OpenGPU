@@ -308,6 +308,7 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     } limits[] = {
         {PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS, 7},
         {PIPE_CAP_MAX_COMBINED_SHADER_BUFFERS, 3},
+        {PIPE_CAP_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 3},
         {PIPE_CAP_MAX_SHADER_BUFFER_SIZE_UINT, (1 << 27) - 1},
         {PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT, 512},
     };
@@ -366,6 +367,51 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
 }
 
+static void check_combined_outputs(GLint limit)
+{
+    gl_require_integer(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, limit);
+    gl_require_integer(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, 4);
+    gl_require_integer(GL_MAX_FRAGMENT_IMAGE_UNIFORMS, 4);
+    gl_require_integer(GL_MAX_DRAW_BUFFERS, 4);
+    const GLuint shaders[] = {
+        compile_gl_shader(GL_VERTEX_SHADER, "#version 320 es\nvoid main(){gl_Position=vec4(0,0,0,1);}"),
+        compile_gl_shader(GL_FRAGMENT_SHADER,
+            "#version 320 es\nprecision highp int;"
+            "layout(binding=0,r32ui) readonly uniform highp uimage2D images[4];"
+            "layout(std430,binding=0) readonly buffer Data { uint value; } data[4];"
+            "layout(location=0) out uvec4 colors[4];"
+            "void main(){"
+            "colors[0]=imageLoad(images[0],ivec2(0))+data[0].value;"
+            "colors[1]=imageLoad(images[1],ivec2(0))+data[1].value;"
+            "colors[2]=imageLoad(images[2],ivec2(0))+data[2].value;"
+            "colors[3]=imageLoad(images[3],ivec2(0))+data[3].value;}"),
+    };
+    check_stage_output_program(shaders, ARRAY_SIZE(shaders), limit < 12 ? "Too many combined image uniforms" : NULL);
+}
+
+static void check_output_limits(struct st_manager *manager, const struct st_context_attribs *attrs,
+                                struct st_context_iface *original)
+{
+    struct pipe_screen *screen = manager->screen;
+    check_combined_outputs(12);
+    original_screen_param = screen->get_param;
+    limited_es32_cap = PIPE_CAP_MAX_COMBINED_SHADER_OUTPUT_RESOURCES;
+    screen->get_param = limit_es32_cap;
+    const int limits[] = {11, 4};
+    for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
+        limited_es32_value = limits[i];
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(manager, attrs, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        check_combined_outputs(limits[i]);
+        assert(st_api_make_current(original, NULL, NULL));
+        ctx->destroy(ctx);
+    }
+    screen->get_param = original_screen_param;
+    original_screen_param = NULL;
+    gl_require_integer(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 12);
+}
+
 static int public_resource_bounds_preflight(const char *path)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -386,8 +432,10 @@ static int public_resource_bounds_preflight(const char *path)
         assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
         gl_require_integer(GL_MAJOR_VERSION, 3);
         gl_require_integer(GL_MINOR_VERSION, 2);
-        if (!i)
+        if (!i) {
+            check_output_limits(&manager, &attrs, ctx);
             check_es32_discovery(&manager, &attrs);
+        }
         GLint flags = -1;
         GLboolean access = !robust;
         glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
