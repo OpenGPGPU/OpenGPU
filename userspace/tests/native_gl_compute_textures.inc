@@ -3,7 +3,7 @@ static struct {
     const char *directory;
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
-    bool image_atomics, es32;
+    bool image_atomics, contended, es32;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -272,6 +272,25 @@ static GLuint image_atomic_seed(unsigned unit, unsigned index)
     return (unit ? 0xbf800000u : 0x3f800000u) + index;
 }
 
+/* Follow each chain of returned words independently. The two images need
+ * not serialize invocations in the same order. */
+static void check_contended_images(const GLuint words[16])
+{
+    for (unsigned unit = 0; unit < 2; ++unit) {
+        GLuint current = image_atomic_seed(unit, 3);
+        unsigned seen = 0;
+        for (unsigned step = 0; step < 8; ++step) {
+            unsigned lane = 0;
+            while (lane < 8 && words[2 * lane + unit] != current)
+                ++lane;
+            assert(lane < 8 && !(seen & (1u << lane)));
+            seen |= 1u << lane;
+            current = unit ? words[2 * lane] : current + (1u << lane);
+        }
+        assert(seen == 0xff);
+    }
+}
+
 static GLuint dispatch_image_atomics(void)
 {
     const char *version = public_compute.es32 ? "#version 320 es\n" :
@@ -282,12 +301,13 @@ static GLuint dispatch_image_atomics(void)
         "layout(binding=0,r32ui) coherent uniform highp uimage2D counter;"
         "layout(binding=1,r32f) coherent uniform highp image2D valueImage;"
         "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
-        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=ivec2(int(i),0);"
-        "uint old=imageAtomicAdd(counter,p,1u);"
+        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=ivec2(contended ? 3 : int(i),0);"
+        "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}";
     char source[1024];
-    int length = snprintf(source, sizeof(source), "%s%s", version, body);
+    int length = snprintf(source, sizeof(source), "%sconst bool contended=%s;\n%s",
+                          version, public_compute.contended ? "true" : "false", body);
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
@@ -593,7 +613,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
-        if (public_compute.image_atomics) {
+        if (public_compute.image_atomics && !public_compute.contended) {
             for (unsigned i = 0; i < 8; ++i) {
                 plain_expected[2 * i] = image_atomic_seed(0, i);
                 plain_expected[2 * i + 1] = image_atomic_seed(1, i);
@@ -629,7 +649,11 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         };
         const GLuint *expected = public_compute.flow ? expected_flow :
                                  public_compute.msaa ? expected_msaa : plain_expected;
-        assert(glGetError() == GL_NO_ERROR && !memcmp(words, expected, sizeof(words)));
+        assert(glGetError() == GL_NO_ERROR);
+        if (public_compute.contended)
+            check_contended_images(words);
+        else
+            assert(!memcmp(words, expected, sizeof(words)));
         puts("GLES compute SSBO read back through the public API.");
         fflush(stdout);
     }
