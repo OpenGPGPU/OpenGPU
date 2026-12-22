@@ -803,6 +803,33 @@ reproduce negotiation. Device replay also passed the
 [scheduler timeout](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
 and [robust fragment storage draw](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw).
 
+### Combined shader output admission
+
+The combined GSS7/GJP6 profile reports 12 shader output resources. Default
+GLES 3.1 and opt-in GLES 3.2 both linked a fragment shader using four image
+uniforms, four shader storage blocks and four color locations. The OpenGPU
+ES linker counts the active images and storage blocks across linked stages
+and the fragment color locations after Mesa synchronizes NIR output masks.
+Depth and sample mask do not consume color locations.
+
+With only the combined Gallium limit reduced, explicit GLES 3.2 accepted
+four images, four blocks and three colors at 11 and rejected a fourth color.
+At 4 it accepted one image, one block and two colors and rejected a third
+color. Each rejected link reported the combined resource error. A limit of
+3 rejected context creation with BAD_VERSION and preserved the original
+context. These are link and discovery checks. Simultaneous execution of
+the twelve resources remains unverified.
+
+Run with the combined model and use the pinned Linux environment for staging.
+
+```sh
+python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" --out "$OUT/mesa-stage"
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --public-gles31-resource-limits-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles32-resource-bounds-preflight
+```
+
 ### Joint stage discovery
 
 On the two-CU GSS7/GJP6 profile, Gallium reports a 512-word native
