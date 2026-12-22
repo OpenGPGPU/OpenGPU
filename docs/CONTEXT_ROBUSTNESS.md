@@ -361,7 +361,11 @@ address would reach (0, 1). The comparison matched that texel's initial
 0x81010400, so a stray swap would have written 13. The word stayed intact.
 The bitwise OR of all three missed returns was zero. The valid add
 returned the original word.
-Each center word increased by 3.
+At each center texel, imageAtomicMin returned the original word plus 3
+and stored 17. Then imageAtomicMax returned 17 and stored 0xf0000001.
+Both comparisons cross the sign bit. The shader ORed any differences
+in the two returned values into the zero miss channel. Both the GEM and
+Mesa readback checked the final maximum.
 
 The same four fragments also added 1 at (0, 0) and attempted a compare
 and swap at (3, 3). The add returned each word from 0x81010000 through
@@ -369,7 +373,8 @@ and swap at (3, 3). The add returned each word from 0x81010000 through
 Each fragment offered a distinct replacement from its binding 3 texel.
 Exactly one returned the initial 0x81010f00. All three others returned
 that winner's replacement, which matched the final corner word. The
-protected program contained four image adds, two compare-and-swap operations and
+protected program contained four image adds, one unsigned minimum, one unsigned
+maximum, two compare-and-swap operations and
 three loads. Only the four center words and two corners could change.
 The original GEM checks, Mesa readback of all twelve levels and cleanup
 passed. This checks contention within one draw on a two-CU configuration.
