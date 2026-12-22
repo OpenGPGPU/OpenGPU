@@ -103,9 +103,14 @@ def check_image_neighbors(page, binding, layers=1, *, volume=False):
                         'wrong original neighboring image level')
 
 
-def check_image_operations(program, *, robust, layered=False, atomic=False, cube=False, combined=False):
+def check_image_operations(program, *, robust, layered=False, atomic=False, cube=False, combined=False, stores=False):
     resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
     operations = [word >> 26 for word in resources]
+    if combined:
+        storage_ops = sorted((word >> 26, (word >> 12) & 7) for word in resources
+                             if word >> 26 in (14, 15, 16, 24, 25, 26))
+        expected = [(14, 0), (16, 0), (24, 0), (25, 1)] if stores else [(15, 0)]
+        require(storage_ops == sorted(expected * 4), 'wrong combined fragment storage operations')
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
     atomics = [(word >> 12) & 7 for word in resources if word >> 26 == 23]
     require(sorted(atomics) == ([1, 1, 1, 1, 5, 6, 7, 7] if atomic else []), 'wrong fragment image atomics')
@@ -309,7 +314,8 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
                 'short fragment block lost its read-only X component')
     root = field(state, catalog, 'image.address')
     if images:
-        check_image_operations(programs[1], robust=robust and not combined, layered=bool(target), cube=target == 2, atomic=atomic, combined=combined)
+        check_image_operations(programs[1], robust=robust and not combined, layered=bool(target),
+                               cube=target == 2, atomic=atomic, combined=combined, stores=stores)
         result = fragment_image_views(initial, space, writable, root, description['image_views'],
                                       robust=robust, target=target, atomic=atomic,
                                       storage=description['storage'] if combined else None, stores=stores)
