@@ -1348,9 +1348,11 @@ int main(int argc, char **argv)
         return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-images"))
         return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false, GL_TEXTURE_2D);
-    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles32-robust-fragment-images") ||
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles32-robust-image-atomics") ||
+        !strcmp(argv[1], "--gles32-robust-fragment-images") ||
         !strcmp(argv[1], "--gles32-robust-image-layers") || !strcmp(argv[1], "--gles32-robust-image-depth"))) {
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        fragment_image_atomics = !strcmp(argv[1], "--gles32-robust-image-atomics");
         return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true,
                                       !strcmp(argv[1], "--gles32-robust-image-layers") ? GL_TEXTURE_2D_ARRAY :
                                       !strcmp(argv[1], "--gles32-robust-image-depth") ? GL_TEXTURE_3D : GL_TEXTURE_2D);

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
 static struct drm_opengpu_compute_uniform_view public_image_views[4];
-static bool robust_fragment_images;
+static bool robust_fragment_images, fragment_image_atomics;
 static GLenum fragment_image_target;
 
 static int submit_public_fragment_images(unsigned long request, void *argument)
@@ -22,12 +22,15 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
     for (unsigned i = 0; i < 4; ++i) {
         const struct drm_opengpu_compute_image_view *v = &res->images[i];
         const bool write = !!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE);
+        const bool rw = write && fragment_image_atomics;
+        const unsigned format = rw ? 14 : 26;
         assert(v->slot && v->flags == (OPENGPU_COMPUTE_IMAGE_BY_SIZE |
                ((array || volume) ? OPENGPU_COMPUTE_IMAGE_LAYERED : 0) |
+               (rw ? OPENGPU_COMPUTE_IMAGE_READ : 0) |
                (write ? OPENGPU_COMPUTE_IMAGE_WRITE : OPENGPU_COMPUTE_IMAGE_READ)));
         assert(v->target == (volume ? 3u : array ? 1u : 0u) && v->level == 1 &&
-               v->offset == (volume ? 4096 : 1024 * layers) && v->row_pitch == 64 &&
-               v->storage_format == 26 && v->image_format == 26 && v->width == 4 && v->height == 4 &&
+               v->offset == (rw ? 512 : volume ? 4096 : 1024 * layers) && v->row_pitch == 64 &&
+               v->storage_format == format && v->image_format == format && v->width == 4 && v->height == 4 &&
                v->depth == depth && v->layers == layers && v->slice_pitch == (volume ? 256 : 0) &&
                v->layer_pitch == (array ? 256 : 0) && !v->layer);
         writes += write;
@@ -114,6 +117,23 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                 }
         }
         glBindTexture(target, textures[i]);
+        if (fragment_image_atomics && i == 1) {
+            storage(target, 3, GL_R32UI, 8, 8);
+            for (unsigned level = 0; level < 3; ++level) {
+                const unsigned side = 8 >> level;
+                GLuint (*values)[4] = level == 0 ? lower[i][0] : level == 1 ? texels[i][0] : upper[i][0];
+                GLuint red[64];
+                for (unsigned p = 0; p < side * side; ++p) {
+                    red[p] = values[p][0];
+                    values[p][1] = values[p][2] = 0;
+                    values[p][3] = 1;
+                }
+                glTexSubImage2D(target, level, 0, 0, side, side, GL_RED_INTEGER, GL_UNSIGNED_INT, red);
+            }
+            bind_image(i, textures[i], 1, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+            assert(glGetError() == GL_NO_ERROR);
+            continue;
+        }
         if (layered) storage3d(target, 3, GL_RGBA32UI, 8, 8, planes[0]);
         else storage(target, robust ? 3 : 2, GL_RGBA32UI, 8, 8);
         const void *levels[] = {lower[i], texels[i], upper[i]};
@@ -130,7 +150,19 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     }
     char fs[2048];
     const char *type = volume ? "uimage3D" : "uimage2DArray";
-    const int length = layered ? snprintf(fs, sizeof(fs),
+    const int length = fragment_image_atomics ? snprintf(fs, sizeof(fs),
+        "#version 320 es\nprecision highp int;"
+        "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
+        "layout(r32ui,binding=1) uniform highp uimage2D dst;"
+        "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
+        "layout(rgba32ui,binding=2) readonly uniform highp uimage2D d;"
+        "layout(location=0) out uvec4 color;"
+        "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);"
+        "uint x=imageAtomicAdd(dst,ivec2(-1,p.y),7u);"
+        "uint y=imageAtomicAdd(dst,ivec2(p.x,4),9u);"
+        "uint old=imageAtomicAdd(dst,p,3u);"
+        "color=uvec4(old,x|y,imageLoad(a,p).r,imageLoad(b,p).r|imageLoad(d,p).r);}") :
+        layered ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp %s a;"
         "layout(rgba32ui,binding=1) writeonly uniform highp %s dst;"
@@ -187,6 +219,13 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         const unsigned source[] = {3, 0, 2, 3};
         for (unsigned i = 0; i < 4; ++i) {
             const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
+            if (fragment_image_atomics) {
+                assert(pixels[i][0] == texels[1][0][p][0] && pixels[i][1] == 0 &&
+                       pixels[i][2] == texels[3][0][p][0] &&
+                       pixels[i][3] == (texels[0][0][p][0] | texels[2][0][p][0]));
+                texels[1][0][p][0] += 3;
+                continue;
+            }
             for (unsigned c = 0; c < 4; ++c) {
                 const unsigned z = layered && c != 1;
                 const unsigned dimension = robust && c < 2 ? 4u : layered && c == 2 ? 2u : 0u;
