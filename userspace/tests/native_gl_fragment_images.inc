@@ -2,6 +2,7 @@
 /* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
 static struct drm_opengpu_compute_uniform_view public_image_views[4];
 static bool robust_fragment_images, fragment_image_atomics, combined_outputs, combined_stores;
+static bool signed_image_atomics;
 static GLenum fragment_image_target;
 
 static unsigned combined_block_bytes(unsigned slot)
@@ -42,7 +43,7 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
         const struct drm_opengpu_compute_image_view *v = &res->images[i];
         const bool write = !!(v->flags & OPENGPU_COMPUTE_IMAGE_WRITE);
         const bool rw = write && fragment_image_atomics;
-        const unsigned format = rw ? 14 : 26;
+        const unsigned format = rw ? (signed_image_atomics ? 13 : 14) : 26;
         assert(v->slot && v->flags == (OPENGPU_COMPUTE_IMAGE_BY_SIZE |
                ((cube || array || volume) ? OPENGPU_COMPUTE_IMAGE_LAYERED : 0) |
                (rw ? OPENGPU_COMPUTE_IMAGE_READ : 0) |
@@ -183,7 +184,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         }
         glBindTexture(target, textures[i]);
         if (fragment_image_atomics && i == 1) {
-            storage(target, 3, GL_R32UI, 8, 8);
+            const GLenum format = signed_image_atomics ? GL_R32I : GL_R32UI;
+            storage(target, 3, format, 8, 8);
             for (unsigned level = 0; level < 3; ++level) {
                 const unsigned side = 8 >> level;
                 GLuint (*values)[4] = level == 0 ? lower[i][0] : level == 1 ? texels[i][0] : upper[i][0];
@@ -193,9 +195,10 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                     values[p][1] = values[p][2] = 0;
                     values[p][3] = 1;
                 }
-                glTexSubImage2D(target, level, 0, 0, side, side, GL_RED_INTEGER, GL_UNSIGNED_INT, red);
+                glTexSubImage2D(target, level, 0, 0, side, side, GL_RED_INTEGER,
+                                signed_image_atomics ? GL_INT : GL_UNSIGNED_INT, red);
             }
-            bind_image(units[i], textures[i], 1, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+            bind_image(units[i], textures[i], 1, GL_FALSE, 0, GL_READ_WRITE, format);
             assert(glGetError() == GL_NO_ERROR);
             continue;
         }
@@ -249,6 +252,28 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "t=atomicAdd(data[3].value,1u);data[3].saved[t&3u]=v.w;colors[3]=v+t;" :
         "colors[0]=v+data[0].value;colors[1]=v+data[1].value;"
         "colors[2]=v+data[2].value;colors[3]=v+data[3].value;") :
+        signed_image_atomics ? snprintf(fs, sizeof(fs),
+        "#version 320 es\nprecision highp int;"
+        "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
+        "layout(r32i,binding=1) uniform highp iimage2D dst;"
+        "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
+        "layout(rgba32ui,binding=2) readonly uniform highp uimage2D d;"
+        "layout(location=0) out uvec4 color;"
+        "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);"
+        "int x=imageAtomicAdd(dst,ivec2(-1,p.y),7);"
+        "int y=imageAtomicAdd(dst,ivec2(p.x,4),9);"
+        "int miss=imageAtomicCompSwap(dst,ivec2(16,0),int(0x81010400u),13);"
+        "int old=imageAtomicAdd(dst,p,3);"
+        "int added=imageAtomicMin(dst,p,17);"
+        "int low=imageAtomicMax(dst,p,0x50000001);"
+        "miss|=(added^(old+3))|(low^(old+3));"
+        "miss|=imageAtomicAnd(dst,p,0x10ffffff)^0x50000001;"
+        "miss|=imageAtomicOr(dst,p,0x0a00ff00)^0x10000001;"
+        "miss|=imageAtomicXor(dst,p,int(0xff00ffffu))^0x1a00ff01;"
+        "miss|=imageAtomicExchange(dst,p,old^int(0xdeadbeefu))^int(0xe50000feu);"
+        "int ticket=imageAtomicAdd(dst,ivec2(0),1);"
+        "int prior=imageAtomicCompSwap(dst,ivec2(3),int(0x81010f00u),int(imageLoad(a,p).r));"
+        "color=uvec4(old,x|y|miss,uint(ticket)^(imageLoad(b,p).r|imageLoad(d,p).r),prior);}") :
         fragment_image_atomics ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
@@ -418,7 +443,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                     else
                         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, textures[i], level);
                     assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-                    glReadPixels(0, 0, side, side, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+                    glReadPixels(0, 0, side, side, GL_RGBA_INTEGER,
+                                 signed_image_atomics && i == 1 ? GL_INT : GL_UNSIGNED_INT, result);
                     assert(glGetError() == GL_NO_ERROR &&
                            !memcmp(result, expected, side * side * sizeof(result[0])));
                 }

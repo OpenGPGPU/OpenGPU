@@ -165,7 +165,7 @@ def combined_store_results(slot, pixels, words, *, robust=False):
     return values
 
 
-def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False,
+def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False, signed_atomic=False,
                          storage=None, stores=False):
     """Match the immutable image table to independently identified source GEMs."""
     require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
@@ -208,7 +208,7 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False,
         write = binding == 1
         record = struct.unpack('<64I', space.read(table + unit * 256, 256))
         base = record[25]
-        fmt = 14 if scalar else 26
+        fmt = (13 if signed_atomic else 14) if scalar else 26
         expected = (0x47495501, 256, 1, *ident, unit, 1, 1, 2, int(not write or scalar), int(write),
                     fmt, fmt, 1, 1, 1, 1, int(bool(target)), 0, target, 1, base, base + length, 0, base,
                     4, 4, 2 if volume else 1, 2 if target == 1 else 1, 64, 0,
@@ -290,7 +290,7 @@ def volume_color_offset(page):
 
 
 def verify_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
-                         *, images, robust, owner_profile, target=0, atomic=False, combined=False, stores=False):
+                         *, images, robust, owner_profile, target=0, atomic=False, signed_atomic=False, combined=False, stores=False):
     require(not stores or (combined and images), 'invalid combined store mode')
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
         observed_profile, 1, owner_profile=owner_profile,
@@ -334,7 +334,7 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
         check_image_operations(programs[1], robust=robust and not combined, layered=bool(target),
                                cube=target == 2, atomic=atomic, combined=combined, stores=stores)
         result = fragment_image_views(initial, space, writable, root, description['image_views'],
-                                      robust=robust, target=target, atomic=atomic,
+                                      robust=robust, target=target, atomic=atomic, signed_atomic=signed_atomic,
                                       storage=description['storage'] if combined else None, stores=stores)
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
