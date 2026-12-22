@@ -436,9 +436,10 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     shape = (4, 2) if description.get('imageBoundsY') else (8, 1)
     row_bytes = shape[0] * 4
     extent = 64 * (shape[1] - 1) + row_bytes
+    rows = [(base + 64 * y, base + 64 * y + row_bytes)
+            for base in images for y in range(shape[1])]
     require(len(set((*images, output, arg))) == 4 and
-            sorted(writable) == sorted([(base, base + extent) for base in images] +
-                                        [(output, output + 64), (arg, arg + 64)]),
+            sorted(writable) == sorted(rows + [(output, output + 64), (arg, arg + 64)]),
             f'unexpected image atomic writable ranges {writable} for {images}, {output}, {arg}')
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
