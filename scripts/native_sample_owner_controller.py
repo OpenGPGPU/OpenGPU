@@ -785,6 +785,9 @@ def check_timeout_peer(packet, memory, context, satp, writable):
             require(not leaf & 1 or leaf >> 10 != root >> 12, 'active mapping aliases timeout peer')
 
 
+SELECTOR_STAGES = {'tcs': 4, 'tes': 5, 'gs': 3}
+
+
 def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     """Public-entrypoint GS draw replay through the joint exchange.
 
@@ -810,11 +813,12 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
-    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'ubo')),
+    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'ubo', *SELECTOR_STAGES)),
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
             'invalid indexed UBO replay')
-    ubo_fault = fault == 'ubo'
+    selector_stage = SELECTOR_STAGES.get(fault)
+    ubo_fault = fault == 'ubo' or selector_stage is not None
     ranged = uniforms == 'range' or ubo_fault
     recovery = fault == 'vertex' or ubo_fault
     count = 2 if recovery or uniforms else 1
@@ -920,7 +924,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     selector = 1 if ranged else 1 - index if uniforms else None
                     vertex, block = public_patch(initial, regs, context, row, code, writable, allocation,
                                                  selector=selector, uniform_source=uniform_source,
-                                                 full_range=ubo_fault)
+                                                 full_range=ubo_fault, selector_stage=selector_stage)
                     fault_line = (block if ubo_fault else vertex) if inject else 0
                     sources = (context, satp, vertex, code, uniform_source)
                     if index:
@@ -993,7 +997,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             None: ('GLES 3.2 joint uniform range and redraw passed.' if ranged else
                    'GLES 3.2 joint uniform selection and redraw passed.' if uniforms else
                    f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.'),
-        }[fault]
+        }['ubo' if ubo_fault else fault]
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
         for name in ('probe.log', 'bridge.log', 'execution.log'):
@@ -1793,6 +1797,10 @@ def main(argv=None):
     mode.add_argument('--public-gles32-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 timeout draw',
                       help='abort a live GLES 3.2 geometry draw with a modeled timeout and check both contexts')
+    for stage in SELECTOR_STAGES:
+        mode.add_argument(f'--public-gles32-{stage}-selector-fault-draw', dest='public_gles_textures',
+                          action='store_const', const=f'3.2 {stage} selector fault draw',
+                          help=f'fault the {stage.upper()} default uniform selector and retry without reset')
     mode.add_argument('--public-gles32-ubo-fault-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 UBO fault draw',
                       help='retry a robust GLES 3.2 patch after an in-range joint UBO read error')
@@ -2006,6 +2014,11 @@ def main(argv=None):
             run_public_geometry_live(args, es32=True, fault='watchdog')
             print('Public GLES 3.2 held read, timeout abort, guilty and innocent resets and cleanup: PASS')
             return
+        for stage in SELECTOR_STAGES:
+            if args.public_gles_textures == f'3.2 {stage} selector fault draw':
+                run_public_geometry_live(args, es32=True, fault=stage)
+                print(f'Robust GLES 3.2 {stage.upper()} selector fault, no reset and same-context redraw: PASS')
+                return
         if args.public_gles_textures == '3.2 UBO fault draw':
             run_public_geometry_live(args, es32=True, fault='ubo')
             print('Robust GLES 3.2 joint UBO fault, no reset and same-context redraw: PASS')

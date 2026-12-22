@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import (joint_uniform_line, joint_uniform_source, joint_uniforms,
+from native_public_geometry_oracle import (joint_uniform_line, joint_uniform_source, joint_uniforms, selector_line,
                                            vertex_line, verify_public_patch_images)
 from native_joint_geometry_mesa_oracle import expected_image, mesa_records
 import native_sample_owner_oracle as oracle
@@ -51,9 +51,10 @@ class PublicPatchTests(unittest.TestCase):
                 records[base] = list(values)
 
         def check(selector=1, range_bytes=None):
-            block = joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector,
+            blocks, selectors = joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector,
                                    range_bytes=range_bytes)
-            self.assertEqual(block, 4096 * 256)
+            self.assertEqual(blocks, [4096 * 256, 4096 * 256, 8192 * 256])
+            self.assertEqual(selectors, {4: 256 * 256, 5: 320 * 256, 3: 384 * 256})
 
         check()
         with self.assertRaises(ValueError):

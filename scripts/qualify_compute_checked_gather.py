@@ -59,7 +59,12 @@ GLES32_UNIFORM_DRAWS = {
     '--gles32-joint-uniforms': 'change a runtime uniform index across two public TCS, TES and GS draws',
     '--gles32-joint-uniform-range': 'expand one short UBO across public TCS, TES and GS without changing the index',
 }
+GLES32_SELECTOR_FAULTS = {
+    f'--gles32-{stage}-selector-fault-draw': f'fault the {stage.upper()} selector and retry without reset'
+    for stage in ('tcs', 'tes', 'gs')
+}
 GLES32_JOINT_DRAWS = {
+    **GLES32_SELECTOR_FAULTS,
     **GLES32_UNIFORM_DRAWS,
     '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on both submitting and idle contexts',
     '--gles32-timeout-draw': 'expire the command watchdog during a held GLES 3.2 patch and check both contexts',
@@ -551,7 +556,10 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             path = regular(directory / 'build' / binary)
             identities[path] = digest(path)
         check_inputs(identities)
-        executable = ['/replay/build/native-gl-vertex', mode]
+        # Keep the linked program and original GL calls identical. Only the
+        # controller selects which uniform line receives the physical error.
+        producer_mode = '--gles32-ubo-fault-draw' if mode in GLES32_SELECTOR_FAULTS else mode
+        executable = ['/replay/build/native-gl-vertex', producer_mode]
         profiles = ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin']
         if mode in GLES_RENDERED_DEPTH:
             bits, comparison = GLES_RENDERED_DEPTH[mode]
@@ -2343,7 +2351,7 @@ def main():
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics', '--gles32-resource-bounds',
-            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_UNIFORM_DRAWS):
+            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
