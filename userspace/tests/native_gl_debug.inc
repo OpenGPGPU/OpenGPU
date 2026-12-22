@@ -302,7 +302,6 @@ static void require_base_rejection(struct st_manager *manager, const struct st_c
     attrs.minor = 1;
     assert(!unsetenv("OPENGPU_ES32_VERSION"));
     require_version_rejection(manager, &attrs);
-    assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     require_version_rejection(manager, request);
 }
 
@@ -372,10 +371,7 @@ static void check_compute_limits(struct st_manager *manager, const struct st_con
     for (unsigned minor = 1; minor <= 2; ++minor) {
         struct st_context_attribs attrs = *request;
         attrs.minor = minor;
-        if (minor == 1)
-            assert(!unsetenv("OPENGPU_ES32_VERSION"));
-        else
-            assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        native_parameter_query = minor == 1 ? omit_image_dimensions : sample_preflight_parameter;
         enum st_context_error error = ST_CONTEXT_SUCCESS;
         struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
         assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
@@ -412,10 +408,7 @@ static void check_base_texture_limits(struct st_manager *manager, const struct s
             struct st_context_attribs attrs = *request;
             for (unsigned minor = 1; minor <= 2; ++minor) {
                 attrs.minor = minor;
-                if (minor == 1)
-                    assert(!unsetenv("OPENGPU_ES32_VERSION"));
-                else
-                    assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+                native_parameter_query = minor == 1 ? omit_image_dimensions : sample_preflight_parameter;
                 base_limit = 15;
                 require_version_rejection(manager, &attrs);
                 if (limited_stage != PIPE_SHADER_COMPUTE)
@@ -603,7 +596,7 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     require_version_rejection(manager, request);
     assert(!setenv("OPENGPU_ES32_VERSION", "0", 1));
     require_version_rejection(manager, request);
-    assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+    assert(!unsetenv("OPENGPU_ES32_VERSION"));
 }
 
 static void check_output_limits(struct st_manager *manager, const struct st_context_attribs *attrs,
@@ -696,8 +689,38 @@ static void check_compute_features(const struct st_context_attribs *request, str
         assert(st_api_make_current(original, NULL, NULL));
         ctx->destroy(ctx);
         reduced.screen->destroy(reduced.screen);
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     }
+}
+
+static void check_default_es32_version(void)
+{
+    assert(!getenv("OPENGPU_ES32_VERSION"));
+    unsigned major, minor;
+    assert(sscanf((const char *)glGetString(GL_VERSION), "OpenGL ES %u.%u", &major, &minor) == 2 &&
+           major == 3 && minor == 2);
+    assert(sscanf((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "OpenGL ES GLSL ES %u.%u",
+                  &major, &minor) == 2 && major == 3 && minor == 20);
+    const char *required[] = {"GL_OES_geometry_shader", "GL_OES_tessellation_shader",
+                              "GL_OES_shader_image_atomic", "GL_KHR_robustness", "GL_KHR_debug",
+                              "GL_KHR_texture_compression_astc_ldr", "GL_KHR_blend_equation_advanced"};
+    bool found[ARRAY_SIZE(required)] = {false};
+    const PFNGLGETSTRINGIPROC get_string = (PFNGLGETSTRINGIPROC)_glapi_get_proc_address("glGetStringi");
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    assert(get_string && count > 0 && glGetError() == GL_NO_ERROR);
+    for (GLint i = 0; i < count; ++i) {
+        const char *name = (const char *)get_string(GL_EXTENSIONS, i);
+        assert(name && glGetError() == GL_NO_ERROR);
+        assert(strcmp(name, "GL_KHR_robust_buffer_access_behavior"));
+        for (unsigned j = 0; j < ARRAY_SIZE(required); ++j)
+            found[j] |= !strcmp(name, required[j]);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(required); ++i) {
+        if (!found[i])
+            fprintf(stderr, "Missing GLES extension %s\n", required[i]);
+        assert(found[i]);
+    }
+    assert(!get_string(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE);
 }
 
 static int public_resource_bounds_preflight(const char *path)
@@ -716,10 +739,14 @@ static int public_resource_bounds_preflight(const char *path)
             .flags = robust ? ST_CONTEXT_FLAG_ROBUST_ACCESS : 0,
         };
         enum st_context_error error = ST_CONTEXT_SUCCESS;
-        struct st_context_iface *ctx = st_api_create_context(&manager, &attrs, &error, NULL);
+        struct st_context_attribs automatic = attrs;
+        automatic.major = 2;
+        automatic.minor = 0;
+        struct st_context_iface *ctx = st_api_create_context(&manager, &automatic, &error, NULL);
         assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
         gl_require_integer(GL_MAJOR_VERSION, 3);
         gl_require_integer(GL_MINOR_VERSION, 2);
+        check_default_es32_version();
         if (!i) {
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
@@ -728,7 +755,7 @@ static int public_resource_bounds_preflight(const char *path)
             check_image_atomic_program(2);
             struct st_context_attribs base = attrs;
             base.minor = 1;
-            assert(!unsetenv("OPENGPU_ES32_VERSION"));
+            native_parameter_query = omit_image_dimensions;
             struct st_context_iface *es31 = st_api_create_context(&manager, &base, &error, NULL);
             assert(es31 && error == ST_CONTEXT_SUCCESS && st_api_make_current(es31, NULL, NULL));
             gl_require_integer(GL_MINOR_VERSION, 1);
@@ -736,7 +763,7 @@ static int public_resource_bounds_preflight(const char *path)
             check_image_atomic_program(1);
             assert(st_api_make_current(ctx, NULL, NULL));
             es31->destroy(es31);
-            assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+            native_parameter_query = sample_preflight_parameter;
             check_es32_discovery(&manager, &attrs, ctx);
         }
         GLint flags = -1;

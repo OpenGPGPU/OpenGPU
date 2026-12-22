@@ -1405,8 +1405,7 @@ int main(int argc, char **argv)
         public_compute.bounded = strstr(argv[1], "-image-bounds") != NULL;
         public_compute.contended = strstr(argv[1], "-image-contention") != NULL;
         public_compute.es32 = !strncmp(argv[1], "--gles32-", 9);
-        if (public_compute.es32)
-            assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        assert(!getenv("OPENGPU_ES32_VERSION"));
         return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures"))
@@ -1482,7 +1481,7 @@ int main(int argc, char **argv)
         return public_reset_status_preflight(argv[2], false);
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
     if (argc == 4 && !strcmp(argv[1], "--gles32-resource-bounds")) {
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        assert(!getenv("OPENGPU_ES32_VERSION"));
         rendered_compute.host = native_rendered_compute_open(argv[3]);
         native_compute_ioctl = rendered_compute_request;
         const int result = public_resource_bounds_preflight(argv[2]);
