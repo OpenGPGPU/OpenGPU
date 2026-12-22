@@ -13,14 +13,15 @@ RECOVERY_RECORDS = 3 * RECOVERY_PER_DOMAIN
 MODES = ('normal', 'write-fault', 'read-fault', 'cancel', 'normal-healthy')
 VERTEX_READ_FAULT = 'vertex-read-fault'
 FRAGMENT_READ_FAULT = 'fragment-read-fault'
-READ_FAULT_MODES = ('read-fault', VERTEX_READ_FAULT, FRAGMENT_READ_FAULT)
+FRAGMENT_FETCH_FAULT = 'fragment-fetch-fault'
+READ_FAULT_MODES = ('read-fault', VERTEX_READ_FAULT, FRAGMENT_READ_FAULT, FRAGMENT_FETCH_FAULT)
 PATCH_REPLY_FAILURES = {
     'patch-evaluator-fault': (1, 5), 'patch-vertex-fault': (2, 5), 'patch-cancel': (4, 0),
 }
-GEOMETRY_MODES = (*MODES, VERTEX_READ_FAULT, FRAGMENT_READ_FAULT, *PATCH_REPLY_FAILURES)
+GEOMETRY_MODES = (*MODES, VERTEX_READ_FAULT, FRAGMENT_READ_FAULT, FRAGMENT_FETCH_FAULT, *PATCH_REPLY_FAILURES)
 FAULT_STATUS = {
     'write-fault': (3, 6), 'read-fault': (1, 5), VERTEX_READ_FAULT: (2, 5), FRAGMENT_READ_FAULT: (3, 6),
-    **PATCH_REPLY_FAILURES,
+    FRAGMENT_FETCH_FAULT: (5, 6), **PATCH_REPLY_FAILURES,
 }
 IMAGE_BYTES = 1024
 WRITE_FAULT_OFFSET = 64
@@ -308,7 +309,7 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
             'GNZ3 does not describe the expected joint geometry retirement')
     if mode in (VERTEX_READ_FAULT, *PATCH_REPLY_FAILURES):
         require(not any(detail[8:16]), 'failed geometry published patch or frame output')
-    if mode == FRAGMENT_READ_FAULT:
+    if mode in (FRAGMENT_READ_FAULT, FRAGMENT_FETCH_FAULT):
         require(detail[8:10] == (1, 0) and not any(detail[12:16]),
                 'fragment read fault must retire one patch without image stores or resolves')
     if row.get('instanceDivisor'):
@@ -454,7 +455,7 @@ def capture(data, discovery, context, row, *, recovery=False, mode=None):
     magic = {'normal': b'OGCAP007', 'write-fault': b'OGCAP008', 'cancel': b'OGCAP009',
              'normal-healthy': b'OGCAP007', 'read-fault': b'OGCAP010',
              VERTEX_READ_FAULT: b'OGCAP012', FRAGMENT_READ_FAULT: b'OGCAP011',
-             **dict.fromkeys(PATCH_REPLY_FAILURES, b'OGCAP007')}[mode]
+             FRAGMENT_FETCH_FAULT: b'OGCAP018', **dict.fromkeys(PATCH_REPLY_FAILURES, b'OGCAP007')}[mode]
     require(data[:8] == magic, 'wrong protected joint geometry capture format')
     cursor = 8
 
