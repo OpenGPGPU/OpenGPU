@@ -815,9 +815,12 @@ indirect uniform dereferences. The UBO check requires NIR support and
 12 uniform blocks per joint stage. Native indirect constant addressing
 is not advertised for these stages.
 
-Nine explicit ES 3.2 requests failed with BAD_VERSION while preserving
-the current context. Each request removed one stage's instruction
-capacity, constant buffers or supported IRs. Default ES 3.1 resource
+Fifteen explicit ES 3.2 requests failed with BAD_VERSION while preserving
+the current context. For each joint stage, three requests removed instruction
+capacity, constant buffers or supported IRs. Two more left a nonzero but
+insufficient capability. With 12 constant buffers, slot zero holds default
+uniforms and only 11 blocks remain. A TGSI-only mask lacks the NIR path for
+indirect uniform lowering. Default ES 3.1 resource
 queries passed. The explicit ES 3.2 five-stage control preserved the
 four cleared attachments in 24,947 service cycles. The [vertex fault
 and redraw](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
