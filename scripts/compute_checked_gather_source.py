@@ -444,7 +444,7 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
         view = words(root + 256 * unit, 64)
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
-                view[15:22] == (0,) * 7 and view[25] == view[22] and view[26:30] == (*shape, 1, 1) and
+                view[15:22] == (0,) * 7 and view[25] == view[22] and view[26:31] == (*shape, 1, 1, 64) and
                 translate(memory, satp, view[25], 15) == base and
                 translate(memory, satp, view[25] + extent - 1, 15) == base + extent - 1 and
                 b''.join(memory.read(base + 64 * y, row_bytes) for y in range(shape[1])) == struct.pack('<8I', *pixels),
