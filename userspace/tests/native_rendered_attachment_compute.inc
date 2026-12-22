@@ -7,6 +7,7 @@ static struct {
     const char *directory;
     unsigned context, attachment, output, syncobj;
     bool capture_only, dispatching;
+    uint64_t disabled_feature;
 } rendered_compute;
 
 static bool rendered_compute_request(unsigned long request, void *arg, int *error)
@@ -19,8 +20,11 @@ static bool rendered_compute_request(unsigned long request, void *arg, int *erro
             *error = sample_preflight_parameter(p->param, &graphics);
             if (!*error)
                 *error = compute_host_query(rendered_compute.host, p->param, &compute);
-            if (!*error)
+            if (!*error) {
                 p->value = graphics | compute;
+                assert(!rendered_compute.disabled_feature || (p->value & rendered_compute.disabled_feature));
+                p->value &= ~rendered_compute.disabled_feature;
+            }
             return true;
         }
         if (p->param == OPENGPU_PARAM_COMPUTE_LOCAL_ITEMS || p->param == OPENGPU_PARAM_COMPUTE_LOCAL_AXIS ||

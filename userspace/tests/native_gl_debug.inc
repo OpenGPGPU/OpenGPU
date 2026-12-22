@@ -629,6 +629,25 @@ static void check_output_limits(struct st_manager *manager, const struct st_cont
     gl_require_integer(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 12);
 }
 
+static void check_compute_features(const struct st_context_attribs *request)
+{
+    static const uint64_t features[] = {
+        OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS,
+        OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE_ATOMICS,
+        OPENGPU_DRIVER_FEATURE_COMPUTE_INDIRECT_RESOURCES_V2,
+        OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER,
+        OPENGPU_DRIVER_FEATURE_COMPUTE_MULTISAMPLE_TEXTURES,
+    };
+    for (unsigned i = 0; i < sizeof(features) / sizeof(features[0]); ++i) {
+        /* Each screen caches the driver's feature mask at creation. */
+        rendered_compute.disabled_feature = features[i];
+        struct st_manager reduced = {.screen = sample_preflight_screen(), .get_param = gl_manager_param};
+        rendered_compute.disabled_feature = 0;
+        require_base_rejection(&reduced, request);
+        reduced.screen->destroy(reduced.screen);
+    }
+}
+
 static int public_resource_bounds_preflight(const char *path)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -653,6 +672,7 @@ static int public_resource_bounds_preflight(const char *path)
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
             check_compute_limits(&manager, &attrs, ctx);
+            check_compute_features(&attrs);
             check_es32_discovery(&manager, &attrs, ctx);
         }
         GLint flags = -1;
