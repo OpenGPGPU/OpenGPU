@@ -36,8 +36,11 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 PUBLIC_IMAGE_MODES = ('-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
-                      '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d')
+                      '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
+                      '-image-bounds-array-mip', '-image-bounds-3d-mip')
 PUBLIC_COMPUTE_MODES = {
+    '-image-bounds-array-mip': 'robust array layer atomics at mip 1 between guarded levels',
+    '-image-bounds-3d-mip': 'robust volume depth atomics at mip 1 between guarded levels',
     '-image-bounds-cube': 'robust image atomics on all six cube faces and invalid faces',
     '-image-bounds-array': 'robust image atomics across both array layer boundaries',
     '-image-bounds-3d': 'robust image atomics across both volume depth boundaries',
@@ -1217,7 +1220,10 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['shortStorage'] = suffix == '-bounded-storage'
                 description['imageAtomics'] = suffix in PUBLIC_IMAGE_MODES
                 description['imageBounds'] = suffix.startswith('-image-bounds')
-                description['imageTarget'] = {'-image-bounds-array': 1, '-image-bounds-cube': 2, '-image-bounds-3d': 3}.get(suffix, 0)
+                description['imageMip'] = suffix.endswith('-mip') and description['imageBounds']
+                description['imageTarget'] = {
+                    '-image-bounds-array': 1, '-image-bounds-cube': 2, '-image-bounds-3d': 3,
+                }.get(suffix.removesuffix('-mip'), 0)
                 description['imageBoundsY'] = suffix == '-image-bounds-y'
                 description['imageContention'] = suffix == '-image-contention'
                 indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
@@ -2398,7 +2404,9 @@ def main():
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',
             '--gles31-compute-textures-image-bounds-cube', '--gles32-compute-textures-image-bounds-cube',
+            '--gles31-compute-textures-image-bounds-array-mip', '--gles32-compute-textures-image-bounds-array-mip',
             '--gles31-compute-textures-image-bounds-array', '--gles32-compute-textures-image-bounds-array',
+            '--gles31-compute-textures-image-bounds-3d-mip', '--gles32-compute-textures-image-bounds-3d-mip',
             '--gles31-compute-textures-image-bounds-3d', '--gles32-compute-textures-image-bounds-3d',
             '--gles31-compute-textures-image-bounds-y', '--gles32-compute-textures-image-bounds-y',
             '--gles31-compute-textures-image-bounds', '--gles32-compute-textures-image-bounds',

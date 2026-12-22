@@ -434,6 +434,9 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     output = description['outputPhysical']
     arg = translate(memory, satp, registers[0xd0], 15)
     target = description.get('imageTarget', 0)
+    level = int(description.get('imageMip', False))
+    require(not level or target in (1, 3), 'unexpected mip target')
+    mip_offset = (1024 if target == 3 else 512) if level else 0
     # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
     layouts = {
         0: ((4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
@@ -447,16 +450,27 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     row_bytes = shape[0] * 4
     extent = 64 * (row_count - 1) + row_bytes
     rows = [(base + 64 * y, base + 64 * y + row_bytes)
-            for base in images for y in range(row_count)]
+            for base in (address + mip_offset for address in images) for y in range(row_count)]
     require(len(set((*images, output, arg))) == 4 and
             sorted(writable) == sorted(rows + [(output, output + 64), (arg, arg + 64)]),
             f'unexpected image atomic writable ranges {writable} for {images}, {output}, {arg}')
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
+        if level:
+            sign = unit << 31
+            for row in range(mip_offset // 64):
+                first = sign + 0x3f000000 + row * 4
+                require(memory.read(base + row * 64, 16) == struct.pack('<4I', *range(first, first + 4)),
+                        'wrong mip 0 guard row')
+            for plane in range(layers):
+                require(memory.read(base + mip_offset + 256 + plane * 64, 4) ==
+                        struct.pack('<I', sign + 0x40000000 + plane), 'wrong mip 2 guard plane')
+            base += mip_offset
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack('<8I', *pixels)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
-                view[15:22] == (0, 0, 0, bool(target), 0, target, 0) and view[25] == view[22] and
+                view[15:22] == (level, level, level, bool(target), 0, target, level) and
+                view[25] == view[22] + mip_offset and
                 view[26:35] == (*shape, depth, layers, 64, 0, slice_pitch, 0, layer_pitch) and
                 translate(memory, satp, view[25], 15) == base and
                 translate(memory, satp, view[25] + extent - 1, 15) == base + extent - 1 and
@@ -654,6 +668,11 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
     if description.get('imageAtomics'):
         counter = description['inputPhysical']
         value = description['gather']['physical']
+        if description.get('imageMip'):
+            # Mip 0 contains four rows for each of two array layers or four volume slices.
+            skip = 4 * 64 * (2 if description['imageTarget'] == 1 else 4)
+            counter += skip
+            value += skip
         if description.get('imageTarget') == 2:
             offsets = (None, 0, 64, 128, 192, 256, 320, None)
         elif description.get('imageTarget'):
