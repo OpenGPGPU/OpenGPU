@@ -229,6 +229,34 @@ class OracleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)
 
+    def test_compute_image_layer_bounds_require_distinct_slices_and_zero_returns(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-z-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, imageBounds=True, inputPhysical=0x2000,
+                               gather=dict(physical=0x2100), outputPhysical=0x2200)
+            data = bytearray([0xa5] * 576)
+            for row in range(4):
+                struct.pack_into('<2I', data, row * 64, 10 + 2 * row, 11 + 2 * row)
+                struct.pack_into('<2I', data, 256 + row * 64, 20 + 2 * row, 21 + 2 * row)
+            memory(initial, data)
+            for row, old in enumerate((11, 13, 15, 17)):
+                struct.pack_into('<I', data, row * 64 + 4, old + 1)
+                struct.pack_into('<I', data, row * 64 + 260, old)
+            struct.pack_into('<16I', data, 512, 0, 0, 0, 0, 11, 21, 13, 23,
+                             15, 25, 17, 27, 0, 0, 0, 0)
+            for target in (1, 3):
+                description['imageTarget'] = target
+                memory(returned, data)
+                with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    verify_public_gles31(before, after, description)
+                for offset in range(0, len(data), 4):
+                    memory(returned, data, [(0x2000 + offset, 1)])
+                    with self.subTest(target=target, offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                        with self.assertRaises(ValueError):
+                            verify_public_gles31(before, after, description)
+
     def test_compute_image_contention_requires_two_legal_histories(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
