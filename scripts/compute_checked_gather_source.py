@@ -433,19 +433,21 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     images = (description['inputPhysical'], description['gather']['physical'])
     output = description['outputPhysical']
     arg = translate(memory, satp, registers[0xd0], 15)
-    require(len(set((*images, output, arg))) == 4 and
-            sorted(writable) == sorted([(base, base + 32) for base in images] +
-                                        [(output, output + 64), (arg, arg + 64)]),
-            'image atomic dispatch must retain two images, the SSBO and the dispatch arguments')
     shape = (4, 2) if description.get('imageBoundsY') else (8, 1)
+    row_bytes = shape[0] * 4
+    extent = 64 * (shape[1] - 1) + row_bytes
+    require(len(set((*images, output, arg))) == 4 and
+            sorted(writable) == sorted([(base, base + extent) for base in images] +
+                                        [(output, output + 64), (arg, arg + 64)]),
+            f'unexpected image atomic writable ranges {writable} for {images}, {output}, {arg}')
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
                 view[15:22] == (0,) * 7 and view[25] == view[22] and view[26:30] == (*shape, 1, 1) and
                 translate(memory, satp, view[25], 15) == base and
-                translate(memory, satp, view[25] + 31, 15) == base + 31 and
-                memory.read(base, 32) == struct.pack('<8I', *pixels),
+                translate(memory, satp, view[25] + extent - 1, 15) == base + extent - 1 and
+                b''.join(memory.read(base + 64 * y, row_bytes) for y in range(shape[1])) == struct.pack('<8I', *pixels),
                 f'wrong image atomic descriptor, mapping or original pixels for unit {unit}')
     storage = description['storageRoot']
     descriptor = words(storage, 16)
@@ -639,19 +641,23 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
     if description.get('imageAtomics'):
         counter = description['inputPhysical']
         value = description['gather']['physical']
-        old = struct.unpack('<8I', initial.read(counter, 32))
-        previous = struct.unpack('<8I', initial.read(value, 32))
         if description.get('imageBoundsY'):
-            coordinates = [4 * y + x for y in range(-1, 3) for x in (1, 2)]
+            # The second row starts after 48 bytes of untouched padding.
+            offsets = [64 * y + 4 * x if 0 <= y < 2 else None for y in range(-1, 3) for x in (1, 2)]
+        elif description.get('imageBounds'):
+            offsets = (None, 0, 4, 8, 20, 24, 28, None)
         else:
-            coordinates = (-1, 0, 1, 2, 5, 6, 7, 8) if description.get('imageBounds') else range(8)
+            offsets = range(0, 32, 4)
         results = bytearray(64)
         changes = []
-        for lane, x in enumerate(coordinates):
-            if 0 <= x < 8:
-                struct.pack_into('<II', results, 8 * lane, old[x], previous[x])
-                changes.append((counter + 4 * x, struct.pack('<I', (old[x] + 1) & 0xffffffff)))
-                changes.append((value + 4 * x, struct.pack('<I', old[x])))
+        for lane, offset in enumerate(offsets):
+            if offset is not None:
+                old = initial.read(counter + offset, 4)
+                previous = initial.read(value + offset, 4)
+                results[8 * lane:8 * lane + 8] = old + previous
+                incremented = (int.from_bytes(old, 'little') + 1) & 0xffffffff
+                changes.append((counter + offset, struct.pack('<I', incremented)))
+                changes.append((value + offset, old))
         verify_byte_changes(initial, returned, [(description['outputPhysical'], results), *changes])
         return
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))

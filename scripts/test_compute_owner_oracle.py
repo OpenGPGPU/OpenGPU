@@ -209,14 +209,16 @@ class OracleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='image-y-', dir=parent) as directory:
             initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
             description = dict(imageAtomics=True, imageBounds=True, imageBoundsY=True,
-                               inputPhysical=0x2000, gather=dict(physical=0x2040), outputPhysical=0x2080)
-            data = bytearray([0xa5] * 192)
-            struct.pack_into('<8I', data, 0, *range(10, 18))
-            struct.pack_into('<8I', data, 64, *range(20, 28))
+                               inputPhysical=0x2000, gather=dict(physical=0x2080), outputPhysical=0x2100)
+            data = bytearray([0xa5] * 320)
+            for row, start in enumerate((10, 14, 20, 24)):
+                struct.pack_into('<4I', data, row * 64, *range(start, start + 4))
             memory(initial, data)
-            struct.pack_into('<8I', data, 0, 10, 12, 13, 13, 14, 16, 17, 17)
-            struct.pack_into('<8I', data, 64, 20, 11, 12, 23, 24, 15, 16, 27)
-            struct.pack_into('<16I', data, 128, 0, 0, 0, 0, 11, 21, 12, 22,
+            struct.pack_into('<2I', data, 4, 12, 13)
+            struct.pack_into('<2I', data, 68, 16, 17)
+            struct.pack_into('<2I', data, 132, 11, 12)
+            struct.pack_into('<2I', data, 196, 15, 16)
+            struct.pack_into('<16I', data, 256, 0, 0, 0, 0, 11, 21, 12, 22,
                              15, 25, 16, 26, 0, 0, 0, 0)
             memory(returned, data)
             with SparseMemory(initial) as before, SparseMemory(returned) as after:
