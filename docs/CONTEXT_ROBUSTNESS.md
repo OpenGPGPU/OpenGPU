@@ -255,8 +255,9 @@ buffers, compute buffers and compute texel fetches. A missing capability
 returns `EOPNOTSUPP`, translated to `ST_CONTEXT_ERROR_BAD_FLAG` by the
 pinned state tracker. Private setters reject downgrades with `EPERM`.
 
-The combined GSS7/GJP6 preflight created ordinary, robust and ordinary
-GLES 3.2 contexts on one screen. Both the robust access bit and
+The combined GSS7/GJP6 preflight requested ES 2.0 as the minimum version
+and negotiated ordinary, robust and ordinary GLES 3.2 contexts on one
+screen without a version selector. Both the robust access bit and
 `GL_CONTEXT_ROBUST_ACCESS_KHR` followed the request, as did the graphics
 submission flags. The separate reset test checked notification strategy
 and modeled causes. The GLES 3.1 boolean query requires
@@ -296,7 +297,8 @@ The submission selected compute buffer bounds for the 64-byte SSBO
 (GSM1 control 0x201). Image coordinates were checked against their own
 GIU1 descriptors. Both [dual-CU replays](COMPUTE_RESOURCES.md#public-compute-image-atomics)
 passed the memory checks, mapped SSBO readback, retirement and cleanup.
-This covers X bounds for two single-level formats.
+The GLES 3.2 case also passed with automatic version negotiation in
+3,568 service cycles. This covers X bounds for two single-level formats.
 
 ### Robust fragment storage draw
 
