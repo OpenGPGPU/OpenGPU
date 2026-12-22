@@ -960,12 +960,12 @@ int compute_host_history_start(struct compute_host_session *s,compute_history_ac
 
 int compute_host_history_finish(struct compute_host_session *s,uint64_t *cycles)
 {
- if(!s || !cycles || !s->drained || s->completion_error!=-EIO)return -EINVAL;
+ if(!s || !cycles || !s->drained || (s->completion_error && s->completion_error!=-EIO))return -EINVAL;
  struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
  const struct opengpu_fault_snapshot *fault=&s->gpu.hw.last_fault;
- if(!m->history || !s->gpu.hw.fault_history || !fault->device_cycles_valid ||
-    fault->command_id!=s->held.command_id || fault->error!=-EIO)return -EIO;
- *cycles=fault->device_cycles;
+ if(!m->history || !s->gpu.hw.fault_history || (s->completion_error && (!fault->device_cycles_valid ||
+    fault->command_id!=s->held.command_id || fault->error!=-EIO)))return -EIO;
+ *cycles=s->completion_error?fault->device_cycles:0;
  m->history=NULL;s->gpu.hw.fault_history=false;
  return 0;
 }
@@ -985,10 +985,13 @@ static int compute_host_drain_receipt(struct compute_host_session *s,
  if(!m->kernel_waiting || m->receipt_loaded)return -EBUSY;
  char *temporary=NULL;FILE *f=compute_mmio_file(path,&temporary);if(!f)return -EIO;
  size_t start=m->count;compute_running=s;
- m->regs[GPU_REG_STATUS/4]=held->legacy_status;m->regs[GPU_REG_UCMD_STATUS/4]=held->status;
- m->regs[GPU_REG_IRQ/4]=held->irq;m->regs[GPU_REG_UCMD_COMPLETION/4]=held->completion;
- m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=(u32)held->processed_bytes;
- m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=(u32)(held->processed_bytes>>32);m->receipt_loaded=true;
+ if(!m->history){
+  m->regs[GPU_REG_STATUS/4]=held->legacy_status;m->regs[GPU_REG_UCMD_STATUS/4]=held->status;
+  m->regs[GPU_REG_IRQ/4]=held->irq;m->regs[GPU_REG_UCMD_COMPLETION/4]=held->completion;
+  m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=(u32)held->processed_bytes;
+  m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=(u32)(held->processed_bytes>>32);
+ }
+ m->receipt_loaded=true;
  opengpu_irq_handler(0,&s->gpu);
  const struct opengpu_fault_snapshot *fault=&s->gpu.hw.last_fault;
  bool wrong_fault=expected_error && (!fault->sequence || fault->error!=expected_error ||

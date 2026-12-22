@@ -186,13 +186,9 @@ ComputeHeld hold_compute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memor
   const auto expected=(failure!=ImageFailure::none?(GPU_UCMD_KERNEL_EXECUTION_FAILED<<11):0x8000u)|capture.command_id;
   return hold_compute_record(sim,agent,bus,memory,capture,expected,failure,prior_read_faults,prior_traffic,ack_delay);
 }
-template<class Sim,class RetirementType>
-ComputeResult retire_compute_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
-    ComputeHeld &held,const RetirementType &retirement) {
-  retirement.validate();
-  require(sim.model->io_m_irq && agent.drained(),"compute retirement lost its held receipt");
-  traffic_unchanged(held.completed,agent.traffic);
-  for(const auto &a:retirement.actions)bus.action(a);
+template<class Sim>
+ComputeResult observe_compute_retirement(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
+    ComputeHeld &held) {
   auto &r=held.result;r.retired_status=bus.read(GPU_REG_UCMD_STATUS);
   require(r.retired_status==GPU_UCMD_STATUS_READY,"compute POP did not leave an idle ready slot");
   for(unsigned n=0;n<8;n++)bus.step();
@@ -206,6 +202,15 @@ ComputeResult retire_compute_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Me
   r.drained=agent.drained();r.cycles=bus.cycles-held.start_cycles;
   r.read_bytes=agent.traffic.read_bus_bytes-held.start.read_bus_bytes;
   r.write_bytes=agent.traffic.write_bus_bytes-held.start.write_bus_bytes;return r;
+}
+template<class Sim,class RetirementType>
+ComputeResult retire_compute_record(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
+    ComputeHeld &held,const RetirementType &retirement) {
+  retirement.validate();
+  require(sim.model->io_m_irq && agent.drained(),"compute retirement lost its held receipt");
+  traffic_unchanged(held.completed,agent.traffic);
+  for(const auto &a:retirement.actions)bus.action(a);
+  return observe_compute_retirement(sim,agent,bus,memory,held);
 }
 template<class Sim>
 ComputeResult retire_compute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
