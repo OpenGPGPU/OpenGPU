@@ -309,7 +309,11 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles3
 ### Robust fragment image boundaries
 
 On the combined two-CU GSS7/GJP6 model, a robust GLES 3.2 context ran
-a 2×2 ESSL 3.20 draw with four RGBA32UI images. Each binding selected
+a 2×2 ESSL 3.20 draw with four RGBA32UI images. Mesa reported 192 image
+units. The three read units (0, 64 and 128) share the same low six bits.
+The destination used unit 191. Binding unit 192 returned GL_INVALID_VALUE.
+Indexed binding queries still returned all four original texture names,
+and the linked uniforms retained the requested indices. Each binding selected
 the 4×4 level between independently seeded 8×8 and 2×2 levels. The
 protected program contained seven loads, five stores and two dimension
 queries. Each fragment read and wrote at −1 and 4 on each axis, keeping the other coordinate
@@ -318,7 +322,7 @@ to the valid color made any nonzero component observable.
 
 All four pixels matched the three valid sources with 4 added to red and
 green from `imageSize(dst)` on the write-only level. Only the center 2×2
-texels of binding 1 changed. The original allocations and Mesa readback
+texels of unit 191 changed. The original allocations and Mesa readback
 agreed across all twelve levels after the barrier and completion.
 
 Two additional 2×2 draws used four two-layer arrays and four 3D textures
