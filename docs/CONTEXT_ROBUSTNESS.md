@@ -591,3 +591,37 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
 python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 ```
+
+### Per-stage selector read errors
+
+The two-CU robust GLES 3.2 PATCHES replay kept the full 32-byte binding
+and `pick = 1` from the joint UBO fault case. Each run injected one
+physical read error on the first draw. The controller followed the three
+default uniform descriptors through the active Sv32 page table. It checked
+that the selector lines were read-only, distinct from each other and
+separate from the block data. The selected line identifies the shader.
+The GNZ3 report for all three cases was status 1, stage 5.
+
+| Selector | Failed draw service cycles | Same-context retry service cycles |
+|---|---:|---:|
+| TCS | 12,081 | 45,149 |
+| TES | 19,357 | 45,149 |
+| GS | 27,891 | 45,149 |
+
+Each failed fence returned EIO and Linux retained the submitting owner.
+The four multisample targets kept their clear values. The original context
+then drew the expected shifted triangle into fresh targets with the same
+program and UBO. All samples matched and reset polling returned GL_NO_ERROR.
+These cases isolate default uniform reads. TCS and TES still share block data.
+
+Run with the combined resource model.
+
+```sh
+for stage in tcs tes gs; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    --timeout 10800 "--public-gles32-$stage-selector-fault-draw" || exit
+done
+for suite in native_sample_owner_oracle native_joint_geometry_live_oracle native_sample_owner; do
+  python3 -B "scripts/test_$suite.py" || exit
+done
+```

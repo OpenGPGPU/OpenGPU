@@ -132,8 +132,9 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
         joint_uniform_source(initial, uniform_source, writable)
     if selector is not None:
         size = 32 if full_range else 16 * row['pass'] if uniform_source is not None else None
-        blocks, selectors = joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
-                               (context, row['pass'], row['generation']), selector, range_bytes=size)
+        blocks, selectors = joint_uniforms(
+            words, (sequence[500], sequence[505], gng[24]),
+            (context, row['pass'], row['generation']), selector, range_bytes=size)
         if full_range:
             block_line = (joint_uniform_line(initial, satp, blocks[0], writable) if selector_stage is None else
                           selector_line(initial, satp, blocks, selectors, selector_stage, writable))
