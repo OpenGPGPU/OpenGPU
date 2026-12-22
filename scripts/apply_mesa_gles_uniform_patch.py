@@ -23,6 +23,8 @@ ES_CUBE_ARRAY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-cube-array.patch"
 ES_GEOMETRY_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-geometry-shader.patch"
 ES_TESSELLATION_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-tessellation-shader.patch"
 TESS_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-tessellation-limits.patch"
+ES32_COMBINED_STORAGE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-combined-storage.patch"
+ES32_IMAGE_SIZE_POSTIMAGE = "c1fed7f2141d5383715b2dd689c5f22da449751c40a30027f7f652f319912d94"
 ES32_IMAGE_SIZE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-image-size.patch"
 ES32_STAGE_LIMITS_POSTIMAGE = "8e19370bd3d856392dcacedeb558a4a58045e0951d119cfd0f4d599b769f61ac"
 ES32_STAGE_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-stage-limits.patch"
@@ -97,7 +99,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "c1fed7f2141d5383715b2dd689c5f22da449751c40a30027f7f652f319912d94",
+        "5b686242dd2dd4aac179afb43bf5418ee70960c5679fcc55705ab2dc0a58f010",
     ),
 }
 PRIOR_POSTIMAGES = {
@@ -108,7 +110,7 @@ PRIOR_POSTIMAGES = {
                         DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE, ES_GPU_SHADER5_POSTIMAGE,
                         ES_CUBE_ARRAY_POSTIMAGE, ES_GEOMETRY_SHADER_POSTIMAGE,
                         ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_POSTIMAGE,
-                        ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
+                        ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
     STAGE_QUERY_OBJECT: (STAGE_QUERY_PREIMAGE, STAGE_QUERY_POSTIMAGE, STAGE_QUERY_PATCH),
@@ -206,6 +208,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, ES32_STAGE_LIMITS_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_STAGE_LIMITS_POSTIMAGE:
         apply_patch(target, ES32_IMAGE_SIZE_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_IMAGE_SIZE_POSTIMAGE:
+        apply_patch(target, ES32_COMBINED_STORAGE_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())

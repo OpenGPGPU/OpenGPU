@@ -221,11 +221,13 @@ static int omit_image_dimensions(unsigned param, uint64_t *value)
 }
 
 static int (*original_screen_param)(struct pipe_screen *, enum pipe_cap);
-static enum pipe_cap missing_es32_cap;
+static enum pipe_cap limited_es32_cap;
 
-static int omit_es32_cap(struct pipe_screen *screen, enum pipe_cap param)
+static int limited_es32_value;
+
+static int limit_es32_cap(struct pipe_screen *screen, enum pipe_cap param)
 {
-    return param == missing_es32_cap ? 0 : original_screen_param(screen, param);
+    return param == limited_es32_cap ? limited_es32_value : original_screen_param(screen, param);
 }
 
 static int (*original_shader_param)(struct pipe_screen *, enum pipe_shader_type, enum pipe_shader_cap);
@@ -277,9 +279,27 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     struct pipe_screen *screen = manager->screen;
     original_screen_param = screen->get_param;
     for (unsigned i = 0; i < ARRAY_SIZE(required); ++i) {
-        missing_es32_cap = required[i];
-        assert(original_screen_param(screen, missing_es32_cap));
-        screen->get_param = omit_es32_cap;
+        limited_es32_cap = required[i];
+        assert(original_screen_param(screen, limited_es32_cap));
+        limited_es32_value = 0;
+        screen->get_param = limit_es32_cap;
+        require_es32_rejection(manager, request);
+        screen->get_param = original_screen_param;
+    }
+    /* Keep per-stage counts intact while restricting the shared limits. */
+    static const struct {
+        enum pipe_cap cap;
+        int value;
+    } limits[] = {
+        {PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS, 7},
+        {PIPE_CAP_MAX_COMBINED_SHADER_BUFFERS, 3},
+        {PIPE_CAP_MAX_SHADER_BUFFER_SIZE_UINT, (1 << 27) - 1},
+        {PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT, 512},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
+        limited_es32_cap = limits[i].cap;
+        limited_es32_value = limits[i].value;
+        screen->get_param = limit_es32_cap;
         require_es32_rejection(manager, request);
         screen->get_param = original_screen_param;
     }
