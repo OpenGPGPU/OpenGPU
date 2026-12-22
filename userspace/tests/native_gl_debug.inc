@@ -751,6 +751,71 @@ static void check_default_es32_version(void)
     assert(!get_string(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE);
 }
 
+static void check_shared_debug_state(struct st_manager *manager, const struct st_context_attribs *attrs,
+                                     struct st_context_iface *owner)
+{
+    const PFNGLOBJECTLABELPROC label = (PFNGLOBJECTLABELPROC)_glapi_get_proc_address("glObjectLabel");
+    const PFNGLGETOBJECTLABELPROC read_label =
+        (PFNGLGETOBJECTLABELPROC)_glapi_get_proc_address("glGetObjectLabelKHR");
+    const PFNGLPUSHDEBUGGROUPPROC push = (PFNGLPUSHDEBUGGROUPPROC)_glapi_get_proc_address("glPushDebugGroup");
+    const PFNGLPOPDEBUGGROUPPROC pop = (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroup");
+    assert(label && read_label && push && pop);
+    GLint limit = 0, depth = 0;
+    glGetIntegerv(GL_MAX_LABEL_LENGTH, &limit);
+    glGetIntegerv(GL_MAX_DEBUG_GROUP_STACK_DEPTH, &depth);
+    assert(glGetError() == GL_NO_ERROR && limit >= 256 && depth >= 64);
+    char *text = malloc(limit + 1), *copy = malloc(limit + 1);
+    assert(text && copy);
+    memset(text, 'L', limit);
+    text[limit] = 0;
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    label(GL_BUFFER, buffer, limit - 1, text);
+    GLsizei bytes = 0;
+    read_label(GL_BUFFER, buffer, limit, &bytes, copy);
+    assert(glGetError() == GL_NO_ERROR && bytes == limit - 1 && !memcmp(text, copy, bytes) && !copy[bytes]);
+    label(GL_BUFFER, buffer, -1, "owner");
+    push(GL_DEBUG_SOURCE_APPLICATION, 1, -1, "owner group");
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 2);
+
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *peer = st_api_create_context(manager, attrs, &error, owner);
+    assert(peer && error == ST_CONTEXT_SUCCESS && st_api_make_current(peer, NULL, NULL));
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
+    read_label(GL_BUFFER, buffer, limit, &bytes, copy);
+    assert(glGetError() == GL_NO_ERROR && bytes == 5 && !strcmp(copy, "owner"));
+    for (unsigned i = 0; i < 2; ++i) {
+        label(GL_BUFFER, buffer, i ? -1 : limit, text);
+        assert(glGetError() == GL_INVALID_VALUE);
+        read_label(GL_BUFFER, buffer, limit, &bytes, copy);
+        assert(glGetError() == GL_NO_ERROR && bytes == 5 && !strcmp(copy, "owner"));
+    }
+    label(GL_BUFFER, buffer, 4, "peer suffix");
+    for (GLint i = 1; i < depth; ++i)
+        push(GL_DEBUG_SOURCE_APPLICATION, i, -1, "peer group");
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, depth);
+    push(GL_DEBUG_SOURCE_APPLICATION, depth, -1, "overflow");
+    assert(glGetError() == GL_STACK_OVERFLOW);
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, depth);
+    for (GLint i = 1; i < depth; ++i)
+        pop();
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
+    pop();
+    assert(glGetError() == GL_STACK_UNDERFLOW);
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
+    assert(st_api_make_current(owner, NULL, NULL));
+    peer->destroy(peer);
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 2);
+    pop();
+    gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
+    read_label(GL_BUFFER, buffer, limit, &bytes, copy);
+    assert(glGetError() == GL_NO_ERROR && bytes == 4 && !strcmp(copy, "peer"));
+    glDeleteBuffers(1, &buffer);
+    free(copy);
+    free(text);
+}
+
 static int public_resource_bounds_preflight(const char *path)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -776,6 +841,7 @@ static int public_resource_bounds_preflight(const char *path)
         gl_require_integer(GL_MINOR_VERSION, 2);
         check_default_es32_version();
         if (!i) {
+            check_shared_debug_state(&manager, &automatic, ctx);
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
             check_compute_limits(&manager, &attrs, ctx);
