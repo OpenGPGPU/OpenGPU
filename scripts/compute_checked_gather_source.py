@@ -1,6 +1,7 @@
 """Original checked compute gather bindings and independent returned bytes."""
 import struct
 
+from compute_atomic_order import linearization
 from compute_counter_source import translate
 from compute_indirect_oracle import capture as compute_capture, executable_physical
 from compute_owner_cases import (BUFFER_TEXTURE_RANGE_CASE, CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
@@ -609,7 +610,29 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     return command
 
 
+def verify_image_contention(initial, returned, description):
+    counter = description['inputPhysical'] + 3 * 4
+    value = description['gather']['physical'] + 3 * 4
+    output = description['outputPhysical']
+    results = returned.read(output, 64)
+    pairs = list(struct.iter_unpack('<II', results))
+    # Each add contributes a distinct bit. Each exchange consumes that
+    # invocation's actual add result, even if the two orders differ.
+    for unit, address in enumerate((counter, value)):
+        start, = struct.unpack('<I', initial.read(address, 4))
+        end, = struct.unpack('<I', returned.read(address, 4))
+        operations = [dict(operation='exchange' if unit else 'add',
+                           operand=pair[0] if unit else 1 << lane, compare=0)
+                      for lane, pair in enumerate(pairs)]
+        linearization(start, end, operations, [pair[unit] for pair in pairs])
+    # Only these two words and the validated return pairs may change.
+    verify_byte_changes(initial, returned, [(output, results), (counter, returned.read(counter, 4)),
+                                            (value, returned.read(value, 4))])
+
+
 def verify_public_gles31(initial, returned, description, *, flow=False):
+    if description.get('imageContention'):
+        return verify_image_contention(initial, returned, description)
     if description.get('imageAtomics'):
         counter = description['inputPhysical']
         value = description['gather']['physical']
