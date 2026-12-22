@@ -547,8 +547,10 @@ block, array and selector. Binding 7 exposed 16 bytes while the linked block
 still reported 32 bytes, one active array of two vec4 values at offset zero
 with a 16-byte stride, and selector value 1.
 
-On two CUs the 16-byte and 32-byte draws retired in 48,529 and 45,149
-service cycles respectively. All four attachments matched at every sample.
+On two CUs the index 1 and index 0 draws retired in 48,631 and 45,183
+service cycles respectively. In the separate range test, the 16-byte and
+32-byte draws retired in 48,529 and 45,149 service cycles respectively.
+In both tests all four attachments matched at every sample.
 Within the scissor, coverage changed from columns 1 and 2 to column 2 alone
 on rows 1 and 2. The original buffer, linked programs and page-table root
 were unchanged. The continuation and final cleanup checks passed.
