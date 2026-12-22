@@ -1396,7 +1396,9 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles32-compute-textures-image-atomics") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-contention") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-bounds-cube") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-bounds-cube") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-array") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-3d") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-3d") ||
@@ -1406,7 +1408,8 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds"))) {
         public_compute.image_atomics = true;
         public_compute.bounded = strstr(argv[1], "-image-bounds") != NULL;
-        public_compute.layered_target = strstr(argv[1], "-bounds-array") ? GL_TEXTURE_2D_ARRAY :
+        public_compute.layered_target = strstr(argv[1], "-bounds-cube") ? GL_TEXTURE_CUBE_MAP :
+                                        strstr(argv[1], "-bounds-array") ? GL_TEXTURE_2D_ARRAY :
                                         strstr(argv[1], "-bounds-3d") ? GL_TEXTURE_3D : 0;
         public_compute.bounds_y = strstr(argv[1], "-image-bounds-y") != NULL;
         public_compute.contended = strstr(argv[1], "-image-contention") != NULL;
