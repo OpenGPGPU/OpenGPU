@@ -144,6 +144,31 @@ python3 -B scripts/test_compute_image_source.py
 python3 -B scripts/test_compute_owner_oracle.py
 ```
 
+## Same-context compute recovery
+
+GLES 3.1 and 3.2 each repeated the two-workgroup dispatch above after
+the failed fence. In this mode the fixture released the failed job,
+completed three 64-byte invalidations for the images and SSBO, and
+retired the private context. The retry used the same running dual-CU
+model and retained RAM. It kept the GLES context, current program,
+image units and SSBO binding. The controller compared shader bytes
+and the ordered GEM handles, physical addresses and extents.
+
+Each version took 1,564 service cycles for the failure and 3,396 for
+the retry. The first fence retained its error, the new fence succeeded
+and the callback fired once across both submissions. Checks covered
+the R32UI add, R32F exchange, guard bytes, Mesa SSBO readback and final
+cleanup. Coverage is limited to the selected read fault. It does not
+establish reuse of the private context or RTL debug-message transport.
+
+```sh
+python3 -B scripts/test_compute_indirect_owner.py
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-recovery" || exit
+done
+```
+
 ## Message-ID filter list
 
 `DebugMessageIdFilterUnit` holds up to sixteen 32-bit message IDs. When its
