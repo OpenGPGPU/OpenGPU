@@ -772,9 +772,12 @@ to one byte below 128 MiB, or binding alignment to zero or 512 bytes.
 A zero Gallium combined storage-block cap retains its stage-derived default.
 
 The OpenGPU ES 3.1 runtime checks the compute limits returned by both
-advertised Gallium IR paths (TGSI and NIR). Reducing one axis or scalar
-by one rejected 32 context requests across default ES 3.1 and explicit
-ES 3.2, preserving the original context. Both versions accepted the
+advertised Gallium IR paths (TGSI and NIR). Reporting two dimensions
+instead of three or reducing one axis or scalar limit by one rejected
+36 context requests across default ES 3.1 and explicit ES 3.2. Returning
+one byte less than required for any of the five queries, with all native
+values intact, rejected 20 more requests. The original context stayed
+current throughout. Both versions accepted the
 exact minima together and reported them through the public GL queries.
 Grid counts were 65,535 per axis, local sizes were (128, 128, 64),
 the total invocation limit was 128 and shared memory was 16,384 bytes.
