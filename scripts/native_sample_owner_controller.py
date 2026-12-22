@@ -1952,7 +1952,7 @@ def main(argv=None):
             return
         if args.public_gles_textures == '3.2 reset draw':
             run_public_geometry_live(args, es32=True, fault='admin')
-            print('Public GLES 3.2 held read, cancellation drain, one reset notification and cleanup: PASS')
+            print('Public GLES 3.2 held read, cancellation drain, one reset notification per context and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 timeout draw':
             run_public_geometry_live(args, es32=True, fault='watchdog')
