@@ -466,6 +466,24 @@ static void check_texture_fallback(struct st_manager *manager, const struct st_c
     gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112);
 }
 
+static void check_automatic_es31_fallback(struct st_manager *manager, struct st_context_iface *original)
+{
+    assert(!getenv("OPENGPU_ES32_VERSION"));
+    const struct st_context_attribs automatic = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *ctx = st_api_create_context(manager, &automatic, &error, NULL);
+    assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4);
+    unsigned major, minor;
+    assert(sscanf((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "OpenGL ES GLSL ES %u.%u",
+                  &major, &minor) == 2 && major == 3 && minor == 10);
+    assert(st_api_make_current(original, NULL, NULL));
+    ctx->destroy(ctx);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+}
+
 /* Keep the first context current across failed requests. Each negative
  * case removes just one discovery result from the same combined screen. */
 static void check_es32_discovery(struct st_manager *manager, const struct st_context_attribs *request,
@@ -483,6 +501,7 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         limited_es32_value = 0;
         screen->get_param = limit_es32_cap;
         require_version_rejection(manager, request);
+        check_automatic_es31_fallback(manager, original);
         screen->get_param = original_screen_param;
     }
     /* Keep per-stage counts intact while restricting the shared limits. */
@@ -523,6 +542,11 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
                                      &images) == sizeof(images) && images == 1);
     native_parameter_query = omit_image_dimensions;
     require_version_rejection(manager, request);
+    check_automatic_es31_fallback(manager, original);
+    /* The historical selector cannot override a missing dimension query. */
+    assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+    require_version_rejection(manager, request);
+    assert(!unsetenv("OPENGPU_ES32_VERSION"));
     native_parameter_query = sample_preflight_parameter;
 
     const enum pipe_shader_type stages[] = {PIPE_SHADER_COMPUTE, PIPE_SHADER_FRAGMENT};
@@ -597,6 +621,10 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     assert(!setenv("OPENGPU_ES32_VERSION", "0", 1));
     require_version_rejection(manager, request);
     assert(!unsetenv("OPENGPU_ES32_VERSION"));
+    error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *restored = st_api_create_context(manager, request, &error, NULL);
+    assert(restored && error == ST_CONTEXT_SUCCESS);
+    restored->destroy(restored);
 }
 
 static void check_output_limits(struct st_manager *manager, const struct st_context_attribs *attrs,
