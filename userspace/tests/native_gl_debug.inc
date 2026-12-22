@@ -246,6 +246,8 @@ static const struct {
     enum pipe_shader_cap cap;
     int value;
 } reduced_joint_caps[] = {
+    {PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS, 15},
+    {PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS, 15},
     {PIPE_SHADER_CAP_MAX_INPUTS, 15},
     {PIPE_SHADER_CAP_MAX_OUTPUTS, 15},
     {PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE, 4092},
@@ -286,9 +288,44 @@ static void require_es32_rejection(struct st_manager *manager, const struct st_c
     gl_require_integer(GL_MINOR_VERSION, 2);
 }
 
+static void check_texture_fallback(struct st_manager *manager, const struct st_context_attribs *request,
+                                   struct st_context_iface *original)
+{
+    struct st_context_attribs attrs = *request;
+    attrs.minor = 1;
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
+    assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 111);
+    const PFNGLGETSTRINGIPROC get_string = (PFNGLGETSTRINGIPROC)_glapi_get_proc_address("glGetStringi");
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    assert(get_string && count > 0 && glGetError() == GL_NO_ERROR);
+    const bool geometry = limited_stage != PIPE_SHADER_GEOMETRY;
+    const char *names[] = {"GL_OES_geometry_shader", "GL_EXT_geometry_shader",
+                           "GL_OES_tessellation_shader", "GL_EXT_tessellation_shader"};
+    bool found[ARRAY_SIZE(names)] = {false};
+    for (GLint i = 0; i < count; ++i) {
+        const char *name = (const char *)get_string(GL_EXTENSIONS, i);
+        assert(name && glGetError() == GL_NO_ERROR);
+        assert(strcmp(name, "GL_ANDROID_extension_pack_es31a"));
+        for (unsigned j = 0; j < ARRAY_SIZE(names); ++j)
+            found[j] |= !strcmp(name, names[j]);
+    }
+    assert(found[0] == geometry && found[1] == geometry);
+    assert(found[2] == !geometry && found[3] == !geometry);
+    assert(st_api_make_current(original, NULL, NULL));
+    ctx->destroy(ctx);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+    gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112);
+}
+
 /* Keep the first context current across failed requests. Each negative
  * case removes just one discovery result from the same combined screen. */
-static void check_es32_discovery(struct st_manager *manager, const struct st_context_attribs *request)
+static void check_es32_discovery(struct st_manager *manager, const struct st_context_attribs *request,
+                                 struct st_context_iface *original)
 {
     static const enum pipe_cap required[] = {
         PIPE_CAP_INDEP_BLEND_ENABLE, PIPE_CAP_INDEP_BLEND_FUNC, PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT,
@@ -353,8 +390,14 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         assert(original_shader_param(screen, limited_stage, PIPE_SHADER_CAP_MAX_CONST_BUFFERS) == 13);
         assert(original_shader_param(screen, limited_stage, PIPE_SHADER_CAP_SUPPORTED_IRS) &
                (1 << PIPE_SHADER_IR_NIR));
-        for (joint_limit = 0; joint_limit < ARRAY_SIZE(reduced_joint_caps); ++joint_limit)
+        for (joint_limit = 0; joint_limit < ARRAY_SIZE(reduced_joint_caps); ++joint_limit) {
             require_es32_rejection(manager, request);
+            enum pipe_shader_cap cap = reduced_joint_caps[joint_limit].cap;
+            if (cap == PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS || cap == PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) {
+                assert(original_shader_param(screen, limited_stage, cap) == 16);
+                check_texture_fallback(manager, request, original);
+            }
+        }
     }
     /* A completely absent fragment ABI must fail strict discovery too.
      * Only the explicit legacy fixture may run on that profile. */
@@ -419,7 +462,7 @@ static int public_resource_bounds_preflight(const char *path)
         gl_require_integer(GL_MINOR_VERSION, 2);
         if (!i) {
             check_output_limits(&manager, &attrs, ctx);
-            check_es32_discovery(&manager, &attrs);
+            check_es32_discovery(&manager, &attrs, ctx);
         }
         GLint flags = -1;
         GLboolean access = !robust;
