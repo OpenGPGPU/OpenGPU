@@ -298,7 +298,15 @@ The submission selected compute buffer bounds for the 64-byte SSBO
 GIU1 descriptors. Both [dual-CU replays](COMPUTE_RESOURCES.md#public-compute-image-atomics)
 passed the memory checks, mapped SSBO readback, retirement and cleanup.
 The GLES 3.2 case also passed with automatic version negotiation in
-3,568 service cycles. This covers X bounds for two single-level formats.
+3,568 service cycles.
+
+On 4×2 images, each of the same two APIs dispatched at X = 1 and 2
+for Y = −1, 0, 1 and 2. Both returned words were zero in each of the
+four out-of-range lanes. The four valid lanes returned the uploaded
+pairs and updated only their own texels. The GIU1 pitch was 64 bytes.
+Only 16 bytes per row were writable, and all 48 bytes between rows
+were preserved in each image. Both replays took 3,397 service cycles.
+These X and Y checks cover single-level 2D images in two formats.
 
 ### Robust fragment storage draw
 
