@@ -96,6 +96,40 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_image_neighbors(page, 0, 2)
 
+    def test_fragment_atomic_old_values_mips_and_increment(self):
+        import struct
+        from native_fragment_buffer_oracle import check_atomic_mips, check_atomic_results, check_image_operations
+
+        page = bytearray(4096)
+        for start, side, seed in ((0, 8, 0x42010000), (512, 4, 0x81010000), (768, 2, 0x63010000)):
+            for p in range(side * side):
+                struct.pack_into('<I', page, start + (p // side) * 64 + (p % side) * 4, seed + 256 * p)
+        check_atomic_mips(page)
+        for offset in (0, 512, 768):
+            page[offset] ^= 1
+            with self.assertRaises(ValueError):
+                check_atomic_mips(page)
+            page[offset] ^= 1
+        program = struct.pack('<II', (23 << 26) | 0x102b, (9 << 26) | 0x2b) * 3
+        check_image_operations(program, robust=True, atomic=True)
+        with self.assertRaises(ValueError):
+            check_image_operations(program[4:], robust=True, atomic=True)
+        pixels = []
+        output = page[512:768]
+        for p in (5, 6, 9, 10):
+            old = 0x81010000 + p * 256
+            pixels.append((old, 0, old + 0x20000, old + 0x10000))
+            struct.pack_into('<I', output, (p // 4) * 64 + (p % 4) * 4, old + 3)
+        check_atomic_results(pixels, output)
+        for c in range(4):
+            wrong = list(pixels[0])
+            wrong[c] ^= 1
+            with self.assertRaises(ValueError):
+                check_atomic_results([tuple(wrong), *pixels[1:]], output)
+        output[136] ^= 1
+        with self.assertRaises(ValueError):
+            check_atomic_results(pixels, output)
+
     def test_array_image_layer_selection_dimensions_and_mip_guards(self):
         from native_fragment_buffer_oracle import (check_image_neighbors, check_image_operations,
                                                    check_fragment_image_results)
