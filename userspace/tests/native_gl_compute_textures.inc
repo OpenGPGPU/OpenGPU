@@ -4,7 +4,7 @@ static struct {
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
     GLenum layered_target;
-    bool image_atomics, image_mip, bounds_y, contended, es32;
+    bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -97,9 +97,9 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             const bool cube = public_compute.layered_target == GL_TEXTURE_CUBE_MAP;
             const bool array = public_compute.layered_target == GL_TEXTURE_2D_ARRAY;
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
-                   !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (volume || cube || array) &&
+                   !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (!public_compute.single_plane && (volume || cube || array)) &&
                    v->offset == (public_compute.image_mip ? (volume ? 1024 : 512) : 0) &&
-                   v->level == public_compute.image_mip && !v->layer && v->row_pitch == 64 &&
+                   v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == 64 &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
                    v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
                    v->width == (cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
@@ -309,9 +309,11 @@ static GLuint dispatch_image_atomics(void)
         "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n";
     const GLenum target = public_compute.layered_target ? public_compute.layered_target : GL_TEXTURE_2D;
     const bool cube = target == GL_TEXTURE_CUBE_MAP;
-    const char *type = cube ? "imageCube" : target == GL_TEXTURE_3D ? "image3D" :
+    const bool layered = public_compute.layered_target && !public_compute.single_plane;
+    const char *type = public_compute.single_plane ? "image2D" : cube ? "imageCube" : target == GL_TEXTURE_3D ? "image3D" :
                        target == GL_TEXTURE_2D_ARRAY ? "image2DArray" : "image2D";
-    const char *coordinate = cube ? "ivec3(0,0,int(i)-1)" :
+    const char *coordinate = public_compute.single_plane ? "ivec2(int(i&1u),int(i>>1u)-1)" :
+                             cube ? "ivec3(0,0,int(i)-1)" :
                              public_compute.layered_target ? "ivec3(1,int(i&1u),int(i>>1u)-1)" :
                              public_compute.bounds_y ? "ivec2(1+int(i&1u),int(i>>1u)-1)" :
                              public_compute.bounded ? "ivec2(int(i)-1+2*int(i>>2u),0)" :
@@ -329,7 +331,7 @@ static GLuint dispatch_image_atomics(void)
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}",
         version, public_compute.contended ? "true" : "false", type, type,
-        public_compute.layered_target ? "ivec3" : "ivec2", coordinate);
+        layered ? "ivec3" : "ivec2", coordinate);
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
@@ -383,7 +385,7 @@ static GLuint dispatch_image_atomics(void)
             storage(target, 1, format, width, height);
             glTexSubImage2D(target, 0, 0, 0, width, height, red, data_type, bits);
         }
-        bind_image(unit, images[unit], public_compute.image_mip, !!public_compute.layered_target, 0, GL_READ_WRITE, format);
+        bind_image(unit, images[unit], public_compute.image_mip, layered, public_compute.single_plane, GL_READ_WRITE, format);
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
@@ -668,7 +670,9 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             for (unsigned i = 0; i < 8; ++i) {
                 static const int y_indices[] = {-1, -1, 1, 2, 5, 6, -1, -1};
                 static const int z_indices[] = {-1, -1, 1, 3, 5, 7, -1, -1};
-                const int x = public_compute.layered_target == GL_TEXTURE_CUBE_MAP ? (i && i < 7 ? (int)i : -1) :
+                static const int plane_indices[] = {-1, -1, 4, 5, 6, 7, -1, -1};
+                const int x = public_compute.single_plane ? plane_indices[i] :
+                              public_compute.layered_target == GL_TEXTURE_CUBE_MAP ? (i && i < 7 ? (int)i : -1) :
                               public_compute.layered_target ? z_indices[i] :
                               public_compute.bounds_y ? y_indices[i] :
                               public_compute.bounded ? (int)i + (i < 4 ? -1 : 1) : (int)i;

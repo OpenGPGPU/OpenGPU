@@ -1397,13 +1397,17 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles31-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-cube") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array-mip-plane") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array-mip") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-cube") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-bounds-array-mip-plane") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-array-mip") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-array") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-bounds-3d-mip-plane") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-3d-mip") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-3d") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-bounds-3d-mip-plane") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-3d-mip") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-3d") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-y") ||
@@ -1415,6 +1419,7 @@ int main(int argc, char **argv)
         public_compute.layered_target = strstr(argv[1], "-bounds-cube") ? GL_TEXTURE_CUBE_MAP :
                                         strstr(argv[1], "-bounds-array") ? GL_TEXTURE_2D_ARRAY :
                                         strstr(argv[1], "-bounds-3d") ? GL_TEXTURE_3D : 0;
+        public_compute.single_plane = strstr(argv[1], "-mip-plane") != NULL;
         public_compute.image_mip = strstr(argv[1], "-mip") != NULL;
         public_compute.bounds_y = strstr(argv[1], "-image-bounds-y") != NULL;
         public_compute.contended = strstr(argv[1], "-image-contention") != NULL;
