@@ -23,7 +23,7 @@ from native_joint_geometry_mesa_oracle import (
 
 from native_graphics_uniform_oracle import SparseMemory
 from native_joint_geometry_live_oracle import (
-    CHECKED_TEXTURE_PROFILE, FEEDBACK_PROFILE, FRAGMENT_READ_FAULT, GEOMETRY_BASE, GeometryPair, MAGIC, MODES,
+    CHECKED_TEXTURE_PROFILE, FEEDBACK_PROFILE, FRAGMENT_FETCH_FAULT, FRAGMENT_READ_FAULT, GEOMETRY_BASE, GeometryPair, MAGIC, MODES,
     PIXEL_MASK_PROFILE, PROFILE, RECORDS,
     RECOVERY_RECORDS, TAIL_BASE,
     VERTEX_READ_FAULT, WORDS,
@@ -1532,6 +1532,17 @@ class JointGeometryLiveOracle(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row,
                               mode=VERTEX_READ_FAULT, read_fault_line=line)
+
+    def test_fragment_fetch_and_data_faults_are_not_interchangeable(self):
+        for mode, status, wrong in ((FRAGMENT_FETCH_FAULT, 5, FRAGMENT_READ_FAULT),
+                                    (FRAGMENT_READ_FAULT, 3, FRAGMENT_FETCH_FAULT)):
+            value = held(self.row)
+            value.update(completion=0x10705 | status << 11, physicalReadFaults=1, physicalReadFaultLine=0x7000)
+            value['gnz3'][1] = 0xb0 | status
+            value['gnz3'][8] = 1
+            receipt_words(value, 'held', 5, 7, self.row, mode=mode, read_fault_line=0x7000)
+            with self.assertRaises(ValueError):
+                receipt_words(value, 'held', 5, 7, self.row, mode=wrong, read_fault_line=0x7000)
 
     def test_original_fragment_fault_retires_the_range_and_preserves_the_frame(self):
         row = self.row
