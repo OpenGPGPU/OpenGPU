@@ -336,8 +336,22 @@ Gallium selects a single 3D color slice by the chosen mip's plane count.
 The surface callback accepted the last valid slice at depths 5, 2 and 1
 and rejected the next slice, ranges spanning two slices, multisampling
 and missing render-target permission. This covers single-sample RGBA32UI
-image operations and color readback. Cube targets and drawing directly
-into a volume slice need separate device checks.
+image operations and color readback. Drawing directly into a volume
+slice still needs a device check.
+
+The robust GLES 3.2 cube draw used four layered RGBA32UI images. The
+two-CU model executed six loads, four stores and two size queries per
+fragment. Reads from faces 0 and 5 and the 4×4 dimensions contributed to
+the output. The color checked missed reads at −1 and 6 together using
+bitwise OR. The stored value additionally checked face 8, which would
+alias face 0 if narrowed to three bits before validation. All three
+missed reads returned zero. Stores at those indices left the allocation
+unchanged outside the four center texels of face 5 at level one. The
+original allocations and Mesa framebuffer readback agreed across all
+72 faces counted over the three mip levels and four bindings. Cube arrays remain outside
+this check. A shader combining all three misses
+in one OR expression was rejected during submission. The tested shader
+uses separate color and image observations.
 
 A robust GLES 3.2 draw on the two-CU GSS7/GJP6 model paired three
 RGBA32UI sources with a read/write R32UI image at binding 1. Each of four
@@ -385,7 +399,7 @@ python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/gra
 python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_gallium_transfers.py
-for mode in layers depth atomics; do
+for mode in layers depth cube atomics; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-robust-image-$mode" || exit
 done
