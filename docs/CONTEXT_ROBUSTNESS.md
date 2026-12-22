@@ -208,6 +208,37 @@ Use the pinned Mesa producer and profile from the
 "$OUT/producer/native-gl-vertex" --visibility-preflight "$OUT/joint-samples.bin"
 ```
 
+## Clipped pixel pack destinations
+
+Desktop GL and GLES 3.2 use the pinned
+[Mesa readback patch](../scripts/patches/mesa-22.3.6-clipped-readback.patch).
+Mesa checks the same clipped packing state that it passes to the state
+tracker. Clipping the left and bottom edges adds a pixel and a row to
+the destination skips. With default row length, the stride still uses
+the requested width before clipping.
+
+Both entry points read two visible RGBA8 pixels on each of two rows.
+Offsets below are relative to the client pointer or PBO offset.
+
+| Source rectangle (x, y, w, h) | Pack row length | Alignment | Initial skips (rows, pixels) | Row starts | Required bytes |
+| --- | ---: | ---: | --- | --- | ---: |
+| 0, 0, 2, 2 | 5 | 4 | 1, 1 | 24, 44 | 52 |
+| −1, −1, 3, 3 | 5 | 4 | 1, 1 | 48, 68 | 76 |
+| −1, −1, 3, 3 | 0 | 8 | 0, 0 | 20, 36 | 44 |
+
+For each layout the client byte count and the remaining PBO storage
+after offset 16 were tested independently. One byte short returned
+`GL_INVALID_OPERATION` and preserved every byte. Exact fits changed
+only the two visible spans. These are Linux ASan/UBSan API preflights
+using resource-model discovery, without a timed RTL draw.
+
+```sh
+for api in gl-visibility gles32-robust-api; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    --resource-bounds "--public-${api}-preflight" || exit
+done
+```
+
 ## GLES bounded getters and reset polling
 
 The explicit GLES 3.2 producer checked the core `glReadnPixels` entry
