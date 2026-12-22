@@ -7,7 +7,7 @@ from compute_indirect_oracle import capture as compute_capture, executable_physi
 from compute_owner_cases import (BUFFER_TEXTURE_RANGE_CASE, CHECKED_GATHER_ATTACHMENT_CASES, CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
     CHECKED_GATHER_CUBE_CASE, CHECKED_GATHER_INTERLEAVED_CASE, CHECKED_GATHER_MSAA_CASES,
     CHECKED_GATHER_STENCIL_CASE)
-from compute_owner_oracle import allocation_window, verify_byte_changes
+from compute_owner_oracle import allocation_window, expected_shared, verify_byte_changes
 from compute_owner_protocol import required_flags, uint
 
 SCHEMA = 'opengpu-compute-checked-gather-oracle-v1'
@@ -623,6 +623,11 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     require(0 < code_bytes <= 4096 and executable_physical(memory, satp, registers[0xcc]) == code,
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
+    if description.get('sharedGroup'):
+        require(image_atomics and group == (128, 1, 1) and program.count(0x0000000b) == 2 and
+                sum((w & 0xfff0707f) == 0x02006027 for w in program) == 32 and
+                sum((w & 0xfff0707f) == 0x02006007 for w in program) == 32,
+                'expected full shared stripes and both converged barriers')
     if image_atomics:
         public_image_atomics_ready(memory, description, registers, writable, words)
         return command
@@ -793,7 +798,8 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
                 old = initial.read(counter + offset, 4)
                 previous = initial.read(value + offset, 4)
                 results[8 * lane:8 * lane + 8] = old + previous
-                incremented = (int.from_bytes(old, 'little') + 1) & 0xffffffff
+                operand = expected_shared(0, lane) if description.get('sharedGroup') else 1
+                incremented = (int.from_bytes(old, 'little') + operand) & 0xffffffff
                 changes.append((counter + offset, struct.pack('<I', incremented)))
                 changes.append((value + offset, old))
         verify_byte_changes(initial, returned, [(description['outputPhysical'], results), *changes])
