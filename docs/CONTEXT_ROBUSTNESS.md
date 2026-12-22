@@ -318,7 +318,18 @@ A single cube with six 1×1 faces used a 64-byte face pitch. Indices
 0 through 5 returned distinct uploaded pairs and updated the corresponding
 faces. Indices −1 and 6 returned zeros. Both versions took 3,541 cycles.
 All three targets preserved padding and excluded out-of-range writes.
-These checks cover one mip level and two formats. See the
+The cube checks cover one mip level.
+
+For both APIs, three-level 4×4×2 arrays and 4×4×4 volumes selected the
+2×2×2 mip at byte offset 512 or 1,024 respectively. R32UI and R32F
+had distinct uploads at every level. The layered Z cases repeated in
+3,523 cycles. Binding only plane 1 with layered access disabled used
+image2D coordinates X = 0 and 1, Y = −1, 0, 1 and 2. Each replay took
+3,340 cycles. Only the two eight-byte rows at offsets 128 and 192
+relative to mip 1 were writable in each image. Four invalid lanes
+returned zero pairs. The other four returned the selected plane's
+original words. Both adjacent mip levels, plane 0 and padding were
+unchanged. These checks cover two formats and one selected mip. See the
 [replay commands](COMPUTE_RESOURCES.md#public-compute-image-atomics).
 
 ### Robust fragment storage draw
