@@ -424,6 +424,12 @@ int compute_host_enable_sample_profile(struct compute_host_session *s,
 
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *words,size_t count)
 {return compute_host_initialize(false,true,words,count);}
+struct compute_host_session *compute_host_open_indirect_publication(const struct compute_host_profile_word *words,size_t count)
+{
+ struct compute_host_session *s=compute_host_open_indirect(words,count);
+ if(s)s->buffer_publication=true;
+ return s;
+}
 struct compute_host_session *compute_host_open_buffer_publication(const struct compute_host_profile_word *words,size_t count)
 {
  struct compute_host_session *s=compute_host_open(words,count);
