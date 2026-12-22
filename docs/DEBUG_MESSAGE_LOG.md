@@ -92,8 +92,8 @@ application by matching a reused command ID alone.
 The five record words read zero when empty. Other writes return SLVERR.
 The device stores the packed completion as the message ID and the byte
 count as its eight-byte payload. This bank uses no group keys or filters.
-It provides host diagnostics only. The Linux fence path and Mesa callbacks
-below do not consume this bank.
+The [Linux reader](#linux-fault-history-reader) consumes the log for host
+diagnostics. Mesa receives the independent fence error.
 
 All 27 tests in the three suites passed. The register and host cases
 checked backpressure, overflow, independent pops, reset and illegal AXI
@@ -106,6 +106,36 @@ and a successful retry. Accepted writes need not roll back.
 ```sh
 sbt -J-Xmx12G -Dopengpu.simJobs=4 'set Test / parallelExecution := false' \
   'testOnly opengpu.graphics.GpuCommandMmioSpec opengpu.system.GpuHostAxiSpec opengpu.system.GpuHostImageAtomicCommandSpec'
+```
+
+## Linux fault history reader
+
+At firmware handoff the driver checks unified-command support, aperture,
+discovery and magic, then empties any boot records. IRQ and poll share
+the fence lock. While a failed completion is held, Linux accepts a
+timestamp only from a single clean record matching the full completion
+and both byte-count words. The diagnostic POP must leave an empty
+queue. The command ID and opcode must also match the pending owner,
+and the status must indicate failure. Linux stores the cycle and a
+valid bit in the private fault snapshot and prints both in the error
+log. A timestamp of zero is valid. The DRM fault structure is unchanged.
+
+Ambiguous history is discarded before releasing the held slot. A bad
+count or a queue that cannot be emptied disables further reads. Neither
+case changes fence status. Tests exercised the production drain with
+concurrent mock IRQ and poll callers, short apertures, unsupported banks,
+boot overflow, mismatches, a stuck queue, a foreign completion and tag
+reuse by a different owner. Linux ASan/UBSan host checks passed, and
+the ARM64 guest module built against Linux 7.2.0. These tests used
+mock registers. A running guest reading GDF1 from RTL remains unverified.
+
+```sh
+export OPENGPU_TEST_SANITIZERS=1
+python3 -B scripts/test_unified_completion_race.py
+python3 -B scripts/test_compute_host.py --image-float-stage
+python3 -B scripts/test_native_mmio_capture.py
+python3 -B scripts/test_visibility_query_completion.py
+bash scripts/build_arti_guest_driver.sh "$OUT"
 ```
 
 ## Public debug log

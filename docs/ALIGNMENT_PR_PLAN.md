@@ -755,7 +755,8 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 进入同步回调，RTL [消息日志](DEBUG_MESSAGE_LOG.md#transport-envelope)联合检查 ID 与类别过滤、分组键和时间戳，
 并在复位时清空日志及标签查询。统一命令 [AXI 故障日志](DEBUG_MESSAGE_LOG.md#unified-command-fault-history)
 保留失败完成、处理字节数和时间戳，单 CU 图像原子操作验证退休与重试后的记录。
-设备日志由主机独立读取，Mesa 仍通过 Linux 围栏接收错误。GLES 3.1 和 3.2 的
+[Linux 读取路径](DEBUG_MESSAGE_LOG.md#linux-fault-history-reader)在完成锁内核对记录与提交归属，
+模拟寄存器验证命令 ID 复用和并发消费。Mesa 仍通过 Linux 围栏接收错误。GLES 3.1 和 3.2 的
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。原上下文重试通过。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
