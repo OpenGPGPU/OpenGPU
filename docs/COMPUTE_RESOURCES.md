@@ -315,9 +315,11 @@ The [robust variant](CONTEXT_ROBUSTNESS.md#robust-compute-image-boundaries)
 covered both ends of the row in 3,568 service cycles per version.
 The two-row variant crossed both Y boundaries in 3,397 cycles per
 version. Each 16-byte row had a separate writable range at pitch 64.
+Array and volume bounds took 3,523 cycles each and cube face bounds
+took 3,541 cycles on each API version. These also used two groups of four.
 
 The host checked both image descriptors and mappings, the writable ranges
-and the original uploads. The independent memory check compared both final
+and the original uploads. The independent memory check compared all final
 rows, all 16 SSBO words and every surrounding byte. After retirement the
 public API mapped the SSBO and checked both old values per invocation.
 Both contexts completed cleanup.
@@ -326,7 +328,7 @@ Both contexts completed cleanup.
 python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/test_compute_atomic_order.py
 for version in 31 32; do
-  for mode in atomics contention bounds bounds-y; do
+  for mode in atomics contention bounds bounds-y bounds-array bounds-3d bounds-cube; do
     python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
       "--public-gles${version}-compute-image-${mode}" || exit
   done

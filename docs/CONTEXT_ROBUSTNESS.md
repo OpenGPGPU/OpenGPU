@@ -306,7 +306,20 @@ four out-of-range lanes. The four valid lanes returned the uploaded
 pairs and updated only their own texels. The GIU1 pitch was 64 bytes.
 Only 16 bytes per row were writable, and all 48 bytes between rows
 were preserved in each image. Both replays took 3,397 service cycles.
-These X and Y checks cover single-level 2D images in two formats.
+
+The same two GLES versions also ran R32UI add and R32F exchange on
+2×2×2 arrays and volumes. Each dispatch used X = 1, both rows and
+layer or depth coordinates −1, 0, 1 and 2. The four valid invocations
+updated distinct texels at byte offsets 4, 68, 132 and 196. The 128-byte
+pitch was recorded as a layer pitch for arrays and a slice pitch for
+volumes. Each dispatch took 3,523 service cycles.
+
+A single cube with six 1×1 faces used a 64-byte face pitch. Indices
+0 through 5 returned distinct uploaded pairs and updated the corresponding
+faces. Indices −1 and 6 returned zeros. Both versions took 3,541 cycles.
+All three targets preserved padding and excluded out-of-range writes.
+These checks cover one mip level and two formats. See the
+[replay commands](COMPUTE_RESOURCES.md#public-compute-image-atomics).
 
 ### Robust fragment storage draw
 
