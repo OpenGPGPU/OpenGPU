@@ -310,7 +310,7 @@ static void check_contended_images(const GLuint words[16])
 {
     for (unsigned unit = 0; unit < 2; ++unit) {
         GLuint current = image_atomic_seed(unit, 3);
-        struct compute_launch_diagnostics seen = {0};
+        unsigned seen = 0;
         for (unsigned step = 0; step < 8; ++step) {
             unsigned lane = 0;
             while (lane < 8 && words[2 * lane + unit] != current)
