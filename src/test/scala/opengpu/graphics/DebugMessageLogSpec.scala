@@ -113,4 +113,41 @@ class DebugMessageLogSpec extends AnyFlatSpec {
       info("DEBUG_LOG_RESET clearsCount=true clearsOverflow=true reusable=true")
     }
   }
+  it should "retain insertion metadata while filtering, wrapping and draining" in {
+    simulate(new DebugMessageLog(2)) { d =>
+      val t = new Driver(d)
+      def message(id: Int) = Message(id, 2, 3, 4, 31, Vector.tabulate(8)(i => BigInt(id + i)))
+      def check(time: BigInt, label: Int): Unit = {
+        d.io.out.valid.expect(true.B)
+        d.io.outTimestamp.expect(time.U)
+        d.io.outLabelValid.expect((label != 0).B)
+        d.io.outLabel.objectId.expect(label.U)
+        d.io.outLabel.objectType.expect((if (label == 0) 0 else 7).U)
+      }
+      d.io.filterEnable.poke(true.B)
+      d.io.severityMask.poke(16.U); d.io.sourceMask.poke(4.U); d.io.typeMask.poke(8.U)
+      d.io.idFilterEnable.poke(true.B); d.io.idValid.poke("h8001".U); d.io.ids(15).poke(23.U)
+      def push(id: Int): Unit = {
+        d.io.labels.push.bits.key.objectType.poke(7.U); d.io.labels.push.bits.key.objectId.poke(id.U)
+        d.io.labels.push.valid.poke(true.B); d.clock.step(); d.io.labels.push.valid.poke(false.B)
+      }
+      push(91)
+      val time = BigInt("ffffffff12345678", 16)
+      d.io.timestamp.poke(time.U); t.insert(message(23))
+      d.io.timestamp.poke(2.U); push(92); t.insert(message(23))
+      d.io.full.expect(true.B)
+      d.io.labels.pop.poke(true.B); d.clock.step(2); d.io.labels.pop.poke(false.B); d.io.timestamp.poke(3.U)
+      t.insert(message(0)); t.insert(message(24)); t.insert(message(23).copy(kind = 5))
+      d.io.overflow.expect(false.B); check(time, 91)
+      t.insert(message(23)); d.io.overflow.expect(true.B)
+      d.io.ids(15).poke(24.U); check(time, 91); assert(t.read() == message(23))
+      t.insert(message(24)); check(2, 92); assert(t.read() == message(23))
+      check(3, 0); d.io.overflow.expect(true.B); assert(t.read() == message(24))
+      d.io.count.expect(0.U); d.io.overflow.expect(false.B)
+      push(93); t.insert(message(24)); check(3, 93)
+      d.io.reset.poke(true.B); d.io.out.valid.expect(false.B); d.clock.step(); d.io.reset.poke(false.B)
+      d.io.labels.groupValid.expect(false.B); d.io.out.valid.expect(false.B)
+      t.insert(message(24)); check(3, 0)
+    }
+  }
 }

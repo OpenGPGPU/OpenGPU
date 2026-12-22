@@ -26,8 +26,12 @@ class DebugMessageEnvelopeUnit extends Module {
   private val attach = io.labelValid && io.label.objectType =/= 0.U
   io.out.valid := io.in.valid
   io.in.ready := io.out.ready
+  // The producer holds the message while stalled, but the time and current group are live inputs.
+  private val stalled = RegNext(io.in.valid && !io.out.ready, false.B)
+  private val capture = io.in.valid && !io.out.ready && !stalled
+  private val key = Mux(attach, io.label, 0.U.asTypeOf(new DebugLabelKey))
   io.out.bits.message := io.in.bits
-  io.out.bits.timestamp := io.timestamp
-  io.out.bits.labelValid := attach
-  io.out.bits.label := Mux(attach, io.label, 0.U.asTypeOf(new DebugLabelKey))
+  io.out.bits.timestamp := Mux(stalled, RegEnable(io.timestamp, capture), io.timestamp)
+  io.out.bits.labelValid := Mux(stalled, RegEnable(attach, capture), attach)
+  io.out.bits.label := Mux(stalled, RegEnable(key, capture), key)
 }
