@@ -778,6 +778,37 @@ void native_compute_job_end_cleanup(struct compute_host_session *compute, bool i
     end_compute_cleanup(compute, indirect, false);
 }
 
+void native_compute_recovery_begin(struct compute_host_session *compute, const char *directory)
+{
+    live_set_directory(directory);
+    FILE *f = live_wait("BEGIN_CLEANUP");
+    live_magic(f, "OGCIBA01");
+    live_require(live_u32(f) == 0, "failed phase cleanup authorization");
+    live_end(f);
+    live_require(!compute_host_begin_phase_cleanup(compute, directory) &&
+                 !compute_host_release_phase_job(compute), "release failed compute job");
+}
+
+void native_compute_recovery_resume(struct compute_host_session *compute)
+{
+    live_require(!compute_host_end_phase_cleanup(compute), "failed phase namespace retirement");
+    FILE *f = live_wait("PHASE_RESPONSE");
+    live_magic(f, "OGCPE001");
+    struct compute_host_phase_receipt ack;
+    ack.command_id = live_u32(f);
+    ack.context_id = live_u32(f);
+    ack.epoch = live_u32(f);
+    ack.batches = live_u32(f);
+    ack.status = live_u32(f);
+    ack.irq = live_u32(f);
+    ack.irq_asserted = live_u32(f);
+    ack.external_drained = live_u32(f);
+    ack.quiet_cycles = live_u32(f);
+    ack.read_only_guards = live_u32(f);
+    live_end(f);
+    live_require(!compute_host_resume_phase(compute, &ack), "resume after compute fault");
+}
+
 void native_compute_job_finish_failed(struct compute_host_session *compute, const char *directory)
 {
     native_compute_job_begin_cleanup(compute, directory);

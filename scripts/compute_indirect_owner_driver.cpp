@@ -136,12 +136,15 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
       source.bytes.size()==capture.arguments.source_bytes,"indirect source lost its actual original GEM");
     if(mode.status)arm_fault(agent,capture,session,timeout);
   }
-  const auto expected=mode.opcode==14?compute_indirect::completion(capture.command_id,mode.status):0x8000u|capture.command_id;
+  const bool failed_direct=mode.opcode==0 && mode.status==GPU_UCMD_KERNEL_EXECUTION_FAILED;
+  if(failed_direct)arm_source_fault(agent,session,timeout);
+  const auto expected=mode.opcode==14?compute_indirect::completion(capture.command_id,mode.status):
+    (failed_direct?GPU_UCMD_KERNEL_EXECUTION_FAILED<<11:0x8000u)|capture.command_id;
   auto held=hold_compute_record(sim,agent,bus,memory,capture,expected,
     mode.status?ImageFailure::source_read:ImageFailure::none,state.faults,mode.index?&state.traffic:nullptr);
   auto report=[&](auto &out,const ComputeResult &r,bool retired) {
     if(mode.opcode==14)indirect_json(out,r,mode,capture.command_id,retired);
-    else compute_json(out,r,capture.command_id,retired);
+    else compute_json(out,r,capture.command_id,retired,failed_direct);
   };
   atomic_json(session/"record-0.held.json",[&](auto &out){report(out,held.result,false);});
   wait_input(session/"record-0.retire",session,timeout);ComputeResult result;
@@ -178,6 +181,29 @@ int main(int argc,char **argv) {
       probe_compute_owner(argc,argv,sram);return 0;
     }
 #ifdef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
+    if(argc==4 && std::string(argv[1])=="--active-gles-image-recovery") {
+      const std::filesystem::path output=argv[2],session=argv[3];
+      Memory memory=Memory::read((session/"union.memory").string());
+      Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+      State state;
+      for(unsigned index=0;index<2;index++){
+        const auto local=index?session/"retry":session;
+        const auto destination=index?output/"retry":output;
+        authorize(local,index,timeout);
+        if(index){
+          require(agent.drained() && !sim.model->io_m_irq && state.faults,"retry before fault drain");
+          append_retained(memory,Memory::read((local/"union.memory").string()),state.retained);
+        }
+        const auto capture=ComputeCapture::read((local/"record-0.capture").string());
+        std::ifstream input(local/"context",std::ios::binary);
+        const auto context=uint32_t(read_le(input,4));
+        require(context && context<512 && input.peek()==EOF,"invalid public compute context");
+        const Mode mode{index,0,index?0u:GPU_UCMD_KERNEL_EXECUTION_FAILED,context,index};
+        require(std::filesystem::create_directory(destination),"existing recovery destination");
+        execute(sim,agent,bus,memory,capture,mode,local,destination,state,timeout);
+      }
+      sim.model->final();return 0;
+    }
     require(argc==5 && std::string(argv[1])=="--active-short-indirect","expected short indirect session");
     const std::filesystem::path output=argv[3],session=argv[4];
     require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session) &&

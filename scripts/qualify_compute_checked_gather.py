@@ -35,7 +35,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-PUBLIC_IMAGE_MODES = ('-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
+PUBLIC_IMAGE_MODES = ('-image-recovery', '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
                       '-image-bounds-array-mip-plane', '-image-bounds-3d-mip-plane')
@@ -50,6 +50,7 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds-y': 'robust R32UI and R32F atomics across both Y boundaries',
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
+    '-image-recovery': 'physical image fault and same-context retry on retained GEMs',
     '-image-read-fault': 'physical image read failure, failed fence and GLES debug callback',
     '-image-debug': 'rejected compute submissions, scoped driver diagnostics and successful retry',
     '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
@@ -204,11 +205,12 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
     publication = gles_compute == '--gles31-compute-textures-flow'
     short_indirect = (gles_compute or gles_preflight or '').removeprefix('--gles31-compute-textures') in INDIRECT_COMPUTE_SUFFIXES
-    if short_indirect:
+    phase_driver = short_indirect or (gles_compute or '').endswith('-image-recovery')
+    if phase_driver:
         for dependency in ('compute_owner_driver.cpp', 'compute_owner_phase.hpp', 'compute_indirect_capture.hpp'):
             path = regular(source / 'scripts' / dependency)
             identities[path] = digest(path)
-    driver = ('compute_indirect_owner_driver' if short_indirect else
+    driver = ('compute_indirect_owner_driver' if phase_driver else
               'compute_indirect_draw_driver' if indirect_layouts or publication else
               'compute_rendered_attachment_driver' if rendered_samples else 'compute_owner_driver')
     if rendered_samples or indirect_layouts or publication:
@@ -1186,6 +1188,94 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
         list(pool.map(replay_one, layouts))
 
 
+def finish_image_recovery(session, bridge, running, timeout, observed, identities):
+    from contextlib import ExitStack
+    import struct
+    from compute_image_source import source_read_fault_proof
+    from compute_indirect_oracle import capture, retained_callers, retained_extents, RetainedMemory, equal_bytes
+    import compute_indirect_phase_protocol as phase
+    from compute_owner_controller import unchanged_inputs
+    from compute_owner_protocol import (held_bytes, failed_held_bytes, retired_bytes, failed_retired_bytes,
+                                        checked_cleanup, cleanup_authorization)
+
+    results = session / 'results'
+    frozen = []
+    with ExitStack() as stack:
+        for index in range(2):
+            local = session / 'retry' if index else session
+            destination = results / 'retry' if index else results
+            wait_file(local / 'READY', bridge, running, timeout)
+            inputs = {name: input_digest(local / name) for name in
+                      ('union.memory', 'record-0.capture', 'oracle.json', 'gather-input.json', 'originals.bytes')}
+            frozen.append((local, inputs))
+            upload = stack.enter_context(SparseMemory(local / 'union.memory'))
+            baseline = RetainedMemory(cleaned, upload, retained) if index else upload
+            recipe = strict_json(local / 'oracle.json')
+            recipe.update(imageAtomics=True, gather=strict_json(local / 'gather-input.json'))
+            packet = (local / 'record-0.capture').read_bytes()
+            command = public_gles31_ready(baseline, recipe, packet, observed)
+            originals = Originals((local / 'originals.bytes').read_bytes())
+            originals.verify(baseline, index, 0, command)
+            addresses = (recipe['inputPhysical'], recipe['gather']['physical'], recipe['outputPhysical'])
+            program = baseline.read(recipe['codePhysical'], recipe['codeBytes'])
+            if not index:
+                callers = {h: obj.extent for h, obj in originals.objects.items() if obj.physical in addresses}
+                require(len(callers) == 3, 'missing original image or SSBO')
+                identity = addresses, program
+                _, _, _, inactive, actions, _ = capture(packet, 0, observed)
+                retained = retained_extents(upload, originals, inactive, actions)
+                atomic(local / 'record-0.fault-plan', public_image_fault_plan(upload, recipe))
+                inputs['record-0.fault-plan'] = input_digest(local / 'record-0.fault-plan')
+            else:
+                retained_callers(originals, callers)
+                require(identity == (addresses, program), 'retry changed original bindings or shader')
+            atomic(local / 'context', struct.pack('<I', recipe['context']))
+            inputs['context'] = input_digest(local / 'context')
+            atomic(local / 'BEGIN_EXECUTION', phase.execution(index))
+            wait_file(local / 'record-0.held.json', bridge, running, timeout)
+            held = strict_json(local / 'record-0.held.json')
+            require(held['commandId'] == command, 'wrong recovery completion')
+            if not index:
+                source_read_fault_proof(held)
+            atomic(local / 'record-0.held.response', (held_bytes if index else failed_held_bytes)(held))
+            wait_file(local / 'record-0.retired.json', bridge, running, timeout)
+            result = strict_json(local / 'record-0.retired.json')
+            response = (retired_bytes if index else failed_retired_bytes)(result, held)
+            if not index:
+                source_read_fault_proof(result, held)
+            after = stack.enter_context(SparseMemory(destination / 'record-0.memory'))
+            if index:
+                verify_public_gles31(baseline, after, recipe)
+            else:
+                equal_bytes(baseline, after)
+            data = (destination / 'record-0.originals').read_bytes()
+            originals.verify_returned(data, after)
+            for path, digests in frozen:
+                unchanged_inputs(path, digests)
+            atomic(local / 'returned.bytes', data)
+            atomic(local / 'record-0.retired.response', response)
+            if index:
+                wait_file(local / 'cleanup_wait', bridge, running, timeout)
+            atomic(local / 'BEGIN_CLEANUP', cleanup_authorization() if index else phase.cleanup_authorization(0))
+            wait_file(local / 'cleanup.json', bridge, running, timeout)
+            cleanup = strict_json(local / 'cleanup.json')
+            if not index:
+                ack = phase.phase_response(cleanup, command=command, context=recipe['context'], index=0)
+                require(cleanup['publications'] == 3, 'expected both images and SSBO to be published')
+                cleaned = stack.enter_context(SparseMemory(destination / 'cleanup.memory'))
+                originals.verify(cleaned, 0, 0, command)
+                atomic(local / 'PHASE_RESPONSE', ack)
+            else:
+                checked_cleanup(cleanup)
+                require(running.wait(timeout=timeout) == 0 and bridge.poll() is None, 'failed recovery cleanup')
+                check_inputs(identities)
+                for path, digests in frozen:
+                    unchanged_inputs(path, digests)
+                atomic(local / 'FINAL_RESPONSE', b'OGCMOK01\x01\x00\x00\x00')
+                require(bridge.wait(timeout=timeout) == 0, 'source rejected recovered job')
+            print(f"Image recovery phase {index} passed in {result['serviceCycles']} service cycles.", flush=True)
+
+
 def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire, executor, identities, *, prepare,
                 public_bridge=None):
     session = directory / case
@@ -1200,6 +1290,13 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
         with (session / 'bridge.log').open('x') as bridge_log, (session / 'execution.log').open('x') as execution_log:
             bridge = subprocess.Popen(argv, stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(session / 'READY', bridge, None, timeout)
+            if public_bridge and mode.endswith('-image-recovery'):
+                (session / 'retry').mkdir()
+                running = subprocess.Popen([executor, '--active-gles-image-recovery', session / 'results', session],
+                    env=dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout)),
+                    stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
+                finish_image_recovery(session, bridge, running, timeout, observed, identities)
+                return
             if prepare:
                 build = directory / 'build'
                 if case in NORMALIZED_PACKING_FORMATS:
@@ -2418,6 +2515,7 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
+            '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
             '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',
             '--gles31-compute-textures-image-debug', '--gles32-compute-textures-image-debug',
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
