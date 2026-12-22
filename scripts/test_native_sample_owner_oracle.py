@@ -20,7 +20,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import (fragment_fetch_line, joint_uniform_line, joint_uniform_source,
+from native_public_geometry_oracle import (fragment_fetch_line, fragment_uniform_line, joint_uniform_line,
+                                           joint_uniform_source,
                                            joint_uniforms, selector_line,
                                            vertex_line, verify_public_patch_images)
 from native_joint_geometry_mesa_oracle import expected_image, mesa_records
@@ -95,6 +96,38 @@ class PublicPatchTests(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 joint_uniform_source(memory, 8192, [])
             ram[index] ^= 1
+
+    def test_fragment_uniform_fault_requires_short_private_read_only_snapshot(self):
+        memory = Mock(ranges=[(8192, 12288, 0)])
+        memory.read.return_value = bytes(256) + struct.pack('<4I', 19, 61, 127, 233)
+        identity = (7, 2, 3)
+        records = {
+            64: (0x47555281, 64, 0x81, *identity, 1, 1, 0, 0, 128, 1664, 0, 0, 0, 0),
+            128: (0x47554201, 64, 1, *identity, 0, 2, 2048, 2060, 0, 2048, 2112, 0, 1, 0),
+            2048: (19, 61, 127),
+        }
+
+        def check(line=4096):
+            with patch('native_public_geometry_oracle.physical', return_value=line) as translate:
+                result = fragment_uniform_line(memory, 11, lambda va, n: records[va][:n], 64, identity,
+                                               8192, [(4160, 4224)], [(4032, 4096)])
+                translate.assert_called_once_with(memory, 11, 2048, 64, 3)
+                return result
+
+        self.assertEqual(check(), 4096)
+        for line in (0, 4032, 4100, 4160, 8448):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                check(line)
+        for address, index, value in ((64, 2, 1), (64, 4, 1), (128, 7, 1), (128, 9, 2064),
+                                      (128, 9, 2056), (2048, 2, 0)):
+            original = records[address]
+            records[address] = (*original[:index], value, *original[index + 1:])
+            with self.subTest(address=address, index=index, value=value), self.assertRaises(ValueError):
+                check()
+            records[address] = original
+        memory.read.return_value = memory.read.return_value[:-4] + bytes(4)
+        with self.assertRaises(ValueError):
+            check()
 
     def test_fragment_fetch_requires_a_private_executable_line(self):
         programs = [(64, 128), (128, 192), (192, 256), (256, 320), (320, 336)]
@@ -240,6 +273,19 @@ class PublicPatchTests(unittest.TestCase):
         verify_public_patch_images(before, after, row, writable, rendered=True, shifted=True)
         with self.assertRaises(ValueError):
             verify_public_patch_images(before, after, row, writable, rendered=True)
+
+        for base in bases:
+            for pixel in (5, 6, 9, 10):
+                start = base - 4096 + 64 * pixel
+                output[start:start + 64] = struct.pack('<4I', 19, 61, 127, 0) * 4
+        verify_public_patch_images(before, after, row, writable, rendered=True, fragment_ubo=True)
+        for base in bases:
+            for sample in range(4):
+                alpha = base - 4096 + 64 * 10 + 16 * sample + 12
+                output[alpha] = 233
+                with self.subTest(base=base, sample=sample), self.assertRaises(ValueError):
+                    verify_public_patch_images(before, after, row, writable, rendered=True, fragment_ubo=True)
+                output[alpha] = 0
 
 
 class ReplayCleanupTests(unittest.TestCase):
