@@ -139,17 +139,23 @@ def equal_bytes(before, after, writes=()):
                     'ESSL output or read-only physical guard differs at 0x%x' % address)
 
 
-def executable_physical(memory, satp, va):
+def executable_walk(memory, satp, va):
     # opengpu_binding_map_code currently uses the cached private mapping API,
     # whose exact leaf is V/R/W/X/A/D with policy zero. Snapshot data uses a
     # separate RO/NX/UC2 API; it must not determine code-page permissions.
     require(satp & 0x80000000 and (satp >> 22) & 511, 'code lacks a protected Sv32 owner')
     root = (satp & 0x3fffff) << 12
-    first, = struct.unpack('<I', memory.read(root + ((va >> 22) & 1023) * 4, 4))
+    root_entry = root + ((va >> 22) & 1023) * 4
+    first, = struct.unpack('<I', memory.read(root_entry, 4))
     require(first & 1023 == 1, 'code Sv32 root is not an exact nonleaf')
-    leaf, = struct.unpack('<I', memory.read((first >> 10) * 4096 + ((va >> 12) & 1023) * 4, 4))
+    leaf_entry = (first >> 10) * 4096 + ((va >> 12) & 1023) * 4
+    leaf, = struct.unpack('<I', memory.read(leaf_entry, 4))
     require(leaf & 1023 == 0xcf, 'code differs from the actual cached private mapping')
-    return (leaf >> 10) * 4096 + (va & 4095)
+    return root_entry, leaf_entry, (leaf >> 10) * 4096 + (va & 4095)
+
+
+def executable_physical(memory, satp, va):
+    return executable_walk(memory, satp, va)[2]
 
 
 def capture(data, opcode, profile):

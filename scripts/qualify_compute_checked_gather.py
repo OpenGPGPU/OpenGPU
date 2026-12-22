@@ -35,7 +35,8 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-IMAGE_RECOVERY_MODES = ('-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
+WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
+IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, '-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
 PUBLIC_IMAGE_MODES = (*IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
@@ -51,6 +52,8 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds-y': 'robust R32UI and R32F atomics across both Y boundaries',
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
+    **{suffix: f'Sv32 {level} read failure, live Linux IRQ and same-context retry'
+       for suffix, level in WALK_RECOVERY.items()},
     '-image-fetch-recovery': 'compute instruction fetch fault and same-context retry on retained GEMs',
     '-image-gdf-recovery': 'Linux GDF1 reads and POP on live AXI during a failed image dispatch and retry',
     '-image-log-recovery': 'queued device error across log overflow and same-context retry',
@@ -610,6 +613,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
         producer_mode = '--gles32-ubo-fault-draw' if mode in GLES32_SELECTOR_FAULTS else mode
         # Only the AXI fault target changes. Keep the GLES workload identical.
         producer_mode = producer_mode.replace('-image-fetch-recovery', '-image-recovery')
+        for suffix in WALK_RECOVERY:
+            producer_mode = producer_mode.replace(suffix, '-image-gdf-recovery')
         executable = ['/replay/build/native-gl-vertex', producer_mode]
         profiles = ['/replay/graphics-profile.bin', '/replay/attachment-profile.bin']
         if mode in GLES_RENDERED_DEPTH:
@@ -1194,11 +1199,11 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
         list(pool.map(replay_one, layouts))
 
 
-def finish_image_recovery(session, bridge, running, timeout, observed, identities, *, fetch, history):
+def finish_image_recovery(session, bridge, running, timeout, observed, identities, *, fetch, history, walk):
     from contextlib import ExitStack
     import struct
     from compute_image_source import source_read_fault_proof
-    from compute_checked_gather_source import image_recovery_identity, public_fetch_fault_plan
+    from compute_checked_gather_source import image_recovery_identity, public_fetch_fault_plan, public_walk_fault_plan
     from compute_indirect_oracle import capture, retained_extents, RetainedMemory, equal_bytes
     import compute_indirect_phase_protocol as phase
     from compute_owner_controller import unchanged_inputs
@@ -1226,9 +1231,14 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
             current = image_recovery_identity(baseline, recipe, originals)
             if not index:
                 identity = current
-                _, _, _, inactive, actions, _ = capture(packet, 0, observed)
+                _, _, _, inactive, actions, registers = capture(packet, 0, observed)
                 retained = retained_extents(upload, originals, inactive, actions)
-                plan = public_fetch_fault_plan(recipe, originals) if fetch else public_image_fault_plan(upload, recipe)
+                if walk:
+                    plan = public_walk_fault_plan(upload, recipe, originals, registers, walk)
+                elif fetch:
+                    plan = public_fetch_fault_plan(recipe, originals)
+                else:
+                    plan = public_image_fault_plan(upload, recipe)
                 atomic(local / 'record-0.fault-plan', plan)
                 inputs['record-0.fault-plan'] = input_digest(local / 'record-0.fault-plan')
             else:
@@ -1301,13 +1311,14 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             wait_file(session / 'READY', bridge, None, timeout)
             if public_bridge and mode.endswith(IMAGE_RECOVERY_MODES):
                 (session / 'retry').mkdir()
-                history = mode.endswith('-image-gdf-recovery')
+                walk = next((level for suffix, level in WALK_RECOVERY.items() if mode.endswith(suffix)), None)
+                history = bool(walk) or mode.endswith('-image-gdf-recovery')
                 replay = '--active-gles-image-gdf-recovery' if history else '--active-gles-image-recovery'
                 running = subprocess.Popen([executor, replay, session / 'results', session],
                     env=dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout)),
                     stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
                 finish_image_recovery(session, bridge, running, timeout, observed, identities,
-                                      fetch=mode.endswith('-image-fetch-recovery'), history=history)
+                                      fetch=mode.endswith('-image-fetch-recovery'), history=history, walk=walk)
                 return
             if prepare:
                 build = directory / 'build'
@@ -2527,6 +2538,8 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
+            '--gles31-compute-textures-image-root-recovery', '--gles32-compute-textures-image-root-recovery',
+            '--gles31-compute-textures-image-leaf-recovery', '--gles32-compute-textures-image-leaf-recovery',
             '--gles31-compute-textures-image-fetch-recovery', '--gles32-compute-textures-image-fetch-recovery',
             '--gles31-compute-textures-image-gdf-recovery', '--gles32-compute-textures-image-gdf-recovery',
             '--gles31-compute-textures-image-log-recovery', '--gles32-compute-textures-image-log-recovery',

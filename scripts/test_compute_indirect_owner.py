@@ -71,6 +71,28 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_fault_history(directory, held)
 
+    def test_walk_fault_binds_exact_table_lines_and_owner(self):
+        from compute_checked_gather_source import public_walk_fault_plan
+        root, leaf = bytearray(4096), bytearray(4096)
+        struct.pack_into('<I', root, 17 * 4, (5 << 10) | 1)
+        struct.pack_into('<I', leaf, 1023 * 4, (6 << 10) | 0xcf)
+        memory = Memory({0x4000: root, 0x5000: leaf})
+        recipe = dict(codePhysical=0x6000, codeBytes=128)
+        regs = {0x14c: 0x80400004, 0x150: 0x80400004, 0xcc: (17 << 22) | (1023 << 12)}
+        source = Originals(originals())
+        for level, address in (('root', 0x4040), ('leaf', 0x5fc0)):
+            self.assertEqual(public_walk_fault_plan(memory, recipe, source, regs, level),
+                             struct.pack('<8sQQ', b'OGCFS001', address, address + 64))
+        alias = Originals(originals(objects=((1, 0x5000, bytes(4096)),)))
+        for other, bindings, staged, level in (
+                (recipe, source, regs, 'middle'),
+                (recipe, alias, regs, 'root'),
+                (recipe, source, {**regs, 0x150: 0x80800004}, 'leaf'),
+                (recipe, source, {**regs, 0xcc: 0}, 'root'),
+                (dict(recipe, codePhysical=0x7000), source, regs, 'leaf')):
+            with self.assertRaises(ValueError):
+                public_walk_fault_plan(memory, other, bindings, staged, level)
+
     def test_fetch_fault_excludes_public_allocations_and_truncated_lines(self):
         from compute_checked_gather_source import public_fetch_fault_plan
         source = Originals(originals())
