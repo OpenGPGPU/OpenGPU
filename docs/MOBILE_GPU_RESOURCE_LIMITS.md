@@ -875,7 +875,7 @@ indirect uniform dereferences. The UBO check requires NIR support and
 12 uniform blocks per joint stage. Native indirect constant addressing
 is not advertised for these stages.
 
-Twenty-eight reduced profiles rejected explicit ES 3.2 with BAD_VERSION while preserving
+Thirty-four reduced profiles rejected explicit ES 3.2 with BAD_VERSION while preserving
 the current context. For each joint stage, three requests removed instruction
 capacity, constant buffers or supported IRs. Two more left a nonzero but
 insufficient capability. With 12 constant buffers, slot zero holds default
@@ -883,6 +883,14 @@ uniforms and only 11 blocks remain. A TGSI-only mask lacks the NIR path for
 indirect uniform lowering. Three further cases per stage reduced inputs or
 outputs to 60 components (16 vectors required), or default uniforms to
 1023 components (1024 required).
+
+The remaining two cases per stage reduced either samplers or sampler views
+to 15. Each OpenGPU GLES texture unit requires both, so the lower count
+limits the stage. In all six cases an ES 3.1 context reported 111 combined
+texture units. Indexed extension queries omitted both OES and EXT names for
+the affected feature, retained both names for the other feature and omitted
+the Android extension pack. Restoring the original ES 3.2 context restored
+the combined count of 112.
 
 Four screen limits were reduced independently to 255 GS output vertices,
 1023 total GS output components, 31 GS invocations and 116 patch components.
