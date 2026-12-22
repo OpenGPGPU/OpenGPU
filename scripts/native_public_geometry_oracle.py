@@ -27,7 +27,35 @@ def vertex_line(initial, satp, draw, allocation, writable):
     return line
 
 
-def public_patch(initial, regs, context, row, code, writable, allocation):
+def joint_uniforms(words, roots, identity, selector):
+    """Follow the three bounded GUR roots through their read-only GUB views."""
+    require(selector in (0, 1) and len(set(roots)) == 3, 'missing joint selection or stage root')
+    data = struct.unpack('<8I', struct.pack('<8f', 16, 32, -47, 99, 4, 8, -12, 77))
+    tables = []
+    defaults = set()
+    for stage, version, address in zip((4, 5, 3), (3, 3, 2), roots, strict=True):
+        root = words(address, 16)
+        table, default = root[10], root[13]
+        bounded = version | 0x80
+        require(table and default and root == (0x47555200 + bounded, 64, bounded, *identity, stage, 1, 0, 0,
+                                               table, table + 24 * 64, 0, default, 1, 0),
+                f'wrong bounded uniform root at stage {stage}: {root}')
+        tables.append(table)
+        defaults.add(default)
+        for record, slot, mask in ((table, 0, 0x30 if version == 3 else 8), (default, 31, 1 << stage)):
+            view = words(record, 16)
+            start, end = view[8:10]
+            require(start and start % 256 == 0 and view ==
+                    (0x47554200 + version, 64, version, *identity, slot, mask, start, end, 0,
+                     start, (end + 63) & ~63, 0, 1, 0), f'wrong joint uniform view for stage {stage}')
+            if slot == 0:
+                require(end - start == 32 and words(start, 8) == data, 'wrong indexed block contents')
+            else:
+                require(4 <= end - start <= 4096 and words(start, 1) == (selector,), 'wrong uniform selector')
+    require(tables[0] == tables[1] != tables[2] and len(defaults) == 3, 'wrong joint uniform sharing')
+
+
+def public_patch(initial, regs, context, row, code, writable, allocation, *, selector=None):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -55,6 +83,9 @@ def public_patch(initial, regs, context, row, code, writable, allocation):
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
+    if selector is not None:
+        joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
+                       (context, row['pass'], row['generation']), selector)
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):
@@ -70,7 +101,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation):
     return vertex_line(initial, satp, draw, allocation, writable) if allocation is not None else None
 
 
-def verify_public_patch_images(before, after, row, writable, *, rendered=False, previous=None):
+def verify_public_patch_images(before, after, row, writable, *, rendered=False, shifted=False, previous=None):
+    require(not shifted or rendered, 'shifted patch must render')
     verify_guards(before, after, [row], row, writable)
     if previous:
         for image in previous['images']:
@@ -80,9 +112,9 @@ def verify_public_patch_images(before, after, row, writable, *, rendered=False, 
     for attachment, image in enumerate(row['images']):
         expected = bytearray(expected_image(attachment, pixel_mask=True, ordinary=True, rendered=False))
         if rendered:
-            # A full-viewport triangle covers every sample of the central 2x2 scissor.
+            # A +1 NDC translation moves the left edge to window X = 2.
             for y in (1, 2):
-                for x in (1, 2):
+                for x in range(2 if shifted else 1, 3):
                     for sample in range(4):
                         struct.pack_into('<4I', expected, ((4 * y + x) * 4 + sample) * 16, 255, 0, 0, 255)
         actual = after.read(image['allocation'], 4096)
