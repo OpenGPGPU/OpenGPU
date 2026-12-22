@@ -1192,7 +1192,8 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
     from contextlib import ExitStack
     import struct
     from compute_image_source import source_read_fault_proof
-    from compute_indirect_oracle import capture, retained_callers, retained_extents, RetainedMemory, equal_bytes
+    from compute_checked_gather_source import image_recovery_identity
+    from compute_indirect_oracle import capture, retained_extents, RetainedMemory, equal_bytes
     import compute_indirect_phase_protocol as phase
     from compute_owner_controller import unchanged_inputs
     from compute_owner_protocol import (held_bytes, failed_held_bytes, retired_bytes, failed_retired_bytes,
@@ -1216,19 +1217,15 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
             command = public_gles31_ready(baseline, recipe, packet, observed)
             originals = Originals((local / 'originals.bytes').read_bytes())
             originals.verify(baseline, index, 0, command)
-            addresses = (recipe['inputPhysical'], recipe['gather']['physical'], recipe['outputPhysical'])
-            program = baseline.read(recipe['codePhysical'], recipe['codeBytes'])
+            current = image_recovery_identity(baseline, recipe, originals)
             if not index:
-                callers = {h: obj.extent for h, obj in originals.objects.items() if obj.physical in addresses}
-                require(len(callers) == 3, 'missing original image or SSBO')
-                identity = addresses, program
+                identity = current
                 _, _, _, inactive, actions, _ = capture(packet, 0, observed)
                 retained = retained_extents(upload, originals, inactive, actions)
                 atomic(local / 'record-0.fault-plan', public_image_fault_plan(upload, recipe))
                 inputs['record-0.fault-plan'] = input_digest(local / 'record-0.fault-plan')
             else:
-                retained_callers(originals, callers)
-                require(identity == (addresses, program), 'retry changed original bindings or shader')
+                require(identity == current, 'retry changed original bindings or shader')
             atomic(local / 'context', struct.pack('<I', recipe['context']))
             inputs['context'] = input_digest(local / 'context')
             atomic(local / 'BEGIN_EXECUTION', phase.execution(index))

@@ -423,6 +423,17 @@ def check_indirect_counts(memory, context, args, writable, registers):
                 for offset in (4092, 4103)), 'indirect dispatch and kernarg must share the private counts')
 
 
+def image_recovery_identity(memory, recipe, originals):
+    """Match ordered public image and SSBO allocations, allowing fresh private shader storage."""
+    addresses = (recipe['inputPhysical'], recipe['gather']['physical'], recipe['outputPhysical'])
+    by_address = {obj.physical: (handle, obj.extent) for handle, obj in originals.objects.items()}
+    require(len(set(addresses)) == 3 and all(address in by_address for address in addresses),
+            'missing or aliased original recovery binding')
+    bindings = tuple(by_address[address] for address in addresses)
+    require(bindings[0][0] == recipe['inputHandle'], 'first image handle differs from source')
+    return bindings, memory.read(recipe['codePhysical'], recipe['codeBytes'])
+
+
 def public_image_fault_plan(memory, description):
     """Select the first R32UI source line after checking the public dispatch."""
     first = uint(description.get('inputPhysical'))
