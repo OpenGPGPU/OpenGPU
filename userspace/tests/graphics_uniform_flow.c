@@ -1260,6 +1260,54 @@ static void native_fragment_buffer_programs(void)
     };
     struct tgsi_token tokens[256];
     struct opengpu_native_ordinary_fragment f;
+    /* Image atomics need both read and write authority, including exchange.
+     * Signed and unsigned min/max share encodings but require matching views. */
+    for (unsigned op = 0; op < 10; ++op) {
+        for (unsigned kind = 0; kind < 4; ++kind) {
+            const char *format = kind == 0 ? "SINT" : kind == 2 ? "FLOAT" : "UINT";
+            char program[384];
+            int length = snprintf(program, sizeof program,
+                "FRAG\nDCL IMAGE[3], 2D, PIPE_FORMAT_R32_%s%s\nDCL TEMP[0]\n"
+                "IMM[0] UINT32 {4294967295,4,2,3}\n"
+                "%s TEMP[0].x, IMAGE[3], IMM[0], IMM[0].zzzz%s, 2D, PIPE_FORMAT_R32_%s\nEND\n",
+                format, kind == 3 ? "" : ", WR", operations[op], op == 9 ? ", IMM[0].wwww" : "", format);
+            assert(length > 0 && (size_t)length < sizeof program);
+            assert(tgsi_text_translate(program, tokens, 256));
+            unsigned n = tgsi_num_tokens(tokens);
+            if (kind == 3 || (kind == 2 && op != 0) || (kind == 0 && (op == 7 || op == 8)) ||
+                (kind == 1 && (op == 5 || op == 6))) {
+                reject_fragment_buffers(tokens, n);
+                continue;
+            }
+            for (unsigned v = 4; v <= 8; v += 2) {
+                assert(!opengpu_native_fragment_uniform_compile_buffers(tokens, n, v, false, 0, &f));
+                const struct opengpu_image_usage u = f.buffers.images;
+                assert(u.reads == 8 && u.writes == 8 && u.atomics == 8 && !u.queries);
+                assert(u.float_exchange == (kind == 2 ? 8u : 0u));
+                unsigned count = 0;
+                static const unsigned fields[] = {0,1,2,3,4,5,6,5,6,7};
+                for (unsigned j = 0; j < f.program.words; ++j) {
+                    uint32_t word = f.program.code[j];
+                    if ((word & 127) == 0x2b && word >> 26 == 23) {
+                        assert(((word >> 12) & 7) == fields[op]);
+                        ++count;
+                    }
+                }
+                assert(count == 1);
+                for (unsigned missing = 0; missing < 4; ++missing) {
+                    struct opengpu_shader_fragment_buffers grants = {
+                        .image_readable = missing == 1 ? 0 : 8,
+                        .image_writable = missing == 2 ? 0 : 8,
+                        .image_atomics = missing == 3 || kind == 2 ? 0 : 8,
+                        .image_float_exchange = missing == 3 || kind != 2 ? 0 : 8,
+                    };
+                    assert(opengpu_native_shader_validate_words_resources_checked(
+                        f.program.code, f.program.words, f.program.metadata.prefix_bytes, 128, 1, v, 0, 16, 4,
+                        true, false, false, v == 6, v == 8, false, NULL, false, &grants) == !missing);
+                }
+            }
+        }
+    }
     for (unsigned test = 0; test < 12; ++test) {
         char program[256];
         if (test >= 2)
