@@ -762,10 +762,19 @@ On the combined two-CU GSS7/GJP6 model, withholding any of the four
 capabilities above, dimension queries or SSBO alignment, reducing any of the eight limits
 by one, or removing all fragment storage caused an explicit 3.2 request
 to fail with `ST_CONTEXT_ERROR_BAD_VERSION`. The original context stayed
-current. Four further requests failed independently with seven combined
-counters, three combined storage blocks, a block size one byte below
-128 MiB or 512-byte binding alignment. Each kept the per-stage limits
-intact. Setting the opt-in to `0` also failed the request. Restoring
+current. Both default 3.1 and explicit 3.2 rejected the same twelve
+reduced configurations (24 requests). Six reduced compute resources to
+1023 default uniform components, 11 uniform blocks, three storage blocks,
+three image uniforms, seven atomic counters or zero counter buffers.
+Six kept the stage limits intact and set combined counters to seven,
+combined storage blocks or output resources to three, storage block size
+to one byte below 128 MiB, or binding alignment to zero or 512 bytes.
+A zero Gallium combined storage-block cap retains its stage-derived default.
+
+With all four fragment storage limits set to zero, default 3.1 still
+reported zero for those four queries and retained four compute storage
+blocks, four images, eight counters and one counter buffer.
+Setting the opt-in to `0` also failed the 3.2 request. Restoring
 it allowed a robust context followed by an ordinary one. With the
 variable unset the default checks passed at GLES 3.1.
 
