@@ -179,6 +179,26 @@ for version in 31 32; do
 done
 ```
 
+## Queued device error across retry
+
+With the callback detached, GLES 3.1 and 3.2 each filled all but one
+Mesa log slot with numbered application markers. The R32UI read fault
+above filled the last slot. A further marker was dropped. All older
+markers came back in order, and a read one byte short left the error
+queued. After a successful retry on the same context, an exact-size
+read returned the medium-severity API error with the EIO text, followed
+by the new marker. Both the queue count and next length returned to
+zero. No error callback fired. Each run took 1,564 service cycles for
+failure and 3,396 for retry. This checks Mesa log retention across
+private context retirement and does not exercise the RTL debug FIFO.
+
+```sh
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-log-recovery" || exit
+done
+```
+
 ## Message-ID filter list
 
 `DebugMessageIdFilterUnit` holds up to sixteen 32-bit message IDs. When its
