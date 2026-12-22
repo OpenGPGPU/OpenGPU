@@ -108,6 +108,11 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     glClearBufferuiv(GL_COLOR, 0, (GLuint[4]){0});
     const GLuint vertex = bind_gl_triangle();
     glViewport(0, 0, 2, 2);
+    /* Exercise the full public namespace with four active shader images.
+     * The read units share their low six bits to expose truncated indices. */
+    const bool sparse = robust && !layered && !fragment_image_atomics;
+    const GLuint units[] = {0, sparse ? 191 : 1, sparse ? 64 : 2, sparse ? 128 : 3};
+    gl_require_integer(GL_MAX_IMAGE_UNITS, 192);
     glGenTextures(4, textures);
     for (unsigned i = 0; i < 4; ++i) {
         for (unsigned z = 0; z < planes[0]; ++z) {
@@ -133,7 +138,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                 }
                 glTexSubImage2D(target, level, 0, 0, side, side, GL_RED_INTEGER, GL_UNSIGNED_INT, red);
             }
-            bind_image(i, textures[i], 1, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+            bind_image(units[i], textures[i], 1, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
             assert(glGetError() == GL_NO_ERROR);
             continue;
         }
@@ -153,8 +158,20 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
             else
                 glTexSubImage2D(target, level, 0, 0, side, side, GL_RGBA_INTEGER, GL_UNSIGNED_INT, levels[level]);
         }
-        bind_image(i, textures[i], 1, layered, 0, i == 1 ? GL_WRITE_ONLY : GL_READ_ONLY, GL_RGBA32UI);
+        bind_image(units[i], textures[i], 1, layered, 0, i == 1 ? GL_WRITE_ONLY : GL_READ_ONLY, GL_RGBA32UI);
         assert(glGetError() == GL_NO_ERROR);
+    }
+    if (sparse) {
+        const PFNGLGETINTEGERI_VPROC indexed =
+            (PFNGLGETINTEGERI_VPROC)_glapi_get_proc_address("glGetIntegeri_v");
+        assert(indexed);
+        bind_image(192, textures[0], 1, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);
+        assert(glGetError() == GL_INVALID_VALUE);
+        for (unsigned i = 0; i < 4; ++i) {
+            GLint name = 0;
+            indexed(GL_IMAGE_BINDING_NAME, units[i], &name);
+            assert(glGetError() == GL_NO_ERROR && (GLuint)name == textures[i]);
+        }
     }
     char fs[2048];
     const char *type = cube ? "uimageCube" : volume ? "uimage3D" : "uimage2DArray";
@@ -195,14 +212,14 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         cube ? "v.xy+=uvec2(imageSize(dst));" : "v.xyz+=uvec3(imageSize(dst));", layers - 1) :
         snprintf(fs, sizeof(fs),
         "#version %u es\nprecision highp int;"
-        "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
-        "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
+        "layout(rgba32ui,binding=%u) readonly uniform highp uimage2D a;"
+        "layout(rgba32ui,binding=%u) writeonly uniform highp uimage2D dst;"
         "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
-        "layout(rgba32ui,binding=2) readonly uniform highp uimage2D d;"
+        "layout(rgba32ui,binding=%u) readonly uniform highp uimage2D d;"
         "layout(location=0) out uvec4 color;"
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);"
-        "%simageStore(dst,p,v);color=v;}", robust ? 320u : 310u, robust ?
+        "%simageStore(dst,p,v);color=v;}", robust ? 320u : 310u, units[3], units[1], units[2], robust ?
         /* OR before adding so nonzero missed loads cannot cancel each
          * other modulo 2^32. Keep the valid store after all four misses. */
         "uvec4 miss=imageLoad(a,ivec2(-1,p.y))|imageLoad(b,ivec2(4,p.y));"
@@ -222,7 +239,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         const GLint location = glGetUniformLocation(program, names[i]);
         assert(location >= 0);
         glGetUniformiv(program, location, &binding);
-        assert(binding == i);
+        assert(binding == (GLint)units[i]);
     }
     assert(glGetError() == GL_NO_ERROR);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -286,7 +303,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         }
     }
     for (unsigned i = 0; i < 4; ++i)
-        bind_image(i, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);
+        bind_image(units[i], 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);
     glUseProgram(0);
     glDeleteProgram(program);
     glDeleteTextures(4, textures);
