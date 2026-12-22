@@ -640,6 +640,16 @@ static void check_image_atomic_program(unsigned minor)
         "layout(binding=1,r32f) uniform highp image2D valueImage;"
         "void main(){highp uint old=imageAtomicAdd(counter,ivec2(0),1u);"
         "imageAtomicExchange(valueImage,ivec2(0),uintBitsToFloat(old));}";
+    if (minor == 1) {
+        const char *unextended[] = {"#version 310 es\n", body};
+        GLuint plain = glCreateShader(GL_COMPUTE_SHADER);
+        glShaderSource(plain, ARRAY_SIZE(unextended), unextended, NULL);
+        glCompileShader(plain);
+        GLint compiled = GL_TRUE;
+        glGetShaderiv(plain, GL_COMPILE_STATUS, &compiled);
+        assert(compiled == GL_FALSE && glGetError() == GL_NO_ERROR);
+        glDeleteShader(plain);
+    }
     char source[512];
     int n = snprintf(source, sizeof(source), "%s%s", version, body);
     assert(n > 0 && (size_t)n < sizeof(source));
@@ -654,7 +664,7 @@ static void check_image_atomic_program(unsigned minor)
     glDeleteShader(shader);
 }
 
-static void check_compute_features(const struct st_context_attribs *request)
+static void check_compute_features(const struct st_context_attribs *request, struct st_context_iface *original)
 {
     static const uint64_t features[] = {
         OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS,
@@ -673,7 +683,20 @@ static void check_compute_features(const struct st_context_attribs *request)
         assert(reduced.screen->get_param(reduced.screen, PIPE_CAP_COMPUTE));
         assert(reduced.screen->get_param(reduced.screen, PIPE_CAP_ESSL_FEATURE_LEVEL) == 300);
         require_base_rejection(&reduced, request);
+
+        struct st_context_attribs fallback = *request;
+        fallback.minor = 0;
+        assert(!unsetenv("OPENGPU_ES32_VERSION"));
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(&reduced, &fallback, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        gl_require_integer(GL_MAJOR_VERSION, 3);
+        gl_require_integer(GL_MINOR_VERSION, 0);
+        assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_OES_shader_image_atomic"));
+        assert(st_api_make_current(original, NULL, NULL));
+        ctx->destroy(ctx);
         reduced.screen->destroy(reduced.screen);
+        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     }
 }
 
@@ -701,7 +724,7 @@ static int public_resource_bounds_preflight(const char *path)
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
             check_compute_limits(&manager, &attrs, ctx);
-            check_compute_features(&attrs);
+            check_compute_features(&attrs, ctx);
             check_image_atomic_program(2);
             struct st_context_attribs base = attrs;
             base.minor = 1;
