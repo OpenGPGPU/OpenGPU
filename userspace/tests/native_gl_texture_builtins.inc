@@ -2176,6 +2176,7 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
 static unsigned public_geometry_context_id;
 static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
+static bool public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
@@ -2236,9 +2237,9 @@ static int wait_public_geometry(unsigned handle, int *status)
     assert(handle == sample_expected.syncobj);
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
-    if (public_geometry_mode != JOINT_CONTINUE_NORMAL) {
+    if (public_geometry_mode != JOINT_CONTINUE_NORMAL || public_geometry_uniforms) {
         const unsigned index = sample_expected.waits;
-        assert(!index || (index == 1 && public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT));
+        assert(!index || (index == 1 && (public_geometry_uniforms || public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT)));
         joint_geometry_live_continuation_draw(session, sample_live_directory, index,
                                               index ? JOINT_CONTINUE_NORMAL : public_geometry_mode);
     } else {
@@ -2269,9 +2270,9 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     const unsigned index = sample_expected.submits;
     const bool recovery = public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY &&
-           (!index || (recovery && index == 1 && sample_expected.waits == 1)));
+           (!index || ((recovery || public_geometry_uniforms) && index == 1 && sample_expected.waits == 1)));
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
-    const bool bounded = recovery || public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER;
+    const bool bounded = public_geometry_uniforms || recovery || public_geometry_mode == JOINT_CONTINUE_GL_SCHEDULER;
     if (bounded)
         assert(request->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
                                         OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
@@ -2677,6 +2678,7 @@ static void public_patch_targets(GLuint textures[4])
 static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
                                      const char *directory, enum joint_continuation_mode mode)
 {
+    const bool uniforms = public_geometry_uniforms;
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
     const bool recovery = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     const bool timeout = joint_gl_timeout(mode);
@@ -2688,7 +2690,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     struct st_manager manager;
     setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
-                                                                submit_public_es31_geometry_draw, false, true, cancel || recovery, scheduler || recovery);
+                                                                submit_public_es31_geometry_draw, false, true, cancel || recovery, uniforms || scheduler || recovery);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     struct st_context_iface *peer = NULL;
@@ -2728,7 +2730,20 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     const GLuint program = glCreateProgram();
     const GLuint vs = compile_gl_shader(GL_VERTEX_SHADER,
         "#version 320 es\n in vec4 a0; void main(){gl_Position=a0;}");
-    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER, recovery ?
+    /* Runtime selection must survive linking, and only the sum of the three
+     * stage contributions places the triangle inside the intended scissor. */
+#define JOINT_OFFSETS "layout(std140,binding=7) uniform Offsets {vec4 shift[2];};uniform highp int pick;"
+    const GLuint tcs = compile_gl_shader(GL_TESS_CONTROL_SHADER, uniforms ?
+        "#version 320 es\n"
+        CHECK_TESS_OUTPUT_CONSTANTS
+        JOINT_OFFSETS
+        "layout(vertices=3) out;"
+        "void main(){vec4 p=gl_in[0].gl_Position;"
+        "if(gl_InvocationID==1)p=gl_in[1].gl_Position;"
+        "if(gl_InvocationID==2)p=gl_in[2].gl_Position;"
+        "p.x+=shift[pick].x;gl_out[gl_InvocationID].gl_Position=p;"
+        "gl_TessLevelOuter[gl_InvocationID]=1.0;"
+        "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}" : recovery ?
         "#version 320 es\n"
         CHECK_TESS_OUTPUT_CONSTANTS
         "layout(vertices=3) out;"
@@ -2744,13 +2759,26 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "void main(){gl_out[gl_InvocationID].gl_Position=gl_in[0].gl_Position;"
         "gl_TessLevelOuter[gl_InvocationID]=1.0;"
         "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}");
-    const GLuint tes = compile_gl_shader(GL_TESS_EVALUATION_SHADER,
+    const GLuint tes = compile_gl_shader(GL_TESS_EVALUATION_SHADER, uniforms ?
+        "#version 320 es\n"
+        JOINT_OFFSETS
+        "layout(triangles) in;"
+        "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
+        "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
+        "gl_Position.x+=gl_TessLevelOuter[0]-1.0+shift[pick].y;}" :
         "#version 320 es\n"
         "layout(triangles) in;"
         "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
         "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
         "gl_Position.x+=gl_TessLevelOuter[0]-1.0;}");
-    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, recovery ?
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, uniforms ?
+        "#version 320 es\n"
+        JOINT_OFFSETS
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        "void main(){float dx=shift[pick].z;"
+        "gl_Position=gl_in[0].gl_Position;gl_Position.x+=dx;EmitVertex();"
+        "gl_Position=gl_in[1].gl_Position;gl_Position.x+=dx;EmitVertex();"
+        "gl_Position=gl_in[2].gl_Position;gl_Position.x+=dx;EmitVertex();EndPrimitive();}" : recovery ?
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex();"
@@ -2783,6 +2811,21 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(glGetError() == GL_NO_ERROR);
     const PFNGLGETGRAPHICSRESETSTATUSPROC get_status =
         (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
+#undef JOINT_OFFSETS
+    GLuint offsets = 0;
+    GLint pick = -1;
+    if (uniforms) {
+        /* Index 1 gives zero translation. Index 0 shifts NDC X by +1. */
+        const GLfloat data[][4] = {{16, 32, -47, 99}, {4, 8, -12, 77}};
+        glGenBuffers(1, &offsets);
+        glBindBuffer(GL_UNIFORM_BUFFER, offsets);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 7, offsets);
+        pick = glGetUniformLocation(program, "pick");
+        assert(pick >= 0);
+        glUniform1i(pick, 1);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     unsigned phase = 0;
     if (cancel || recovery) {
         GLboolean robust = !(scheduler || recovery);
@@ -2798,6 +2841,22 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel || recovery)
         public_geometry_debug_scope(program, &phase, false);
+    if (uniforms && directory) {
+        const unsigned original_syncobj = sample_expected.syncobj;
+        glDisable(GL_SCISSOR_TEST);
+        public_patch_targets(retry);
+        glEnable(GL_SCISSOR_TEST);
+        glUniform1i(pick, 0);
+        glDrawArrays(GL_PATCHES, 0, 3);
+        glFinish();
+        assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
+        assert(sample_expected.syncobj != original_syncobj);
+        gl_require_integer(GL_CURRENT_PROGRAM, program);
+        joint_geometry_live_finish(session, 2);
+        glDeleteRenderbuffers(4, retry);
+    }
+    if (offsets)
+        glDeleteBuffers(1, &offsets);
     if (recovery) {
         assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 2);
         gl_require_integer(GL_CURRENT_PROGRAM, program);
@@ -2860,7 +2919,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(recovery ? "Robust GLES 3.2 vertex fault and healthy redraw completed without reset." :
+    puts(uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :
+                                 "GLES 3.2 joint uniform submission passed.") :
+         recovery ? "Robust GLES 3.2 vertex fault and healthy redraw completed without reset." :
          directory ? "Opt-in OpenGL ES 3.2 geometry draw completed with device readback." :
                      "Opt-in OpenGL ES 3.2 geometry draw passed protected submission.");
     return 0;
