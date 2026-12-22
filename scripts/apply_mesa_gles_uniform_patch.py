@@ -24,6 +24,8 @@ ES_GEOMETRY_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-geometry-shade
 ES_TESSELLATION_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-tessellation-shader.patch"
 TESS_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-tessellation-limits.patch"
 ES32_COMBINED_STORAGE_POSTIMAGE = "5b686242dd2dd4aac179afb43bf5418ee70960c5679fcc55705ab2dc0a58f010"
+JOINT_STAGE_POSTIMAGE = "28bd99214f1e2aa2d7a17a9f69360383039a41801ac17de16b9ce6ef7e3bb6fd"
+ES32_OUTPUT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-combined-outputs.patch"
 JOINT_STAGE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-joint-stage.patch"
 ES32_COMBINED_STORAGE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-combined-storage.patch"
 ES32_IMAGE_SIZE_POSTIMAGE = "c1fed7f2141d5383715b2dd689c5f22da449751c40a30027f7f652f319912d94"
@@ -103,7 +105,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "28bd99214f1e2aa2d7a17a9f69360383039a41801ac17de16b9ce6ef7e3bb6fd",
+        "5f54beb05d999004cd4761e5b74923efee101724662c9402e4ccc45a88680f4c",
     ),
 }
 PRIOR_POSTIMAGES = {
@@ -114,7 +116,8 @@ PRIOR_POSTIMAGES = {
                         DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE, ES_GPU_SHADER5_POSTIMAGE,
                         ES_CUBE_ARRAY_POSTIMAGE, ES_GEOMETRY_SHADER_POSTIMAGE,
                         ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_POSTIMAGE,
-                        ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE, ES32_COMBINED_STORAGE_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
+                        ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE,
+                        ES32_COMBINED_STORAGE_POSTIMAGE, JOINT_STAGE_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
     STAGE_QUERY_OBJECT: (STAGE_QUERY_PREIMAGE, STAGE_QUERY_POSTIMAGE, STAGE_QUERY_PATCH),
@@ -216,6 +219,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, ES32_COMBINED_STORAGE_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_COMBINED_STORAGE_POSTIMAGE:
         apply_patch(target, JOINT_STAGE_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == JOINT_STAGE_POSTIMAGE:
+        apply_patch(target, ES32_OUTPUT_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
