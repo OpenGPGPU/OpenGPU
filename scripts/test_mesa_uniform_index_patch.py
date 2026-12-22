@@ -16,6 +16,7 @@ from apply_mesa_gles_uniform_patch import (
     ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE, ES_TESSELLATION_SHADER_PATCH,
     ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_PATCH, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_PATCH,
     OUTPUT_LINK_PATCH, STAGE_COMPONENTS_POSTIMAGE,
+    JOINT_CAPACITY_PATCH, ES32_OUTPUT_POSTIMAGE,
     ES32_OUTPUT_PATCH, JOINT_STAGE_POSTIMAGE, JOINT_STAGE_PATCH, ES32_COMBINED_STORAGE_POSTIMAGE, ES32_COMBINED_STORAGE_PATCH,
     CSO_JOINT_STAGE_PATCH, CSO_CALLBACK_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE,
     ES32_IMAGE_SIZE_PATCH, ES32_STAGE_LIMITS_POSTIMAGE,
@@ -97,6 +98,8 @@ def main():
     run(["patch", "-p1", "--batch", "--fuzz=0", "--directory", str(mesa), "--input", str(LEGACY_CONTEXT_PATCH)])
 
     def restore_joint_stage():
+        run([*reverse, str(JOINT_CAPACITY_PATCH)])
+        assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_OUTPUT_POSTIMAGE
         run([*reverse, str(ES32_OUTPUT_PATCH)])
         assert hashlib.sha256(extensions.read_bytes()).hexdigest() == JOINT_STAGE_POSTIMAGE
 
