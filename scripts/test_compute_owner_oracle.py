@@ -157,6 +157,28 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_compute_image_atomic_old_values_and_guard_bytes(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-atomics-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, inputPhysical=0x2000,
+                               gather=dict(physical=0x2040), outputPhysical=0x2080)
+            counts = list(range(17, 25))
+            floats = [0x80000000, 0, 0xbf800000, 0x3f800000] * 2
+            guard = bytes([0xa5]) * 32
+            memory(initial, struct.pack('<8I', *counts) + guard + struct.pack('<8I', *floats) + guard + bytes(64))
+            expected = (struct.pack('<8I', *range(18, 26)) + guard + struct.pack('<8I', *counts) + guard +
+                        b''.join(struct.pack('<II', count, bits) for count, bits in zip(counts, floats)))
+            memory(returned, expected)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (0, 28, 32, 64, 92, 96, 128, 135, 188, 192):
+                memory(returned, expected, [(0x2000 + offset, 0x80)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+
     def test_partial_storage_vector_preserves_three_excluded_words(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
