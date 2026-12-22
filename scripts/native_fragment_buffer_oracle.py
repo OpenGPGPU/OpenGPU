@@ -212,23 +212,17 @@ def check_fragment_image_results(pixels, output, *, robust=False, layered=False,
     require(output == expected, 'fragment image stores or untouched border differ')
 
 
-def verify_fragment_buffers(initial, returned, description, programs, capture_data, observed_profile):
-    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile, images=False)
+def fragment_profile(resource_bounds, robust):
+    """The model may support bounds even when the application did not request them."""
+    require(type(resource_bounds) is bool and (resource_bounds or not robust),
+            'robust fragment resources require the combined bounds model')
+    return SAMPLE_JOINT_RESOURCE_PROFILE if resource_bounds else SAMPLE_JOINT_BUFFER_PROFILE
 
 
-def verify_robust_buffers(initial, returned, description, programs, capture_data, observed_profile):
-    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile,
-                        images=False, robust=True)
-
-
-def verify_fragment_images(initial, returned, description, programs, capture_data, observed_profile, *, robust=False, target=0, atomic=False):
-    return _verify_draw(initial, returned, description, programs, capture_data, observed_profile,
-                        images=True, robust=robust, target=target, atomic=atomic)
-
-
-def _verify_draw(initial, returned, description, programs, capture_data, observed_profile, *, images, robust=False, target=0, atomic=False):
+def verify_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
+                         *, images, robust, owner_profile, target=0, atomic=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
-        observed_profile, 1, owner_profile=SAMPLE_JOINT_RESOURCE_PROFILE if robust else SAMPLE_JOINT_BUFFER_PROFILE,
+        observed_profile, 1, owner_profile=owner_profile,
         samples=1, draw_height=2, draw_width=2)
     draw = space.read(struct.unpack_from('<I', job, 16 * 4)[0], 2048)
     draw_fields = fields(ROOT / 'driver/opengpu_native_binned_abi.h', 'OPENGPU_NATIVE_BINNED_DRAW_')

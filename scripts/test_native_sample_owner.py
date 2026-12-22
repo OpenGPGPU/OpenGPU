@@ -96,6 +96,16 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_image_neighbors(page, 0, 2)
 
+    def test_fragment_model_and_context_policy(self):
+        from native_fragment_buffer_oracle import fragment_profile
+        from owner_resource_contract import SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE
+        self.assertEqual(fragment_profile(False, False), SAMPLE_JOINT_BUFFER_PROFILE)
+        for robust in (False, True):
+            self.assertEqual(fragment_profile(True, robust), SAMPLE_JOINT_RESOURCE_PROFILE)
+        for bounds in (False, 1, None, 'true'):
+            with self.assertRaises(ValueError):
+                fragment_profile(bounds, True)
+
     def test_fragment_atomic_old_values_mips_and_increment(self):
         import struct
         from native_fragment_buffer_oracle import check_atomic_mips, check_atomic_results, check_image_operations

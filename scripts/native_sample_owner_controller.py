@@ -365,7 +365,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
         typed_mrt=None,
         screen_linear=False, depth_rows=4, depth_bits=16, shadow_compare='lequal', legacy_clamp=False,
         gles_sample_rate=False, indexed_blend=False, advanced_blend=False, public_gles_textures=None,
-        gallium_textures=None, attachmentless=False, fragment_images=False):
+        gallium_textures=None, attachmentless=False, fragment_images=False, robust_fragment=False):
     require(0 < args.timeout <= 86400, 'timeout must be 1..86400 seconds')
     executor = regular(args.executor.absolute())
     qualification = regular(args.executor_qualification.absolute())
@@ -492,7 +492,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                                     '3.2 typed-blit draw'):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
                                                     kind='raster')
-        if (resource_bounds and fragment_buffers) or (public_gles_textures and public_gles_textures.startswith('3.2 ')):
+        if robust_fragment or (public_gles_textures and public_gles_textures.startswith('3.2 ')):
             packet += observe_es32_capabilities(qualification.parent, directory, capability_inputs)
         elif public_gles_textures and public_gles_textures.startswith(('native ASTC', 'native ETC2')):
             packet += observe_graphics_capabilities(qualification.parent, directory, capability_inputs,
@@ -656,7 +656,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     retired = strict_json(directory / 'record-0.retired.json')
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if fragment_buffers:
-                if resource_bounds:
+                if robust_fragment:
                     label = 'fragment image' if fragment_images else 'short SSBO'
                     confirmation = f'Robust GLES 3.2 {label} readback passed.'
                 else:
@@ -1854,16 +1854,17 @@ def main(argv=None):
     robust_images = args.public_gles32_robust_fragment_images or layered or atomic
     images = args.public_gles31_fragment_images or robust_images
     if robust_buffers or args.public_gles31_fragment_buffers or images:
-        from native_fragment_buffer_oracle import verify_fragment_buffers, verify_fragment_images, verify_robust_buffers
+        from native_fragment_buffer_oracle import fragment_profile, verify_fragment_draw
         if not shared_profile or args.program or args.samples not in (None, 1):
             parser.error('fragment resources require the shared model, producer programs and a single sample')
-        verify_case = verify_robust_buffers if robust_buffers else verify_fragment_buffers
-        if images:
-            verify_case = partial(verify_fragment_images, robust=robust_images, atomic=atomic, target=3 if volume else 2 if cube else int(layered))
-        profile = SAMPLE_JOINT_RESOURCE_PROFILE if robust_buffers or robust_images else SAMPLE_JOINT_BUFFER_PROFILE
+        robust = robust_buffers or robust_images
+        generation = strict_json(regular(args.executor_qualification.absolute().parent / 'generation.json'))
+        profile = fragment_profile(generation.get('resource_bounds', False), robust)
+        verify_case = partial(verify_fragment_draw, images=images, robust=robust, owner_profile=profile,
+                              atomic=atomic, target=3 if volume else 2 if cube else int(layered))
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
-            verify_case=verify_case, fragment_images=images,
+            verify_case=verify_case, fragment_images=images, robust_fragment=robust,
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
         print('Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
               'Public GLES 3.2 robust image atomic bounds, old values and cleanup: PASS' if atomic else
