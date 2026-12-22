@@ -366,12 +366,13 @@ static void gpu_failed(const char *why)
 }
 
 /* util_debug_message allocates one filterable ID per expansion. Keep
- * unrelated draw, dispatch and publication errors independently selectable. */
+ * unrelated draw, dispatch and publication errors independently selectable.
+ * Mesa recognizes the literal launch format to attach the GL program. */
 #define GPU_CONTEXT_FAILED(pipe, reason) do { \
     const int saved_error = errno; \
     const char *failure_reason = (reason); \
     gpu_failed(failure_reason); \
-    util_debug_message(&(pipe)->debug, ERROR, "opengpu: %s (%s)", failure_reason, strerror(saved_error)); \
+    util_debug_message(&(pipe)->debug, ERROR, "opengpu: " reason " (%s)", strerror(saved_error)); \
     errno = saved_error; \
 } while (0)
 

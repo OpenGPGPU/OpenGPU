@@ -1,0 +1,29 @@
+--- a/src/mesa/main/debug_output.c
++++ b/src/mesa/main/debug_output.c
+@@ -736,4 +736,26 @@
+       unreachable("invalid debug type");
+    }
++   /* OpenGPU reports launch rejection inline. Only consult GL objects on
++    * the submitting thread. Copy the label into the message before a
++    * callback can change the binding or the log outlives the program.
++    */
++   if (ptype == UTIL_DEBUG_TYPE_ERROR &&
++       !strcmp(fmt, "opengpu: compute launch rejected (%s)") &&
++       _mesa_get_current_context() == ctx && ctx->_Shader) {
++      const struct gl_shader_program *program =
++         ctx->_Shader->ReferencedPrograms[MESA_SHADER_COMPUTE];
++      if (program) {
++         char reason[256];
++         vsnprintf(reason, sizeof(reason), fmt, args);
++         if (program->Label && program->Label[0])
++            _mesa_gl_debugf(ctx, id, source, type, severity,
++                            "%s [program %u: %s]", reason, program->Name,
++                            program->Label);
++         else
++            _mesa_gl_debugf(ctx, id, source, type, severity,
++                            "%s [program %u]", reason, program->Name);
++         return;
++      }
++   }
+    _mesa_gl_vdebugf(ctx, id, source, type, severity, fmt, args);
+ }
