@@ -116,11 +116,12 @@ static struct st_context_iface *public_texture_context_ex(struct st_manager *man
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLES_VERSION_OVERRIDE") &&
            !getenv("MESA_GLSL_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
+    if (es32)
+        sample_es32_fixture();
     sample_live_directory = directory;
     *manager = (struct st_manager){.screen = sample_preflight_screen(), .get_param = gl_manager_param};
     struct st_context_attribs attribs = {.profile = desktop ? ST_PROFILE_DEFAULT : ST_PROFILE_OPENGL_ES2,
-                                        .major = desktop ? 1 : (es32 ? 3 : 2),
-                                        .minor = desktop ? 0 : (es32 ? 2 : 0),
+                                        .major = desktop ? 1 : 2, .minor = 0,
                                         .flags = notify ? ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED : 0};
     if (robust)
         attribs.flags |= ST_CONTEXT_FLAG_ROBUST_ACCESS;
@@ -1861,8 +1862,6 @@ static int public_multisample_texture(const char *graphics_profile, const char *
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
     public_ms_copy = copy;
-    if (copy)
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
                                                                 submit_public_es31_multisample_texture, false, copy, false, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
@@ -2782,7 +2781,6 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
-    setenv("OPENGPU_ES32_VERSION", "1", 1);
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
                                                                 submit_public_es31_geometry_draw, false, true, cancel || recovery, uniforms || scheduler || recovery);
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
@@ -5828,8 +5826,6 @@ static int public_fragment_draw(const char *graphics_profile, const char *comput
     const bool generate = test == FRAGMENT_GENERATED_MIPS;
     const bool filtered = test == FRAGMENT_MIP_SAMPLER || generate;
     const bool es32 = copy || blit || (test != FRAGMENT_DISCARD && !projective && !filtered);
-    if (es32)
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
                                                                 submit_public_fragment_draw, false, es32, false, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
