@@ -679,7 +679,9 @@ GLES 3.1 已检查无附件帧缓冲的 256 层与四样本上限、九种层数
 独立的片元 image 绘制核对三个源纹理、一个目标纹理与输出像素。
 [联合阶段能力发现](MOBILE_GPU_RESOURCE_LIMITS.md#joint-stage-discovery)核对 TCS、TES、GS
 各 512 字程序容量。对每个阶段分别撤去指令容量、常量缓冲区或支持的 IR，
-再分别将可用 uniform blocks 减至 11 个或仅保留 TGSI。15 次显式 3.2 请求均被拒绝，原上下文保持有效。
+再分别将可用 uniform blocks 减至 11 个、仅保留 TGSI、把输入或输出减至 60 个分量，
+或把默认 uniform 减至 1023 个分量。另测 GS 输出顶点数、总输出分量、调用次数和
+每个 patch 的共享分量不足。28 种配置均拒绝显式 3.2 请求，原上下文保持有效。
 完整能力下双 CU 五阶段绘制和顶点故障后的同上下文重绘通过。
 显式健壮 GLES 3.2 的[联合阶段 UBO 范围切换](CONTEXT_ROBUSTNESS.md#indexed-uniform-blocks-across-patch-stages)
 固定索引 1，在同一缓冲区上把绑定从 16 字节扩至 32 字节。另一用例保持完整绑定，将索引从 1 改为 0。两组双 CU 绘制均通过四个附件逐样本核对。

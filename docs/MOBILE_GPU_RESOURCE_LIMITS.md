@@ -875,12 +875,20 @@ indirect uniform dereferences. The UBO check requires NIR support and
 12 uniform blocks per joint stage. Native indirect constant addressing
 is not advertised for these stages.
 
-Fifteen explicit ES 3.2 requests failed with BAD_VERSION while preserving
+Twenty-eight reduced profiles rejected explicit ES 3.2 with BAD_VERSION while preserving
 the current context. For each joint stage, three requests removed instruction
 capacity, constant buffers or supported IRs. Two more left a nonzero but
 insufficient capability. With 12 constant buffers, slot zero holds default
 uniforms and only 11 blocks remain. A TGSI-only mask lacks the NIR path for
-indirect uniform lowering. Default ES 3.1 resource
+indirect uniform lowering. Three further cases per stage reduced inputs or
+outputs to 60 components (16 vectors required), or default uniforms to
+1023 components (1024 required).
+
+Four screen limits were reduced independently to 255 GS output vertices,
+1023 total GS output components, 31 GS invocations and 116 patch components.
+OpenGPU GLES checks the effective Mesa limits before enabling geometry or
+tessellation. The combined TCS output limit is fixed at 2048 components
+and has no independent Gallium cap to reduce. Default ES 3.1 resource
 queries passed. The explicit ES 3.2 five-stage control preserved the
 four cleared attachments in 24,947 service cycles. The [vertex fault
 and redraw](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
