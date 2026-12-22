@@ -3,7 +3,7 @@ static struct {
     const char *directory;
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
-    bool image_atomics, contended, es32;
+    bool image_atomics, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -93,7 +93,9 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         for (unsigned i = 0; i < 2; ++i) {
             const struct drm_opengpu_compute_image_view *v = &submit->images[i];
             assert(v->slot == 39 + i && !v->target && !v->offset && !v->level &&
-                   v->width == 8 && v->height == 1 && v->image_format == v->storage_format &&
+                   v->width == (public_compute.bounds_y ? 4 : 8) &&
+                   v->height == (public_compute.bounds_y ? 2 : 1) &&
+                   v->image_format == v->storage_format &&
                    v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
                    (v->flags & OPENGPU_COMPUTE_IMAGE_READ) && (v->flags & OPENGPU_COMPUTE_IMAGE_WRITE));
         }
@@ -302,15 +304,16 @@ static GLuint dispatch_image_atomics(void)
         "layout(binding=0,r32ui) coherent uniform highp uimage2D counter;"
         "layout(binding=1,r32f) coherent uniform highp image2D valueImage;"
         "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
-        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=ivec2(pixel(i),0);"
+        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=pixel(i);"
         "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}";
     char source[1024];
-    const char *coordinate = public_compute.bounded ? "int(i)-1+2*int(i>>2u)" :
-                             public_compute.contended ? "3" : "int(i)";
+    const char *coordinate = public_compute.bounds_y ? "ivec2(1+int(i&1u),int(i>>1u)-1)" :
+                             public_compute.bounded ? "ivec2(int(i)-1+2*int(i>>2u),0)" :
+                             public_compute.contended ? "ivec2(3,0)" : "ivec2(int(i),0)";
     int length = snprintf(source, sizeof(source),
-                          "%sconst bool contended=%s;\nhighp int pixel(highp uint i){return %s;}\n%s",
+                          "%sconst bool contended=%s;\nhighp ivec2 pixel(highp uint i){return %s;}\n%s",
                           version, public_compute.contended ? "true" : "false", coordinate, body);
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
@@ -336,8 +339,10 @@ static GLuint dispatch_image_atomics(void)
         for (unsigned i = 0; i < 8; ++i)
             bits[i] = image_atomic_seed(unit, i);
         glBindTexture(GL_TEXTURE_2D, images[unit]);
-        storage(GL_TEXTURE_2D, 1, format, 8, 1);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 8, 1, unit ? GL_RED : GL_RED_INTEGER,
+        const GLsizei width = public_compute.bounds_y ? 4 : 8;
+        const GLsizei height = public_compute.bounds_y ? 2 : 1;
+        storage(GL_TEXTURE_2D, 1, format, width, height);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, unit ? GL_RED : GL_RED_INTEGER,
                         unit ? GL_FLOAT : GL_UNSIGNED_INT, bits);
         bind_image(unit, images[unit], 0, GL_FALSE, 0, GL_READ_WRITE, format);
     }
@@ -622,7 +627,9 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
         if (public_compute.image_atomics && !public_compute.contended) {
             for (unsigned i = 0; i < 8; ++i) {
-                const int x = public_compute.bounded ? (int)i + (i < 4 ? -1 : 1) : (int)i;
+                static const int y_indices[] = {-1, -1, 1, 2, 5, 6, -1, -1};
+                const int x = public_compute.bounds_y ? y_indices[i] :
+                              public_compute.bounded ? (int)i + (i < 4 ? -1 : 1) : (int)i;
                 for (unsigned unit = 0; unit < 2; ++unit)
                     plain_expected[2 * i + unit] = x < 0 || x >= 8 ? 0 : image_atomic_seed(unit, x);
             }

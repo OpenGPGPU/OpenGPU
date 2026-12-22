@@ -35,8 +35,9 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-PUBLIC_IMAGE_MODES = ('-image-atomics', '-image-contention', '-image-bounds')
+PUBLIC_IMAGE_MODES = ('-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y')
 PUBLIC_COMPUTE_MODES = {
+    '-image-bounds-y': 'robust R32UI and R32F atomics across both Y boundaries',
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
     '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
@@ -1211,14 +1212,15 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 suffix = mode.removeprefix('--gles31-compute-textures').removeprefix('--gles32-compute-textures')
                 description['shortStorage'] = suffix == '-bounded-storage'
                 description['imageAtomics'] = suffix in PUBLIC_IMAGE_MODES
-                description['imageBounds'] = suffix == '-image-bounds'
+                description['imageBounds'] = suffix in ('-image-bounds', '-image-bounds-y')
+                description['imageBoundsY'] = suffix == '-image-bounds-y'
                 description['imageContention'] = suffix == '-image-contention'
                 indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
                 if indirect:
                     execution[1] = '--active-short-indirect'
                 require(suffix in PUBLIC_COMPUTE_MODES and
                     bool(description['gather'].get('counterPhysical')) == (suffix == '-bounded-counter') and
-                    description['gather'].get('bounded') == int(indirect or suffix in ('-bounded', '-image-bounds') or description['shortStorage']) and all(
+                    description['gather'].get('bounded') == int(indirect or suffix == '-bounded' or description['imageBounds'] or description['shortStorage']) and all(
                     description['gather'].get(key) == int(suffix == option)
                     for key, option in (('signed', '-i'), ('float', '-f'), ('border', '-border'),
                                         ('msaa', '-msaa'), ('offset', '-offset'))),
@@ -2390,6 +2392,7 @@ def main():
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',
+            '--gles31-compute-textures-image-bounds-y', '--gles32-compute-textures-image-bounds-y',
             '--gles31-compute-textures-image-bounds', '--gles32-compute-textures-image-bounds',
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',

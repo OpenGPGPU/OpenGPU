@@ -1396,10 +1396,13 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles32-compute-textures-image-atomics") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-contention") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-bounds-y") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-bounds-y") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds"))) {
         public_compute.image_atomics = true;
         public_compute.bounded = strstr(argv[1], "-image-bounds") != NULL;
+        public_compute.bounds_y = strstr(argv[1], "-image-bounds-y") != NULL;
         public_compute.contended = strstr(argv[1], "-image-contention") != NULL;
         public_compute.es32 = !strncmp(argv[1], "--gles32-", 9);
         assert(!getenv("OPENGPU_ES32_VERSION"));
