@@ -1,0 +1,7 @@
+--- a/src/gallium/auxiliary/nir/nir_to_tgsi.c
++++ b/src/gallium/auxiliary/nir/nir_to_tgsi.c
+@@ -1901,3 +1901,3 @@
+    case nir_var_mem_shared:
+-      memory = ureg_src_register(TGSI_FILE_MEMORY, 0);
++      memory = ureg_src_register(TGSI_FILE_MEMORY, TGSI_MEMORY_TYPE_SHARED);
+       next_src = 0;

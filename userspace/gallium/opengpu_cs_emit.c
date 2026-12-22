@@ -406,6 +406,12 @@ static struct shared_expr expression_op(unsigned op, struct shared_expr a,
     if (op == TGSI_OPCODE_UADD) {
         uint64_t sum = (uint64_t)a.offset + z.offset;
         if (sum <= UINT32_MAX) { a.offset = (uint32_t)sum; return a; }
+    } else if (op == TGSI_OPCODE_SHL && z.offset == 3 && a.scale == 1 && !a.offset) {
+        /* Mesa packs the shared uint and SSBO uvec2 byte offsets into one
+         * vector SHL. Preserve both expressions. Shared loads and stores
+         * still require scale 4. */
+        a.scale = 8;
+        return a;
     } else if ((op == TGSI_OPCODE_SHL && z.offset == 2) ||
                (op == TGSI_OPCODE_UMUL && z.offset == 4)) {
         if (a.scale == 1 && a.offset <= UINT32_MAX / 4) {
@@ -461,7 +467,7 @@ static void materialize(struct build *b, struct shared_expr e, unsigned to)
         scalar(b, b->shared->lanes);
         word(b, vec(11, 4, to, 10, to));
     }
-    if (e.scale == 4) word(b, vec(0x25, 3, to, 2, to));
+    if (e.scale == 4 || e.scale == 8) word(b, vec(0x25, 3, to, e.scale == 4 ? 2 : 3, to));
     if (e.offset) { scalar(b, e.offset); word(b, vec(0, 4, to, 10, to)); }
 }
 
