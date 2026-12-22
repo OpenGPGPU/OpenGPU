@@ -53,7 +53,7 @@ struct opengpu_hw {
     unsigned long long regs_size;
     struct dma_fence *unified_fence, *companion_fence, *active_fence;
     u32 companion_command_id;
-    bool unified_pair;
+    bool unified_pair, fault_history;
     u32 unified_command_id, unified_opcode;
     u32 unified_completion_delay_ms, active_completion_delay_ms;
     unsigned int aborting;
@@ -77,6 +77,10 @@ struct opengpu_device {
     void *dev;
     atomic_int slot, pops, reads_after_pop, status_observers, doorbells, resets;
     u32 completion_override;
+    u32 discovery, magic, history_status, history_completion;
+    u64 history_bytes, history_cycles;
+    unsigned history_pops, history_reads;
+    bool stuck_history;
     u64 completion_data;
     bool reset_busy, irq_enabled;
     u32 words[12], native_words[12];
@@ -95,6 +99,20 @@ static u32 geometry_address(unsigned word)
 
 static u32 opengpu_reg_read(struct opengpu_device *g, u32 reg)
 {
+    if (reg == GPU_REG_UCMD_COMPLETION_POP)
+        return g->discovery;
+    if (reg >= GPU_REG_UCMD_FAULT_MAGIC && reg <= GPU_REG_UCMD_FAULT_TIME_HI) {
+        ++g->history_reads;
+        if (reg == GPU_REG_UCMD_FAULT_MAGIC) return g->magic;
+        if (reg == GPU_REG_UCMD_FAULT_STATUS) return g->history_status;
+        assert(atomic_load(&g->slot) && g->history_status == 1);
+        if (reg == GPU_REG_UCMD_FAULT_COMPLETION) return g->history_completion;
+        if (reg == GPU_REG_UCMD_FAULT_BYTES_LO) return (u32)g->history_bytes;
+        if (reg == GPU_REG_UCMD_FAULT_BYTES_HI) return g->history_bytes >> 32;
+        if (reg == GPU_REG_UCMD_FAULT_TIME_LO) return (u32)g->history_cycles;
+        if (reg == GPU_REG_UCMD_FAULT_TIME_HI) return g->history_cycles >> 32;
+        assert(0);
+    }
     if (reg == GPU_REG_UCMD_STATUS) {
         u32 present = atomic_load(&g->slot);
         struct timespec delay = {0, 1000000};
@@ -157,6 +175,14 @@ static u32 opengpu_reg_read(struct opengpu_device *g, u32 reg)
 static u32 opengpu_mmio_read_callback(void *g, u32 reg) { return opengpu_reg_read(g, reg); }
 static void opengpu_reg_write(struct opengpu_device *g, u32 reg, u32 value)
 {
+    if (reg == GPU_REG_UCMD_FAULT_POP) {
+        u32 count = GPU_UCMD_FAULT_COUNT(g->history_status);
+        assert(count && value == 1);
+        ++g->history_pops;
+        if (!g->stuck_history)
+            g->history_status = count == 1 ? 0 : (count - 1) | (g->history_status & GPU_UCMD_FAULT_OVERFLOW);
+        return;
+    }
     if (reg == GPU_REG_IRQ) {
         g->irq_enabled = !!(value & GPU_IRQ_ENABLE);
         return;
@@ -178,6 +204,7 @@ static void opengpu_reg_write(struct opengpu_device *g, u32 reg, u32 value)
     atomic_fetch_add(&g->pops, 1);
     atomic_store(&g->slot, 0);
 }
+static void opengpu_mmio_write_callback(void *g, u32 reg, u32 value) { opengpu_reg_write(g, reg, value); }
 static int opengpu_hw_unified_result_error(u32 opcode, u32 status)
 {
     (void)opcode;
@@ -696,8 +723,126 @@ static void *run(void *arg)
     return NULL;
 }
 
+static bool probe_history(struct opengpu_device *g)
+{
+    return opengpu_fault_history_init(g->hw.capabilities, g->hw.regs_size, g,
+        opengpu_mmio_read_callback, opengpu_mmio_write_callback);
+}
+
+static void test_history_tag_reuse(void)
+{
+    struct dma_fence first = {0}, next = {0}, last = {0};
+    struct opengpu_device g = {
+        .hw.capabilities = GPU_CAP_UNIFIED_COMMANDS, .hw.fault_history = true,
+        .hw.unified_command_id = 17, .hw.unified_opcode = GPU_UCMD_OP_KERNEL,
+        .hw.unified_fence = &first, .hw.unified_owner_cookie = 43, .hw.unified_pair = true,
+        .completion_override = 18 | (3u << 11), .history_status = 1, .history_cycles = 91,
+    };
+
+    assert(!pthread_mutex_init(&g.hw.fence_lock, NULL));
+    atomic_store(&g.status_observers, 2);
+    g.history_completion = g.completion_override;
+    atomic_store(&g.slot, 1);
+    assert(opengpu_hw_unified_drain(&g));
+    assert(!first.signals && !g.hw.last_fault.sequence && !g.history_status && g.history_pops == 1);
+
+    g.history_completion = g.completion_override = 17 | (3u << 11);
+    g.history_status = 1;
+    g.history_cycles = 92;
+    atomic_store(&g.slot, 1);
+    assert(opengpu_hw_unified_drain(&g));
+    assert(first.error == -EIO && first.signals == 1 && g.history_pops == 2);
+    assert(g.hw.last_fault.device_cycles_valid && g.hw.last_fault.device_cycles == 92);
+
+    /* Same tag, bytes and result from another owner, with no new log entry. */
+    g.hw.unified_fence = &next;
+    g.hw.unified_owner_cookie = 44;
+    atomic_store(&g.slot, 1);
+    assert(opengpu_hw_unified_drain(&g));
+    assert(next.error == -EIO && next.signals == 1 && g.history_pops == 2);
+    assert(g.hw.last_fault.owner_cookie == 44 && g.hw.last_fault.sequence == 2);
+    assert(!g.hw.last_fault.device_cycles_valid && !g.hw.last_fault.device_cycles);
+
+    /* A fresh diagnostic at cycle zero is different from no diagnostic. */
+    g.hw.unified_fence = &last;
+    g.history_cycles = 0;
+    g.history_status = 1;
+    atomic_store(&g.slot, 1);
+    assert(opengpu_hw_unified_drain(&g));
+    assert(last.error == -EIO && last.signals == 1 && g.history_pops == 3);
+    assert(g.hw.last_fault.device_cycles_valid && !g.hw.last_fault.device_cycles);
+    assert(!pthread_mutex_destroy(&g.hw.fence_lock));
+}
+
+static void test_fault_history(void)
+{
+    struct opengpu_device boot = { .hw.regs_size = 0x660, .discovery = 0x640,
+        .magic = 0x47444601, .history_status = 56 };
+
+    assert(!probe_history(&boot) && !boot.history_reads);
+    boot.hw.capabilities = GPU_CAP_UNIFIED_COMMANDS;
+    boot.hw.regs_size--;
+    assert(!probe_history(&boot) && !boot.history_reads);
+    boot.hw.regs_size++;
+    boot.discovery = 0;
+    assert(!probe_history(&boot) && !boot.history_reads);
+    boot.discovery = 0x640;
+    boot.magic++;
+    assert(!probe_history(&boot) && boot.history_reads == 1 && !boot.history_pops);
+    boot.magic--;
+    assert(probe_history(&boot) && boot.history_pops == 8 && !boot.history_status);
+
+    for (unsigned mode = 0; mode < 10; ++mode) {
+        struct dma_fence fence = {0};
+        struct opengpu_device g = {
+            .hw.capabilities = GPU_CAP_UNIFIED_COMMANDS, .hw.fault_history = true,
+            .hw.unified_command_id = 17, .hw.unified_opcode = GPU_UCMD_OP_KERNEL,
+            .hw.unified_fence = &fence, .hw.unified_owner_cookie = 123,
+            .completion_override = 17 | (3u << 11), .completion_data = 0x12345678abcdef01ull,
+            .history_status = 1, .history_cycles = 0x8000000112345678ull,
+        };
+        atomic_int ready = 0, go = 0;
+        struct worker a = { .g = &g, .ready = &ready, .go = &go }, b = a;
+        pthread_t irq, poll;
+
+        assert(!pthread_mutex_init(&g.hw.fence_lock, NULL));
+        g.history_completion = g.completion_override;
+        g.history_bytes = g.completion_data;
+        g.hw.last_fault.device_cycles_valid = true;
+        g.hw.last_fault.device_cycles = 100;
+        switch (mode) {
+        case 1: g.history_completion ^= 1u << 16; break;
+        case 2: g.history_bytes ^= 1; break;
+        case 3: g.history_bytes ^= 1ull << 32; break;
+        case 4: g.history_status = 2; break;
+        case 5: g.history_status = 33; break;
+        case 6: g.history_status = 0; break;
+        case 7: g.hw.unified_command_id++; break;
+        case 8: g.stuck_history = true; break;
+        case 9: g.history_status = 15; break;
+        }
+        atomic_store(&g.slot, 1);
+        atomic_store(&g.status_observers, 2);
+        assert(!pthread_create(&irq, NULL, run, &a));
+        assert(!pthread_create(&poll, NULL, run, &b));
+        while (atomic_load(&ready) != 2) sched_yield();
+        atomic_store(&go, 1);
+        assert(!pthread_join(irq, NULL) && !pthread_join(poll, NULL));
+        assert(a.result != b.result && atomic_load(&g.pops) == 1);
+        assert(fence.signals == 1 && fence.puts == 1 && fence.error == -EIO);
+        assert(g.hw.last_fault.sequence == 1 && g.hw.last_fault.owner_cookie == 123);
+        assert(g.hw.last_fault.device_cycles_valid == (mode == 0));
+        assert(g.hw.last_fault.device_cycles == (mode == 0 ? g.history_cycles : 0));
+        assert(g.hw.fault_history == (mode < 8));
+        assert(g.history_pops == (mode == 4 || mode == 8 ? 2 : mode == 6 || mode == 9 ? 0 : 1));
+        assert(!pthread_mutex_destroy(&g.hw.fence_lock));
+    }
+}
+
 int main(void)
 {
+    test_fault_history();
+    test_history_tag_reuse();
     test_reset_rearm();
     /* This is the production drain body, including its held-slot lock and POP.
      * A native source-profile owner is necessary even on a large aperture. */

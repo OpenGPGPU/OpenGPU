@@ -115,6 +115,8 @@ static void opengpu_hw_record_fault_locked(struct opengpu_device *gpu,
     fault->flags = flags | OPENGPU_FAULT_VALID;
     fault->expected_command_id = expected_command_id;
     fault->expected_opcode = expected_opcode;
+    fault->device_cycles = 0;
+    fault->device_cycles_valid = false;
     fault->native_valid = false;
     memset(&fault->native, 0, sizeof(fault->native));
     fault->tessellation_valid = false;
@@ -449,8 +451,12 @@ void opengpu_hw_abort(struct opengpu_device *gpu, int error)
     }
     /* Serialize completion-slot ownership with IRQ and poll drains. */
     if ((unified || companion) && (opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS) &
-                    GPU_UCMD_STATUS_COMPLETION))
+                    GPU_UCMD_STATUS_COMPLETION)) {
+        if (gpu->hw.fault_history)
+            gpu->hw.fault_history = opengpu_fault_history_clear(gpu,
+                opengpu_mmio_read_callback, opengpu_mmio_write_callback);
         opengpu_reg_write(gpu, GPU_REG_UCMD_COMPLETION_POP, 1);
+    }
     opengpu_hw_unified_reset_request_locked(gpu, owner_cookie, id, opcode);
     spin_unlock_irqrestore(&gpu->hw.fence_lock, unified_flags);
     if (unified)
@@ -876,6 +882,9 @@ int opengpu_hw_init(struct opengpu_device *gpu, struct platform_device *pdev)
     if (gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS) {
         u32 command_status = opengpu_reg_read(gpu, GPU_REG_UCMD_STATUS);
 
+        gpu->hw.fault_history = opengpu_fault_history_init(gpu->hw.capabilities,
+            gpu->hw.regs_size, gpu, opengpu_mmio_read_callback, opengpu_mmio_write_callback);
+
         /* Firmware must hand the device to Linux idle. Discard a consumed
          * boot-time result and clear the sticky submit-overflow diagnostic so
          * the first scheduler job starts from an owned completion slot. */
@@ -1034,7 +1043,8 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
     bool tessellation_valid = false, native_valid = false, native_expected = false;
     bool joint_report_pending, joint_report_invalid;
     bool joint_expected, joint_valid = false, geometry_expected, geometry_valid = false;
-    bool companion;
+    bool companion, cycles_valid = false;
+    unsigned long long cycles = 0;
     int ret;
 
     if (!(gpu->hw.capabilities & GPU_CAP_UNIFIED_COMMANDS))
@@ -1058,6 +1068,9 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
         (!gpu->hw.unified_fence || actual_id != gpu->hw.unified_command_id ||
          actual_opcode != gpu->hw.unified_opcode)) {
         /* A foreign or duplicate result cannot retire either protected owner. */
+        if (gpu->hw.fault_history && !GPU_UCMD_COMPLETION_SUCCESS(completion))
+            gpu->hw.fault_history = opengpu_fault_history_clear(gpu,
+                opengpu_mmio_read_callback, opengpu_mmio_write_callback);
         opengpu_reg_write(gpu, GPU_REG_UCMD_COMPLETION_POP, 1);
         spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
         return true;
@@ -1066,6 +1079,13 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
         GPU_REG_UCMD_COMPLETION_BYTES_LO);
     processed |= (u64)opengpu_reg_read(gpu,
         GPU_REG_UCMD_COMPLETION_BYTES_HI) << 32;
+    if (gpu->hw.fault_history && !GPU_UCMD_COMPLETION_SUCCESS(completion)) {
+        cycles_valid = opengpu_fault_history_capture(gpu, opengpu_mmio_read_callback,
+            opengpu_mmio_write_callback, completion, processed, &cycles);
+        if (!cycles_valid)
+            gpu->hw.fault_history = opengpu_fault_history_clear(gpu,
+                opengpu_mmio_read_callback, opengpu_mmio_write_callback);
+    }
     joint_report_pending = !companion && gpu->hw.unified_fence &&
         (gpu->hw.joint_pending_completion || gpu->hw.joint_geometry_pending_completion);
     joint_report_invalid = joint_report_pending &&
@@ -1168,6 +1188,10 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
             opengpu_hw_record_fault_locked(
                 gpu, ret, fault_flags, actual_id, actual_opcode,
                 command_id, opcode, actual_status, processed, expected_bytes, gpu->hw.unified_owner_cookie);
+            if (cycles_valid && actual_id == command_id && actual_opcode == opcode && actual_status) {
+                gpu->hw.last_fault.device_cycles = cycles;
+                gpu->hw.last_fault.device_cycles_valid = true;
+            }
             if (native_valid) {
                 gpu->hw.last_fault.native = native;
                 gpu->hw.last_fault.native_valid = true;
@@ -1182,8 +1206,9 @@ static bool opengpu_hw_unified_drain(struct opengpu_device *gpu)
                 gpu->hw.last_fault.joint_geometry_valid = true;
             }
             dev_err(gpu->dev,
-                    "unified command %u opcode %u failed: completion=%08x bytes=%llu error=%d\n",
-                    command_id, opcode, completion, processed, ret);
+                    "unified command %u opcode %u failed: completion=%08x bytes=%llu error=%d device_cycle=%llu valid=%u\n",
+                    command_id, opcode, completion, processed, ret,
+                    gpu->hw.last_fault.device_cycles, gpu->hw.last_fault.device_cycles_valid);
             dma_fence_set_error(fence, ret);
         }
         if (delay && !gpu->hw.aborting) {

@@ -32,7 +32,7 @@ static void native_mmio_dma_wmb(void);
     bool compute_counter_transport,compute_uniform_transport,compute_indirect_transport; \
     bool reset_pending;unsigned int aborting; \
     struct dma_fence *unified_fence,*companion_fence,*active_fence; \
-    u32 companion_command_id;bool unified_pair; \
+    u32 companion_command_id;bool unified_pair, fault_history; \
     struct opengpu_tessellation_joint_completion *joint_pending_completion; \
     struct opengpu_tessellation_joint_geometry_completion *joint_geometry_pending_completion; \
     u32 joint_geometry_context,joint_geometry_pass,joint_geometry_generation; \
