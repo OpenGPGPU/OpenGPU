@@ -2699,6 +2699,44 @@ static void public_patch_targets(GLuint textures[4])
 /* Public-entrypoint ES 3.2 geometry draw: the same five-stage draw
  * through a core ES 3.2 context (GLSL ES 3.20 shaders, no
  * extension directives) on the joint submission route. */
+static void public_es31_check_resource_properties(PFNGLGETPROGRAMRESOURCEIVPROC get_properties,
+    GLuint program, GLenum interface, GLuint index, const GLenum *props, const GLint *expected,
+    unsigned count);
+
+static void check_patch_uniforms(GLuint program, GLint pick, GLint expected_pick)
+{
+    const PFNGLGETPROGRAMRESOURCEINDEXPROC get_index =
+        (PFNGLGETPROGRAMRESOURCEINDEXPROC)_glapi_get_proc_address("glGetProgramResourceIndex");
+    const PFNGLGETPROGRAMRESOURCEIVPROC get_properties =
+        (PFNGLGETPROGRAMRESOURCEIVPROC)_glapi_get_proc_address("glGetProgramResourceiv");
+    assert(get_index && get_properties);
+    const GLuint block = get_index(program, GL_UNIFORM_BLOCK, "Offsets");
+    const GLuint member = get_index(program, GL_UNIFORM, "shift[0]");
+    const GLuint selector = get_index(program, GL_UNIFORM, "pick");
+    assert(block != GL_INVALID_INDEX && member != GL_INVALID_INDEX && selector != GL_INVALID_INDEX);
+    const GLenum refs[] = {GL_REFERENCED_BY_VERTEX_SHADER, GL_REFERENCED_BY_TESS_CONTROL_SHADER_OES,
+                           GL_REFERENCED_BY_TESS_EVALUATION_SHADER_OES, GL_REFERENCED_BY_GEOMETRY_SHADER_OES,
+                           GL_REFERENCED_BY_FRAGMENT_SHADER};
+    const GLint stages[] = {0, 1, 1, 1, 0};
+    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK, block, refs, stages,
+                                          ARRAY_SIZE(refs));
+    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM, member, refs, stages,
+                                          ARRAY_SIZE(refs));
+    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM, selector, refs, stages,
+                                          ARRAY_SIZE(refs));
+    /* A short binding limits reads but cannot shrink the linked declaration. */
+    const GLenum layout[] = {GL_BUFFER_BINDING, GL_BUFFER_DATA_SIZE, GL_NUM_ACTIVE_VARIABLES, GL_ACTIVE_VARIABLES};
+    const GLint expected[] = {7, 32, 1, (GLint)member};
+    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM_BLOCK, block, layout, expected,
+                                          ARRAY_SIZE(layout));
+    const GLenum array[] = {GL_BLOCK_INDEX, GL_OFFSET, GL_ARRAY_SIZE, GL_ARRAY_STRIDE, GL_TYPE};
+    const GLint shape[] = {(GLint)block, 0, 2, 16, GL_FLOAT_VEC4};
+    public_es31_check_resource_properties(get_properties, program, GL_UNIFORM, member, array, shape, ARRAY_SIZE(array));
+    GLint value = -1;
+    glGetUniformiv(program, pick, &value);
+    assert(glGetError() == GL_NO_ERROR && value == expected_pick);
+}
+
 static void bind_patch_uniform_range(GLuint buffer, GLint size)
 {
     glBindBufferRange(GL_UNIFORM_BUFFER, 7, buffer, 256, size);
@@ -2870,7 +2908,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         pick = glGetUniformLocation(program, "pick");
         assert(pick >= 0);
         glUniform1i(pick, 1);
-        assert(glGetError() == GL_NO_ERROR);
+        check_patch_uniforms(program, pick, 1);
     }
     unsigned phase = 0;
     if (cancel || recovery) {
@@ -2896,6 +2934,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
             bind_patch_uniform_range(offsets, 32);
         else
             glUniform1i(pick, 0);
+        check_patch_uniforms(program, pick, range ? 1 : 0);
         glDrawArrays(GL_PATCHES, 0, 3);
         glFinish();
         assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
