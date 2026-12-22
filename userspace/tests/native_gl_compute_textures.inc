@@ -4,7 +4,7 @@ static struct {
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
     GLenum layered_target;
-    bool debug_retry, reject_launch;
+    bool debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released;
     bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
@@ -52,6 +52,15 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             *error = 0;
             return true;
         }
+    }
+    if (request == DRM_IOCTL_OPENGPU_INVALIDATE && public_compute.read_fault) {
+        const struct drm_opengpu_invalidate *publish = argument;
+        assert(publish->context_id == rendered_compute.context && rendered_compute.syncobj &&
+               (int)sync_status[rendered_compute.syncobj] == -EIO);
+        *error = compute_host_publish_buffer(rendered_compute.host, publish);
+        assert(*error == -EBUSY);
+        public_compute.publication_blocked = true;
+        return true;
     }
     if (request == DRM_IOCTL_OPENGPU_INVALIDATE && public_compute.flow) {
         const struct drm_opengpu_invalidate *publish = argument;
@@ -274,7 +283,9 @@ static int public_compute_texture_wait(unsigned handle, int *result)
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1, public_compute.flow, public_compute.indirect);
-        *result = native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
+        *result = public_compute.read_fault ?
+            native_compute_job_retire_failed(rendered_compute.host, public_compute.directory) :
+            native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
         if (public_compute.flow) {
             const int count = snprintf(path, sizeof(path), "%s/returned.bytes", public_compute.directory);
             assert(count > 0 && (size_t)count < sizeof(path));
@@ -332,8 +343,13 @@ static void check_launch_message(GLenum source, GLenum severity, GLsizei length,
 {
     assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
     assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
-           strstr(message, strerror(EINVAL)));
-    assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
+           strstr(message, strerror(public_compute.read_fault ? EIO : EINVAL)));
+    if (public_compute.read_fault) {
+        assert(public_compute.publication_blocked && rendered_compute.context && rendered_compute.syncobj &&
+               (int)sync_status[rendered_compute.syncobj] == -EIO);
+    } else {
+        assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
+    }
 }
 
 static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint id, GLenum severity,
@@ -366,6 +382,14 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     callback(compute_launch_message, &seen);
     control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
+    if (public_compute.read_fault) {
+        dispatch(2, 1, 1);
+        assert(glGetError() == GL_NO_ERROR && seen.count == 1);
+        callback(NULL, NULL);
+        glDisable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        glDisable(GL_DEBUG_OUTPUT);
+        return;
+    }
     public_compute.reject_launch = true;
     for (unsigned i = 0; i < 3; ++i) {
         if (i == 1) {
@@ -493,8 +517,10 @@ static GLuint dispatch_image_atomics(void)
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
     assert(glGetError() == GL_NO_ERROR);
-    if (public_compute.debug_retry)
+    if (public_compute.debug_retry || public_compute.read_fault)
         check_compute_launch_debug(dispatch);
+    if (public_compute.read_fault)
+        return output;
     dispatch(2, 1, 1);
     assert(glGetError() == GL_NO_ERROR);
     return output;
@@ -735,6 +761,14 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     GLuint counter = 0, initial[16] = {0};
     GLuint output = public_compute.image_atomics ? dispatch_image_atomics() :
                     dispatch_compute_textures(&counter, initial);
+    if (public_compute.read_fault) {
+        assert(directory && public_compute.publication_blocked && glGetError() == GL_NO_ERROR);
+        native_compute_job_finish_failed(rendered_compute.host, directory);
+        assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
+        native_kernel_profile_destroy(profile);
+        puts("GLES physical compute image read fault delivered EIO and a synchronous debug error.");
+        return 0;
+    }
     glFinish();
     assert(directory && glGetError() == GL_NO_ERROR && rendered_compute.syncobj &&
            sync_status[rendered_compute.syncobj] == 1);
