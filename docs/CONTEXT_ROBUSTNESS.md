@@ -565,3 +565,27 @@ for mode in joint-uniform-range joint-uniforms; do
     --timeout 10800 "--public-gles32-$mode" || exit
 done
 ```
+
+### In-range joint uniform read error
+
+The robust GLES 3.2 draw keeps binding 7 at offset 256 with 32 bytes
+and index 1 for both submissions. The controller follows the TCS root
+and the shared tessellation block descriptor, verifies the selected
+vector is in range and translates the read-only line through the active
+page table. Only the first submission receives a physical read error.
+
+On two CUs the failed draw retired in 12,353 service cycles. The sync
+object returned EIO. Linux retained the submitting owner and GNZ3 status 1
+at stage 5. All four attachments retained their clear values. Reset
+polling returned GL_NO_ERROR before the fault, after it and after the
+retry. With fresh attachments in the same context, the unchanged program
+and original UBO produced the shifted coverage in 45,149 service cycles.
+All samples and final cleanup passed. This tests the shared tessellation
+block line, without attributing a separate fault to TES or GS.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --timeout 10800 --public-gles32-ubo-fault-draw
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+```
