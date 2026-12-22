@@ -342,16 +342,15 @@ slice still needs a device check.
 The robust GLES 3.2 cube draw used four layered RGBA32UI images. The
 two-CU model executed six loads, four stores and two size queries per
 fragment. Reads from faces 0 and 5 and the 4×4 dimensions contributed to
-the output. The color checked missed reads at −1 and 6 together using
-bitwise OR. The stored value additionally checked face 8, which would
-alias face 0 if narrowed to three bits before validation. All three
-missed reads returned zero. Stores at those indices left the allocation
+the output. One bitwise OR combined all three missed loads at face
+indices −1, 6 and 8 before adding the result to both color and image
+output. Face 8 would alias face 0 if narrowed to three bits before
+validation. All three missed reads returned zero. Stores at those
+indices left the allocation
 unchanged outside the four center texels of face 5 at level one. The
 original allocations and Mesa framebuffer readback agreed across all
-72 faces counted over the three mip levels and four bindings. Cube arrays remain outside
-this check. A shader combining all three misses
-in one OR expression was rejected during submission. The tested shader
-uses separate color and image observations.
+72 faces counted over the three mip levels and four bindings. Cube arrays
+remain outside this check.
 
 A robust GLES 3.2 draw on the two-CU GSS7/GJP6 model paired three
 RGBA32UI sources with a read/write R32UI image at binding 1. Each of four
@@ -375,7 +374,10 @@ It does not establish how the four fragments were distributed across CUs.
 The straight-line fragment storage compiler reuses a temporary component
 under register pressure only when no later instruction reads its current
 value before replacement. Linux ASan/UBSan tests filled v2–v21 and checked
-both a partial overwrite and a live swizzled read at the limit. The
+partial writes, masked OR and cube loads. Each case allowed reuse of W
+when unused and rejected reuse when a swizzle read W. A single-component
+cube load still needs all three coordinates. The three-way OR draw above
+passed with the same register capacity. The
 [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
 also passed the robust SSBO regression above.
 
