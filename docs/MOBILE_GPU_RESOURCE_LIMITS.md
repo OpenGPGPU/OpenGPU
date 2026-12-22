@@ -774,6 +774,17 @@ Its `test-gss6` selector preserves old draw fixtures with zero fragment
 storage. The preflight accepted that simulated profile and rejected the
 selector on the combined screen. Legacy tests do not qualify GLES 3.2.
 
+The [two-CU image draw](CONTEXT_ROBUSTNESS.md#robust-fragment-image-boundaries)
+verified units 0, 64, 128 and 191 through the original images and rejected
+unit 192. This exercises four active fragment images. On the same combined
+profile the default GLES 3.1 draw with units 0–3 passed submission preflight
+only. Reproduce the two checks with the combined resource model.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-robust-fragment-images
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds --public-gles31-fragment-images-preflight
+```
+
 Default GLES 3.2 and robust buffer access behavior remain unqualified.
 The [combined context checks](CONTEXT_ROBUSTNESS.md#combined-resource-contexts)
 reproduce negotiation. Device replay also passed the
