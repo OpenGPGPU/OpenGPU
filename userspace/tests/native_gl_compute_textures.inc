@@ -4,7 +4,7 @@ static struct {
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
     GLenum layered_target;
-    bool image_atomics, bounds_y, contended, es32;
+    bool image_atomics, image_mip, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -98,7 +98,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             const bool array = public_compute.layered_target == GL_TEXTURE_2D_ARRAY;
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (volume || cube || array) &&
-                   !v->offset && !v->level && !v->layer && v->row_pitch == 64 &&
+                   v->offset == (public_compute.image_mip ? (volume ? 1024 : 512) : 0) &&
+                   v->level == public_compute.image_mip && !v->layer && v->row_pitch == 64 &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
                    v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
                    v->width == (cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
@@ -361,15 +362,28 @@ static GLuint dispatch_image_atomics(void)
             for (unsigned face = 0; face < 6; ++face)
                 glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, 1, 1, red, data_type, bits + face + 1);
         } else if (public_compute.layered_target) {
-            storage3d(target, 1, format, 2, 2, 2);
-            glTexSubImage3D(target, 0, 0, 0, 0, 2, 2, 2, red, data_type, bits);
+            if (public_compute.image_mip) {
+                const GLsizei planes = target == GL_TEXTURE_3D ? 4 : 2;
+                GLuint lower[64], upper[2];
+                for (unsigned i = 0; i < ARRAY_SIZE(lower); ++i)
+                    lower[i] = (unit ? 0xbf000000u : 0x3f000000u) + i;
+                for (unsigned i = 0; i < ARRAY_SIZE(upper); ++i)
+                    upper[i] = (unit ? 0xc0000000u : 0x40000000u) + i;
+                storage3d(target, 3, format, 4, 4, planes);
+                glTexSubImage3D(target, 0, 0, 0, 0, 4, 4, planes, red, data_type, lower);
+                glTexSubImage3D(target, 2, 0, 0, 0, 1, 1, target == GL_TEXTURE_3D ? 1 : 2,
+                                red, data_type, upper);
+            } else {
+                storage3d(target, 1, format, 2, 2, 2);
+            }
+            glTexSubImage3D(target, public_compute.image_mip, 0, 0, 0, 2, 2, 2, red, data_type, bits);
         } else {
             const GLsizei width = public_compute.bounds_y ? 4 : 8;
             const GLsizei height = public_compute.bounds_y ? 2 : 1;
             storage(target, 1, format, width, height);
             glTexSubImage2D(target, 0, 0, 0, width, height, red, data_type, bits);
         }
-        bind_image(unit, images[unit], 0, !!public_compute.layered_target, 0, GL_READ_WRITE, format);
+        bind_image(unit, images[unit], public_compute.image_mip, !!public_compute.layered_target, 0, GL_READ_WRITE, format);
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
