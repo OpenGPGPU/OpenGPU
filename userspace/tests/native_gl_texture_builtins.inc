@@ -2692,7 +2692,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
     public_geometry_pipe = context->pipe;
     struct st_context_iface *peer = NULL;
-    if (timeout) {
+    if (cancel) {
         const struct st_context_attribs attribs = {
             .profile = ST_PROFILE_OPENGL_ES2, .major = 3, .minor = 2,
             .flags = ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED,
@@ -2824,7 +2824,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         if (peer) {
             assert(st_api_make_current(peer, NULL, NULL));
             gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
-            check_lost_geometry_context(get_status, GL_INNOCENT_CONTEXT_RESET, &public_geometry_peer_queries, 0);
+            check_lost_geometry_context(get_status, timeout ? GL_INNOCENT_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET,
+                                        &public_geometry_peer_queries, 0);
             assert(public_geometry_reset_queries == (scheduler ? 1u : 3u));
             if (scheduler) {
                 assert(st_api_make_current(context, NULL, NULL));
@@ -2842,7 +2843,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         assert(!compute_host_destroy(rendered_compute.host));
         puts(scheduler ? "OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout." :
              timeout ? "OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout." :
-                       "OpenGL ES 3.2 observed one administrative reset and lost its drawing context.");
+                       "OpenGL ES 3.2 delivered the administrative reset once to each context.");
         return 0;
     }
     /* Multisample targets cannot be read back directly; the controller
