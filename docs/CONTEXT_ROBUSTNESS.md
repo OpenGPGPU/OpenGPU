@@ -375,9 +375,12 @@ The bitwise OR of all three missed returns was zero. The valid add
 returned the original word.
 At each center texel, imageAtomicMin returned the original word plus 3
 and stored 17. Then imageAtomicMax returned 17 and stored 0xf0000001.
-Both comparisons cross the sign bit. The shader ORed any differences
-in the two returned values into the zero miss channel. Both the GEM and
-Mesa readback checked the final maximum.
+Both comparisons cross the sign bit. A bitwise AND with 0x50ffffff,
+OR with 0x0a00ff00 and XOR with 0xff00ffff then produced 0x50000001,
+0x5a00ff01 and 0xa50000fe in order. An exchange returned 0xa50000fe
+and stored the original texel XOR 0xdeadbeef. The shader ORed differences
+between expected and actual old values into the zero miss channel. Both
+the GEM and Mesa readback matched all four distinct exchange results.
 
 The same four fragments also added 1 at (0, 0) and attempted a compare
 and swap at (3, 3). The add returned each word from 0x81010000 through
@@ -385,12 +388,17 @@ and swap at (3, 3). The add returned each word from 0x81010000 through
 Each fragment offered a distinct replacement from its binding 3 texel.
 Exactly one returned the initial 0x81010f00. All three others returned
 that winner's replacement, which matched the final corner word. The
-protected program contained four image adds, one unsigned minimum, one unsigned
-maximum, two compare-and-swap operations and
-three loads. Only the four center words and two corners could change.
+484-word protected program contained four image adds, one unsigned minimum,
+one unsigned maximum, one each of AND, OR, XOR and exchange, two
+compare-and-swap operations and three image loads. Only the four center words and two corners could change.
 The original GEM checks, Mesa readback of all twelve levels and cleanup
 passed. This checks contention within one draw on a two-CU configuration.
 It does not establish how the four fragments were distributed across CUs.
+
+Fragment image programs use a single signed five-bit vector immediate
+for constants from −16 through 15, keeping the draw within the existing
+512-word limit. Linux ASan/UBSan tests checked the emitted coordinates
+at −16 and 15 and the scalar loads at −17 and 16 on ABIs 4, 6 and 8.
 
 The straight-line fragment storage compiler reuses a temporary component
 under register pressure only when no later instruction reads its current
