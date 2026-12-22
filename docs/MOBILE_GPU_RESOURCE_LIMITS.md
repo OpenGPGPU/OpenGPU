@@ -740,6 +740,18 @@ done
 
 ### GLES 3.2 capability checks
 
+GLES 3.1 and opt-in 3.2 require compute shared and storage atomics,
+indirect dispatch, texture gather and multisample texture access. The
+joint GLES fixture declares GCI1 and validates its register values even
+for direct dispatch. The resource bounds preflight masks each driver feature
+on a fresh screen and checks that both context requests fail with a
+version error. Reproduce the full-profile indirect dispatch with
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --resource-bounds --timeout 10800 --public-gles31-compute-bounded-indirect
+```
+
 With `OPENGPU_ES32_VERSION=1`, Mesa 22.3.6 uses Gallium's independent
 blend enable, independent blend function and compressed/plain image copy
 capabilities. The public replay reads the indexed blend and texture format
