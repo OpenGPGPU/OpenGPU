@@ -255,20 +255,60 @@ class SampleProtocolTests(unittest.TestCase):
                       physical=lambda address, count, writable=False: address)
         dst = 8192 + 512
 
-        def check(signed):
-            return fragment_image_views(memory, memory, [(dst, dst + 256)], root, views,
-                                        robust=True, atomic=True, atomic_format=13 if signed else 14)
-
-        for signed, fmt in ((True, 13), (False, 14)):
-            for storage, view in ((fmt, fmt), (fmt, 27 - fmt), (27 - fmt, fmt), (29, 29)):
-                struct.pack_into('<2I', ram, table + 256 + 48, storage, view)
+        from itertools import product
+        for fmt, storage, view in product((13, 14, 29), repeat=3):
+            struct.pack_into('<2I', ram, table + 256 + 48, storage, view)
+            with self.subTest(expected=fmt, storage=storage, view=view):
+                def check():
+                    return fragment_image_views(memory, memory, [(dst, dst + 256)], root, views,
+                                                robust=True, atomic=True, atomic_format=fmt)
                 if storage == view == fmt:
-                    self.assertEqual(check(signed), dst)
-                    with self.assertRaisesRegex(ValueError, 'GIU1'):
-                        check(not signed)
+                    self.assertEqual(check(), dst)
                 else:
-                    with self.subTest(storage=storage, view=view), self.assertRaisesRegex(ValueError, 'GIU1'):
-                        check(signed)
+                    with self.assertRaisesRegex(ValueError, 'GIU1'):
+                        check()
+
+    def test_float_exchange_order_and_exact_bits(self):
+        from itertools import permutations
+        from native_fragment_buffer_oracle import check_float_exchanges, check_image_operations
+
+        exchange = struct.pack('<I', (23 << 26) | 0x2b)
+        load = struct.pack('<I', (9 << 26) | 0x2b)
+        program = exchange * 6 + load * 3
+        check_image_operations(program, robust=True, atomic=True, float_exchange=True)
+        for bad in (program[4:], program[:-4], program + exchange,
+                    struct.pack('<I', (23 << 26) | 0x102b) + program[4:]):
+            with self.assertRaises(ValueError):
+                check_image_operations(bad, robust=True, atomic=True, float_exchange=True)
+
+        centers = (5, 6, 9, 10)
+        output = bytearray(256)
+        for p in centers:
+            struct.pack_into('<I', output, 64 * (p // 4) + 4 * (p % 4), 0x3f820000 + 256 * p)
+        for order in permutations(centers):
+            prior = {}
+            current = 0x81010000
+            for p in order:
+                prior[p] = current
+                current = 0x3f830000 + 256 * p
+            struct.pack_into('<I', output, 0, current)
+            pixels = [(0x81010000 + 256 * p, 0, prior[p], 0x80000000) for p in centers]
+            check_float_exchanges(pixels, output)
+        for c, value in enumerate((0, 1, pixels[1][2], 0)):
+            bad = list(pixels[0])
+            bad[c] = value
+            with self.subTest(component=c), self.assertRaises(ValueError):
+                check_float_exchanges([tuple(bad), *pixels[1:]], output)
+        # An isolated cycle can have four distinct returns and a correct last word.
+        bad = pixels.copy()
+        bad[1], bad[2] = ((*pixels[i][:2], pixels[j][2], pixels[i][3]) for i, j in ((1, 2), (2, 1)))
+        with self.assertRaisesRegex(ValueError, 'disconnected'):
+            check_float_exchanges(bad, output)
+        for offset in (0, 68, 72, 132, 136):
+            output[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                check_float_exchanges(pixels, output)
+            output[offset] ^= 1
 
     def test_fragment_atomic_old_values_mips_and_increment(self):
         import struct

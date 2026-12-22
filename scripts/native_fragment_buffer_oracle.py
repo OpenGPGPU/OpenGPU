@@ -231,7 +231,7 @@ def check_atomic_mips(page):
         for y in range(width):
             row = struct.unpack_from(f'<{width}I', page, offset + 64 * y)
             require(row == tuple(seed + ((y * width + x) << 8) for x in range(width)),
-                    'wrong original R32UI mip')
+                    'wrong original atomic mip')
 
 
 def check_float_exchanges(pixels, output):
