@@ -1202,31 +1202,59 @@ static void public_bounded_pixel_read(bool es)
     assert(read_pixels);
     glClearColor(1, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 5);
-    glPixelStorei(GL_PACK_SKIP_ROWS, 1);
-    glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+    /* Independent byte offsets for two visible rows of two RGBA8 pixels. */
+    const struct {
+        GLint x, y, alignment, row_length, skip;
+        unsigned first, stride;
+    } cases[] = {
+        { 0,  0, 4, 5, 1, 24, 20},
+        {-1, -1, 4, 5, 1, 48, 20},
+        {-1, -1, 8, 0, 0, 20, 16},
+    };
+    enum { GUARD = 16, ROW_BYTES = 8 };
+    const GLubyte row[ROW_BYTES] = {255, 0, 255, 255, 255, 0, 255, 255};
+    GLubyte bytes[128], expected[sizeof(bytes)];
+    GLuint pbo;
+    glGenBuffers(1, &pbo);
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+        const GLint x = cases[i].x, y = cases[i].y;
+        const unsigned first = GUARD + cases[i].first, second = first + cases[i].stride;
+        const GLsizei end = second + ROW_BYTES - GUARD;
+        assert(second + ROW_BYTES + GUARD <= sizeof(bytes));
+        glPixelStorei(GL_PACK_ALIGNMENT, cases[i].alignment);
+        glPixelStorei(GL_PACK_ROW_LENGTH, cases[i].row_length);
+        glPixelStorei(GL_PACK_SKIP_ROWS, cases[i].skip);
+        glPixelStorei(GL_PACK_SKIP_PIXELS, cases[i].skip);
+        memset(expected, 0xa5, sizeof(expected));
+        memset(bytes, 0xa5, sizeof(bytes));
+        read_pixels(x, y, 2 - x, 2 - y, GL_RGBA, GL_UNSIGNED_BYTE, end - 1, bytes + GUARD);
+        assert(glGetError() == GL_INVALID_OPERATION && !memcmp(bytes, expected, sizeof(bytes)));
+        read_pixels(x, y, 2 - x, 2 - y, GL_RGBA, GL_UNSIGNED_BYTE, end, bytes + GUARD);
+        assert(glGetError() == GL_NO_ERROR);
+        memcpy(expected + first, row, ROW_BYTES);
+        memcpy(expected + second, row, ROW_BYTES);
+        assert(!memcmp(bytes, expected, sizeof(bytes)));
 
-    enum { GUARD = 16, STRIDE = 20, FIRST = STRIDE + 4, ROW_BYTES = 8,
-           END = FIRST + STRIDE + ROW_BYTES };
-    GLubyte bytes[GUARD + END + GUARD];
-    memset(bytes, 0xa5, sizeof(bytes));
-    read_pixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, END - 1, bytes + GUARD);
-    assert(glGetError() == GL_INVALID_OPERATION);
-    for (unsigned i = 0; i < sizeof(bytes); ++i)
-        assert(bytes[i] == 0xa5);
-
-    read_pixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, END, bytes + GUARD);
-    assert(glGetError() == GL_NO_ERROR);
-    const GLubyte texel[] = {255, 0, 255, 255};
-    for (unsigned i = 0; i < sizeof(bytes); ++i) {
-        const int offset = (int)i - GUARD - FIRST;
-        const bool pixel = offset >= 0 && offset < STRIDE + ROW_BYTES && offset % STRIDE < ROW_BYTES;
-        assert(bytes[i] == (pixel ? texel[offset % sizeof(texel)] : 0xa5));
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
+        memset(bytes, 0xa5, sizeof(bytes));
+        for (int missing = 1; missing >= 0; --missing) {
+            const GLsizei size = GUARD + end - missing;
+            glBufferData(GL_PIXEL_PACK_BUFFER, size, bytes, GL_STREAM_READ);
+            assert(glGetError() == GL_NO_ERROR);
+            read_pixels(x, y, 2 - x, 2 - y, GL_RGBA, GL_UNSIGNED_BYTE, end, (void *)(uintptr_t)GUARD);
+            assert(glGetError() == (missing ? GL_INVALID_OPERATION : GL_NO_ERROR));
+            const void *mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, size, GL_MAP_READ_BIT);
+            assert(mapped && !memcmp(mapped, missing ? bytes : expected, size));
+            assert(glUnmapBuffer(GL_PIXEL_PACK_BUFFER));
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
+    glDeleteBuffers(1, &pbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
     glPixelStorei(GL_PACK_SKIP_ROWS, 0);
     glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    assert(glGetError() == GL_NO_ERROR);
     glClearColor(0, 0, 0, 0);
     puts("Bounded pixel read preserved skipped bytes and destination guards: PASS");
 }
