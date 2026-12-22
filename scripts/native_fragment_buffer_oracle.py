@@ -103,7 +103,7 @@ def check_image_neighbors(page, binding, layers=1, *, volume=False):
                         'wrong original neighboring image level')
 
 
-def check_image_operations(program, *, robust, layered=False, atomic=False, cube=False):
+def check_image_operations(program, *, robust, layered=False, atomic=False, cube=False, combined=False):
     resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
     operations = [word >> 26 for word in resources]
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
@@ -114,21 +114,44 @@ def check_image_operations(program, *, robust, layered=False, atomic=False, cube
         return
     require(axes == ([1, 2, 3] if layered and not cube else [1, 2] if robust else []), 'wrong fragment image size axes')
     # Three source reads and one destination store, plus the missed coordinates.
-    require((operations.count(9), operations.count(10)) == ((6, 4) if cube else (5, 3) if layered else (7, 5) if robust else (4, 2)),
+    require((operations.count(9), operations.count(10)) == ((3, 1) if combined else (6, 4) if cube else (5, 3) if layered else (7, 5) if robust else (4, 2)),
             'missing fragment image load or store')
 
 
-def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False):
-    """Match the immutable GIR1 table to independently identified source GEMs."""
+OUTPUT_SEEDS = (7, 19, 43, 101)
+
+
+def combined_storage(initial, space, writable, root, views):
+    require(len(views) == 4, 'expected four linked storage blocks')
+    for slot, (view, seed) in enumerate(zip(views, OUTPUT_SEEDS)):
+        page, size = original_gem(initial, view['allocation'])
+        record = struct.unpack('<16I', space.read(root + 64 + 64 * slot, 64))
+        base = record[10]
+        require(size == 4096 and view['offset'] == 256 and view['bytes'] == 16 and not base & 63 and
+                record == (0x47534201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, slot, 1, 1, 0, base,
+                           base + 16, 0, base, base + 64, 0) and space.physical(base, 16) == page + 256 and
+                all(end <= page or start >= page + size for start, end in writable),
+                'wrong combined draw SSBO binding, permissions or extent')
+        require(initial.read(page, 320) == bytes([0xa5]) * 256 + struct.pack('<I', seed) + bytes([0xa5]) * 60,
+                'wrong combined draw SSBO data or guard')
+
+
+def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False, storage=None):
+    """Match the immutable image table to independently identified source GEMs."""
     require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
-    table = root + 64
+    version = 1 if storage is None else 2
+    table = root + (64 if storage is None else 320)
+    buffers = (0, 0, 0, 0, 0) if storage is None else (1, root + 64, 0, 0, 0)
     ident = GALLIUM_SAMPLE_IDENTITY
     require(struct.unpack('<16I', space.read(root, 64)) ==
-            (0x47495201, 64, 1, *ident, 1, 1, table, table + 1024, 0, 0, 0, 0, 0, 0),
-            'invalid GLES fragment GIR1 publication')
-    private = space.physical(root, 1088)
-    require(all(end <= private or start >= private + 1088 for start, end in writable),
+            (0x47495200 + version, 64, version, *ident, 1, 1, table, table + 1024, 0, *buffers),
+            'invalid GLES fragment image publication')
+    extent = table + 1024 - root
+    private = space.physical(root, extent)
+    require(all(end <= private or start >= private + extent for start, end in writable),
             'fragment image metadata must be private read-only memory')
+    if storage is not None:
+        combined_storage(initial, space, writable, root, storage)
     volume = target == 3
     cube = target == 2
     layers = 6 if cube else 2 if target else 1
@@ -220,7 +243,7 @@ def fragment_profile(resource_bounds, robust):
 
 
 def verify_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
-                         *, images, robust, owner_profile, target=0, atomic=False):
+                         *, images, robust, owner_profile, target=0, atomic=False, combined=False):
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
         observed_profile, 1, owner_profile=owner_profile,
         samples=1, draw_height=2, draw_width=2)
@@ -236,7 +259,7 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
         'fragment.version', 'fragment.sampleMode', 'fragment.colorMask', 'fragment.colorTypes[0]',
         'fragment.resources.version', 'fragment.resources.address', 'image.version',
         'fragment.identity.context', 'fragment.identity.pass', 'fragment.identity.generation')) ==
-        (4, 0, 1, 1, 0, 0, 1 if images else 2, *GALLIUM_SAMPLE_IDENTITY), 'wrong typed fragment resource state')
+        (4, 0, 15 if combined else 1, 1, 0, 0, 1 if images and not combined else 2, *GALLIUM_SAMPLE_IDENTITY), 'wrong typed fragment resource state')
     vertices = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
     short_buffers = robust and not images
     if short_buffers:
@@ -260,23 +283,35 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
                 'short fragment block lost its read-only X component')
     root = field(state, catalog, 'image.address')
     if images:
-        check_image_operations(programs[1], robust=robust, layered=bool(target), cube=target == 2, atomic=atomic)
+        check_image_operations(programs[1], robust=robust, layered=bool(target), cube=target == 2, atomic=atomic, combined=combined)
         result = fragment_image_views(initial, space, writable, root, description['image_views'],
-                                      robust=robust, target=target, atomic=atomic)
+                                      robust=robust, target=target, atomic=atomic,
+                                      storage=description['storage'] if combined else None)
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
-    require(len(description['colors']) == 1, 'expected one original GLES integer renderbuffer')
-    color, size = original_gem(initial, description['colors'][0])
-    color_fields = 'FRAME_IMAGE_PIXELS_COLORS_COLORS0_'
-    view = 'FRAME_IMAGE_VIEWS0_'
-    require(tuple(get(color_fields + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 26, 15, 0)
-            and tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE',
-                'WRITABLE', 'STORE')) == (2, 2, 64, 1, 1, 1) and size >= 96 and
-            public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
-            (color, color + 96) and all(initial.read(color + row, 32) == bytes(32) for row in (0, 64)),
-            'wrong original GLES RGBA32UI renderbuffer')
-    if returned is not None:
+    colors = description['colors']
+    require(len(colors) == (4 if combined else 1), 'wrong GLES integer renderbuffer count')
+    if combined:
+        allocations = colors + [v['allocation'] for v in description['storage'] + description['image_views']]
+        require(len({original_gem(initial, a)[0] for a in allocations}) == 12, 'aliased combined outputs')
+    allowed = []
+    for slot, allocation in enumerate(colors):
+        color, size = original_gem(initial, allocation)
+        color_fields = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
+        view = f'FRAME_IMAGE_VIEWS{slot}_'
+        require(field(state, catalog, f'fragment.colorTypes[{slot}]') == 1 and
+                tuple(get(color_fields + name) for name in ('ENABLED', 'FORMAT', 'CHANNELMASK', 'LOADOP')) == (1, 26, 15, 0)
+                and tuple(get(view + name) for name in ('IMAGEWIDTH', 'IMAGEHEIGHT', 'ROWPITCH', 'READABLE',
+                    'WRITABLE', 'STORE')) == (2, 2, 64, 1, 1, 1) and size >= 96 and
+                public_multisample_writable(space, writable, get(view + 'BASE'), get(view + 'LIMIT')) ==
+                (color, color + 96) and all(initial.read(color + row, 32) == bytes(32) for row in (0, 64)),
+                'wrong original GLES RGBA32UI renderbuffer')
+        allowed.extend(((color, color + 32), (color + 64, color + 96)))
+        if returned is None:
+            continue
         pixels = [struct.unpack('<4I', returned.read(color + offset, 16)) for offset in (0, 16, 64, 80)]
+        if combined:
+            pixels = [tuple(word - OUTPUT_SEEDS[slot] for word in pixel) for pixel in pixels]
         if atomic:
             check_atomic_results(pixels, returned.read(result, 256))
         elif images:
@@ -284,7 +319,6 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
         else:
             check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
                                    struct.unpack('<8I', returned.read(counter, 32)), robust=robust)
-    allowed = [(color, color + 32), (color + 64, color + 96)]
     if atomic:
         allowed.extend(((result, result + 4), (result + 204, result + 208)))
         allowed.extend((result + offset, result + offset + 8) for offset in (68, 132))
