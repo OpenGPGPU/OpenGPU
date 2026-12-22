@@ -1355,7 +1355,9 @@ int main(int argc, char **argv)
         return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-multisample-copy-draw"))
         return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-combined-outputs")) {
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-combined-outputs") ||
+                                     !strcmp(argv[1], "--gles31-combined-stores"))) {
+        combined_stores = !strcmp(argv[1], "--gles31-combined-stores");
         combined_outputs = true;
         return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false, GL_TEXTURE_2D);
     }
