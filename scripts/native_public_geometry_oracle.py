@@ -8,6 +8,7 @@ from native_joint_geometry_live_oracle import physical, verify_guards
 from native_joint_geometry_mesa_oracle import expected_image
 
 POSITIONS = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
+RANGED_OFFSETS = struct.pack('<8f', 16, 32, -44, 99, 4, 8, -11, 77)
 
 
 def vertex_line(initial, satp, draw, allocation, writable):
@@ -27,10 +28,23 @@ def vertex_line(initial, satp, draw, allocation, writable):
     return line
 
 
-def joint_uniforms(words, roots, identity, selector):
+def joint_uniform_source(initial, allocation, writable):
+    """The excluded vector must already exist in the original BO on the first draw."""
+    allocation = uint(allocation, 64)
+    require(allocation and not allocation & 4095 and
+            any(start == allocation and end == allocation + 4096 for start, end, _ in initial.ranges) and
+            all(end <= allocation or start >= allocation + 4096 for start, end in writable) and
+            initial.read(allocation, 288) == bytes(256) + RANGED_OFFSETS,
+            'wrong original ranged uniform allocation or contents')
+
+
+def joint_uniforms(words, roots, identity, selector, *, range_bytes=None):
     """Follow the three bounded GUR roots through their read-only GUB views."""
     require(selector in (0, 1) and len(set(roots)) == 3, 'missing joint selection or stage root')
-    data = struct.unpack('<8I', struct.pack('<8f', 16, 32, -47, 99, 4, 8, -12, 77))
+    require(range_bytes is None or (range_bytes in (16, 32) and selector == 1),
+            'invalid uniform range or changing selector')
+    data = (RANGED_OFFSETS[:range_bytes] if range_bytes is not None else
+            struct.pack('<8f', 16, 32, -47, 99, 4, 8, -12, 77))
     tables = []
     defaults = set()
     for stage, version, address in zip((4, 5, 3), (3, 3, 2), roots, strict=True):
@@ -49,13 +63,14 @@ def joint_uniforms(words, roots, identity, selector):
                     (0x47554200 + version, 64, version, *identity, slot, mask, start, end, 0,
                      start, (end + 63) & ~63, 0, 1, 0), f'wrong joint uniform view for stage {stage}')
             if slot == 0:
-                require(end - start == 32 and words(start, 8) == data, 'wrong indexed block contents')
+                require(end - start == len(data) and words(start, len(data) // 4) == struct.unpack(
+                    f'<{len(data) // 4}I', data), 'wrong indexed block extent or contents')
             else:
                 require(4 <= end - start <= 4096 and words(start, 1) == (selector,), 'wrong uniform selector')
     require(tables[0] == tables[1] != tables[2] and len(defaults) == 3, 'wrong joint uniform sharing')
 
 
-def public_patch(initial, regs, context, row, code, writable, allocation, *, selector=None):
+def public_patch(initial, regs, context, row, code, writable, allocation, *, selector=None, uniform_source=None):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -83,9 +98,13 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *, sel
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
+    if uniform_source is not None:
+        require(selector == 1 and row['pass'] in (1, 2), 'unexpected uniform range draw')
+        joint_uniform_source(initial, uniform_source, writable)
     if selector is not None:
         joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
-                       (context, row['pass'], row['generation']), selector)
+                       (context, row['pass'], row['generation']), selector,
+                       range_bytes=16 * row['pass'] if uniform_source is not None else None)
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):

@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import joint_uniforms, vertex_line, verify_public_patch_images
+from native_public_geometry_oracle import joint_uniform_source, joint_uniforms, vertex_line, verify_public_patch_images
 from native_joint_geometry_mesa_oracle import expected_image, mesa_records
 import native_sample_owner_oracle as oracle
 from native_sample_owner_protocol import profile_bytes
@@ -49,8 +49,8 @@ class PublicPatchTests(unittest.TestCase):
                                     base + len(values) * 4, 0, base, base + 64, 0, 1, 0]
                 records[base] = list(values)
 
-        def check(selector=1):
-            joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector)
+        def check(selector=1, range_bytes=None):
+            joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector, range_bytes=range_bytes)
 
         check()
         with self.assertRaises(ValueError):
@@ -61,6 +61,35 @@ class PublicPatchTests(unittest.TestCase):
             with self.subTest(address=address, index=index), self.assertRaises(ValueError):
                 check()
             records[address][index] ^= 1
+
+        for table in (4096, 8192):
+            records[table * 256] = list(struct.unpack('<8I', struct.pack('<8f', 16, 32, -44, 99, 4, 8, -11, 77)))
+        for size, other in ((16, 32), (32, 16)):
+            for table in (4096, 8192):
+                records[table][9] = table * 256 + size
+            check(range_bytes=size)
+            with self.assertRaises(ValueError):
+                check(0, size)
+            for table in (4096, 8192):
+                records[table][9] = table * 256 + other
+                with self.subTest(size=size, table=table), self.assertRaises(ValueError):
+                    check(range_bytes=size)
+                records[table][9] = table * 256 + size
+
+    def test_original_uniform_buffer_includes_the_excluded_vector(self):
+        ram = bytearray(4096)
+        struct.pack_into('<8f', ram, 256, 16, 32, -44, 99, 4, 8, -11, 77)
+        memory = Mock(ranges=[(8192, 12288, 0)])
+        memory.read.side_effect = lambda start, size: ram[start-8192:start-8192+size]
+        joint_uniform_source(memory, 8192, [(4096, 8192), (12288, 16384)])
+        for address, writable in ((8196, []), (4096, []), (8192, [(12287, 12288)])):
+            with self.assertRaises(ValueError):
+                joint_uniform_source(memory, address, writable)
+        for index in (255, 256, 272, 276, 280):
+            ram[index] ^= 1
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                joint_uniform_source(memory, 8192, [])
+            ram[index] ^= 1
 
     def test_vertex_fault_requires_an_in_range_original_position(self):
         ram = bytearray(16384)
