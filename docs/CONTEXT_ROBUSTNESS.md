@@ -344,11 +344,19 @@ RGBA32UI sources with a read/write R32UI image at binding 1. Each of four
 fragments issued imageAtomicAdd at X = −1 and Y = 4 separately, then
 added 3 to its own valid texel in the 4×4 mip. The bitwise OR of the
 two missed returns was zero. The valid return matched the original word.
-Only the center four words increased by 3. The protected program contained
-three image adds and three loads. The original GEM checks, Mesa readback
-of all twelve levels and cleanup passed. This draw covers independent
-unsigned adds. Contended updates and other fragment operations remain
-separate checks.
+Each center word increased by 3.
+
+The same four fragments also added 1 at (0, 0) and attempted a compare
+and swap at (3, 3). The add returned each word from 0x81010000 through
+0x81010003 once, in unrestricted order. The final word was 0x81010004.
+Each fragment offered a distinct replacement from its binding 3 texel.
+Exactly one returned the initial 0x81010f00. All three others returned
+that winner's replacement, which matched the final corner word. The
+protected program contained four image adds, one compare and swap and
+three loads. Only the four center words and two corners could change.
+The original GEM checks, Mesa readback of all twelve levels and cleanup
+passed. This checks contention within one draw on a two-CU configuration.
+It does not establish how the four fragments were distributed across CUs.
 
 The straight-line fragment storage compiler reuses a temporary component
 under register pressure only when no later instruction reads its current
