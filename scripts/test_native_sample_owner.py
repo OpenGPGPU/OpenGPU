@@ -46,6 +46,44 @@ def joint_sample_profiles(*, joint_sample_inputs=False, ordered_dither=False, fr
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_combined_draw_storage(self):
+        from unittest.mock import Mock
+        from native_fragment_buffer_oracle import combined_storage, GALLIUM_SAMPLE_IDENTITY
+
+        ram = bytearray([0xa5] * 20480)
+        views = []
+        memory = Mock(ranges=[])
+        memory.read.side_effect = lambda address, size: ram[address:address + size]
+        space = Mock()
+        space.read.side_effect = memory.read.side_effect
+        space.physical.side_effect = lambda address, size: address - 0x10000
+        root = 1024
+        for slot, seed in enumerate((7, 19, 43, 101)):
+            page = 4096 * (slot + 1)
+            memory.ranges.append((page, page + 4096, 0))
+            views.append(dict(allocation=dict(physical=page, bytes=4096), offset=256, bytes=16))
+            struct.pack_into('<I', ram, page + 256, seed)
+            base = page + 256 + 0x10000
+            struct.pack_into('<16I', ram, root + 64 * (slot + 1),
+                             0x47534201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, slot, 1, 1, 0,
+                             base, base + 16, 0, base, base + 64, 0)
+
+        combined_storage(memory, space, [], root, views)
+        for bad in (views[:-1], views[::-1], views[:3] + [views[0]]):
+            with self.assertRaises(ValueError):
+                combined_storage(memory, space, [], root, bad)
+        for slot in range(4):
+            page = 4096 * (slot + 1)
+            with self.assertRaises(ValueError):
+                combined_storage(memory, space, [(page + 256, page + 257)], root, views)
+            descriptor = root + 64 * (slot + 1)
+            for offset in (descriptor + 24, descriptor + 36, descriptor + 44, page + 255, page + 256, page + 272):
+                ram[offset] ^= 1
+                with self.subTest(offset=offset), self.assertRaises(ValueError):
+                    combined_storage(memory, space, [], root, views)
+                ram[offset] ^= 1
+
+
     def test_robust_image_coordinates_require_both_neighboring_levels_and_all_operations(self):
         from native_fragment_buffer_oracle import check_image_neighbors, check_image_operations
         import struct
@@ -67,6 +105,10 @@ class SampleProtocolTests(unittest.TestCase):
         load = struct.pack('<I', (9 << 26) | 0x2b)
         store = struct.pack('<I', (10 << 26) | 0x2b)
         check_image_operations(load * 4 + store * 2, robust=False)
+        check_image_operations(load * 3 + store, robust=False, combined=True)
+        for bad in (load * 2 + store, load * 3, load * 4 + store * 2):
+            with self.assertRaises(ValueError):
+                check_image_operations(bad, robust=False, combined=True)
         width, height = (struct.pack('<I', (27 << 26) | (axis << 12) | 0x2b) for axis in (1, 2))
         check_image_operations(load * 7 + store * 5 + width + height, robust=True)
         for invalid in (b'', width, height, width * 2, height * 2, width + height * 2):
