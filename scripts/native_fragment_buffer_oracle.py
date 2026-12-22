@@ -121,22 +121,46 @@ def check_image_operations(program, *, robust, layered=False, atomic=False, cube
 OUTPUT_SEEDS = (7, 19, 43, 101)
 
 
-def combined_storage(initial, space, writable, root, views):
+def combined_storage(initial, space, writable, root, views, *, stores=False):
+    length = 32 if stores else 16
     require(len(views) == 4, 'expected four linked storage blocks')
     for slot, (view, seed) in enumerate(zip(views, OUTPUT_SEEDS)):
         page, size = original_gem(initial, view['allocation'])
         record = struct.unpack('<16I', space.read(root + 64 + 64 * slot, 64))
         base = record[10]
-        require(size == 4096 and view['offset'] == 256 and view['bytes'] == 16 and not base & 63 and
-                record == (0x47534201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, slot, 1, 1, 0, base,
-                           base + 16, 0, base, base + 64, 0) and space.physical(base, 16) == page + 256 and
-                all(end <= page or start >= page + size for start, end in writable),
+        require(size == 4096 and view['offset'] == 256 and view['bytes'] == length and not base & 63 and
+                record == (0x47534201, 64, 1, *GALLIUM_SAMPLE_IDENTITY, slot, 1, 1, int(stores), base,
+                           base + length, 0, base, base + 64, 0),
                 'wrong combined draw SSBO binding, permissions or extent')
+        if stores:
+            require(public_multisample_writable(space, writable, base, base + length) == (page + 256, page + 288),
+                    'combined store does not target the original block')
+        else:
+            require(space.physical(base, length) == page + 256 and
+                    all(end <= page or start >= page + size for start, end in writable),
+                    'combined read-only block was replaced or granted writes')
         require(initial.read(page, 320) == bytes([0xa5]) * 256 + struct.pack('<I', seed) + bytes([0xa5]) * 60,
                 'wrong combined draw SSBO data or guard')
 
 
-def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False, storage=None):
+def combined_store_results(slot, pixels, words):
+    """Recover the independent atomic ordering of this block from its color output."""
+    seed = OUTPUT_SEEDS[slot]
+    require(len(pixels) == 4 and len(words) == 5 and words[0] == seed + 4, 'wrong combined atomic sum')
+    values = []
+    tickets = []
+    for pixel, p in zip(pixels, (5, 6, 9, 10)):
+        ticket = pixel[0] - (0x81030000 + (p << 8))
+        vector = tuple(component - ticket for component in pixel)
+        require(words[1 + ticket % 4] == vector[slot], 'indexed SSBO store does not match its color')
+        tickets.append(ticket)
+        values.append(vector)
+    require(sorted(tickets) == list(range(seed, seed + 4)), 'lost or duplicate combined atomic return')
+    return values
+
+
+def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False,
+                         storage=None, stores=False):
     """Match the immutable image table to independently identified source GEMs."""
     require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
     version = 1 if storage is None else 2
@@ -151,7 +175,7 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False,
     require(all(end <= private or start >= private + extent for start, end in writable),
             'fragment image metadata must be private read-only memory')
     if storage is not None:
-        combined_storage(initial, space, writable, root, storage)
+        combined_storage(initial, space, writable, root, storage, stores=stores)
     volume = target == 3
     cube = target == 2
     layers = 6 if cube else 2 if target else 1
@@ -243,7 +267,8 @@ def fragment_profile(resource_bounds, robust):
 
 
 def verify_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
-                         *, images, robust, owner_profile, target=0, atomic=False, combined=False):
+                         *, images, robust, owner_profile, target=0, atomic=False, combined=False, stores=False):
+    require(not stores or (combined and images and not robust), 'invalid combined store mode')
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
         observed_profile, 1, owner_profile=owner_profile,
         samples=1, draw_height=2, draw_width=2)
@@ -286,7 +311,7 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
         check_image_operations(programs[1], robust=robust, layered=bool(target), cube=target == 2, atomic=atomic, combined=combined)
         result = fragment_image_views(initial, space, writable, root, description['image_views'],
                                       robust=robust, target=target, atomic=atomic,
-                                      storage=description['storage'] if combined else None)
+                                      storage=description['storage'] if combined else None, stores=stores)
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
     colors = description['colors']
@@ -307,10 +332,15 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
                 (color, color + 96) and all(initial.read(color + row, 32) == bytes(32) for row in (0, 64)),
                 'wrong original GLES RGBA32UI renderbuffer')
         allowed.extend(((color, color + 32), (color + 64, color + 96)))
+        if stores:
+            page, _ = original_gem(initial, description['storage'][slot]['allocation'])
+            allowed.append((page + 256, page + 276))
         if returned is None:
             continue
         pixels = [struct.unpack('<4I', returned.read(color + offset, 16)) for offset in (0, 16, 64, 80)]
-        if combined:
+        if stores:
+            pixels = combined_store_results(slot, pixels, struct.unpack('<5I', returned.read(page + 256, 20)))
+        elif combined:
             pixels = [tuple(word - OUTPUT_SEEDS[slot] for word in pixel) for pixel in pixels]
         if atomic:
             check_atomic_results(pixels, returned.read(result, 256))
