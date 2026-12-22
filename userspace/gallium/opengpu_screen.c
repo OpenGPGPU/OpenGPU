@@ -271,6 +271,11 @@ static bool screen_has_es31_runtime(struct pipe_screen *screen)
         pipe_opengpu_screen_native_interleaved_multisample(native->gpu) &&
         pipe_opengpu_screen_native_texture_gather(native->gpu) &&
         screen_has_compute_runtime(native->gpu) && screen_has_es31_texture_units(screen) &&
+        pipe_opengpu_screen_compute_shared_atomics(native->gpu) &&
+        pipe_opengpu_screen_compute_storage_atomics(native->gpu) &&
+        pipe_opengpu_screen_compute_indirect(native->gpu) &&
+        pipe_opengpu_screen_compute_gather(native->gpu) &&
+        pipe_opengpu_screen_compute_multisample_textures(native->gpu) &&
         screen_has_es31_storage(screen) && screen_has_es31_work_groups(screen) &&
         !pipe_opengpu_screen_compute_limits(native->gpu, &items, &axis) && axis >= 128;
 }
