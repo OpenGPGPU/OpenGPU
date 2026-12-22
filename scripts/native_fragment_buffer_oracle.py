@@ -103,7 +103,7 @@ def check_image_neighbors(page, binding, layers=1, *, volume=False):
                         'wrong original neighboring image level')
 
 
-def check_image_operations(program, *, robust, layered=False, atomic=False, cube=False, combined=False, stores=False):
+def check_image_operations(program, *, robust, layered=False, atomic=False, float_exchange=False, cube=False, combined=False, stores=False):
     resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
     operations = [word >> 26 for word in resources]
     if combined:
@@ -113,7 +113,8 @@ def check_image_operations(program, *, robust, layered=False, atomic=False, cube
         require(storage_ops == sorted(expected * 4), 'wrong combined fragment storage operations')
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
     atomics = [(word >> 12) & 7 for word in resources if word >> 26 == 23]
-    require(sorted(atomics) == ([0, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 7] if atomic else []), 'wrong fragment image atomics')
+    expected_atomics = [0] * 6 if float_exchange else [0, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 7]
+    require(sorted(atomics) == (expected_atomics if atomic else []), 'wrong fragment image atomics')
     if atomic:
         require(not axes and operations.count(9) == 3 and 10 not in operations, 'unexpected atomic draw accesses')
         return
@@ -165,7 +166,7 @@ def combined_store_results(slot, pixels, words, *, robust=False):
     return values
 
 
-def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False, signed_atomic=False,
+def fragment_image_views(initial, space, writable, root, views, *, robust=False, target=0, atomic=False, atomic_format=14,
                          storage=None, stores=False):
     """Match the immutable image table to independently identified source GEMs."""
     require(root and root % 64 == 0 and len(views) == 4, 'missing fragment image table')
@@ -208,7 +209,7 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False,
         write = binding == 1
         record = struct.unpack('<64I', space.read(table + unit * 256, 256))
         base = record[25]
-        fmt = (13 if signed_atomic else 14) if scalar else 26
+        fmt = atomic_format if scalar else 26
         expected = (0x47495501, 256, 1, *ident, unit, 1, 1, 2, int(not write or scalar), int(write),
                     fmt, fmt, 1, 1, 1, 1, int(bool(target)), 0, target, 1, base, base + length, 0, base,
                     4, 4, 2 if volume else 1, 2 if target == 1 else 1, 64, 0,
@@ -231,6 +232,24 @@ def check_atomic_mips(page):
             row = struct.unpack_from(f'<{width}I', page, offset + 64 * y)
             require(row == tuple(seed + ((y * width + x) << 8) for x in range(width)),
                     'wrong original R32UI mip')
+
+
+def check_float_exchanges(pixels, output):
+    """Each returned corner value must identify its unique predecessor."""
+    require(len(pixels) == 4, 'expected four float exchange results')
+    successors = {}
+    for pixel, p in zip(pixels, (5, 6, 9, 10)):
+        require(pixel[:2] == (0x81010000 + 256 * p, 0) and pixel[3] == 0x80000000,
+                'wrong R32F old bits, missed exchange or negative zero')
+        require(struct.unpack_from('<I', output, 64 * (p // 4) + 4 * (p % 4))[0] == 0x3f820000 + 256 * p,
+                'wrong R32F center replacement')
+        require(pixel[2] not in successors, 'duplicate R32F predecessor')
+        successors[pixel[2]] = 0x3f830000 + 256 * p
+    current = 0x81010000
+    while current in successors:
+        current = successors.pop(current)
+    require(not successors and struct.unpack_from('<I', output)[0] == current,
+            'disconnected R32F exchanges or wrong final corner')
 
 
 def check_atomic_results(pixels, output):
@@ -290,7 +309,8 @@ def volume_color_offset(page):
 
 
 def verify_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
-                         *, images, robust, owner_profile, target=0, atomic=False, signed_atomic=False, combined=False, stores=False):
+                         *, images, robust, owner_profile, target=0, atomic=False, atomic_format=14, combined=False, stores=False):
+    float_exchange = atomic and atomic_format == 29
     require(not stores or (combined and images), 'invalid combined store mode')
     command, space, job, get, writable = public_gl_sample_job(initial, description, capture_data,
         observed_profile, 1, owner_profile=owner_profile,
@@ -332,9 +352,9 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
     root = field(state, catalog, 'image.address')
     if images:
         check_image_operations(programs[1], robust=robust and not combined, layered=bool(target),
-                               cube=target == 2, atomic=atomic, combined=combined, stores=stores)
+                               cube=target == 2, atomic=atomic, float_exchange=float_exchange, combined=combined, stores=stores)
         result = fragment_image_views(initial, space, writable, root, description['image_views'],
-                                      robust=robust, target=target, atomic=atomic, signed_atomic=signed_atomic,
+                                      robust=robust, target=target, atomic=atomic, atomic_format=atomic_format,
                                       storage=description['storage'] if combined else None, stores=stores)
     else:
         result, counter = fragment_buffer_views(initial, space, writable, root, description['buffers'], robust=robust)
@@ -368,7 +388,9 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
             pixels = combined_store_results(slot, pixels, struct.unpack('<5I', returned.read(page + 256, 20)), robust=robust)
         elif combined:
             pixels = [tuple(word - OUTPUT_SEEDS[slot] for word in pixel) for pixel in pixels]
-        if atomic:
+        if float_exchange:
+            check_float_exchanges(pixels, returned.read(result, 256))
+        elif atomic:
             check_atomic_results(pixels, returned.read(result, 256))
         elif images:
             check_fragment_image_results(pixels, returned.read(result, 256), robust=robust and not combined, layered=bool(target), cube=target == 2)
@@ -376,7 +398,9 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
             check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
                                    struct.unpack('<8I', returned.read(counter, 32)), robust=robust)
     if atomic:
-        allowed.extend(((result, result + 4), (result + 204, result + 208)))
+        allowed.append((result, result + 4))
+        if not float_exchange:
+            allowed.append((result + 204, result + 208))
         allowed.extend((result + offset, result + offset + 8) for offset in (68, 132))
     elif images:
         # Only the center 2x2 texels may change. Keep level zero and the border intact.
