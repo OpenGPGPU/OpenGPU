@@ -56,7 +56,7 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
 GLES32_FAULT_DRAWS = {
-    '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on its original context',
+    '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on both submitting and idle contexts',
     '--gles32-timeout-draw': 'expire the command watchdog during a held GLES 3.2 patch and check both contexts',
     '--gles32-vertex-fault-draw': 'inject a physical vertex read error and retry the robust patch without reset',
     '--gles32-scheduler-timeout-draw': 'expire the scheduler job during a robust GLES 3.2 patch and poll the idle context first',

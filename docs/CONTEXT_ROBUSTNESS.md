@@ -440,6 +440,15 @@ raised `GL_CONTEXT_LOST` and left its destination untouched. The
 controller checked owner retirement and acknowledged context teardown.
 The uncancelled control preserved its four cleared multisample targets.
 
+On the two-CU GSS7/GJP6 model, the submitting context consumed its
+unknown reset notification and polled again before the idle context
+became current. The idle context still returned GL_UNKNOWN_CONTEXT_RESET
+once, then GL_NO_ERROR. Both contexts raised GL_CONTEXT_LOST on ordinary
+integer queries without modifying the destination. The executor checked
+the idle VM's original empty page table, distinct ASID and acknowledged
+invalidation. The administrative and scheduler aborts share the same
+IRQ masking and completion poll sequence.
+
 The second fault case dispatched the original Linux
 `opengpu_timeout_work` callback while the same read was held. The fixture
 checked the timeout was armed before the doorbell, modeled expiry and
@@ -483,7 +492,10 @@ other invocations' levels. The redraw uses the original indexed shader.
 These checks use opt-in GLES 3.2 and do not measure product throughput.
 
 ```sh
-for mode in reset timeout geometry scheduler-timeout vertex-fault; do
+# Combined resource-bounds model
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 10800 --public-gles32-reset-draw
+for mode in timeout geometry scheduler-timeout vertex-fault; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-$mode-draw" || exit
 done
