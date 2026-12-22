@@ -291,6 +291,29 @@ python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --
   --build .artifacts/bounded-textures
 ```
 
+### Public compute image atomics
+
+Default GLES 3.1 with `GL_OES_shader_image_atomic` and explicit GLES 3.2
+with core ESSL 3.20 each dispatched two groups of four invocations on the
+dual-CU resource model. Each invocation addressed a distinct texel of two
+8×1 images. It incremented an R32UI word and passed its old bits to
+`imageAtomicExchange` on R32F. The endpoints exchanged opposite signs
+of zero. Both runs took 3,463 service cycles including the dispatch's
+memory traffic. This case checks dependent operations on disjoint pixels.
+It does not measure contention or frame rate.
+
+The host checked both image descriptors and mappings, the writable ranges
+and the original uploads. The independent memory check compared both final
+rows, all 16 SSBO words and every surrounding byte. After retirement the
+public API mapped the SSBO and checked both old values per invocation.
+Both contexts completed cleanup.
+
+```sh
+python3 -B scripts/test_compute_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles31-compute-image-atomics
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-compute-image-atomics
+```
+
 ## Linux direct-compute workgroups
 
 The driver previously rejected local products above 32 even when GCR1 reported

@@ -754,8 +754,9 @@ table always exposes `GL_OES_shader_image_atomic` at that version, so
 OpenGPU checks both image features before offering this profile. The
 preflight compiles and links a compute shader with R32UI atomic add and
 R32F exchange using the ESSL 3.10 extension and ESSL 3.20 core builtins.
-The same 3.10 shader fails compilation without the extension. This check
-does not dispatch the shader.
+The same 3.10 shader fails compilation without the extension. A separate
+[dual-CU replay](COMPUTE_RESOURCES.md#public-compute-image-atomics)
+dispatches both variants with eight texels and SSBO readback.
 
 Reproduce the full-profile indirect dispatch with
 
