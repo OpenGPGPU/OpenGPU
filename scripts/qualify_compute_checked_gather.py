@@ -36,8 +36,9 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 PUBLIC_IMAGE_MODES = ('-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
-                      '-image-bounds-array', '-image-bounds-3d')
+                      '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d')
 PUBLIC_COMPUTE_MODES = {
+    '-image-bounds-cube': 'robust image atomics on all six cube faces and invalid faces',
     '-image-bounds-array': 'robust image atomics across both array layer boundaries',
     '-image-bounds-3d': 'robust image atomics across both volume depth boundaries',
     '-image-bounds-y': 'robust R32UI and R32F atomics across both Y boundaries',
@@ -1216,7 +1217,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['shortStorage'] = suffix == '-bounded-storage'
                 description['imageAtomics'] = suffix in PUBLIC_IMAGE_MODES
                 description['imageBounds'] = suffix.startswith('-image-bounds')
-                description['imageTarget'] = {'-image-bounds-array': 1, '-image-bounds-3d': 3}.get(suffix, 0)
+                description['imageTarget'] = {'-image-bounds-array': 1, '-image-bounds-cube': 2, '-image-bounds-3d': 3}.get(suffix, 0)
                 description['imageBoundsY'] = suffix == '-image-bounds-y'
                 description['imageContention'] = suffix == '-image-contention'
                 indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
@@ -2396,6 +2397,7 @@ def main():
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',
+            '--gles31-compute-textures-image-bounds-cube', '--gles32-compute-textures-image-bounds-cube',
             '--gles31-compute-textures-image-bounds-array', '--gles32-compute-textures-image-bounds-array',
             '--gles31-compute-textures-image-bounds-3d', '--gles32-compute-textures-image-bounds-3d',
             '--gles31-compute-textures-image-bounds-y', '--gles32-compute-textures-image-bounds-y',

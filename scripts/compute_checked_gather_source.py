@@ -434,9 +434,15 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     output = description['outputPhysical']
     arg = translate(memory, satp, registers[0xd0], 15)
     target = description.get('imageTarget', 0)
-    require(target in (0, 1, 3), 'unexpected image atomic target')
-    shape = (2, 2) if target else (4, 2) if description.get('imageBoundsY') else (8, 1)
-    depth, layers = (2 if target == 3 else 1), (2 if target == 1 else 1)
+    # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
+    layouts = {
+        0: ((4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
+        1: ((2, 2), 1, 2, 0, 128),
+        2: ((1, 1), 1, 6, 0, 64),
+        3: ((2, 2), 2, 1, 128, 0),
+    }
+    require(target in layouts, 'unexpected image atomic target')
+    shape, depth, layers, slice_pitch, layer_pitch = layouts[target]
     row_count = shape[1] * depth * layers
     row_bytes = shape[0] * 4
     extent = 64 * (row_count - 1) + row_bytes
@@ -448,12 +454,13 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
+        expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack('<8I', *pixels)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
                 view[15:22] == (0, 0, 0, bool(target), 0, target, 0) and view[25] == view[22] and
-                view[26:35] == (*shape, depth, layers, 64, 0, 128 if depth == 2 else 0, 0, 128 if layers == 2 else 0) and
+                view[26:35] == (*shape, depth, layers, 64, 0, slice_pitch, 0, layer_pitch) and
                 translate(memory, satp, view[25], 15) == base and
                 translate(memory, satp, view[25] + extent - 1, 15) == base + extent - 1 and
-                b''.join(memory.read(base + 64 * y, row_bytes) for y in range(row_count)) == struct.pack('<8I', *pixels),
+                b''.join(memory.read(base + 64 * y, row_bytes) for y in range(row_count)) == expected_pixels,
                 f'wrong image atomic descriptor, mapping or original pixels for unit {unit}')
     storage = description['storageRoot']
     descriptor = words(storage, 16)
@@ -647,7 +654,9 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
     if description.get('imageAtomics'):
         counter = description['inputPhysical']
         value = description['gather']['physical']
-        if description.get('imageTarget'):
+        if description.get('imageTarget') == 2:
+            offsets = (None, 0, 64, 128, 192, 256, 320, None)
+        elif description.get('imageTarget'):
             offsets = (None, None, 4, 68, 132, 196, None, None)
         elif description.get('imageBoundsY'):
             # The second row starts after 48 bytes of untouched padding.
