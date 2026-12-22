@@ -37,11 +37,15 @@ ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
 IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, '-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
-PUBLIC_IMAGE_MODES = (*IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
+IMAGE_GROUPS = {'-image-group-x': (128, 1, 1), '-image-group-y': (1, 128, 1),
+                '-image-group-z': (1, 1, 128), '-image-group-xyz': (4, 4, 8)}
+PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
                       '-image-bounds-array-mip-plane', '-image-bounds-3d-mip-plane')
 PUBLIC_COMPUTE_MODES = {
+    **{suffix: f'full {shape} workgroup with image atomics and SSBO readback'
+       for suffix, shape in IMAGE_GROUPS.items()},
     '-image-bounds-array-mip-plane': 'robust 2D atomics on layer 1 of array mip 1',
     '-image-bounds-3d-mip-plane': 'robust 2D atomics on slice 1 of volume mip 1',
     '-image-bounds-array-mip': 'robust array layer atomics at mip 1 between guarded levels',
@@ -1347,6 +1351,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 suffix = mode.removeprefix('--gles31-compute-textures').removeprefix('--gles32-compute-textures')
                 description['shortStorage'] = suffix == '-bounded-storage'
                 description['imageAtomics'] = suffix in PUBLIC_IMAGE_MODES
+                description['imageGroup'] = IMAGE_GROUPS.get(suffix)
                 description['imageBounds'] = suffix.startswith('-image-bounds')
                 image_mode = suffix.removesuffix('-plane')
                 description['imagePlane'] = suffix.endswith('-mip-plane')
@@ -2551,6 +2556,7 @@ def main():
             '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
             '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',
             '--gles31-compute-textures-image-debug', '--gles32-compute-textures-image-debug',
+            *(f'--gles{version}-compute-textures{suffix}' for version in (31, 32) for suffix in IMAGE_GROUPS),
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',
             '--gles31-compute-textures-image-bounds-cube', '--gles32-compute-textures-image-bounds-cube',

@@ -514,6 +514,9 @@ def public_image_fault_plan(memory, description):
 
 
 def public_image_atomics_ready(memory, description, registers, writable, words):
+    full = bool(description.get('imageGroup'))
+    result_bytes = 1024 if full else 64
+    pitch = 512 if full else 64
     context = description['context']
     satp = registers[0x14c]
     root = registers[0x3e4]
@@ -531,7 +534,7 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     mip_offset = (1024 if target == 3 else 512) if level else 0
     # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
     layouts = {
-        0: ((4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
+        0: ((128, 1) if full else (4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
         1: ((2, 2), 1, 2, 0, 128),
         2: ((1, 1), 1, 1, 0, 64),
         3: ((2, 2), 2, 1, 128, 0),
@@ -540,12 +543,12 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     shape, depth, layers, slice_pitch, layer_pitch = layouts[target]
     row_count = 6 if target == 2 else shape[1] * depth * layers
     row_bytes = shape[0] * 4
-    extent = 64 * (row_count - 1) + row_bytes
+    extent = pitch * (row_count - 1) + row_bytes
     writable_rows = range(2, 4) if plane else range(row_count)
     rows = [(start, start + row_bytes) for address in images
-            for start in (address + mip_offset + 64 * y for y in writable_rows)]
+            for start in (address + mip_offset + pitch * y for y in writable_rows)]
     require(len(set((*images, output, arg))) == 4 and
-            sorted(writable) == sorted(rows + [(output, output + 64), (arg, arg + 64)]),
+            sorted(writable) == sorted(rows + [(output, output + result_bytes), (arg, arg + 64)]),
             f'unexpected image atomic writable ranges {writable} for {images}, {output}, {arg}')
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
@@ -560,14 +563,16 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
                         struct.pack('<I', sign + 0x40000000 + guard_plane), 'wrong mip 2 guard plane')
             base += mip_offset
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
-        expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack('<8I', *pixels)
+        if full:
+            pixels += tuple(range(seed + 8, seed + 128))
+        expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack(f'<{len(pixels)}I', *pixels)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
                 view[15:22] == (level, level, level, bool(target and not plane), plane, target, level) and
                 view[25] == view[22] + mip_offset and
-                view[26:35] == (*shape, depth, layers, 64, 0, slice_pitch, 0, layer_pitch) and
+                view[26:35] == (*shape, depth, layers, pitch, 0, slice_pitch, 0, layer_pitch) and
                 translate(memory, satp, view[25], 15) == base and
                 translate(memory, satp, view[25] + extent - 1, 15) == base + extent - 1 and
-                b''.join(memory.read(base + 64 * y, row_bytes) for y in range(row_count)) == expected_pixels,
+                b''.join(memory.read(base + pitch * y, row_bytes) for y in range(row_count)) == expected_pixels,
                 f'wrong image atomic descriptor, mapping or original pixels for unit {unit}')
     storage = description['storageRoot']
     descriptor = words(storage, 16)
@@ -575,8 +580,8 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     control = 0x201 if bounded else 0x101
     require((registers[0x420], registers[0x424], registers[0x430]) == (control, storage, context) and
             descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
-            descriptor[11] - descriptor[10] == 64 and translate(memory, satp, descriptor[10], 15) == output and
-            memory.read(output, 64) == (GUARD * 16 if bounded else bytes(64)), 'wrong original image atomic result buffer')
+            descriptor[11] - descriptor[10] == result_bytes and translate(memory, satp, descriptor[10], 15) == output and
+            memory.read(output, result_bytes) == (GUARD * 16 if bounded else bytes(result_bytes)), 'wrong original image atomic result buffer')
 
 
 def public_gles31_ready(memory, description, data, profile, *, flow=False, indirect=False):
@@ -604,9 +609,11 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     else:
         command, _, writable, inactive, _, registers = compute_capture(data, 0, profile)
     satp = registers[0x14c]
+    group = description.get('imageGroup')
+    geometry = [1, 1, 1, *group] if group else [2 if image_atomics else 1, 1, 1, 4, 1, 1]
     require(satp == registers[0x150] and len(inactive) == 1 and context != inactive[0][0] and
             (satp >> 22) & 511 != (inactive[0][1] >> 22) & 511 and
-            [registers[i] for i in range(0xd4, 0xe9, 4)] == [2 if image_atomics else 1, 1, 1, 4, 1, 1],
+            [registers[i] for i in range(0xd4, 0xe9, 4)] == geometry,
             'default GLES compute changed its VM or dispatch geometry')
 
     def words(va, count):
@@ -778,8 +785,8 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         elif description.get('imageBounds'):
             offsets = (None, 0, 4, 8, 20, 24, 28, None)
         else:
-            offsets = range(0, 32, 4)
-        results = bytearray(64)
+            offsets = range(0, 512 if description.get('imageGroup') else 32, 4)
+        results = bytearray(8 * len(offsets))
         changes = []
         for lane, offset in enumerate(offsets):
             if offset is not None:

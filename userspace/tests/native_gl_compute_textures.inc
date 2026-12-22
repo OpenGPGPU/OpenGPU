@@ -4,6 +4,7 @@ static struct {
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
     GLenum layered_target;
+    GLuint local[3];
     bool debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
     bool recovery, log_recovery, history;
@@ -121,12 +122,13 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
     if (request == DRM_IOCTL_OPENGPU_COMPUTE_IMAGE_RESOURCES) {
         const struct drm_opengpu_compute_image_resources *submit = argument;
         const struct drm_opengpu_compute *launch = &submit->launch;
-        const uint32_t grid[] = {2, 1, 1}, local[] = {4, 1, 1};
+        const bool full = public_compute.local[0] != 0;
+        const uint32_t grid[] = {full ? 1 : 2, 1, 1}, local[] = {4, 1, 1};
         assert(public_compute.image_atomics && rendered_compute.context &&
                launch->context_id == rendered_compute.context &&
                launch->flags == (public_compute.bounded ? OPENGPU_COMPUTE_BUFFER_BOUNDS : 0) &&
                !rendered_compute.syncobj && launch->out_syncobj &&
-               !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
+               !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, full ? public_compute.local : local, sizeof(local)) &&
                !submit->texture_count && submit->bindings[0].slot == 35 &&
                (submit->bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE));
         for (unsigned i = 0; i < 2; ++i) {
@@ -137,10 +139,10 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (!public_compute.single_plane && (volume || cube || array)) &&
                    v->offset == (public_compute.image_mip ? (volume ? 1024 : 512) : 0) &&
-                   v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == 64 &&
+                   v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == (full ? 512 : 64) &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
                    v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
-                   v->width == (cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
+                   v->width == (full ? 128 : cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
                    v->height == (!cube && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&
                    v->image_format == v->storage_format &&
                    v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
@@ -595,19 +597,25 @@ static GLuint dispatch_image_atomics(void)
                              public_compute.bounds_y ? "ivec2(1+int(i&1u),int(i>>1u)-1)" :
                              public_compute.bounded ? "ivec2(int(i)-1+2*int(i>>2u),0)" :
                              public_compute.contended ? "ivec2(3,0)" : "ivec2(int(i),0)";
+    const bool full = public_compute.local[0] != 0;
+    const GLuint small[] = {4, 1, 1};
+    const GLuint *local = full ? public_compute.local : small;
+    const char *index = full ?
+        "gl_LocalInvocationID.x+gl_WorkGroupSize.x*(gl_LocalInvocationID.y+gl_WorkGroupSize.y*gl_LocalInvocationID.z)" :
+        "gl_GlobalInvocationID.x";
     char source[1024];
     int length = snprintf(source, sizeof(source),
         "%sconst bool contended=%s;\n"
         "precision highp int; precision highp float;"
-        "layout(local_size_x=4) in;"
+        "layout(local_size_x=%u,local_size_y=%u,local_size_z=%u) in;"
         "layout(binding=0,r32ui) coherent uniform highp u%s counter;"
         "layout(binding=1,r32f) coherent uniform highp %s valueImage;"
         "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
-        "void main(){uint i=gl_GlobalInvocationID.x; %s p=%s;"
+        "void main(){uint i=%s; %s p=%s;"
         "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}",
-        version, public_compute.contended ? "true" : "false", type, type,
+        version, public_compute.contended ? "true" : "false", local[0], local[1], local[2], type, type, index,
         layered ? "ivec3" : "ivec2", coordinate);
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
@@ -616,6 +624,19 @@ static GLuint dispatch_image_atomics(void)
     GLint linked = 0;
     glGetProgramiv(program, GL_LINK_STATUS, &linked);
     assert(linked);
+    GLint linked_size[3];
+    glGetProgramiv(program, GL_COMPUTE_WORK_GROUP_SIZE, linked_size);
+    assert(glGetError() == GL_NO_ERROR);
+    for (unsigned axis = 0; axis < 3; ++axis)
+        assert(linked_size[axis] == (GLint)local[axis]);
+    if (full) {
+        gl_require_integer(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, 128);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            GLint limit = 0;
+            glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &limit);
+            assert(glGetError() == GL_NO_ERROR && limit == 128);
+        }
+    }
     glUseProgram(program);
     const PFNGLBINDIMAGETEXTUREPROC bind_image =
         (PFNGLBINDIMAGETEXTUREPROC)_glapi_get_proc_address("glBindImageTexture");
@@ -623,15 +644,15 @@ static GLuint dispatch_image_atomics(void)
     const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
     const PFNGLTEXSTORAGE3DPROC storage3d = (PFNGLTEXSTORAGE3DPROC)_glapi_get_proc_address("glTexStorage3D");
     assert(bind_image && storage && dispatch && (!public_compute.layered_target || cube || storage3d));
-    GLuint images[2], output, initial[16] = {0};
+    GLuint images[2], output, initial[256] = {0};
     if (public_compute.bounded)
         for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
             initial[i] = 0xdeadbeef;
     glGenTextures(2, images);
     for (unsigned unit = 0; unit < 2; ++unit) {
         GLenum format = unit ? GL_R32F : GL_R32UI;
-        GLuint bits[8];
-        for (unsigned i = 0; i < 8; ++i)
+        GLuint bits[128];
+        for (unsigned i = 0; i < (full ? 128 : 8); ++i)
             bits[i] = image_atomic_seed(unit, i);
         glBindTexture(target, images[unit]);
         const GLenum red = unit ? GL_RED : GL_RED_INTEGER;
@@ -657,7 +678,7 @@ static GLuint dispatch_image_atomics(void)
             }
             glTexSubImage3D(target, public_compute.image_mip, 0, 0, 0, 2, 2, 2, red, data_type, bits);
         } else {
-            const GLsizei width = public_compute.bounds_y ? 4 : 8;
+            const GLsizei width = full ? 128 : public_compute.bounds_y ? 4 : 8;
             const GLsizei height = public_compute.bounds_y ? 2 : 1;
             storage(target, 1, format, width, height);
             glTexSubImage2D(target, 0, 0, 0, width, height, red, data_type, bits);
@@ -666,14 +687,14 @@ static GLuint dispatch_image_atomics(void)
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, full ? sizeof(initial) : 64, initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
     assert(glGetError() == GL_NO_ERROR);
     if (public_compute.debug_retry || public_compute.read_fault)
         check_compute_launch_debug(dispatch, program, images, output);
     if (public_compute.read_fault || public_compute.recovery)
         return output;
-    dispatch(2, 1, 1);
+    dispatch(full ? 1 : 2, 1, 1);
     assert(glGetError() == GL_NO_ERROR);
     return output;
 }
@@ -937,8 +958,13 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             (PFNGLUNMAPBUFFERPROC)_glapi_get_proc_address("glUnmapBuffer");
         assert(map_buffer_range && unmap_buffer);
         GLuint words[16];
-        const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, sizeof(words), GL_MAP_READ_BIT);
+        const bool full = public_compute.local[0] != 0;
+        const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, full ? 1024 : sizeof(words), GL_MAP_READ_BIT);
         assert(mapped && glGetError() == GL_NO_ERROR);
+        if (full)
+            for (unsigned lane = 0; lane < 128; ++lane)
+                for (unsigned unit = 0; unit < 2; ++unit)
+                    assert(mapped[2 * lane + unit] == image_atomic_seed(unit, lane));
         memcpy(words, mapped, sizeof(words));
         const GLboolean unmapped = unmap_buffer(GL_SHADER_STORAGE_BUFFER);
         assert(unmapped);
