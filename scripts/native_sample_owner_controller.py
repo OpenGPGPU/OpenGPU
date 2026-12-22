@@ -381,7 +381,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     dither_test = public_multisample in DITHER_CASES
     resource_bounds = owner_profile == SAMPLE_JOINT_RESOURCE_PROFILE
     buffer_profile = resource_bounds or owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
-    combined = args.public_gles31_combined_outputs
+    stores = args.public_gles31_combined_stores
+    combined = args.public_gles31_combined_outputs or stores
     fragment_buffers = buffer_profile and not public_gles_textures
     require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
             'the ordered dither draw requires an explicit GSS7 profile')
@@ -668,7 +669,8 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     label = 'fragment image' if fragment_images else 'short SSBO'
                     confirmation = f'Robust GLES 3.2 {label} readback passed.'
                 else:
-                    label = 'combined output' if combined else 'image' if fragment_images else 'SSBO and counter'
+                    label = ('combined store' if stores else 'combined output' if combined else
+                             'image' if fragment_images else 'SSBO and counter')
                     confirmation = f'Default GLES 3.1 fragment {label} readback passed.'
                 require(confirmation in
                         (directory / 'bridge.log').read_text().splitlines(),
@@ -1106,6 +1108,8 @@ def main(argv=None):
     mode.add_argument('--public-gles31-sampler-array', dest='public_gles_textures', action='store_const',
                       const='3.1 dynamic sampler array',
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
+    mode.add_argument('--public-gles31-combined-stores', action='store_true',
+                      help='check per-block atomic old values and indexed stores with image and MRT output')
     mode.add_argument('--public-gles31-combined-outputs', action='store_true',
                       help='check four integer outputs with four image views and four SSBOs')
     mode.add_argument('--public-gles31-fragment-images', action='store_true',
@@ -1888,7 +1892,8 @@ def main(argv=None):
     layered = args.public_gles32_robust_image_layers or volume or cube
     atomic = args.public_gles32_robust_image_atomics
     robust_images = args.public_gles32_robust_fragment_images or layered or atomic
-    combined = args.public_gles31_combined_outputs
+    stores = args.public_gles31_combined_stores
+    combined = args.public_gles31_combined_outputs or stores
     images = args.public_gles31_fragment_images or robust_images or combined
     if robust_buffers or args.public_gles31_fragment_buffers or images:
         from native_fragment_buffer_oracle import fragment_profile, verify_fragment_draw
@@ -1898,12 +1903,13 @@ def main(argv=None):
         generation = strict_json(regular(args.executor_qualification.absolute().parent / 'generation.json'))
         profile = fragment_profile(generation.get('resource_bounds', False), robust)
         verify_case = partial(verify_fragment_draw, images=images, robust=robust, owner_profile=profile,
-                              atomic=atomic, combined=combined, target=3 if volume else 2 if cube else int(layered))
+                              atomic=atomic, combined=combined, stores=stores, target=3 if volume else 2 if cube else int(layered))
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=verify_case, fragment_images=images, robust_fragment=robust,
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
-        print('Default GLES 3.1 four images, four storage blocks and four colors: PASS' if combined else
+        print('Default GLES 3.1 four contended SSBOs, indexed stores, images and MRT: PASS' if stores else
+              'Default GLES 3.1 four images, four storage blocks and four colors: PASS' if combined else
               'Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
               'Public GLES 3.2 robust image atomic bounds, old values and cleanup: PASS' if atomic else
               'Public GLES 3.2 robust cube face bounds, dimensions and cleanup: PASS' if cube else

@@ -46,6 +46,30 @@ def joint_sample_profiles(*, joint_sample_inputs=False, ordered_dither=False, fr
 
 
 class SampleProtocolTests(unittest.TestCase):
+    def test_combined_store_results(self):
+        from itertools import permutations
+        from native_fragment_buffer_oracle import combined_store_results
+
+        vectors = [tuple(0x81000000 + (unit << 16) + (pos << 8) + c
+                         for c, unit in enumerate((3, 0, 2, 3))) for pos in (5, 6, 9, 10)]
+        for slot, seed in enumerate((7, 19, 43, 101)):
+            for tickets in permutations(range(seed, seed + 4)):
+                words = [seed + 4, 0, 0, 0, 0]
+                pixels = []
+                for ticket, vector in zip(tickets, vectors):
+                    words[1 + (ticket & 3)] = vector[slot]
+                    pixels.append(tuple(v + ticket for v in vector))
+                self.assertEqual(combined_store_results(slot, pixels, words), vectors)
+                for index in range(5):
+                    words[index] ^= 1
+                    with self.assertRaises(ValueError):
+                        combined_store_results(slot, pixels, words)
+                    words[index] ^= 1
+                # A ticket displaced by four preserves the store index but is out of range.
+                pixels[0] = tuple(v + 4 for v in pixels[0])
+                with self.assertRaisesRegex(ValueError, 'atomic return'):
+                    combined_store_results(slot, pixels, words)
+
     def test_combined_draw_storage(self):
         from unittest.mock import Mock
         from native_fragment_buffer_oracle import combined_storage, GALLIUM_SAMPLE_IDENTITY
@@ -83,6 +107,24 @@ class SampleProtocolTests(unittest.TestCase):
                     combined_storage(memory, space, [], root, views)
                 ram[offset] ^= 1
 
+
+        writable = []
+        for slot, view in enumerate(views):
+            base = view['allocation']['physical'] + 256
+            view['bytes'] = 32
+            descriptor = root + 64 * (slot + 1)
+            struct.pack_into('<I', ram, descriptor + 36, 1)
+            struct.pack_into('<I', ram, descriptor + 44, base + 0x10000 + 32)
+            writable.append((base, base + 32))
+        space.physical.side_effect = lambda address, size, *, writable: address - 0x10000 if writable else 0
+        combined_storage(memory, space, writable, root, views, stores=True)
+        for slot in range(4):
+            with self.assertRaises(ValueError):
+                combined_storage(memory, space, writable[:slot] + writable[slot+1:], root, views, stores=True)
+            ram[root + 64 * (slot + 1) + 36] = 0
+            with self.assertRaises(ValueError):
+                combined_storage(memory, space, writable, root, views, stores=True)
+            ram[root + 64 * (slot + 1) + 36] = 1
 
     def test_robust_image_coordinates_require_both_neighboring_levels_and_all_operations(self):
         from native_fragment_buffer_oracle import check_image_neighbors, check_image_operations
