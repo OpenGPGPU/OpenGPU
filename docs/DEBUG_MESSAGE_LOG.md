@@ -1,7 +1,7 @@
 # Bounded debug message log
 
 The RTL log and the [public Mesa debug log](#public-debug-log) are
-tested separately. The RTL cases cover bounded storage and filtering.
+tested separately. The RTL cases cover bounded storage, group keys and filtering.
 The public cases cover API callbacks, driver errors and scoped filters.
 
 `DebugMessageLog` is a fixed-depth circular store of debug output records.
@@ -24,12 +24,13 @@ The public cases cover API callbacks, driver errors and scoped filters.
 - A compound filter retains a record only when its severity, source and type
   each have an enabled bit in the three mask inputs. Filtered records are
   dropped silently: they neither occupy the log nor set the overflow flag,
-  even when the log is full. With the filter disabled every record is
-  retained as before.
+  even when the log is full. The optional sixteen-slot ID list applies
+  independently. Both enabled filters must pass before a record can set
+  overflow or consume a slot.
 
 ## Directed evidence
 
-`DebugMessageLogSpec` passes four cases:
+`DebugMessageLogSpec` passes five cases:
 
 - five records with distinct metadata and payloads read back in order;
 - filling the log, dropping a ninth record, holding the oldest result under
@@ -38,11 +39,12 @@ The public cases cover API callbacks, driver errors and scoped filters.
 - reset clearing count, overflow and fullness and admitting fresh records;
 - the compound severity/source/type filter, silent filtered drops when full,
   and overflow only when an accepted record cannot be stored;
-- the sixteen-entry message-ID filter list, pass-all mode, reserved ID zero and
-  silent drops without downstream backpressure.
+- two nested groups popped while the log was full, reserved ID zero,
+  filtered drops, sticky overflow, ring wrap, group reset and reuse. The
+  timestamp and group key stayed paired with each retained payload.
 
 ```sh
-sbt 'testOnly opengpu.graphics.DebugMessageLogSpec'
+sbt 'testOnly opengpu.graphics.DebugMessageLogSpec opengpu.graphics.DebugMessageEnvelopeUnitSpec opengpu.graphics.DebugMessageIdFilterUnitSpec opengpu.graphics.DebugLabelStoreSpec'
 ```
 
 ## Transport envelope
@@ -50,7 +52,15 @@ sbt 'testOnly opengpu.graphics.DebugMessageLogSpec'
 `DebugMessageEnvelopeUnit` attaches the current 64-bit timestamp and the
 current debug-group label key to each record. A record without a valid group,
 or with object type zero, carries a cleared label so consumers cannot attribute
-it to a stale object. Backpressure is forwarded unchanged. One directed case
+it to a stale object. The envelope holds the first timestamp and key while
+the producer holds a stalled message, even if the clock advances or the
+group changes. The log samples the pre-edge top of its own group stack
+and stores the envelope together in one slot. The output key identifies
+the group at insertion and does not snapshot its label text. Explicit
+reset clears the queue and label store together. The four suites above
+passed 12 tests. Host MMIO and Mesa delivery remain outside these tests.
+
+One directed case
 covers timestamp/label attachment, cleared labels, zero object type and held
 records (`DEBUG_ENVELOPE`).
 
@@ -205,7 +215,7 @@ done
 enable is low every record passes; when high, only an enabled list entry equal
 to the record ID passes. Dropped records are consumed without waiting for the
 downstream ready, so a filtered stream never stalls on a log that is not
-accepting. Entry zero is reserved and never matches, even if marked valid.
+accepting. ID zero is reserved and never matches, even if marked valid.
 One directed case covers pass-all, list matching, silent drops, downstream
 backpressure and the reserved-zero/empty-list cases (`DEBUG_ID_FILTER`).
 
