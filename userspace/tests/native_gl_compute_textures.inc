@@ -310,7 +310,7 @@ static void check_contended_images(const GLuint words[16])
 {
     for (unsigned unit = 0; unit < 2; ++unit) {
         GLuint current = image_atomic_seed(unit, 3);
-        unsigned seen = 0;
+        struct compute_launch_diagnostics seen = {0};
         for (unsigned step = 0; step < 8; ++step) {
             unsigned lane = 0;
             while (lane < 8 && words[2 * lane + unit] != current)
@@ -323,17 +323,24 @@ static void check_contended_images(const GLuint words[16])
     }
 }
 
+struct compute_launch_diagnostics {
+    unsigned count;
+    GLuint id;
+};
+
 static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *user)
 {
     if (type != GL_DEBUG_TYPE_ERROR)
         return;
-    unsigned *seen = (unsigned *)user;
+    struct compute_launch_diagnostics *seen = (void *)user;
     assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
     assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
            strstr(message, strerror(EINVAL)));
     assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
-    ++*seen;
+    assert(!seen->count || seen->id == id);
+    seen->id = id;
+    ++seen->count;
 }
 
 static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
@@ -347,7 +354,7 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
     const PFNGLPOPDEBUGGROUPPROC pop =
         (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroupKHR");
     assert(callback && control && push && pop);
-    unsigned seen = 0;
+    struct compute_launch_diagnostics seen = {0};
     glEnable(GL_DEBUG_OUTPUT);
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     callback(compute_launch_message, &seen);
@@ -356,12 +363,12 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
     for (unsigned i = 0; i < 3; ++i) {
         if (i == 1) {
             push(GL_DEBUG_SOURCE_APPLICATION, 81, -1, "mute compute");
-            control(GL_DEBUG_SOURCE_API, GL_DEBUG_TYPE_ERROR, GL_DONT_CARE, 0, NULL, GL_FALSE);
+            control(GL_DEBUG_SOURCE_API, GL_DEBUG_TYPE_ERROR, GL_DONT_CARE, 1, &seen.id, GL_FALSE);
         }
         dispatch(2, 1, 1);
         assert(glGetError() == GL_NO_ERROR && !rendered_compute.syncobj);
         assert(public_compute.rejected == i + 1 && public_compute.released == i + 1);
-        assert(seen == (i == 2 ? 2 : 1));
+        assert(seen.count == (i == 2 ? 2 : 1));
         if (i == 1)
             pop();
     }
