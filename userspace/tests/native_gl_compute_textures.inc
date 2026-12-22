@@ -6,7 +6,7 @@ static struct {
     GLenum layered_target;
     bool debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
-    bool recovery, log_recovery;
+    bool recovery, log_recovery, history;
     char retry_directory[4096];
     bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
@@ -301,9 +301,13 @@ static int public_compute_texture_wait(unsigned handle, int *result)
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
                                         public_compute.buffer, public_compute.output, 1, public_compute.flow || public_compute.recovery, public_compute.indirect);
+        if (public_compute.history && public_compute.read_fault)
+            native_compute_history_start(rendered_compute.host);
         *result = public_compute.read_fault ?
             native_compute_job_retire_failed(rendered_compute.host, public_compute.directory) :
             native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
+        if (public_compute.history && public_compute.read_fault)
+            native_compute_history_finish(rendered_compute.host);
         if (public_compute.flow || public_compute.recovery) {
             const int count = snprintf(path, sizeof(path), "%s/returned.bytes", public_compute.directory);
             assert(count > 0 && (size_t)count < sizeof(path));

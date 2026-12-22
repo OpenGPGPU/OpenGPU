@@ -434,6 +434,32 @@ def image_recovery_identity(memory, recipe, originals):
     return bindings, memory.read(recipe['codePhysical'], recipe['codeBytes'])
 
 
+def verify_fault_history(directory, held):
+    """Match the Linux snapshot to all eleven live GDF1 transactions."""
+    addresses = (0x130, 0x640, 0x644, 0x644, 0x648, 0x64c, 0x650, 0x654, 0x658, 0x65c, 0x644)
+    values = []
+    expected = {'history.snapshot'}
+    for index, address in enumerate(addresses):
+        write = int(index == 9)
+        request, response = (f'history-{index}.{suffix}' for suffix in ('request', 'response'))
+        expected.update((request, response))
+        require((directory / request).read_bytes() ==
+                struct.pack('<8s4I', b'OGGDFQ01', index, address, write, write), 'wrong GDF1 operation')
+        data = (directory / response).read_bytes()
+        require(len(data) == 20 and data[:16] == struct.pack('<8sII', b'OGGDFR01', index, address),
+                'wrong GDF1 response')
+        values.append(struct.unpack_from('<I', data, 16)[0])
+    require({p.name for p in directory.glob('history*')} == expected, 'unexpected GDF1 operation')
+    require(values[:4] == [0x640, 0x47444601, 0, 1] and values[9:] == [0, 0],
+            'GDF1 discovery, queue depth or POP mismatch')
+    require(values[4] == held['completion'] and values[5] | values[6] << 32 == held['processedBytes'],
+            'GDF1 record differs from the held command')
+    cycles = values[7] | values[8] << 32
+    require((directory / 'history.snapshot').read_bytes() == struct.pack('<8sQ', b'OGGDFS01', cycles),
+            'Linux snapshot differs from GDF1')
+    return cycles
+
+
 def public_fetch_fault_plan(recipe, originals):
     """Target one executable line after public_gles31_ready checks the captured PC translation."""
     first = uint(recipe['codePhysical'])

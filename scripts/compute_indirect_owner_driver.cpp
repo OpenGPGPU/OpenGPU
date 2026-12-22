@@ -119,10 +119,47 @@ void phase_cleanup(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,cons
         "\"pteClears\":"<<clears<<",\"shootdowns\":"<<shootdowns<<",\"publications\":"<<publications<<"}\n";
   });
 }
+// The Linux producer drives each diagnostic access. Reject any request
+// outside the expected probe or failed-completion sequence before touching AXI.
+template<class Sim>
+void history_accesses(ReplayBus<Sim> &bus,const std::filesystem::path &session,
+    std::chrono::milliseconds timeout,const ComputeHeld *held) {
+  const uint32_t addresses[]={GPU_REG_UCMD_COMPLETION_POP,GPU_REG_UCMD_FAULT_MAGIC,GPU_REG_UCMD_FAULT_STATUS,
+    GPU_REG_UCMD_FAULT_STATUS,GPU_REG_UCMD_FAULT_COMPLETION,GPU_REG_UCMD_FAULT_BYTES_LO,GPU_REG_UCMD_FAULT_BYTES_HI,
+    GPU_REG_UCMD_FAULT_TIME_LO,GPU_REG_UCMD_FAULT_TIME_HI,GPU_REG_UCMD_FAULT_POP,GPU_REG_UCMD_FAULT_STATUS};
+  uint32_t values[11]={};
+  for(unsigned i=held?3:0;i<(held?11u:3u);++i){
+    const auto stem="history-"+std::to_string(i);
+    const auto path=session/(stem+".request");
+    wait_input(path,session,timeout);
+    std::ifstream in(path,std::ios::binary);magic(in,"OGGDFQ01");
+    const uint32_t address=addresses[i],write=i==9;
+    require(read_le(in,4)==i && read_le(in,4)==address && read_le(in,4)==write &&
+      read_le(in,4)==write && in.peek()==EOF,"invalid Linux GDF1 access");
+    if(write)bus.write(address,1);
+    else values[i]=bus.read(address);
+    atomic_json(session/(stem+".response"),[&](auto &out){
+      out.write("OGGDFR01",8);write_le(out,i,4);write_le(out,address,4);write_le(out,values[i],4);
+    });
+  }
+  if(!held){
+    require(values[0]==GPU_REG_UCMD_FAULT_MAGIC && values[1]==GPU_UCMD_FAULT_MAGIC && !values[2],
+      "Linux did not discover an empty GDF1 bank");
+    return;
+  }
+  const uint64_t cycles=values[7]|(uint64_t(values[8])<<32);
+  require(values[3]==1 && values[4]==held->result.completion &&
+    (values[5]|(uint64_t(values[6])<<32))==held->result.processed_bytes &&
+    cycles>held->start_cycles && cycles<bus.cycles && !values[10],"GDF1 did not match held failure");
+  require(bus.read(GPU_REG_UCMD_COMPLETION)==held->result.completion &&
+    bus.read(GPU_REG_UCMD_STATUS)==held->result.status && bus.read(GPU_REG_IRQ)==held->result.irq,
+    "diagnostic POP disturbed command or IRQ");
+}
+
 template<class Sim,class CaptureType>
 void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const CaptureType &capture,
     const Mode &mode,const std::filesystem::path &session,const std::filesystem::path &output,
-    State &state,std::chrono::milliseconds timeout) {
+    State &state,std::chrono::milliseconds timeout,bool history=false) {
   const auto originals=Originals::read((session/"originals.bytes").string());
   originals.verify(memory,capture.command_id,mode.opcode,mode.index);
   PtePages pte=state.policy;capture.observe_contexts(memory,pte);
@@ -137,6 +174,7 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
     if(mode.status)arm_fault(agent,capture,session,timeout);
   }
   const bool failed_direct=mode.opcode==0 && mode.status==GPU_UCMD_KERNEL_EXECUTION_FAILED;
+  if(history && failed_direct)history_accesses(bus,session,timeout,nullptr);
   if(failed_direct)arm_source_fault(agent,session,timeout);
   const auto expected=mode.opcode==14?compute_indirect::completion(capture.command_id,mode.status):
     (failed_direct?GPU_UCMD_KERNEL_EXECUTION_FAILED<<11:0x8000u)|capture.command_id;
@@ -147,6 +185,8 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
     else compute_json(out,r,capture.command_id,retired,failed_direct);
   };
   atomic_json(session/"record-0.held.json",[&](auto &out){report(out,held.result,false);});
+  if(history && failed_direct)history_accesses(bus,session,timeout,&held);
+  if(history && !failed_direct)require(!bus.read(GPU_REG_UCMD_FAULT_STATUS),"retry left GDF1 records");
   wait_input(session/"record-0.retire",session,timeout);ComputeResult result;
   if constexpr(std::is_same_v<CaptureType,IndirectCapture>) {
     const auto retirement=IndirectRetirement::read((session/"record-0.retire").string());
@@ -181,7 +221,8 @@ int main(int argc,char **argv) {
       probe_compute_owner(argc,argv,sram);return 0;
     }
 #ifdef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
-    if(argc==4 && std::string(argv[1])=="--active-gles-image-recovery") {
+    const bool history=argc==4 && std::string(argv[1])=="--active-gles-image-gdf-recovery";
+    if(history || (argc==4 && std::string(argv[1])=="--active-gles-image-recovery")) {
       const std::filesystem::path output=argv[2],session=argv[3];
       Memory memory=Memory::read((session/"union.memory").string());
       Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
@@ -200,7 +241,7 @@ int main(int argc,char **argv) {
         require(context && context<512 && input.peek()==EOF,"invalid public compute context");
         const Mode mode{index,0,index?0u:GPU_UCMD_KERNEL_EXECUTION_FAILED,context,index};
         require(std::filesystem::create_directory(destination),"existing recovery destination");
-        execute(sim,agent,bus,memory,capture,mode,local,destination,state,timeout);
+        execute(sim,agent,bus,memory,capture,mode,local,destination,state,timeout,history);
       }
       sim.model->final();return 0;
     }

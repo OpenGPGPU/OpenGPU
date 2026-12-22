@@ -716,6 +716,53 @@ static struct compute_host_held_receipt rendered_compute_receipt(FILE *f, bool i
     return receipt;
 }
 
+static unsigned history_sequence;
+static uint64_t history_cycles;
+
+static uint32_t live_history_access(uint32_t address, uint32_t write, uint32_t value)
+{
+    char name[64], path[4096], *temporary;
+    unsigned sequence = history_sequence++;
+    live_require(sequence < 11, "extra GDF1 operation");
+    snprintf(name, sizeof(name), "history-%u.request", sequence);
+    live_path(path, name);
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f && fwrite("OGGDFQ01", 1, 8, f) == 8 && !native_mmio_le(f, sequence, 4) &&
+        !native_mmio_le(f, address, 4) && !native_mmio_le(f, write, 4) &&
+        !native_mmio_le(f, value, 4) && !native_mmio_close(f, path, temporary), "publish GDF1 access");
+    snprintf(name, sizeof(name), "history-%u.response", sequence);
+    f = live_wait(name);
+    live_magic(f, "OGGDFR01");
+    live_require(live_u32(f) == sequence && live_u32(f) == address, "GDF1 response identity");
+    const uint32_t result = live_u32(f);
+    live_end(f);
+    if (address == GPU_REG_UCMD_FAULT_TIME_LO)
+        history_cycles = result;
+    if (address == GPU_REG_UCMD_FAULT_TIME_HI)
+        history_cycles |= (uint64_t)result << 32;
+    return result;
+}
+
+void native_compute_history_start(struct compute_host_session *compute)
+{
+    history_sequence = 0;
+    history_cycles = 0;
+    live_require(!compute_host_history_start(compute, live_history_access) && history_sequence == 3,
+                 "Linux GDF1 discovery");
+}
+
+void native_compute_history_finish(struct compute_host_session *compute)
+{
+    uint64_t cycles;
+    live_require(history_sequence == 11 && !compute_host_history_finish(compute, &cycles) &&
+                 cycles == history_cycles, "Linux fault snapshot differs from GDF1");
+    char path[4096], *temporary;
+    live_path(path, "history.snapshot");
+    FILE *f = native_mmio_file(path, &temporary);
+    live_require(f && fwrite("OGGDFS01", 1, 8, f) == 8 && !native_mmio_le(f, cycles, 8) &&
+                 !native_mmio_close(f, path, temporary), "publish Linux GDF1 snapshot");
+}
+
 static int retire_compute_job(struct compute_host_session *compute, const char *directory, bool indirect, bool failed)
 {
     live_set_directory(directory);

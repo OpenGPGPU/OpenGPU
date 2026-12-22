@@ -30,6 +30,34 @@ def originals(command=17, opcode=14, epoch=1, objects=((1, 0x1000, bytes(8192)),
 
 
 class TransportTests(unittest.TestCase):
+    def test_gdf_history_binds_order_pop_completion_and_linux_cycle(self):
+        from compute_checked_gather_source import verify_fault_history
+        root = Path(__file__).resolve().parents[1] / '.artifacts'
+        root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gdf-', dir=root) as tmp:
+            directory = Path(tmp)
+            held = dict(completion=0x811, processedBytes=0)
+            values = [0x640, 0x47444601, 0, 1, 0x811, 0, 0, 43, 1, 0, 0]
+            addresses = [0x130, 0x640, 0x644, *range(0x644, 0x660, 4), 0x644]
+            for i, (address, value) in enumerate(zip(addresses, values, strict=True)):
+                (directory / f'history-{i}.request').write_bytes(
+                    struct.pack('<8s4I', b'OGGDFQ01', i, address, i == 9, i == 9))
+                (directory / f'history-{i}.response').write_bytes(
+                    struct.pack('<8sIII', b'OGGDFR01', i, address, value))
+            cycles = (1 << 32) + 43
+            (directory / 'history.snapshot').write_bytes(struct.pack('<8sQ', b'OGGDFS01', cycles))
+            self.assertEqual(verify_fault_history(directory, held), cycles)
+            for path in directory.iterdir():
+                data = path.read_bytes()
+                for offset in range(0, len(data), 4):
+                    with self.subTest(file=path.name, offset=offset), self.assertRaises(ValueError):
+                        path.write_bytes(data[:offset] + bytes([data[offset] ^ 1]) + data[offset+1:])
+                        verify_fault_history(directory, held)
+                path.write_bytes(data)
+            (directory / 'history-11.request').touch()
+            with self.assertRaises(ValueError):
+                verify_fault_history(directory, held)
+
     def test_fetch_fault_excludes_public_allocations_and_truncated_lines(self):
         from compute_checked_gather_source import public_fetch_fault_plan
         source = Originals(originals())
