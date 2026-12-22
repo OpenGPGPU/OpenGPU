@@ -168,10 +168,11 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);"
         "uint x=imageAtomicAdd(dst,ivec2(-1,p.y),7u);"
         "uint y=imageAtomicAdd(dst,ivec2(p.x,4),9u);"
+        "uint miss=imageAtomicCompSwap(dst,ivec2(16,0),0x81010400u,13u);"
         "uint old=imageAtomicAdd(dst,p,3u);"
         "uint ticket=imageAtomicAdd(dst,ivec2(0),1u);"
         "uint prior=imageAtomicCompSwap(dst,ivec2(3),0x81010f00u,imageLoad(a,p).r);"
-        "color=uvec4(old,x|y,ticket^(imageLoad(b,p).r|imageLoad(d,p).r),prior);}") :
+        "color=uvec4(old,x|y|miss,ticket^(imageLoad(b,p).r|imageLoad(d,p).r),prior);}") :
         layered ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp %s a;"

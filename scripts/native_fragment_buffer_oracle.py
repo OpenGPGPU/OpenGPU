@@ -108,7 +108,7 @@ def check_image_operations(program, *, robust, layered=False, atomic=False, cube
     operations = [word >> 26 for word in resources]
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
     atomics = [(word >> 12) & 7 for word in resources if word >> 26 == 23]
-    require(sorted(atomics) == ([1, 1, 1, 1, 7] if atomic else []), 'wrong fragment image atomics')
+    require(sorted(atomics) == ([1, 1, 1, 1, 7, 7] if atomic else []), 'wrong fragment image atomics')
     if atomic:
         require(not axes and operations.count(9) == 3 and 10 not in operations, 'unexpected atomic draw accesses')
         return
