@@ -73,7 +73,17 @@ def joint_uniforms(words, roots, identity, selector, *, range_bytes=None):
     return blocks[0]
 
 
-def public_patch(initial, regs, context, row, code, writable, allocation, *, selector=None, uniform_source=None, full_range=False):
+def joint_uniform_line(initial, satp, block, writable):
+    """Both vectors of the checked TCS block occupy one physical cache line."""
+    line = physical(initial, satp, block, 64, 3)
+    require(line and not line & 63 and
+            all(end <= line or start >= line + 64 for start, end in writable),
+            'joint UBO fault requires an isolated read-only line')
+    return line
+
+
+def public_patch(initial, regs, context, row, code, writable, allocation, *,
+                 selector=None, uniform_source=None, full_range=False):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -111,10 +121,7 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *, sel
         block = joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
                                (context, row['pass'], row['generation']), selector, range_bytes=size)
         if full_range:
-            block_line = physical(initial, satp, block, 64, 3)
-            require(block_line and not block_line & 63 and
-                    all(end <= block_line or start >= block_line + 64 for start, end in writable),
-                    'joint UBO fault requires an isolated read-only line')
+            block_line = joint_uniform_line(initial, satp, block, writable)
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):

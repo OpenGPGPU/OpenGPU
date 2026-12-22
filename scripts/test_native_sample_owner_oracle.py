@@ -20,7 +20,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import joint_uniform_source, joint_uniforms, vertex_line, verify_public_patch_images
+from native_public_geometry_oracle import (joint_uniform_line, joint_uniform_source, joint_uniforms,
+                                           vertex_line, verify_public_patch_images)
 from native_joint_geometry_mesa_oracle import expected_image, mesa_records
 import native_sample_owner_oracle as oracle
 from native_sample_owner_protocol import profile_bytes
@@ -50,7 +51,9 @@ class PublicPatchTests(unittest.TestCase):
                 records[base] = list(values)
 
         def check(selector=1, range_bytes=None):
-            joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector, range_bytes=range_bytes)
+            block = joint_uniforms(lambda a, n: tuple(records[a][:n]), roots, identity, selector,
+                                   range_bytes=range_bytes)
+            self.assertEqual(block, 4096 * 256)
 
         check()
         with self.assertRaises(ValueError):
@@ -90,6 +93,27 @@ class PublicPatchTests(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 joint_uniform_source(memory, 8192, [])
             ram[index] ^= 1
+
+    def test_joint_uniform_fault_uses_exact_read_only_line(self):
+        ram = bytearray(16384)
+        struct.pack_into('<I', ram, 4096, 2 << 10 | 1)
+        memory = Mock()
+        memory.read.side_effect = lambda start, size: ram[start:start + size]
+
+        def check(access=3, offset=256, writable=()):
+            struct.pack_into('<I', ram, 8192 + 16, 3 << 10 | access)
+            return joint_uniform_line(memory, 0x80400001, 16384 + offset, writable)
+
+        line = 12288 + 256
+        self.assertEqual(check(writable=((line - 64, line), (line + 64, line + 128))), line)
+        for access in (0, 7, 11):
+            with self.subTest(access=access), self.assertRaises(ValueError):
+                check(access=access)
+        with self.assertRaises(ValueError):
+            check(offset=260)
+        for byte in (line, line + 63):
+            with self.subTest(byte=byte), self.assertRaises(ValueError):
+                check(writable=((byte, byte + 1),))
 
     def test_vertex_fault_requires_an_in_range_original_position(self):
         ram = bytearray(16384)
