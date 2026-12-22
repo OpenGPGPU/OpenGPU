@@ -750,7 +750,9 @@ query result from the same capability bit as the Linux ioctl.
 The explicit ES path checks effective limits after Mesa reserves any
 SSBO slots for emulated counters. Fragment and compute each need four
 storage blocks, four image uniforms, eight counters and one counter
-buffer. Storage blocks also require Gallium's SSBO offset alignment.
+buffer. The combined limits must allow at least eight counters and four storage
+blocks. Each storage block must support 128 MiB and the required binding
+alignment must be positive and at most 256 bytes.
 The image flags require the ES typed image limits and a positive
 `PIPE_COMPUTE_CAP_IMAGES_SUPPORTED` result. The driver requires both image
 backing support and protected dimension queries (GET_PARAM 19). This check does
@@ -760,7 +762,10 @@ On the combined two-CU GSS7/GJP6 model, withholding any of the four
 capabilities above, dimension queries or SSBO alignment, reducing any of the eight limits
 by one, or removing all fragment storage caused an explicit 3.2 request
 to fail with `ST_CONTEXT_ERROR_BAD_VERSION`. The original context stayed
-current. Setting the opt-in to `0` also failed the request. Restoring
+current. Four further requests failed independently with seven combined
+counters, three combined storage blocks, a block size one byte below
+128 MiB or 512-byte binding alignment. Each kept the per-stage limits
+intact. Setting the opt-in to `0` also failed the request. Restoring
 it allowed a robust context followed by an ordinary one. With the
 variable unset the default checks passed at GLES 3.1.
 
