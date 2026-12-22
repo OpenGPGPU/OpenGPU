@@ -78,6 +78,41 @@ checks the order of group push, driver error and group pop. Mesa manages
 this API log. The RTL envelope has a separate transport test and carries
 at most 31 payload bytes per record.
 
+## Compute driver errors
+
+Gallium reports failed compute launches and memory barriers to the
+context debug callback after the private compute cleanup attempt. Each
+reporting site has its own Mesa message ID. The driver restores the
+operation's errno after the callback.
+
+The public GLES 3.1 and 3.2 replays each dispatched the same image atomic
+program five times. For the first four launches the test bridge replaced
+the first image width with zero in a copy of the ioctl request. The
+Linux validator returned EINVAL each time. Each rejected private context
+was destroyed before reporting the error. No rejected dispatch produced
+a completion fence or a GL API error.
+
+The first and third failures delivered synchronous API errors of medium
+severity. The second was filtered by the first message's ID within a
+debug group. After callback removal the fourth queued one message with
+the same ID. A read one byte short left it queued. An exact read drained
+it. The unmodified fifth submission completed on the two-CU model with
+the original GLES context, program and bindings. Both runs passed image,
+SSBO, guard and cleanup checks in 3,615 service cycles each. These are
+host-side submission errors followed by a device replay. Hardware reset
+delivery is checked [separately](CONTEXT_ROBUSTNESS.md#reset-delivery-from-a-cancelled-patch).
+
+Use the [combined compute model](COMPUTE_RESOURCES.md#public-compute-image-atomics).
+
+```sh
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-debug" || exit
+done
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --resource-bounds --public-gles32-reset-draw
+```
+
 ## Message-ID filter list
 
 `DebugMessageIdFilterUnit` holds up to sixteen 32-bit message IDs. When its

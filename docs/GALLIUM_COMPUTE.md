@@ -917,7 +917,12 @@ through actual Mesa GLSL, NIR and TGSI, then uses the real Gallium callbacks,
 state-tracker UBO/SSBO mapping, private pipe and DRM library. It does not create
 an EGL/GL context or enable `PIPE_CAP_COMPUTE`. The default TGSI runtime and
 51 compute-submission cases remain. With current cache publication, the
-callback fixture records 60 waits, including the added publication waits.
+callback fixture records 62 waits before indirect cases. In both legacy
+and byte-view modes, a barrier during a pending timeout preserves the
+private context and reports EIO through a different debug ID slot from
+launch failures. The CPU callback deliberately overwrites errno. The
+caller still observes EIO. The [public GLES replays](DEBUG_MESSAGE_LOG.md#compute-driver-errors)
+check filtering and recovery through Mesa.
 
 Each program retains 1024 default components, twelve 16KiB UBOs and four
 128MiB SSBO views. Producer and consumer use distinct uniform values. Both
