@@ -435,6 +435,8 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     arg = translate(memory, satp, registers[0xd0], 15)
     target = description.get('imageTarget', 0)
     level = int(description.get('imageMip', False))
+    plane = int(description.get('imagePlane', False))
+    require(not plane or level, 'unexpected single-plane mip')
     require(not level or target in (1, 3), 'unexpected mip target')
     mip_offset = (1024 if target == 3 else 512) if level else 0
     # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
@@ -449,8 +451,9 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     row_count = 6 if target == 2 else shape[1] * depth * layers
     row_bytes = shape[0] * 4
     extent = 64 * (row_count - 1) + row_bytes
-    rows = [(base + 64 * y, base + 64 * y + row_bytes)
-            for base in (address + mip_offset for address in images) for y in range(row_count)]
+    writable_rows = range(2, 4) if plane else range(row_count)
+    rows = [(start, start + row_bytes) for address in images
+            for start in (address + mip_offset + 64 * y for y in writable_rows)]
     require(len(set((*images, output, arg))) == 4 and
             sorted(writable) == sorted(rows + [(output, output + 64), (arg, arg + 64)]),
             f'unexpected image atomic writable ranges {writable} for {images}, {output}, {arg}')
@@ -469,7 +472,7 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack('<8I', *pixels)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
-                view[15:22] == (level, level, level, bool(target), 0, target, level) and
+                view[15:22] == (level, level, level, bool(target and not plane), plane, target, level) and
                 view[25] == view[22] + mip_offset and
                 view[26:35] == (*shape, depth, layers, 64, 0, slice_pitch, 0, layer_pitch) and
                 translate(memory, satp, view[25], 15) == base and
@@ -673,7 +676,9 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
             skip = 4 * 64 * (2 if description['imageTarget'] == 1 else 4)
             counter += skip
             value += skip
-        if description.get('imageTarget') == 2:
+        if description.get('imagePlane'):
+            offsets = (None, None, 128, 132, 192, 196, None, None)
+        elif description.get('imageTarget') == 2:
             offsets = (None, 0, 64, 128, 192, 256, 320, None)
         elif description.get('imageTarget'):
             offsets = (None, None, 4, 68, 132, 196, None, None)
