@@ -23,6 +23,8 @@ ES_CUBE_ARRAY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-cube-array.patch"
 ES_GEOMETRY_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-geometry-shader.patch"
 ES_TESSELLATION_SHADER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-tessellation-shader.patch"
 TESS_LIMITS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-tessellation-limits.patch"
+ES32_COMBINED_STORAGE_POSTIMAGE = "5b686242dd2dd4aac179afb43bf5418ee70960c5679fcc55705ab2dc0a58f010"
+JOINT_STAGE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-joint-stage.patch"
 ES32_COMBINED_STORAGE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-combined-storage.patch"
 ES32_IMAGE_SIZE_POSTIMAGE = "c1fed7f2141d5383715b2dd689c5f22da449751c40a30027f7f652f319912d94"
 ES32_IMAGE_SIZE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es32-image-size.patch"
@@ -43,6 +45,8 @@ RESET_PREIMAGE = "02d3e46eff890ae0414a02bae992d1df4b57d5c741f9eaae76ce5b893bafda
 RESET_POSTIMAGE = "c4d136f17e302822f69d12327288b87055e3d9971e3a3efac2a6b6d322890a39"
 TEXTURE_BIND_PATCH = ROOT / "scripts/patches/mesa-22.3.6-texture-bind-target.patch"
 CSO_GEOMETRY_TESS_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch"
+CSO_CALLBACK_POSTIMAGE = "cd5763a92d2613a108809a94b3179affb55aa9925678b61e0285e47bfaa1e7a7"
+CSO_JOINT_STAGE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-joint-stage.patch"
 CSO_CALLBACK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-stage-callbacks.patch"
 STAGE_LINK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-stage-link-limits.patch"
 STAGE_LINK_OBJECT = STATE_TRACKER / "st_glsl_to_ir.cpp"
@@ -61,7 +65,7 @@ TEXTURE_POSTIMAGE = "73a4dd6936a48553f4149098a39e9dbd19aa2fb9bb1045f1b7df1860384
 CSO_OBJECT = Path("src/gallium/auxiliary/cso_cache/cso_context.c")
 CSO_PREIMAGE = "14cc52ce4592e4fb86a7b1b34c3b0625a0b45cd4ff64fad3c76fc14a3419d20e"
 CSO_GEOMETRY_POSTIMAGE = "15b74079e45f1054f117bd8327df6eb1050fb24a512becaf4f885257e8e628c8"
-CSO_POSTIMAGE = "cd5763a92d2613a108809a94b3179affb55aa9925678b61e0285e47bfaa1e7a7"
+CSO_POSTIMAGE = "f8395d8d922a3998fe0afab725a0ea53342be480d76b6f06db15af90be22f2c1"
 GLES_EXTENSIONS_POSTIMAGE = "d54748cc67f34677826814333aac2e44f415073b48321e90f5f22a60a3c4aa0d"
 GLES_CONTEXT_POSTIMAGE = "a7c7c9dd336763110c1aa39777daaf8473be0adcc15f646d6a21fbba8c497b03"
 PUBLIC_BLOCKS_POSTIMAGE = "08ec2d242a18dee68d1e3fc42119d02fa05c22ca3b9f3a059d5b7d8ca9fda819"
@@ -99,7 +103,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "5b686242dd2dd4aac179afb43bf5418ee70960c5679fcc55705ab2dc0a58f010",
+        "8d40124d6ccda604a2f098e6b92671bff1ad76ea07b6a63d5bace6af6b045cb4",
     ),
 }
 PRIOR_POSTIMAGES = {
@@ -110,7 +114,7 @@ PRIOR_POSTIMAGES = {
                         DEPTH_CUBE_POSTIMAGE, ES_VERTEX_FEEDBACK_POSTIMAGE, ES_GPU_SHADER5_POSTIMAGE,
                         ES_CUBE_ARRAY_POSTIMAGE, ES_GEOMETRY_SHADER_POSTIMAGE,
                         ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_POSTIMAGE,
-                        ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
+                        ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE, ES32_COMBINED_STORAGE_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
     STAGE_QUERY_OBJECT: (STAGE_QUERY_PREIMAGE, STAGE_QUERY_POSTIMAGE, STAGE_QUERY_PATCH),
@@ -149,7 +153,7 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
     for path, (before, after, patch) in SINGLE_FILE_PATCHES.items():
         data = (mesa / path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        if digest not in (before, after) and not (path == CSO_OBJECT and digest == CSO_GEOMETRY_POSTIMAGE):
+        if digest not in (before, after) and not (path == CSO_OBJECT and digest in (CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_POSTIMAGE)):
             raise ValueError(f"unexpected Mesa source for {path}, SHA-256 {digest}")
         if digest == before:
             single_file_pending.append(patch)
@@ -210,6 +214,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, ES32_IMAGE_SIZE_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_IMAGE_SIZE_POSTIMAGE:
         apply_patch(target, ES32_COMBINED_STORAGE_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == ES32_COMBINED_STORAGE_POSTIMAGE:
+        apply_patch(target, JOINT_STAGE_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
@@ -217,6 +223,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, patch.read_text())
     if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE:
         apply_patch(target, CSO_CALLBACK_PATCH.read_text())
+    if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_CALLBACK_POSTIMAGE:
+        apply_patch(target, CSO_JOINT_STAGE_PATCH.read_text())
     for path, (_, after, _) in SINGLE_FILE_PATCHES.items():
         if hashlib.sha256((target / path).read_bytes()).hexdigest() != after:
             raise ValueError(f"Mesa postimage differs for {path}")

@@ -1,0 +1,33 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1352,10 +1352,7 @@
+    /* The compatibility profile also requires GLSLVersionCompat >= 400. */
+-   /* OpenGPU's joint geometry path implements tessellation on the
+-    * ES 3.1 profile without reporting a TCS instruction budget through
+-    * the Gallium shader param (which would downgrade the context).
+-    * Other drivers keep the core rule.
+-    */
+-   if ((screen->get_shader_param(screen, PIPE_SHADER_TESS_CTRL,
+-                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
+-        (ESSLVersion >= 310 && strcmp(screen->get_name(screen), "opengpu") == 0)) &&
++   if (screen->get_shader_param(screen, PIPE_SHADER_TESS_CTRL,
++                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 &&
++       (strcmp(screen->get_name(screen), "opengpu") ||
++        screen->get_shader_param(screen, PIPE_SHADER_TESS_EVAL,
++                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0) &&
+        (api != API_OPENGL_COMPAT || consts->GLSLVersionCompat >= 400)) {
+@@ -1365,12 +1362,5 @@
+    /* OES_geometry_shader requires instancing */
+-   /* OpenGPU's joint geometry path implements geometry shaders on the
+-    * ES 3.1 profile without reporting a GS instruction budget through
+-    * the Gallium shader param (which would downgrade the context);
+-    * ordinary-draw GS routing is enabled separately. Other drivers
+-    * keep the core rule.
+-    */
+    if ((GLSLVersion >= 400 || ESSLVersion >= 310) &&
+-       (screen->get_shader_param(screen, PIPE_SHADER_GEOMETRY,
+-                                 PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 ||
+-        (ESSLVersion >= 310 && strcmp(screen->get_name(screen), "opengpu") == 0)) &&
++       screen->get_shader_param(screen, PIPE_SHADER_GEOMETRY,
++                                PIPE_SHADER_CAP_MAX_INSTRUCTIONS) > 0 &&
+        consts->MaxGeometryShaderInvocations >= 32) {
