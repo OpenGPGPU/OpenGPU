@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from compute_checked_gather_source import check_indirect_counts, verify_flow_program, verify_offset_program, verify_public_gles31
+from compute_checked_gather_source import public_image_fault_plan, check_indirect_counts, verify_flow_program, verify_offset_program, verify_public_gles31
 from compute_owner_cases import (COMPUTE_LOOP_SCHEMAS, LOOP_BARRIER_CASE, SHARED_BARRIER_MASK_CASE,
                                  STORAGE_LOOP_CASE, STORAGE_LOOP_SCHEMA, WORKGROUP_BARRIER_CASES)
 from compute_owner_oracle import SparseMemory, expected_shared, fp32_fma_bits, verify, union_original_memory
@@ -156,6 +156,21 @@ class OracleTests(unittest.TestCase):
                     with self.subTest(address=address), SparseMemory(initial) as before, SparseMemory(returned) as after:
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
+
+    def test_public_image_fault_targets_only_original_r32ui_line(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-fault-', dir=parent) as directory:
+            path = Path(directory) / 'original'
+            memory(path, struct.pack('<8I', 0, *range(0x3f800001, 0x3f800007), 0x80000000))
+            source = dict(imageAtomics=True, inputPhysical=0x2000)
+            with SparseMemory(path) as initial:
+                self.assertEqual(public_image_fault_plan(initial, source),
+                                 struct.pack('<8sQQ', b'OGCFS001', 0x2000, 0x2040))
+                for change in (dict(inputPhysical=0x2004), dict(inputPhysical=0x2040),
+                               dict(imageTarget=1), dict(imageBounds=True), dict(imageContention=True)):
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        public_image_fault_plan(initial, dict(source, **change))
 
     def test_compute_image_atomic_old_values_and_guard_bytes(self):
         parent = ROOT / '.artifacts'

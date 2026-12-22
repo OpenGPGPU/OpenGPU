@@ -6,14 +6,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 
-from compute_checked_gather_source import public_gles31_ready, ready, verify, verify_public_gles31
+from compute_checked_gather_source import public_image_fault_plan, public_gles31_ready, ready, verify, verify_public_gles31
 from compute_indirect_draw import run_indirect_draw
 from compute_indirect_oracle import Originals
 from compute_rendered_attachment import run_attachment
@@ -1218,7 +1217,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             description = strict_json(session / 'oracle.json')
             verify_outputs = verify_compute
             indirect_command = None
-            public_image_fault = False
+            public_fault_command = None
             execution = [executor, '--active-owner', session / 'union.memory']
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
@@ -1249,13 +1248,10 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 with SparseMemory(session / 'union.memory') as initial:
                     command = public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
                                                   observed, flow=flow, indirect=indirect)
-                    public_image_fault = suffix == '-image-read-fault'
-                    if public_image_fault:
-                        first = description['inputPhysical']
-                        require(first > 0 and first % 64 == 0 and first + 64 <= 1 << 32,
-                                'unaligned public atomic image fault line')
+                    if suffix == '-image-read-fault':
+                        public_fault_command = command
                         plan = session / 'record-0.fault-plan'
-                        atomic(plan, struct.pack('<8sQQ', b'OGCFS001', first, first + 64))
+                        atomic(plan, public_image_fault_plan(initial, description))
                         inputs[plan.name] = input_digest(plan)
                         execution[1] = '--active-gles-image-read-fault'
                     if indirect:
@@ -1290,9 +1286,11 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
-                                              public_image_fault=public_image_fault,
+                                              public_fault_command=public_fault_command,
                                               verify_outputs=verify_outputs, indirect_command=indirect_command)
-        print(f"{case} passed original output, guards, retirement and cleanup in "
+        checks = ('physical image read failure, unchanged memory, EIO callback' if public_fault_command is not None
+                  else 'original output, guards')
+        print(f"{case} passed {checks}, retirement and cleanup in "
               f"{returned['serviceCycles']} service cycles.", flush=True)
     except BaseException:
         if bridge is not None and bridge.poll() is None:
