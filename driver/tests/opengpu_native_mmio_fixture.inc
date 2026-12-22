@@ -604,6 +604,8 @@ static u32 native_mmio_joint_status(const struct native_kernel_record *record)
 {
     if(record->joint_patch_status)
         return record->joint_patch_status==4 ? 4 : (NATIVE_JOINT_RANGE_FAULT_STAGE<<3)|record->joint_patch_status;
+    if(record->joint_uniform_read_fault==NATIVE_JOINT_FRAGMENT_FETCH)
+        return (NATIVE_JOINT_FRAME_FAULT_STAGE<<3)|5u;
     if(record->joint_write_fault_address || record->joint_uniform_read_fault==NATIVE_JOINT_UNIFORM_FRAGMENT)
         return (NATIVE_JOINT_FRAME_FAULT_STAGE<<3)|NATIVE_JOINT_FRAME_FAULT_STATUS;
     if(record->joint_uniform_read_fault)
@@ -614,7 +616,8 @@ static u32 native_mmio_joint_status(const struct native_kernel_record *record)
 static u32 native_mmio_joint_retired_ranges(const struct native_kernel_record *record)
 {
     if(record->joint_patch_status)return 0;
-    if(record->joint_uniform_read_fault && record->joint_uniform_read_fault!=NATIVE_JOINT_UNIFORM_FRAGMENT)
+    if(record->joint_uniform_read_fault && record->joint_uniform_read_fault!=NATIVE_JOINT_UNIFORM_FRAGMENT &&
+        record->joint_uniform_read_fault!=NATIVE_JOINT_FRAGMENT_FETCH)
         return 0;
     return record->joint_directory_count;
 }
@@ -692,7 +695,7 @@ static int native_mmio_joint_image_line(const struct opengpu_sched_job *job,u32 
 enum native_joint_replay {
     NATIVE_JOINT_RENDER,NATIVE_JOINT_WRITE_FAULT,NATIVE_JOINT_CANCEL,
     NATIVE_JOINT_UNIFORM_READ_FAULT,NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT,NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT,
-    NATIVE_JOINT_PATCH_EVALUATOR_FAULT,NATIVE_JOINT_PATCH_VERTEX_FAULT,NATIVE_JOINT_PATCH_CANCEL,
+    NATIVE_JOINT_FRAGMENT_FETCH_FAULT,NATIVE_JOINT_PATCH_EVALUATOR_FAULT,NATIVE_JOINT_PATCH_VERTEX_FAULT,NATIVE_JOINT_PATCH_CANCEL,
 };
 static int native_mmio_capture(struct native_kernel_session *s,unsigned index,const char *path,
     u64 budget,u32 hold,enum native_joint_replay replay)
@@ -713,11 +716,12 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
     switch(replay) {
     case NATIVE_JOINT_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_RANGE; break;
     case NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_VERTEX; break;
+    case NATIVE_JOINT_FRAGMENT_FETCH_FAULT: uniform_source=NATIVE_JOINT_FRAGMENT_FETCH; break;
     case NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT: uniform_source=NATIVE_JOINT_UNIFORM_FRAGMENT; break;
     default: break;
     }
     if(!geometry && (uniform_source==NATIVE_JOINT_UNIFORM_VERTEX ||
-        uniform_source==NATIVE_JOINT_UNIFORM_FRAGMENT))return -EINVAL;
+        uniform_source==NATIVE_JOINT_UNIFORM_FRAGMENT || uniform_source==NATIVE_JOINT_FRAGMENT_FETCH))return -EINVAL;
     bool legacy_joint=job->type==OPENGPU_SCHED_PROTECTED_TESSELLATION && job->joint_report;
     bool joint=geometry||legacy_joint;
     if((geometry && (job->joint_report || !job->joint_geometry_report || !s->profile->joint_geometry.available)) ||
@@ -794,6 +798,7 @@ static int native_mmio_capture(struct native_kernel_session *s,unsigned index,co
             if(fault_address)magic="OGCAP008";
             if(r->joint_source_cancel)magic="OGCAP009";
             if(uniform_source==NATIVE_JOINT_UNIFORM_RANGE)magic="OGCAP010";
+            if(uniform_source==NATIVE_JOINT_FRAGMENT_FETCH)magic="OGCAP018";
             if(uniform_source==NATIVE_JOINT_UNIFORM_FRAGMENT)magic="OGCAP011";
             if(uniform_source==NATIVE_JOINT_UNIFORM_VERTEX)magic="OGCAP012";
         } else {
@@ -865,6 +870,11 @@ int native_kernel_capture_joint_vertex_uniform_read_fault(struct native_kernel_s
     const char *path,u64 budget,u32 hold)
 {
     return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
+}
+int native_kernel_capture_joint_fragment_fetch_fault(struct native_kernel_session *s,unsigned index,
+    const char *path,u64 budget,u32 hold)
+{
+    return native_mmio_capture(s,index,path,budget,hold,NATIVE_JOINT_FRAGMENT_FETCH_FAULT);
 }
 int native_kernel_capture_joint_fragment_uniform_read_fault(struct native_kernel_session *s,unsigned index,
     const char *path,u64 budget,u32 hold)

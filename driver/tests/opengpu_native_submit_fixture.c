@@ -139,7 +139,7 @@ static struct native_kernel_profile_word native_kernel_sample_profile_word(const
 }
 enum native_joint_uniform_source {
     NATIVE_JOINT_UNIFORM_NONE, NATIVE_JOINT_UNIFORM_RANGE,
-    NATIVE_JOINT_UNIFORM_VERTEX, NATIVE_JOINT_UNIFORM_FRAGMENT,
+    NATIVE_JOINT_UNIFORM_VERTEX, NATIVE_JOINT_UNIFORM_FRAGMENT, NATIVE_JOINT_FRAGMENT_FETCH,
 };
 struct native_kernel_record {
     struct native_kernel_record *next;unsigned index;

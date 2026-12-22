@@ -798,7 +798,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     oracle/final cleanup handshake.
     """
     from native_public_geometry_oracle import public_patch, verify_public_patch_images
-    from native_joint_geometry_live_oracle import (FRAGMENT_READ_FAULT, VERTEX_READ_FAULT, capture, cleanup_checked, physical,
+    from native_joint_geometry_live_oracle import (FRAGMENT_FETCH_FAULT, VERTEX_READ_FAULT, capture, cleanup_checked, physical,
                                                     profile_words, receipt_words, retired_receipt)
     from native_joint_geometry_mesa_oracle import mesa_records, verify_geometry_continuation
     from native_sample_graphics_controller import wait_cleanup
@@ -913,7 +913,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                 uniform_source = description.pop('uniformAllocation', None) if ranged else None
                 require(not ranged or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
-                fault_mode = FRAGMENT_READ_FAULT if fragment_fetch else 'read-fault' if ubo_fault else VERTEX_READ_FAULT
+                fault_mode = FRAGMENT_FETCH_FAULT if fragment_fetch else 'read-fault' if ubo_fault else VERTEX_READ_FAULT
                 case = 'cancel' if cancel else fault_mode if inject else 'normal'
                 with SparseMemory(memory) as initial:
                     context, (row,) = mesa_records(description, initial, pixel_mask=True,
