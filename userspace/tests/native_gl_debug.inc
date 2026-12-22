@@ -313,6 +313,7 @@ static const struct {
     unsigned axis;
     uint64_t minimum;
 } compute_limits[] = {
+    {PIPE_COMPUTE_CAP_GRID_DIMENSION, 0, 3},
     {PIPE_COMPUTE_CAP_MAX_GRID_SIZE, 0, 65535},
     {PIPE_COMPUTE_CAP_MAX_GRID_SIZE, 1, 65535},
     {PIPE_COMPUTE_CAP_MAX_GRID_SIZE, 2, 65535},
@@ -323,6 +324,7 @@ static const struct {
     {PIPE_COMPUTE_CAP_MAX_LOCAL_SIZE, 0, 16384},
 };
 static unsigned compute_limit;
+static bool short_compute_reply;
 
 static int reduce_compute_limit(struct pipe_screen *screen, enum pipe_shader_ir ir,
                                 enum pipe_compute_cap cap, void *result)
@@ -338,7 +340,11 @@ static int reduce_compute_limit(struct pipe_screen *screen, enum pipe_shader_ir 
         assert(bytes >= (int)((axis + 1) * sizeof(uint64_t)));
         uint64_t *values = result;
         assert(values[axis] >= compute_limits[i].minimum);
-        values[axis] = compute_limits[i].minimum - !exact;
+        /* Keep the destination intact so a caller that ignores the byte
+         * count still sees the full native limits. */
+        if (short_compute_reply)
+            return bytes - 1;
+        values[axis] = exact ? compute_limits[i].minimum : compute_limits[i].minimum - 1;
     }
     return bytes;
 }
@@ -352,8 +358,15 @@ static void check_compute_limits(struct st_manager *manager, const struct st_con
     screen->get_compute_param = reduce_compute_limit;
     for (unsigned i = 0; i < ARRAY_SIZE(paths); ++i) {
         limited_ir = paths[i];
-        for (compute_limit = 0; compute_limit < ARRAY_SIZE(compute_limits); ++compute_limit)
+        for (compute_limit = 0; compute_limit < ARRAY_SIZE(compute_limits); ++compute_limit) {
             require_base_rejection(manager, request);
+            /* One short reply per capability, independent of vector length. */
+            if (!compute_limits[compute_limit].axis) {
+                short_compute_reply = true;
+                require_base_rejection(manager, request);
+                short_compute_reply = false;
+            }
+        }
     }
     /* At the exact minima, both versions must expose all three axes. */
     for (unsigned minor = 1; minor <= 2; ++minor) {
