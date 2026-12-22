@@ -179,6 +179,30 @@ class OracleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)
 
+    def test_compute_image_bounds_require_zero_returns_and_untouched_texels(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-bounds-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, imageBounds=True, inputPhysical=0x2000,
+                               gather=dict(physical=0x2040), outputPhysical=0x2080)
+            data = bytearray([0xa5] * 192)
+            struct.pack_into('<8I', data, 0, *range(10, 18))
+            struct.pack_into('<8I', data, 64, *range(20, 28))
+            memory(initial, data)
+            struct.pack_into('<8I', data, 0, 11, 12, 13, 13, 14, 16, 17, 18)
+            struct.pack_into('<8I', data, 64, 10, 11, 12, 23, 24, 15, 16, 17)
+            struct.pack_into('<16I', data, 128, 0, 0, 10, 20, 11, 21, 12, 22,
+                             15, 25, 16, 26, 17, 27, 0, 0)
+            memory(returned, data)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (0, 12, 16, 28, 32, 60, 76, 80, 96, 128, 132, 184, 188):
+                memory(returned, data, [(0x2000 + offset, 1)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+
     def test_compute_image_contention_requires_two_legal_histories(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
