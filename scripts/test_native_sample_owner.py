@@ -257,7 +257,7 @@ class SampleProtocolTests(unittest.TestCase):
 
         def check(signed):
             return fragment_image_views(memory, memory, [(dst, dst + 256)], root, views,
-                                        robust=True, atomic=True, signed_atomic=signed)
+                                        robust=True, atomic=True, atomic_format=13 if signed else 14)
 
         for signed, fmt in ((True, 13), (False, 14)):
             for storage, view in ((fmt, fmt), (fmt, 27 - fmt), (27 - fmt, fmt), (29, 29)):

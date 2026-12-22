@@ -1373,13 +1373,15 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-images"))
         return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false, GL_TEXTURE_2D);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles32-robust-image-atomics") ||
+        !strcmp(argv[1], "--gles32-robust-image-float-exchange") ||
         !strcmp(argv[1], "--gles32-robust-image-signed-atomics") ||
         !strcmp(argv[1], "--gles32-robust-fragment-images") ||
         !strcmp(argv[1], "--gles32-robust-image-cube") ||
         !strcmp(argv[1], "--gles32-robust-image-layers") || !strcmp(argv[1], "--gles32-robust-image-depth"))) {
         assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
-        signed_image_atomics = !strcmp(argv[1], "--gles32-robust-image-signed-atomics");
-        fragment_image_atomics = signed_image_atomics || !strcmp(argv[1], "--gles32-robust-image-atomics");
+        fragment_image_atomics = !strcmp(argv[1], "--gles32-robust-image-float-exchange") ? GL_R32F :
+            !strcmp(argv[1], "--gles32-robust-image-signed-atomics") ? GL_R32I :
+            !strcmp(argv[1], "--gles32-robust-image-atomics") ? GL_R32UI : 0;
         return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true,
                                       !strcmp(argv[1], "--gles32-robust-image-cube") ? GL_TEXTURE_CUBE_MAP :
                                       !strcmp(argv[1], "--gles32-robust-image-layers") ? GL_TEXTURE_2D_ARRAY :
