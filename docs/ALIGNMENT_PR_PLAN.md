@@ -683,7 +683,7 @@ GLES 3.1 已检查无附件帧缓冲的 256 层与四样本上限、九种层数
 完整能力下双 CU 五阶段绘制和顶点故障后的同上下文重绘通过。
 显式健壮 GLES 3.2 的[联合阶段 UBO 范围切换](CONTEXT_ROBUSTNESS.md#indexed-uniform-blocks-across-patch-stages)
 固定索引 1，在同一缓冲区上把绑定从 16 字节扩至 32 字节。另一用例保持完整绑定，将索引从 1 改为 0。两组双 CU 绘制均通过四个附件逐样本核对。
-[着色器输出总量](MOBILE_GPU_RESOURCE_LIMITS.md#combined-shader-output-admission)在默认 GLES 3.1 和显式 3.2 下通过 4 个图像、4 个存储块和 4 个颜色输出的联合链接。显式 3.2 在上限 11 和 4 时均接受恰好达到上限的程序，增加一个颜色输出即拒绝链接。上限 3 时拒绝创建上下文。
+[着色器输出总量](MOBILE_GPU_RESOURCE_LIMITS.md#combined-shader-output-admission)在默认 GLES 3.1 和显式 3.2 下通过 4 个图像、4 个存储块和 4 个颜色输出的联合链接。显式 3.2 在上限 11 和 4 时均接受恰好达到上限的程序，增加一个颜色输出即拒绝链接。上限 3 时拒绝创建上下文。默认 GLES 3.1 双 CU 在一次 2×2 绘制中同时使用上述 12 项资源，核对四个只读 SSBO、四个图像视图和四个整数颜色附件的 64 个结果字，设备内存及 API 读回通过。
 默认 GLES 3.2 还须验证对应的版本、扩展及 P13–P31 的其余合同。
 
 双 CU GSS6/GJP6 的联合发现预检中，默认 Mesa 结合图形和计算能力报告 GLES 3.1，并保留顶点和片元各 12 个 uniform blocks。默认图形专用配置报告 GLES 3.0。公开绘制已核对 API 像素读回，[计算派发](GALLIUM_COMPUTE.md#public-gles-31-compute-texture-replay)已通过 `glMapBufferRange` 核对原 SSBO 的全部 16 个输出字。
