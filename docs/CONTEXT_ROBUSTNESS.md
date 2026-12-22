@@ -355,8 +355,12 @@ remain outside this check.
 A robust GLES 3.2 draw on the two-CU GSS7/GJP6 model paired three
 RGBA32UI sources with a read/write R32UI image at binding 1. Each of four
 fragments issued imageAtomicAdd at X = −1 and Y = 4 separately, then
-added 3 to its own valid texel in the 4×4 mip. The bitwise OR of the
-two missed returns was zero. The valid return matched the original word.
+added 3 to its own valid texel in the 4×4 mip. Each fragment also attempted
+imageAtomicCompSwap at (16, 0). With a 64-byte row pitch, an unchecked
+address would reach (0, 1). The comparison matched that texel's initial
+0x81010400, so a stray swap would have written 13. The word stayed intact.
+The bitwise OR of all three missed returns was zero. The valid add
+returned the original word.
 Each center word increased by 3.
 
 The same four fragments also added 1 at (0, 0) and attempted a compare
@@ -365,7 +369,7 @@ and swap at (3, 3). The add returned each word from 0x81010000 through
 Each fragment offered a distinct replacement from its binding 3 texel.
 Exactly one returned the initial 0x81010f00. All three others returned
 that winner's replacement, which matched the final corner word. The
-protected program contained four image adds, one compare and swap and
+protected program contained four image adds, two compare-and-swap operations and
 three loads. Only the four center words and two corners could change.
 The original GEM checks, Mesa readback of all twelve levels and cleanup
 passed. This checks contention within one draw on a two-CU configuration.
