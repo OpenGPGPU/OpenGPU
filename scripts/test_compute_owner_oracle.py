@@ -257,6 +257,32 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_compute_image_cube_bounds_require_six_distinct_faces(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-cube-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, imageBounds=True, imageTarget=2, inputPhysical=0x2000,
+                               gather=dict(physical=0x2180), outputPhysical=0x2300)
+            data = bytearray([0xa5] * 832)
+            for face in range(6):
+                struct.pack_into('<I', data, face * 64, 10 + face)
+                struct.pack_into('<I', data, 384 + face * 64, 20 + face)
+            memory(initial, data)
+            for face in range(6):
+                struct.pack_into('<I', data, face * 64, 11 + face)
+                struct.pack_into('<I', data, 384 + face * 64, 10 + face)
+            struct.pack_into('<16I', data, 768, 0, 0, 10, 20, 11, 21, 12, 22,
+                             13, 23, 14, 24, 15, 25, 0, 0)
+            memory(returned, data)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (*range(0, 768, 64), *range(4, 768, 64), *range(768, 832, 4)):
+                memory(returned, data, [(0x2000 + offset, 1)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+
     def test_compute_image_contention_requires_two_legal_histories(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
