@@ -1270,6 +1270,38 @@ static void native_fragment_buffer_programs(void)
     };
     struct tgsi_token tokens[256];
     struct opengpu_native_ordinary_fragment f;
+    /* Check both signed five-bit boundaries and their immediate neighbors
+     * at the coordinate registers of the first image operation. */
+    for (unsigned outside = 0; outside < 2; ++outside) {
+        char program[384];
+        int length = snprintf(program, sizeof program,
+            "FRAG\nDCL IMAGE[3], 2D, PIPE_FORMAT_R32_UINT, WR\nDCL TEMP[0]\n"
+            "IMM[0] UINT32 {%u,%u,2,3}\n"
+            "ATOMXOR TEMP[0].x, IMAGE[3], IMM[0], IMM[0].zzzz, 2D, PIPE_FORMAT_R32_UINT\nEND\n",
+            UINT32_MAX - 15u - outside, 15u + outside);
+        assert(length > 0 && (size_t)length < sizeof program);
+        assert(tgsi_text_translate(program, tokens, 256));
+        for (unsigned v = 4; v <= 8; v += 2) {
+            assert(!opengpu_native_fragment_uniform_compile_buffers(
+                tokens, tgsi_num_tokens(tokens), v, false, 0, &f));
+            unsigned seen = 0;
+            for (unsigned j = 0; j < f.program.words; ++j) {
+                const uint32_t w = f.program.code[j];
+                if ((w & 127) == 0x2b) break;
+                const unsigned rd = (w >> 7) & 31;
+                if ((w & 127) != 0x57 || w >> 26 != 0x17 || (rd != 26 && rd != 27)) continue;
+                const unsigned src = (w >> 15) & 31;
+                assert(((w >> 12) & 7) == (outside ? 4u : 3u));
+                assert(src == (outside ? 10u : rd == 26 ? 16u : 15u));
+                if (outside) {
+                    assert(j && (f.program.code[j - 1] & 0xfffffu) == 0x513u);
+                    assert(f.program.code[j - 1] >> 20 == (rd == 26 ? 0xfefu : 16u));
+                }
+                seen |= 1u << (rd - 26);
+            }
+            assert(seen == 3);
+        }
+    }
     /* Image atomics need both read and write authority, including exchange.
      * Signed and unsigned min/max share encodings but require matching views. */
     for (unsigned op = 0; op < 10; ++op) {
