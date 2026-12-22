@@ -5,6 +5,7 @@ static struct {
     unsigned buffer, gather, output;
     GLenum layered_target;
     GLuint local[3];
+    bool shared_group;
     bool debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
     bool recovery, log_recovery, history;
@@ -582,6 +583,27 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
     glDisable(GL_DEBUG_OUTPUT);
 }
 
+/* Emit straight-line stripes so the shared address proof can cover every
+ * word, including the final peer read at byte offset 16380. */
+static void full_shared_body(char *body, size_t capacity)
+{
+    size_t used = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned stripe = 0; stripe < 32; ++stripe) {
+            const unsigned offset = stripe * 128;
+            const int n = pass ?
+                snprintf(body + used, capacity - used, "sum+=data[(i^16u)+%uu];\n", offset) :
+                snprintf(body + used, capacity - used, "data[i+%uu]=0xa1000000u+i+%uu;\n", offset, offset);
+            assert(n > 0 && (size_t)n < capacity - used);
+            used += n;
+        }
+        const int n = snprintf(body + used, capacity - used, "%s",
+                               pass ? "barrier();" : "memoryBarrierShared();barrier();uint sum=0u;");
+        assert(n > 0 && (size_t)n < capacity - used);
+        used += n;
+    }
+}
+
 static GLuint dispatch_image_atomics(void)
 {
     const char *version = public_compute.es32 ? "#version 320 es\n" :
@@ -603,7 +625,12 @@ static GLuint dispatch_image_atomics(void)
     const char *index = full ?
         "gl_LocalInvocationID.x+gl_WorkGroupSize.x*(gl_LocalInvocationID.y+gl_WorkGroupSize.y*gl_LocalInvocationID.z)" :
         "gl_GlobalInvocationID.x";
-    char source[1024];
+    char body[4096] = {0};
+    if (public_compute.shared_group) {
+        gl_require_integer(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, 16384);
+        full_shared_body(body, sizeof(body));
+    }
+    char source[sizeof(body) + 1024];
     int length = snprintf(source, sizeof(source),
         "%sconst bool contended=%s;\n"
         "precision highp int; precision highp float;"
@@ -611,12 +638,14 @@ static GLuint dispatch_image_atomics(void)
         "layout(binding=0,r32ui) coherent uniform highp u%s counter;"
         "layout(binding=1,r32f) coherent uniform highp %s valueImage;"
         "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
-        "void main(){uint i=%s; %s p=%s;"
-        "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
+        "%svoid main(){uint i=%s; %s %s p=%s;"
+        "uint old=imageAtomicAdd(counter,p,%s);"
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}",
-        version, public_compute.contended ? "true" : "false", local[0], local[1], local[2], type, type, index,
-        layered ? "ivec3" : "ivec2", coordinate);
+        version, public_compute.contended ? "true" : "false", local[0], local[1], local[2], type, type,
+        public_compute.shared_group ? "shared uint data[4096];" : "", index, body,
+        layered ? "ivec3" : "ivec2", coordinate,
+        public_compute.shared_group ? "sum" : "contended ? (1u << i) : 1u");
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
