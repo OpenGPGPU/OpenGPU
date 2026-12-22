@@ -28,13 +28,13 @@ def vertex_line(initial, satp, draw, allocation, writable):
     return line
 
 
-def joint_uniform_source(initial, allocation, writable):
-    """The excluded vector must already exist in the original BO on the first draw."""
+def joint_uniform_source(initial, allocation, writable, data=RANGED_OFFSETS):
+    """The excluded bytes must exist in the original BO before the fault."""
     allocation = uint(allocation, 64)
     require(allocation and not allocation & 4095 and
             any(start == allocation and end == allocation + 4096 for start, end, _ in initial.ranges) and
             all(end <= allocation or start >= allocation + 4096 for start, end in writable) and
-            initial.read(allocation, 288) == bytes(256) + RANGED_OFFSETS,
+            initial.read(allocation, 256 + len(data)) == bytes(256) + data,
             'wrong original ranged uniform allocation or contents')
 
 
@@ -95,6 +95,23 @@ def joint_uniform_line(initial, satp, block, writable):
     return line
 
 
+def fragment_uniform_line(initial, satp, words, address, identity, allocation, writable, programs):
+    """Check the bounded FS snapshot and isolate its physical fault line."""
+    joint_uniform_source(initial, allocation, writable, struct.pack('<4I', 19, 61, 127, 233))
+    root = words(address, 16)
+    table = root[10]
+    require(table and root == (0x47555281, 64, 0x81, *identity, 1, 1, 0, 0,
+                               table, table + 24 * 64, 0, 0, 0, 0), f'wrong fragment root {root}')
+    view = words(table, 16)
+    start = view[8]
+    require(start and not start % 256 and view == (
+        0x47554201, 64, 1, *identity, 0, 2, start, start + 12, 0, start, start + 64, 0, 1, 0),
+        f'wrong short fragment view {view}')
+    require(words(start, 3) == (19, 61, 127), 'wrong fragment snapshot contents')
+    excluded = [*writable, *programs, (allocation, allocation + 4096)]
+    return joint_uniform_line(initial, satp, start, excluded)
+
+
 def fragment_fetch_line(programs, writable):
     """The first FS instruction must occupy an isolated executable line."""
     require(len(programs) == 5, 'missing linked shader')
@@ -106,7 +123,8 @@ def fragment_fetch_line(programs, writable):
 
 
 def public_patch(initial, regs, context, row, code, writable, allocation, *,
-                 selector=None, uniform_source=None, full_range=False, selector_stage=None, fragment_fetch=False, fragment_ubo=False):
+                 selector=None, uniform_source=None, full_range=False, selector_stage=None,
+                 fragment_fetch=False, fragment_ubo=False):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -134,7 +152,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
-    require(not fragment_fetch or selector is None, 'conflicting uniform and fragment fault targets')
+    require(sum((fragment_fetch, fragment_ubo, selector is not None)) <= 1,
+            'conflicting uniform and fragment fault targets')
     target = None
     require(selector_stage is None or full_range, "selector fault requires full-range uniforms")
     require(not full_range or uniform_source is not None, 'fault retry requires the full original UBO')
@@ -151,21 +170,6 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
                       selector_line(initial, satp, blocks, selectors, selector_stage, writable))
     frame = words(job[21], 512)
     state = words(frame[292], 128)
-    if fragment_ubo:
-        identity = (context, row['pass'], row['generation'])
-        root = words(state[119], 16)
-        table = root[10]
-        require(table and root == (0x47555281, 64, 0x81, *identity, 1, 1, 0, 0,
-                                   table, table + 1536, 0, 0, 0, 0), f'wrong fragment root {root}')
-        view = words(table, 16)
-        start = view[8]
-        require(start and not start % 256 and view == (0x47554201, 64, 1, *identity, 0, 2, start,
-                start + 12, 0, start, start + 64, 0, 1, 0), f'wrong short fragment view {view}')
-        target = physical(initial, satp, start, 64, 3)
-        require(initial.read(uniform_source + 256, 16) == struct.pack('<4I', 19, 61, 127, 233)
-                and words(start, 3) == (19, 61, 127)
-                and all(b <= target or a >= target + 64 for a, b in writable),
-                'wrong fragment source or private snapshot')
     programs = []
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):
         require(0 < len(original) <= 2048 and not len(original) % 4 and not pc & 3,
@@ -173,6 +177,9 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
         start = physical(initial, satp, pc, len(original), 11)
         require(initial.read(start, len(original)) == original, 'public patch RX code differs from the linked shader')
         programs.append((start, start + len(original)))
+    if fragment_ubo:
+        target = fragment_uniform_line(initial, satp, words, state[119], (context, row['pass'], row['generation']),
+                                       uniform_source, writable, programs)
     if fragment_fetch:
         target = fragment_fetch_line(programs, writable)
     for i, image in enumerate(row['images']):
