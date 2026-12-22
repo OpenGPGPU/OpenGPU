@@ -53,7 +53,9 @@ CSO_CALLBACK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-cso-stage-callbacks.pat
 STAGE_LINK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-stage-link-limits.patch"
 STAGE_LINK_OBJECT = STATE_TRACKER / "st_glsl_to_ir.cpp"
 STAGE_LINK_PREIMAGE = "345214b32e71f6ac379bd8e2d56299c61b164a6a82242412ee594014380052df"
-STAGE_LINK_POSTIMAGE = "6437cb4df9be6bf3fd3d3d57f58aa07a5f321a4b6cf2c177cc1f583106dfd8d9"
+OUTPUT_LINK_PATCH = ROOT / "scripts/patches/mesa-22.3.6-combined-output-link.patch"
+STAGE_LINK_POSTIMAGE = "3d4a5da2df4ea57a83d09b521fc6fb31902dc774fe0f6bb6cbbe2e703c872275"
+STAGE_COMPONENTS_POSTIMAGE = "6437cb4df9be6bf3fd3d3d57f58aa07a5f321a4b6cf2c177cc1f583106dfd8d9"
 VERTEX_ARRAY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-vertex-attrib-format.patch"
 VERTEX_ARRAY_OBJECT = Path("src/mesa/main/varray.c")
 VERTEX_ARRAY_PREIMAGE = "abf843dec2ea811c52ed5030a10ffd9d9e7e8c156545648e796d2b3aca1e1a63"
@@ -109,6 +111,8 @@ SOURCES = {
     ),
 }
 PRIOR_POSTIMAGES = {
+    STAGE_LINK_OBJECT: (STAGE_COMPONENTS_POSTIMAGE,),
+    CSO_OBJECT: (CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_POSTIMAGE),
     "st_manager.c": (GLES_MANAGER_POSTIMAGE, LEGACY_MANAGER_POSTIMAGE),
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
     "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE,
@@ -156,7 +160,7 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
     for path, (before, after, patch) in SINGLE_FILE_PATCHES.items():
         data = (mesa / path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        if digest not in (before, after) and not (path == CSO_OBJECT and digest in (CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_POSTIMAGE)):
+        if digest not in (before, after, *PRIOR_POSTIMAGES.get(path, ())):
             raise ValueError(f"unexpected Mesa source for {path}, SHA-256 {digest}")
         if digest == before:
             single_file_pending.append(patch)
@@ -226,6 +230,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
     for patch in single_file_pending:
         apply_patch(target, patch.read_text())
+    if hashlib.sha256((target / STAGE_LINK_OBJECT).read_bytes()).hexdigest() == STAGE_COMPONENTS_POSTIMAGE:
+        apply_patch(target, OUTPUT_LINK_PATCH.read_text())
     if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE:
         apply_patch(target, CSO_CALLBACK_PATCH.read_text())
     if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_CALLBACK_POSTIMAGE:

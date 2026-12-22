@@ -1,0 +1,29 @@
+--- a/src/mesa/state_tracker/st_glsl_to_ir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_ir.cpp
+@@ -175,0 +176,26 @@
++
++   /* The earlier image check runs before st_link_nir synchronizes the
++    * linked output mask. Count active color locations after that step,
++    * including array elements but excluding depth and sample mask.
++    */
++   if (ret && ctx->API == API_OPENGLES2 &&
++       !strcmp(pctx->screen->get_name(pctx->screen), "opengpu")) {
++      unsigned resources = 0;
++      for (unsigned i = 0; i < MESA_SHADER_STAGES; ++i) {
++         const gl_linked_shader *sh = prog->_LinkedShaders[i];
++         if (!sh)
++            continue;
++         const shader_info &info = sh->Program->info;
++         resources += info.num_images + info.num_ssbos;
++         if (i == MESA_SHADER_FRAGMENT) {
++            resources += util_bitcount64(info.outputs_written >> FRAG_RESULT_DATA0);
++            resources += !!(info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_COLOR));
++         }
++      }
++      if (resources > ctx->Const.MaxCombinedShaderOutputResources) {
++         linker_error(prog, "Too many combined image uniforms, shader storage "
++                      "buffers and fragment outputs (%u/%u)\n", resources,
++                      ctx->Const.MaxCombinedShaderOutputResources);
++         return GL_FALSE;
++      }
++   }
