@@ -161,7 +161,9 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "uint x=imageAtomicAdd(dst,ivec2(-1,p.y),7u);"
         "uint y=imageAtomicAdd(dst,ivec2(p.x,4),9u);"
         "uint old=imageAtomicAdd(dst,p,3u);"
-        "color=uvec4(old,x|y,imageLoad(a,p).r,imageLoad(b,p).r|imageLoad(d,p).r);}") :
+        "uint ticket=imageAtomicAdd(dst,ivec2(0),1u);"
+        "uint prior=imageAtomicCompSwap(dst,ivec2(3),0x81010f00u,imageLoad(a,p).r);"
+        "color=uvec4(old,x|y,ticket^(imageLoad(b,p).r|imageLoad(d,p).r),prior);}") :
         layered ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp %s a;"
@@ -217,12 +219,19 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
         assert(glGetError() == GL_NO_ERROR);
         const unsigned source[] = {3, 0, 2, 3};
+        unsigned tickets = 0, winner = 0;
         for (unsigned i = 0; i < 4; ++i) {
             const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
             if (fragment_image_atomics) {
-                assert(pixels[i][0] == texels[1][0][p][0] && pixels[i][1] == 0 &&
-                       pixels[i][2] == texels[3][0][p][0] &&
-                       pixels[i][3] == (texels[0][0][p][0] | texels[2][0][p][0]));
+                assert(pixels[i][0] == texels[1][0][p][0] && pixels[i][1] == 0);
+                const GLuint ticket = pixels[i][2] ^ (texels[0][0][p][0] | texels[2][0][p][0]);
+                const GLuint rank = ticket - texels[1][0][0][0];
+                assert(rank < 4 && !(tickets & (1u << rank)));
+                tickets |= 1u << rank;
+                if (pixels[i][3] == texels[1][0][15][0]) {
+                    assert(!winner);
+                    winner = texels[3][0][p][0];
+                }
                 texels[1][0][p][0] += 3;
                 continue;
             }
@@ -232,6 +241,13 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                 texels[1][layers - 1][p][c] = texels[source[c]][z][p][c] + dimension;
                 assert(pixels[i][c] == texels[1][layers - 1][p][c]);
             }
+        }
+        if (fragment_image_atomics) {
+            assert(tickets == 15 && winner);
+            for (unsigned i = 0; i < 4; ++i)
+                assert(pixels[i][3] == texels[1][0][15][0] || pixels[i][3] == winner);
+            texels[1][0][0][0] += 4;
+            texels[1][0][15][0] = winner;
         }
         for (unsigned i = 0; i < 4; ++i) {
             for (unsigned level = first_level; level < end_level; ++level) {

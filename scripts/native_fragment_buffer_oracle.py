@@ -107,8 +107,8 @@ def check_image_operations(program, *, robust, layered=False, atomic=False):
     resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
     operations = [word >> 26 for word in resources]
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
-    adds = [(word >> 12) & 7 for word in resources if word >> 26 == 23]
-    require(adds == ([1, 1, 1] if atomic else []), 'wrong fragment image atomics')
+    atomics = [(word >> 12) & 7 for word in resources if word >> 26 == 23]
+    require(sorted(atomics) == ([1, 1, 1, 1, 7] if atomic else []), 'wrong fragment image atomics')
     if atomic:
         require(not axes and operations.count(9) == 3 and 10 not in operations, 'unexpected atomic draw accesses')
         return
@@ -181,11 +181,20 @@ def check_atomic_mips(page):
 
 def check_atomic_results(pixels, output):
     require(len(pixels) == 4, 'expected four atomic results')
+    tickets = []
+    winners = []
     for pixel, p in zip(pixels, (5, 6, 9, 10)):
         seed = 0x81000000 + (p << 8)
-        require(pixel == (seed + 0x10000, 0, seed + 0x30000, seed + 0x20000), 'wrong atomic old value or source')
+        require(pixel[:2] == (seed + 0x10000, 0), 'wrong atomic old value or source')
+        tickets.append(pixel[2] ^ (seed + 0x20000))
+        if pixel[3] == 0x81010f00:
+            winners.append(seed + 0x30000)
         require(struct.unpack_from('<I', output, 64 * (p // 4) + 4 * (p % 4))[0] == seed + 0x10000 + 3,
                 'wrong atomic increment')
+    require(sorted(tickets) == list(range(0x81010000, 0x81010004)) and
+            struct.unpack_from('<I', output)[0] == 0x81010004, 'lost or duplicate contended add')
+    require(len(winners) == 1 and all(pixel[3] in (0x81010f00, winners[0]) for pixel in pixels) and
+            struct.unpack_from('<I', output, 204)[0] == winners[0], 'inconsistent compare-and-swap winner')
 
 
 def check_fragment_image_results(pixels, output, *, robust=False, layered=False):
@@ -281,6 +290,7 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
                                    struct.unpack('<8I', returned.read(counter, 32)), robust=robust)
     allowed = [(color, color + 32), (color + 64, color + 96)]
     if atomic:
+        allowed.extend(((result, result + 4), (result + 204, result + 208)))
         allowed.extend((result + offset, result + offset + 8) for offset in (68, 132))
     elif images:
         # Only the center 2x2 texels may change. Keep level zero and the border intact.

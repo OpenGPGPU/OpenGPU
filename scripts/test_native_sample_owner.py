@@ -111,14 +111,18 @@ class SampleProtocolTests(unittest.TestCase):
                 check_atomic_mips(page)
             page[offset] ^= 1
         program = struct.pack('<II', (23 << 26) | 0x102b, (9 << 26) | 0x2b) * 3
+        program += struct.pack('<II', (23 << 26) | 0x102b, (23 << 26) | 0x702b)
         check_image_operations(program, robust=True, atomic=True)
         with self.assertRaises(ValueError):
             check_image_operations(program[4:], robust=True, atomic=True)
         pixels = []
         output = page[512:768]
-        for p in (5, 6, 9, 10):
+        struct.pack_into('<I', output, 0, 0x81010004)
+        struct.pack_into('<I', output, 204, 0x81030900)
+        for p, rank in zip((5, 6, 9, 10), (2, 1, 3, 0)):
             old = 0x81010000 + p * 256
-            pixels.append((old, 0, old + 0x20000, old + 0x10000))
+            pixels.append((old, 0, (old + 0x10000) ^ (0x81010000 + rank),
+                           0x81010f00 if p == 9 else 0x81030900))
             struct.pack_into('<I', output, (p // 4) * 64 + (p % 4) * 4, old + 3)
         check_atomic_results(pixels, output)
         for c in range(4):
@@ -126,9 +130,16 @@ class SampleProtocolTests(unittest.TestCase):
             wrong[c] ^= 1
             with self.assertRaises(ValueError):
                 check_atomic_results([tuple(wrong), *pixels[1:]], output)
-        output[136] ^= 1
-        with self.assertRaises(ValueError):
-            check_atomic_results(pixels, output)
+        for offset in (0, 136, 204):
+            output[offset] ^= 1
+            with self.assertRaises(ValueError):
+                check_atomic_results(pixels, output)
+            output[offset] ^= 1
+        for index, prior in ((0, 0x81010f00), (2, 0x81030900)):
+            wrong = list(pixels)
+            wrong[index] = (*wrong[index][:3], prior)
+            with self.assertRaises(ValueError):
+                check_atomic_results(wrong, output)
 
     def test_array_image_layer_selection_dimensions_and_mip_guards(self):
         from native_fragment_buffer_oracle import (check_image_neighbors, check_image_operations,
