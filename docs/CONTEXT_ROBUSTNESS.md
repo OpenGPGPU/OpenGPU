@@ -336,8 +336,19 @@ Gallium selects a single 3D color slice by the chosen mip's plane count.
 The surface callback accepted the last valid slice at depths 5, 2 and 1
 and rejected the next slice, ranges spanning two slices, multisampling
 and missing render-target permission. This covers single-sample RGBA32UI
-image operations and color readback. Image atomics, cube targets and
-drawing directly into a volume slice need separate device checks.
+image operations and color readback. Cube targets and drawing directly
+into a volume slice need separate device checks.
+
+A robust GLES 3.2 draw on the two-CU GSS7/GJP6 model paired three
+RGBA32UI sources with a read/write R32UI image at binding 1. Each of four
+fragments issued imageAtomicAdd at X = −1 and Y = 4 separately, then
+added 3 to its own valid texel in the 4×4 mip. The bitwise OR of the
+two missed returns was zero. The valid return matched the original word.
+Only the center four words increased by 3. The protected program contained
+three image adds and three loads. The original GEM checks, Mesa readback
+of all twelve levels and cleanup passed. This draw covers independent
+unsigned adds. Contended updates and other fragment operations remain
+separate checks.
 
 The straight-line fragment storage compiler reuses a temporary component
 under register pressure only when no later instruction reads its current
@@ -366,7 +377,7 @@ python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/gra
 python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_gallium_transfers.py
-for mode in layers depth; do
+for mode in layers depth atomics; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-robust-image-$mode" || exit
 done
