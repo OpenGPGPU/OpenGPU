@@ -246,8 +246,10 @@ static bool screen_has_es31_work_groups(struct pipe_screen *screen)
     if (!screen->get_compute_param)
         return false;
     for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
-        uint64_t grid[3] = {0}, block[3] = {0}, threads = 0, shared = 0;
-        if (screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_GRID_SIZE, grid) != sizeof(grid) ||
+        uint64_t dimensions = 0, grid[3] = {0}, block[3] = {0}, threads = 0, shared = 0;
+        if (screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_GRID_DIMENSION,
+                                      &dimensions) != sizeof(dimensions) || dimensions != 3 ||
+            screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_GRID_SIZE, grid) != sizeof(grid) ||
             screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_BLOCK_SIZE, block) != sizeof(block) ||
             screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_THREADS_PER_BLOCK, &threads) != sizeof(threads) ||
             screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_LOCAL_SIZE, &shared) != sizeof(shared) ||
