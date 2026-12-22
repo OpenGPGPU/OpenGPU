@@ -817,8 +817,17 @@ four images, four blocks and three colors at 11 and rejected a fourth color.
 At 4 it accepted one image, one block and two colors and rejected a third
 color. Each rejected link reported the combined resource error. A limit of
 3 rejected context creation with BAD_VERSION and preserved the original
-context. These are link and discovery checks. Simultaneous execution of
-the twelve resources remains unverified.
+context.
+
+Default GLES 3.1 also executed all twelve resources in one 2×2 draw on
+two CUs. The fragment shader read three RGBA32UI images at mip 1, wrote
+the assembled vector to the center of a fourth image and added a different
+read-only SSBO value to each of four integer color outputs. The controller
+checked the GIR2 image and storage tables, page permissions, twelve distinct
+original allocations, all 64 color words, the destination image border and
+unchanged input bytes. Mesa read back all four renderbuffers and all four
+image views. This case does not test concurrent SSBO writes or time a
+product frame.
 
 Run with the combined model and use the pinned Linux environment for staging.
 
@@ -828,6 +837,15 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
   --public-gles31-resource-limits-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles32-resource-bounds-preflight
+```
+
+Reproduce the combined draw on the resource-bounds model.
+
+```sh
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-combined-outputs-preflight
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles31-combined-outputs
 ```
 
 ### Joint stage discovery
