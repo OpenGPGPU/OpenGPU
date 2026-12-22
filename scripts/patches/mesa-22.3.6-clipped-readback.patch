@@ -1,0 +1,10 @@
+--- a/src/mesa/main/readpix.c
++++ b/src/mesa/main/readpix.c
+@@ -1153,3 +1153,6 @@
+    if (!no_error) {
+-      if (!_mesa_validate_pbo_access(2, &ctx->Pack, width, height, 1,
++      /* Validate the same destination layout that st_ReadPixels uses.
++       * Clipping may add skips or preserve the original row stride.
++       */
++      if (!_mesa_validate_pbo_access(2, &clippedPacking, width, height, 1,
+                                      format, type, bufSize, pixels)) {

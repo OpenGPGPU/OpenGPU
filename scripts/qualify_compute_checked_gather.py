@@ -1075,7 +1075,9 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             replay_case(gpu, source, directory, image, timeout, case, None, None, executor,
                         identities, prepare=False, public_bridge=(argv, name, observed, mode))
         else:
-            if mode == '--gles31-uploads':
+            if mode == '--visibility-preflight':
+                subprocess.run(container + executable + profiles[:1], check=True, timeout=timeout)
+            elif mode == '--gles31-uploads':
                 failed = []
                 for group in UPLOAD_GROUPS:
                     result = subprocess.run(container + [executable[0], f'{mode}-{group}'] + profiles, timeout=timeout)
@@ -2514,6 +2516,9 @@ def main():
     cases.add_argument('--public-gles32-resource-bounds-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-resource-bounds',
                        help='require robust context creation from combined discovery')
+    cases.add_argument('--public-gl-visibility-preflight', dest='gles_preflight',
+                       action='store_const', const='--visibility-preflight',
+                       help='check desktop GL bounded readback and visibility queries')
     cases.add_argument('--public-gles32-robust-api-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-robust-api',
                        help='check bounded GLES 3.2 readback, reset notification and lost-context polling')
@@ -2566,7 +2571,7 @@ def main():
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
-            args.gles_preflight in ('--gles32-robust-api', '--gles31-resource-limits') or
+            args.gles_preflight in ('--visibility-preflight', '--gles32-robust-api', '--gles31-resource-limits') or
             (args.gles_preflight or args.gles_resource_draw) in ('--gles31-fragment-images', '--gles31-fragment-buffers') or
             (args.public_gles_compute and args.public_gles_compute != '--gles31-compute-textures-flow')):
         parser.error('--resource-bounds requires --case, standalone GLES compute, GLES 3.2 geometry, or fragment resources, robustness or limits preflight')
