@@ -1081,6 +1081,8 @@ def main(argv=None):
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
     mode.add_argument('--public-gles31-fragment-images', action='store_true',
                       help='replay loads and stores at mip level one across four fragment image units')
+    mode.add_argument('--public-gles32-robust-image-atomics', action='store_true',
+                      help='check R32UI atomic adds and both missed addresses')
     mode.add_argument('--public-gles32-robust-image-depth', action='store_true',
                       help='check both Z boundaries at a reduced 3D mip depth')
     mode.add_argument('--public-gles32-robust-image-layers', action='store_true',
@@ -1843,7 +1845,8 @@ def main(argv=None):
     robust_buffers = args.public_gles32_robust_fragment_buffers
     volume = args.public_gles32_robust_image_depth
     layered = args.public_gles32_robust_image_layers or volume
-    robust_images = args.public_gles32_robust_fragment_images or layered
+    atomic = args.public_gles32_robust_image_atomics
+    robust_images = args.public_gles32_robust_fragment_images or layered or atomic
     images = args.public_gles31_fragment_images or robust_images
     if robust_buffers or args.public_gles31_fragment_buffers or images:
         from native_fragment_buffer_oracle import verify_fragment_buffers, verify_fragment_images, verify_robust_buffers
@@ -1851,13 +1854,14 @@ def main(argv=None):
             parser.error('fragment resources require the shared model, producer programs and a single sample')
         verify_case = verify_robust_buffers if robust_buffers else verify_fragment_buffers
         if images:
-            verify_case = partial(verify_fragment_images, robust=robust_images, target=3 if volume else int(layered))
+            verify_case = partial(verify_fragment_images, robust=robust_images, atomic=atomic, target=3 if volume else int(layered))
         profile = SAMPLE_JOINT_RESOURCE_PROFILE if robust_buffers or robust_images else SAMPLE_JOINT_BUFFER_PROFILE
         run(args, owner_profile=profile, input_name='gl-vertex-inputs.json',
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=verify_case, fragment_images=images,
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
         print('Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
+              'Public GLES 3.2 robust image atomic bounds, old values and cleanup: PASS' if atomic else
               'Public GLES 3.2 robust 3D mip depth, slice bounds and cleanup: PASS' if volume else
               'Public GLES 3.2 robust array layer bounds, dimensions and cleanup: PASS' if layered else
               'Public GLES 3.2 robust fragment image edges, neighboring mips and cleanup: PASS' if robust_images else
