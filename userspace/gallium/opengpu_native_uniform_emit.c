@@ -1083,11 +1083,30 @@ static int observe_sample_components(const struct tgsi_token *tokens, uint8_t *o
     return 0;
 }
 
+/* Match the channels consumed by the emitter before applying the source
+ * swizzle. Coordinate arity is independent of the load result mask. */
+static unsigned fragment_source_channels(const struct tgsi_full_instruction *in, unsigned src)
+{
+    const unsigned op = in->Instruction.Opcode;
+    if (op == TGSI_OPCODE_LOAD || op == TGSI_OPCODE_STORE || opengpu_storage_atomic_operation(op) >= 0) {
+        const bool store_op = op == TGSI_OPCODE_STORE;
+        if (src == (store_op ? 0u : 1u)) {
+            const unsigned file = store_op ? in->Dst[0].Register.File : in->Src[0].Register.File;
+            if (file != TGSI_FILE_IMAGE || in->Memory.Texture == TGSI_TEXTURE_BUFFER) return 1;
+            return in->Memory.Texture == TGSI_TEXTURE_2D ? 3 : 7;
+        }
+        return store_op ? in->Dst[0].Register.WriteMask : 1;
+    }
+    if (in->Instruction.Texture || !in->Instruction.NumDstRegs || op == TGSI_OPCODE_INTERP_SAMPLE ||
+        op == TGSI_OPCODE_INTERP_OFFSET || op == TGSI_OPCODE_INTERP_CENTROID) return 15;
+    if (op == TGSI_OPCODE_RCP || op == TGSI_OPCODE_UARL) return 1;
+    return in->Dst[0].Register.WriteMask;
+}
+
 /* All sources have been copied to scratch before commit_result. On
  * exhaustion, scan the validated straight-line buffer program for reads
- * before the next write of each component. Use the consumed
- * swizzles for moves and 2D coordinates, conservatively keep the rest.
- * These packets admit neither texture offsets nor indirect TEMP indices. */
+ * before the next write of each component. These packets admit neither
+ * texture offsets nor indirect TEMP indices. */
 static unsigned reuse_fragment_temp(struct build *b, unsigned dst, unsigned mask)
 {
     if (!b->fragment_buffers) return 0;
@@ -1103,11 +1122,7 @@ static unsigned reuse_fragment_temp(struct build *b, unsigned dst, unsigned mask
             if (src->File != TGSI_FILE_TEMPORARY) continue;
             const unsigned index = src->Index;
             if (index >= 32) return 0;
-            const unsigned op = in->Instruction.Opcode;
-            unsigned channels = op == TGSI_OPCODE_MOV ? in->Dst[0].Register.WriteMask : 15u;
-            if (in->Instruction.Memory && in->Memory.Texture == TGSI_TEXTURE_2D &&
-                ((op == TGSI_OPCODE_LOAD && i == 1) || (op == TGSI_OPCODE_STORE && i == 0)))
-                channels = 3;
+            const unsigned channels = fragment_source_channels(in, i);
             unsigned reads = 0;
             for (unsigned c = 0; c < 4; ++c)
                 if (channels & (1u << c)) reads |= 1u << source_component(src, c);

@@ -183,12 +183,12 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "uvec4 first=imageLoad(a,ivec3(p,%u));"
         "uvec4 v=uvec4(first.r,imageLoad(b,ivec3(p,0)).g,imageLoad(d,ivec3(p,%u)).b,first.a);"
         "ivec2 q=p-ivec2(1);"
-        "v+=imageLoad(a,ivec3(q,-1))|imageLoad(b,ivec3(q,%u));"
+        "v+=imageLoad(a,ivec3(q,-1))|imageLoad(b,ivec3(q,%u))%s;"
         "imageStore(dst,ivec3(q,-1),v);imageStore(dst,ivec3(q,%u),v);"
-        "%scolor=v;%simageStore(dst,ivec3(p,%u),v);}", type, type, type, type,
-        layers - 1, layers - 1, layers, layers,
-        cube ? "v.xy+=uvec2(imageSize(dst));" : "v.xyz+=uvec3(imageSize(dst));",
-        cube ? "v+=imageLoad(d,ivec3(q,8));imageStore(dst,ivec3(q,8),v);" : "", layers - 1) :
+        "%s%simageStore(dst,ivec3(p,%u),v);color=v;}", type, type, type, type,
+        layers - 1, layers - 1, layers, cube ? "|imageLoad(d,ivec3(q,8))" : "", layers,
+        cube ? "imageStore(dst,ivec3(q,8),v);" : "",
+        cube ? "v.xy+=uvec2(imageSize(dst));" : "v.xyz+=uvec3(imageSize(dst));", layers - 1) :
         snprintf(fs, sizeof(fs),
         "#version %u es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
