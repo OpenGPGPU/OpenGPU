@@ -345,6 +345,46 @@ for version in 31 32; do
 done
 ```
 
+## Public GLES full workgroups
+
+The GSS7/GJP6 dual-CU configuration reported 128 local invocations
+and 128 per axis. GLES 3.1 with the image atomic extension and GLES 3.2
+with core image atomics each dispatched one workgroup per case. The
+linked local size, Linux submission and MMIO dimensions matched the
+requested shape. The shader flattened the three local coordinates in
+X-major order, incremented one R32UI texel and exchanged the previous
+word into R32F. All 128 texels in each image and all 256 SSBO return
+words matched the independent byte checks. Mesa also mapped the SSBO
+and checked every pair. Guards, retirement and cleanup passed.
+
+| Local size | GLES 3.1 service cycles | GLES 3.2 service cycles |
+| --- | ---: | ---: |
+| 128 × 1 × 1 | 32,422 | 32,422 |
+| 1 × 128 × 1 | 32,641 | 32,641 |
+| 1 × 1 × 128 | 32,641 | 32,641 |
+| 4 × 4 × 8 | 33,439 | 33,439 |
+
+Each workgroup stays on one CU. These intervals do not measure scaling.
+The original GLES 3.1 two-group control passed in 3,463 service cycles.
+
+The separate resource preflight checked both ESSL versions at native
+limits and with the minimum compute profile (128, 128, 64). Each linked
+the three single-axis maxima and 4 × 4 × 8, and rejected each axis one
+above its limit and the combined 3 × 43 × 1 case. These admission checks
+do not dispatch the reduced profile.
+
+```sh
+python3 -B scripts/test_compute_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-resource-bounds-preflight
+for version in 31 32; do
+  for axis in x y z xyz; do
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+      "--public-gles${version}-compute-image-group-${axis}" || exit
+  done
+done
+```
+
 ## Linux direct-compute workgroups
 
 The driver previously rejected local products above 32 even when GCR1 reported
