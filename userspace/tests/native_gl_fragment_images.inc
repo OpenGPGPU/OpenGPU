@@ -264,6 +264,10 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "uint added=imageAtomicMin(dst,p,17u);"
         "uint low=imageAtomicMax(dst,p,0xf0000001u);"
         "miss|=(added^(old+3u))|(low^17u);"
+        "miss|=imageAtomicAnd(dst,p,0x50ffffffu)^0xf0000001u;"
+        "miss|=imageAtomicOr(dst,p,0x0a00ff00u)^0x50000001u;"
+        "miss|=imageAtomicXor(dst,p,0xff00ffffu)^0x5a00ff01u;"
+        "miss|=imageAtomicExchange(dst,p,old^0xdeadbeefu)^0xa50000feu;"
         "uint ticket=imageAtomicAdd(dst,ivec2(0),1u);"
         "uint prior=imageAtomicCompSwap(dst,ivec2(3),0x81010f00u,imageLoad(a,p).r);"
         "color=uvec4(old,x|y|miss,ticket^(imageLoad(b,p).r|imageLoad(d,p).r),prior);}") :
@@ -369,7 +373,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                     assert(!winner);
                     winner = texels[3][0][p][0];
                 }
-                texels[1][0][p][0] = 0xf0000001u;
+                texels[1][0][p][0] ^= 0xdeadbeefu;
                 continue;
             }
             for (unsigned c = 0; c < 4; ++c) {

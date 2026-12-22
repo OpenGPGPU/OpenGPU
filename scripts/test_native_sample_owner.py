@@ -241,7 +241,7 @@ class SampleProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_image_operations(program, robust=True, atomic=True)
         program += struct.pack("<I", (23 << 26) | 0x702b)
-        for op in (5, 6):
+        for op in (5, 6, 4, 3, 2, 0):
             with self.assertRaises(ValueError):
                 check_image_operations(program, robust=True, atomic=True)
             program += struct.pack("<I", (23 << 26) | (op << 12) | 0x2b)
@@ -256,7 +256,7 @@ class SampleProtocolTests(unittest.TestCase):
             old = 0x81010000 + p * 256
             pixels.append((old, 0, (old + 0x10000) ^ (0x81010000 + rank),
                            0x81010f00 if p == 9 else 0x81030900))
-            struct.pack_into('<I', output, (p // 4) * 64 + (p % 4) * 4, 0xf0000001)
+            struct.pack_into('<I', output, (p // 4) * 64 + (p % 4) * 4, old ^ 0xdeadbeef)
         check_atomic_results(pixels, output)
         for c in range(4):
             wrong = list(pixels[0])
