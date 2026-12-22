@@ -2069,7 +2069,7 @@ def main(argv=None):
             return
         if args.public_gles_textures == '3.2 geometry draw':
             run_public_geometry_live(args, es32=True)
-            print('Opt-in OpenGL ES 3.2 geometry draw matched the joint submission, cleared targets '
+            print('OpenGL ES 3.2 geometry draw matched the joint submission, cleared targets '
                   'and observed cleanup: PASS')
             return
         verify_case, inputs = {
