@@ -245,6 +245,23 @@ context debug callback after the private compute cleanup attempt. Each
 reporting site has its own Mesa message ID. The driver restores the
 operation's errno after the callback.
 
+For inline OpenGPU launch rejections, the pinned
+[Mesa debug callback](../scripts/patches/mesa-22.3.6-compute-diagnostic.patch)
+recognizes the Gallium launch format and reads the referenced compute
+program on the current GL thread. It appends the numeric name and any
+nonempty label before delivery. It leaves other messages and callbacks
+without a current matching GL context unchanged. This relies on the
+specific driver format and synchronous reporting at launch. It does
+not associate delayed GPU messages with programs.
+
+Both GLES versions preserved the literal label `image %s [atomic]` on
+the first rejection. Clearing the label left just the numeric program
+name on the third. Replacing the label after the fourth rejection left
+the queued text unchanged. The [live Linux IRQ](#live-linux-reads-of-the-rtl-fault-log)
+and [queued error](#queued-device-error-across-retry) cases also checked
+the program on device EIO. The latter read the original label after
+renaming the program and completing a healthy retry.
+
 The public GLES 3.1 and 3.2 replays each dispatched the same image atomic
 program five times. For the first four launches the test bridge replaced
 the first image width with zero in a copy of the ioctl request. The
