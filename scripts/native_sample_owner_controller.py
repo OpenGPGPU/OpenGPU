@@ -798,7 +798,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     oracle/final cleanup handshake.
     """
     from native_public_geometry_oracle import public_patch, verify_public_patch_images
-    from native_joint_geometry_live_oracle import (VERTEX_READ_FAULT, capture, cleanup_checked, physical,
+    from native_joint_geometry_live_oracle import (FRAGMENT_READ_FAULT, VERTEX_READ_FAULT, capture, cleanup_checked, physical,
                                                     profile_words, receipt_words, retired_receipt)
     from native_joint_geometry_mesa_oracle import mesa_records, verify_geometry_continuation
     from native_sample_graphics_controller import wait_cleanup
@@ -813,14 +813,15 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
-    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'ubo', *SELECTOR_STAGES)),
+    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'ubo', *SELECTOR_STAGES)),
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
             'invalid indexed UBO replay')
     selector_stage = SELECTOR_STAGES.get(fault)
     ubo_fault = fault == 'ubo' or selector_stage is not None
     ranged = uniforms == 'range' or ubo_fault
-    recovery = fault == 'vertex' or ubo_fault
+    fragment_fetch = fault == 'fragment-fetch'
+    recovery = fault == 'vertex' or fragment_fetch or ubo_fault
     count = 2 if recovery or uniforms else 1
     timed_out = fault in ('watchdog', 'scheduler')
     cancel = fault == 'admin' or timed_out
@@ -912,7 +913,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                 uniform_source = description.pop('uniformAllocation', None) if ranged else None
                 require(not ranged or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
-                fault_mode = 'read-fault' if ubo_fault else VERTEX_READ_FAULT
+                fault_mode = FRAGMENT_READ_FAULT if fragment_fetch else 'read-fault' if ubo_fault else VERTEX_READ_FAULT
                 case = 'cancel' if cancel else fault_mode if inject else 'normal'
                 with SparseMemory(memory) as initial:
                     context, (row,) = mesa_records(description, initial, pixel_mask=True,
@@ -922,10 +923,11 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     require(not write_fault, 'geometry draw unexpectedly requested a write fault')
                     satp = regs[0x14c]
                     selector = 1 if ranged else 1 - index if uniforms else None
-                    vertex, block = public_patch(initial, regs, context, row, code, writable, allocation,
+                    vertex, target = public_patch(initial, regs, context, row, code, writable, allocation,
                                                  selector=selector, uniform_source=uniform_source,
-                                                 full_range=ubo_fault, selector_stage=selector_stage)
-                    fault_line = (block if ubo_fault else vertex) if inject else 0
+                                                 full_range=ubo_fault, selector_stage=selector_stage,
+                                                 fragment_fetch=fragment_fetch)
+                    fault_line = (target if ubo_fault or fragment_fetch else vertex) if inject else 0
                     sources = (context, satp, vertex, code, uniform_source)
                     if index:
                         require(sources == original and command_id != first_command,
@@ -990,6 +992,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
         confirmation = {
             'ubo': 'Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset.',
+            'fragment-fetch': 'Robust GLES 3.2 fragment fetch fault and healthy redraw completed without reset.',
             'vertex': 'Robust GLES 3.2 vertex fault and healthy redraw completed without reset.',
             'scheduler': 'OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.',
             'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
@@ -1804,6 +1807,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-ubo-fault-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 UBO fault draw',
                       help='retry a robust GLES 3.2 patch after an in-range joint UBO read error')
+    mode.add_argument('--public-gles32-fragment-fetch-fault-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 fragment fetch fault draw',
+                      help='retry a robust patch after a physical fragment instruction fetch error')
     mode.add_argument('--public-gles32-vertex-fault-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 vertex fault draw',
                       help='retry a robust GLES 3.2 geometry draw after a physical vertex read error')
@@ -2022,6 +2028,10 @@ def main(argv=None):
         if args.public_gles_textures == '3.2 UBO fault draw':
             run_public_geometry_live(args, es32=True, fault='ubo')
             print('Robust GLES 3.2 joint UBO fault, no reset and same-context redraw: PASS')
+            return
+        if args.public_gles_textures == '3.2 fragment fetch fault draw':
+            run_public_geometry_live(args, es32=True, fault='fragment-fetch')
+            print('Robust GLES 3.2 fragment fetch fault, no reset and same-context redraw: PASS')
             return
         if args.public_gles_textures == '3.2 vertex fault draw':
             run_public_geometry_live(args, es32=True, fault='vertex')
