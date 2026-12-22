@@ -395,6 +395,27 @@ The original GEM checks, Mesa readback of all twelve levels and cleanup
 passed. This checks contention within one draw on a two-CU configuration.
 It does not establish how the four fragments were distributed across CUs.
 
+Two additional robust GLES 3.2 draws on the same two-CU configuration
+used R32I and R32F at binding 1. Both checked the original storage and
+view formats, protected addresses, guard bytes and Mesa readback of all
+twelve mip levels. The 483-word signed program issued the same twelve
+atomic operations as the unsigned draw. At each center texel the negative
+word plus three remained negative after a minimum with 17. A maximum
+with 0x50000001 returned that negative word and stored 0x50000001.
+The subsequent AND, OR, XOR and exchange checked each old value,
+including the XOR result 0xe50000fe. The same two corner contention
+checks passed.
+
+The 288-word R32F program issued six exchanges per fragment. Three
+misses at (−1, y), (x, 4) and (16, 0) returned positive zero without
+changing neighboring texels. Each center texel returned its original
+bits, then returned the exact negative zero bits 0x80000000 written by
+the first exchange. The four fragments offered distinct finite values
+at (0, 0). Their returned words formed a single chain from the initial
+word to the final stored word. The CPU test accepts all 24 orders and
+rejects duplicate returns and disconnected cycles. This covers exchange
+on a single-sample R32F mip, without claiming other floating-point atomics.
+
 Fragment image programs use a single signed five-bit vector immediate
 for constants from −16 through 15, keeping the draw within the existing
 512-word limit. Linux ASan/UBSan tests checked the emitted coordinates
@@ -430,7 +451,7 @@ python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/gra
 python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_gallium_transfers.py
-for mode in layers depth cube atomics; do
+for mode in layers depth cube atomics signed-atomics float-exchange; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles32-robust-image-$mode" || exit
 done
