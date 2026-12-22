@@ -348,6 +348,43 @@ static int reduce_compute_limit(struct pipe_screen *screen, enum pipe_shader_ir 
     return bytes;
 }
 
+/* Check compiler and linker admission against the limits of this context. */
+static void check_local_size_admission(unsigned minor, unsigned max_z)
+{
+    const unsigned sizes[][3] = {
+        {128, 1, 1}, {1, 128, 1}, {1, 1, max_z}, {4, 4, 8},
+        {129, 1, 1}, {1, 129, 1}, {1, 1, max_z + 1}, {3, 43, 1},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(sizes); ++i) {
+        char source[256];
+        const int n = snprintf(source, sizeof(source),
+            "#version 3%u0 es\nlayout(local_size_x=%u,local_size_y=%u,local_size_z=%u) in;"
+            "void main(){}", minor, sizes[i][0], sizes[i][1], sizes[i][2]);
+        assert(n > 0 && (size_t)n < sizeof(source));
+        const GLchar *text = source;
+        GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
+        glShaderSource(shader, 1, &text, NULL);
+        glCompileShader(shader);
+        GLint compiled = 0, linked = 0;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+        if (compiled) {
+            GLuint program = glCreateProgram();
+            glAttachShader(program, shader);
+            glLinkProgram(program);
+            glGetProgramiv(program, GL_LINK_STATUS, &linked);
+            if (linked) {
+                GLint actual[3];
+                glGetProgramiv(program, GL_COMPUTE_WORK_GROUP_SIZE, actual);
+                for (unsigned axis = 0; axis < 3; ++axis)
+                    assert(actual[axis] == (GLint)sizes[i][axis]);
+            }
+            glDeleteProgram(program);
+        }
+        glDeleteShader(shader);
+        assert(glGetError() == GL_NO_ERROR && !!linked == (i < 4));
+    }
+}
+
 static void check_compute_limits(struct st_manager *manager, const struct st_context_attribs *request,
                                  struct st_context_iface *original)
 {
@@ -378,6 +415,7 @@ static void check_compute_limits(struct st_manager *manager, const struct st_con
         gl_require_integer(GL_MINOR_VERSION, minor);
         gl_require_integer(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, 128);
         gl_require_integer(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, 16384);
+        check_local_size_admission(minor, 64);
         for (GLuint axis = 0; axis < 3; ++axis) {
             GLint count = 0, size = 0;
             glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &count);
@@ -905,6 +943,7 @@ static int public_resource_bounds_preflight(const char *path)
             check_base_texture_limits(&manager, &attrs, ctx);
             check_compute_limits(&manager, &attrs, ctx);
             check_compute_features(&attrs, ctx);
+            check_local_size_admission(2, 128);
             check_image_atomic_program(2);
             struct st_context_attribs base = attrs;
             base.minor = 1;
@@ -913,6 +952,7 @@ static int public_resource_bounds_preflight(const char *path)
             assert(es31 && error == ST_CONTEXT_SUCCESS && st_api_make_current(es31, NULL, NULL));
             gl_require_integer(GL_MINOR_VERSION, 1);
             assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_OES_shader_image_atomic"));
+            check_local_size_admission(1, 128);
             check_image_atomic_program(1);
             assert(st_api_make_current(ctx, NULL, NULL));
             es31->destroy(es31);
