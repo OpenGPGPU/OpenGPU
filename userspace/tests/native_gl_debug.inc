@@ -246,6 +246,9 @@ static const struct {
     enum pipe_shader_cap cap;
     int value;
 } reduced_joint_caps[] = {
+    {PIPE_SHADER_CAP_MAX_INPUTS, 15},
+    {PIPE_SHADER_CAP_MAX_OUTPUTS, 15},
+    {PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE, 4092},
     {PIPE_SHADER_CAP_MAX_INSTRUCTIONS, 0},
     {PIPE_SHADER_CAP_MAX_CONST_BUFFERS, 0},
     {PIPE_SHADER_CAP_SUPPORTED_IRS, 0},
@@ -306,6 +309,10 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         enum pipe_cap cap;
         int value;
     } limits[] = {
+        {PIPE_CAP_MAX_GEOMETRY_OUTPUT_VERTICES, 255},
+        {PIPE_CAP_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS, 1023},
+        {PIPE_CAP_MAX_GS_INVOCATIONS, 31},
+        {PIPE_CAP_MAX_SHADER_PATCH_VARYINGS, 29},
         {PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS, 7},
         {PIPE_CAP_MAX_COMBINED_SHADER_BUFFERS, 3},
         {PIPE_CAP_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 3},
