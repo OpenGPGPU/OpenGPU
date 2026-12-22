@@ -1,0 +1,74 @@
+--- a/src/mesa/main/objectlabel.c
++++ b/src/mesa/main/objectlabel.c
+@@ -48,44 +48,30 @@
+ {
++   char *replacement = NULL;
++   if (label) {
++      if (ext_length && length < 0) {
++         _mesa_error(ctx, GL_INVALID_VALUE, "%s(label length=%d, is less than zero)",
++                     caller, length);
++         return;
++      }
++
++      const bool implicit = ext_length ? length == 0 : length < 0;
++      const size_t len = implicit ? strlen(label) : (size_t)length;
++      if (len >= MAX_LABEL_LENGTH) {
++         _mesa_error(ctx, GL_INVALID_VALUE,
++                     "%s(length=%zu, which is not less than GL_MAX_LABEL_LENGTH=%d)",
++                     caller, len, MAX_LABEL_LENGTH);
++         return;
++      }
++
++      replacement = malloc(len + 1);
++      if (!replacement) {
++         _mesa_error(ctx, GL_OUT_OF_MEMORY, "%s", caller);
++         return;
++      }
++      memcpy(replacement, label, len);
++      replacement[len] = '\0';
++   }
++
+    free(*labelPtr);
+-   *labelPtr = NULL;
+-
+-   /* set new label string */
+-   if (label) {
+-      if ((!ext_length && length >= 0) ||
+-          (ext_length && length > 0)) {
+-         if (length >= MAX_LABEL_LENGTH)
+-            _mesa_error(ctx, GL_INVALID_VALUE,
+-                        "%s(length=%d, which is not less than "
+-                        "GL_MAX_LABEL_LENGTH=%d)", caller, length,
+-                        MAX_LABEL_LENGTH);
+-
+-         /* explicit length */
+-         *labelPtr = malloc(length+1);
+-         if (*labelPtr) {
+-            memcpy(*labelPtr, label, length);
+-            /* length is not required to include the null terminator so
+-             * add one just in case
+-             */
+-            (*labelPtr)[length] = '\0';
+-         }
+-      }
+-      else {
+-         if (ext_length && length < 0) {
+-            _mesa_error(ctx, GL_INVALID_VALUE,
+-                        "%s(label length=%d, is less than zero)", caller,
+-                        length);
+-            return;
+-         }
+-
+-         int len = strlen(label);
+-         if (len >= MAX_LABEL_LENGTH)
+-            _mesa_error(ctx, GL_INVALID_VALUE,
+-                "%s(label length=%d, which is not less than "
+-                "GL_MAX_LABEL_LENGTH=%d)", caller, len,
+-                MAX_LABEL_LENGTH);
+-
+-         /* null-terminated string */
+-         *labelPtr = strdup(label);
+-      }
+-   }
++   *labelPtr = replacement;
+ }
