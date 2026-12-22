@@ -803,6 +803,39 @@ reproduce negotiation. Device replay also passed the
 [scheduler timeout](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
 and [robust fragment storage draw](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw).
 
+### Joint stage discovery
+
+On the two-CU GSS7/GJP6 profile, Gallium reports a 512-word native
+program limit for each of TCS, TES and GS. This is the code capacity,
+not a guarantee that 512 source operations fit after lowering. Mesa
+requires positive instruction budgets for both tessellation stages and
+for geometry. The state cache also checks the corresponding bind callbacks.
+The joint stages retain `EmitNoIndirectUniform` so Mesa's NIR path lowers
+indirect uniform dereferences. The UBO check requires NIR support and
+12 uniform blocks per joint stage. Native indirect constant addressing
+is not advertised for these stages.
+
+Nine explicit ES 3.2 requests failed with BAD_VERSION while preserving
+the current context. Each request removed one stage's instruction
+capacity, constant buffers or supported IRs. Default ES 3.1 resource
+queries passed. The explicit ES 3.2 five-stage control preserved the
+four cleared attachments in 24,947 service cycles. The [vertex fault
+and redraw](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
+retired in 7,743 and 43,939 service cycles respectively, with no reset
+and matching pixels on all four attachments. These draws do not qualify
+arbitrary indirect uniform expressions or default ES 3.2.
+
+Run the staging test in the pinned Linux environment and the remaining
+checks with the combined resource model.
+
+```sh
+python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" --out "$OUT/mesa-stage"
+for mode in 31-resource-limits-preflight 32-resource-bounds-preflight 32-geometry-draw 32-vertex-fault-draw; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 10800 "--public-gles$mode" || exit
+done
+```
+
 ### Public GLES 3.1 resource limits and stage interfaces
 
 The default GLES 3.1 context on the shared GSS6/GJP6 profile asserts the

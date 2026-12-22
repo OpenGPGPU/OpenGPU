@@ -677,6 +677,9 @@ GLES 3.1 已检查无附件帧缓冲的 256 层与四样本上限、九种层数
 [独立 stencil 纹理](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-standalone-stencil-texture)的 API 读回。
 启用片元缓冲区的 GSS7/GJP6 配置已通过默认 GLES 3.1 的片元 SSBO 和原子计数器绘制。
 独立的片元 image 绘制核对三个源纹理、一个目标纹理与输出像素。
+[联合阶段能力发现](MOBILE_GPU_RESOURCE_LIMITS.md#joint-stage-discovery)核对 TCS、TES、GS
+各 512 字程序容量。分别撤去指令容量、常量缓冲区或支持的 IR 时，九次显式 3.2 请求均被拒绝。
+完整能力下双 CU 五阶段绘制和顶点故障后的同上下文重绘通过。
 默认 GLES 3.2 还须验证对应的版本、扩展及 P13–P31 的其余合同。
 
 双 CU GSS6/GJP6 的联合发现预检中，默认 Mesa 结合图形和计算能力报告 GLES 3.1，并保留顶点和片元各 12 个 uniform blocks。默认图形专用配置报告 GLES 3.0。公开绘制已核对 API 像素读回，[计算派发](GALLIUM_COMPUTE.md#public-gles-31-compute-texture-replay)已通过 `glMapBufferRange` 核对原 SSBO 的全部 16 个输出字。
