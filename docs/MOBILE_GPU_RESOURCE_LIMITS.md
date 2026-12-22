@@ -875,7 +875,15 @@ indirect uniform dereferences. The UBO check requires NIR support and
 12 uniform blocks per joint stage. Native indirect constant addressing
 is not advertised for these stages.
 
-Thirty-four reduced profiles rejected explicit ES 3.2 with BAD_VERSION while preserving
+The ES 3.1 runtime also requires 16 sampler/view pairs independently in
+VS, FS and CS. Reducing either count to 15 in any one of those stages
+rejected both default ES 3.1 and explicit ES 3.2 requests with BAD_VERSION
+(12 requests). Reducing only the compute sampler or view count from 32
+to 16 allowed both versions (four controls). Each reported 16 compute
+and 96 combined texture units. The original ES 3.2 context retained 32
+and 112 respectively.
+
+Thirty-four reduced joint profiles rejected explicit ES 3.2 with BAD_VERSION while preserving
 the current context. For each joint stage, three requests removed instruction
 capacity, constant buffers or supported IRs. Two more left a nonzero but
 insufficient capability. With 12 constant buffers, slot zero holds default
@@ -908,6 +916,7 @@ Run the staging test in the pinned Linux environment and the remaining
 checks with the combined resource model.
 
 ```sh
+python3 -B scripts/test_gallium_resource_shapes.py
 python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" --out "$OUT/mesa-stage"
 for mode in 31-resource-limits-preflight 32-resource-bounds-preflight 32-geometry-draw 32-vertex-fault-draw; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
