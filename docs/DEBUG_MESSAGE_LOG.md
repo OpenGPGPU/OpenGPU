@@ -158,14 +158,24 @@ Each version took 1,564 service cycles for the failure and 3,396 for
 the retry. The first fence retained its error, the new fence succeeded
 and the callback fired once across both submissions. Checks covered
 the R32UI add, R32F exchange, guard bytes, Mesa SSBO readback and final
-cleanup. Coverage is limited to the selected read fault. It does not
-establish reuse of the private context or RTL debug-message transport.
+cleanup.
+
+The instruction-fetch variant uses the same application and changes
+only the AXI fault range. The controller translates the captured entry
+PC, checks that the executable is separate from the original GEMs and
+targets its first 64 bytes. Both versions failed in 862 service cycles
+with no physical writes and unchanged RAM. Both passed the same fence,
+callback and cleanup checks and retried successfully in 3,396 cycles.
+These cases cover the two selected read faults. They do not establish
+reuse of the private context or RTL debug-message transport.
 
 ```sh
 python3 -B scripts/test_compute_indirect_owner.py
 for version in 31 32; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles${version}-compute-image-recovery" || exit
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-fetch-recovery" || exit
 done
 ```
 
