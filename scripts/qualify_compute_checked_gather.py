@@ -480,7 +480,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
 
 
 def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, cases, *, preflight=False, rgb=False, arithmetic=None):
-    """Run protected clipped resolves or an indexed RGB draw on the shared sample owner."""
+    """Run protected resolves, indexed RGB or integer arithmetic draws on the shared sample owner."""
     from native_sample_owner_controller import main as sample_replay
 
     build = dut / 'verilator'
@@ -2587,6 +2587,9 @@ def main():
     rendered = args.rendered_attachment or []
     resolves = list(GALLIUM_RESOLVE_CASES) if args.gallium_resolve_preflight else args.gallium_resolve or []
     require(len(resolves) == len(set(resolves)), 'a resolve batch cannot repeat a case')
+    arithmetic = args.gallium_integer_arithmetic or []
+    if len(arithmetic) != len(set(arithmetic)):
+        parser.error('an integer arithmetic batch cannot repeat a case')
     indirect = args.gpu_indirect_draw or []
     if args.public_gl_indirect and not indirect:
         parser.error('--public-gl-indirect requires --gpu-indirect-draw')
@@ -2623,10 +2626,10 @@ def main():
                         '--attachmentless-live' if args.public_gl_visibility_sync else '--gles-typed-mrt')
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
                                           mode, dut, None, mrt_groups=groups)
-            if resolves or args.gallium_typed_rgb or args.gallium_integer_arithmetic:
+            if resolves or args.gallium_typed_rgb or arithmetic:
                 return replay_gallium_framebuffer(gpu, source, directory, dut, image, args.timeout, resolves,
                                                   preflight=args.gallium_resolve_preflight,
-                                                  rgb=args.gallium_typed_rgb, arithmetic=args.gallium_integer_arithmetic)
+                                                  rgb=args.gallium_typed_rgb, arithmetic=arithmetic)
             if args.public_gles_ordered_dither:
                 require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl', ordered_dither=True)
