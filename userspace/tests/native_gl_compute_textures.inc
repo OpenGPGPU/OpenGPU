@@ -3,6 +3,7 @@ static struct {
     const char *directory;
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
+    bool image_atomics;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -76,6 +77,32 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             assert(!binding->offset && binding->size == 52);
         public_compute.handles[binding->slot] = binding->handle;
         *error = compute_host_bind(rendered_compute.host, binding);
+        return true;
+    }
+    if (request == DRM_IOCTL_OPENGPU_COMPUTE_IMAGE_RESOURCES) {
+        const struct drm_opengpu_compute_image_resources *submit = argument;
+        const struct drm_opengpu_compute *launch = &submit->launch;
+        const uint32_t grid[] = {2, 1, 1}, local[] = {4, 1, 1};
+        assert(public_compute.image_atomics && rendered_compute.context &&
+               launch->context_id == rendered_compute.context && !launch->flags &&
+               !rendered_compute.syncobj && launch->out_syncobj &&
+               !memcmp(launch->grid, grid, sizeof(grid)) && !memcmp(launch->local, local, sizeof(local)) &&
+               !submit->texture_count && submit->bindings[0].slot == 35 &&
+               (submit->bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE));
+        for (unsigned i = 0; i < 2; ++i) {
+            const struct drm_opengpu_compute_image_view *v = &submit->images[i];
+            assert(v->slot == 39 + i && !v->target && !v->offset && !v->level &&
+                   v->width == 8 && v->height == 1 && v->image_format == v->storage_format &&
+                   v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
+                   (v->flags & OPENGPU_COMPUTE_IMAGE_READ) && (v->flags & OPENGPU_COMPUTE_IMAGE_WRITE));
+        }
+        public_compute.buffer = public_compute.handles[39];
+        public_compute.gather = public_compute.handles[40];
+        public_compute.output = public_compute.handles[35];
+        assert(public_compute.buffer && public_compute.gather && public_compute.output);
+        *error = compute_host_submit_image_resources(rendered_compute.host, submit);
+        if (!*error)
+            rendered_compute.syncobj = launch->out_syncobj;
         return true;
     }
     if (request == DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES ||
@@ -227,67 +254,66 @@ static int public_compute_texture_wait(unsigned handle, int *result)
     struct compute_host_snapshot snapshot;
     native_compute_snapshot(rendered_compute.host, &snapshot, public_compute.indirect);
     assert(snapshot.code_bytes &&
-           snapshot.context == rendered_compute.context && snapshot.texture_root && snapshot.storage_root &&
+           snapshot.context == rendered_compute.context && snapshot.storage_root &&
+           (public_compute.image_atomics ? snapshot.image_root : snapshot.texture_root) &&
            !compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
-    puts(public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect submitted with a pending fence." :
+    puts(public_compute.image_atomics ? "GLES 3.1 image atomics submitted with a pending fence." :
+         public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect submitted with a pending fence." :
          "Default GLES 3.1 glDispatchCompute submitted the original buffer and gather views with a pending fence.");
     fflush(stdout);
     _Exit(0);
 }
 
-static int public_compute_textures_impl(const char *graphics_profile, const char *compute_profile, const char *directory)
+static GLuint dispatch_image_atomics(void)
 {
-    rendered_compute.host = public_compute.flow && !public_compute.indirect ? native_published_compute_open(compute_profile) :
-                                                 native_rendered_compute_open(compute_profile);
-    native_compute_ioctl = public_compute_textures_request;
-    struct st_manager manager;
-    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
-                                                                 false, false, false, public_compute.bounded);
-    if (public_compute.bounded) {
-        assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
-        /* ES 3.1 exposes this query only with KHR_robustness. */
-        if (strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robustness")) {
-            GLboolean robust = GL_FALSE;
-            glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
-            assert(glGetError() == GL_NO_ERROR && robust);
-        }
-        assert(opengpu_pipe_vertex_attribute_bounds(context->pipe));
-        const unsigned caps[] = {
-            OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS, OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS,
-            OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS, OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS,
-            OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS, OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS,
-        };
-        struct pipe_screen *screen = manager.screen;
-        for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) {
-            public_compute.missing_cap = caps[i];
-            assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
-            errno = 0;
-            assert(!screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) && errno == EOPNOTSUPP);
-        }
-        public_compute.missing_cap = 0;
-        assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
-        int (*const policies[])(struct pipe_context *, int) = {
-            opengpu_pipe_set_compute_buffer_bounds, opengpu_pipe_set_compute_texel_fetch_bounds,
-            opengpu_pipe_set_graphics_uniform_bounds, opengpu_pipe_set_vertex_attribute_bounds,
-            opengpu_pipe_set_graphics_texel_fetch_bounds, opengpu_pipe_set_fragment_buffer_bounds,
-        };
-        for (unsigned i = 0; i < ARRAY_SIZE(policies); ++i) {
-            errno = 0;
-            assert(policies[i](context->pipe, 0) < 0 && errno == EPERM);
-        }
+    const char *source =
+        "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n"
+        "precision highp int; precision highp float;"
+        "layout(local_size_x=4) in;"
+        "layout(binding=0,r32ui) coherent uniform highp uimage2D counter;"
+        "layout(binding=1,r32f) coherent uniform highp image2D valueImage;"
+        "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
+        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=ivec2(int(i),0);"
+        "uint old=imageAtomicAdd(counter,p,1u);"
+        "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
+        "oldValues[i]=uvec2(old,floatBitsToUint(prior));}";
+    GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    assert(linked);
+    glUseProgram(program);
+    const PFNGLBINDIMAGETEXTUREPROC bind_image =
+        (PFNGLBINDIMAGETEXTUREPROC)_glapi_get_proc_address("glBindImageTexture");
+    const PFNGLTEXSTORAGE2DPROC storage = (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
+    const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
+    assert(bind_image && storage && dispatch);
+    GLuint images[2], output, zeros[16] = {0};
+    glGenTextures(2, images);
+    for (unsigned unit = 0; unit < 2; ++unit) {
+        GLenum format = unit ? GL_R32F : GL_R32UI;
+        GLuint bits[8];
+        for (unsigned i = 0; i < 8; ++i)
+            bits[i] = unit ? 0xbf800000u + i : 0x3f800000u + i;
+        glBindTexture(GL_TEXTURE_2D, images[unit]);
+        storage(GL_TEXTURE_2D, 1, format, 8, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 8, 1, unit ? GL_RED : GL_RED_INTEGER,
+                        unit ? GL_FLOAT : GL_UNSIGNED_INT, bits);
+        bind_image(unit, images[unit], 0, GL_FALSE, 0, GL_READ_WRITE, format);
     }
-    gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
-    unsigned reserved;
-    assert(!compute_host_context_create(rendered_compute.host, &reserved) &&
-           reserved == opengpu_gallium_context_id(context->pipe));
-    public_compute.directory = directory;
-    rendered_compute.dispatching = true;
-    native_original_allocate = public_compute_allocate;
-    native_original_close = public_compute_close;
-    native_original_refcount = public_compute_refcount;
-    native_sync_wait = public_compute_texture_wait;
+    glGenBuffers(1, &output);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zeros), zeros, GL_DYNAMIC_READ);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
+    assert(glGetError() == GL_NO_ERROR);
+    dispatch(2, 1, 1);
+    assert(glGetError() == GL_NO_ERROR);
+    return output;
+}
 
+static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
+{
     const PFNGLTEXBUFFERRANGEOESPROC tex_buffer_range =
         (PFNGLTEXBUFFERRANGEOESPROC)_glapi_get_proc_address("glTexBufferRangeOES");
     const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
@@ -374,24 +400,24 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         glBindBufferRange(GL_UNIFORM_BUFFER, 5, block, 256, 4);
         assert(glGetError() == GL_NO_ERROR);
     }
-    GLuint counter = 0;
+
     if (public_compute.short_counter) {
         const GLuint seed[] = {0, 0, 0, 0, 3, 19};
-        glGenBuffers(1, &counter);
-        glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, counter);
+        glGenBuffers(1, counter);
+        glBindBuffer(GL_ATOMIC_COUNTER_BUFFER, *counter);
         glBufferData(GL_ATOMIC_COUNTER_BUFFER, sizeof(seed), seed, GL_DYNAMIC_COPY);
-        glBindBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, counter, 16, 4);
+        glBindBufferRange(GL_ATOMIC_COUNTER_BUFFER, 0, *counter, 16, 4);
         assert(glGetError() == GL_NO_ERROR);
     }
     GLuint data[2], textures[2];
     glGenBuffers(ARRAY_SIZE(data), data);
     glGenTextures(ARRAY_SIZE(textures), textures);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
-    uint32_t initial[16] = {0};
+
     if (public_compute.flow || public_compute.bounded)
-        for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
+        for (unsigned i = 0; i < 16; ++i)
             initial[i] = 0xdeadbeef;
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 16 * sizeof(*initial), initial, GL_DYNAMIC_READ);
     if (public_compute.short_storage)
         glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, data[0], 0, 52);
     else
@@ -462,6 +488,65 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         barrier(GL_BUFFER_UPDATE_BARRIER_BIT);
         assert(public_compute.published);
     }
+    return data[0];
+}
+
+static int public_compute_textures_impl(const char *graphics_profile, const char *compute_profile, const char *directory)
+{
+    rendered_compute.host = public_compute.flow && !public_compute.indirect ? native_published_compute_open(compute_profile) :
+                                                 native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = public_compute_textures_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
+                                                                 false, false, false, public_compute.bounded);
+    if (public_compute.bounded) {
+        assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
+        /* ES 3.1 exposes this query only with KHR_robustness. */
+        if (strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robustness")) {
+            GLboolean robust = GL_FALSE;
+            glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
+            assert(glGetError() == GL_NO_ERROR && robust);
+        }
+        assert(opengpu_pipe_vertex_attribute_bounds(context->pipe));
+        const unsigned caps[] = {
+            OPENGPU_PARAM_COMPUTE_BUFFER_BOUNDS, OPENGPU_PARAM_COMPUTE_TEXEL_FETCH_BOUNDS,
+            OPENGPU_PARAM_GRAPHICS_UNIFORM_BOUNDS, OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS,
+            OPENGPU_PARAM_GRAPHICS_TEXEL_FETCH_BOUNDS, OPENGPU_PARAM_NATIVE_FRAGMENT_BUFFERS,
+        };
+        struct pipe_screen *screen = manager.screen;
+        for (unsigned i = 0; i < ARRAY_SIZE(caps); ++i) {
+            public_compute.missing_cap = caps[i];
+            assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
+            errno = 0;
+            assert(!screen->context_create(screen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) && errno == EOPNOTSUPP);
+        }
+        public_compute.missing_cap = 0;
+        assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
+        int (*const policies[])(struct pipe_context *, int) = {
+            opengpu_pipe_set_compute_buffer_bounds, opengpu_pipe_set_compute_texel_fetch_bounds,
+            opengpu_pipe_set_graphics_uniform_bounds, opengpu_pipe_set_vertex_attribute_bounds,
+            opengpu_pipe_set_graphics_texel_fetch_bounds, opengpu_pipe_set_fragment_buffer_bounds,
+        };
+        for (unsigned i = 0; i < ARRAY_SIZE(policies); ++i) {
+            errno = 0;
+            assert(policies[i](context->pipe, 0) < 0 && errno == EPERM);
+        }
+    }
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    unsigned reserved;
+    assert(!compute_host_context_create(rendered_compute.host, &reserved) &&
+           reserved == opengpu_gallium_context_id(context->pipe));
+    public_compute.directory = directory;
+    rendered_compute.dispatching = true;
+    native_original_allocate = public_compute_allocate;
+    native_original_close = public_compute_close;
+    native_original_refcount = public_compute_refcount;
+    native_sync_wait = public_compute_texture_wait;
+
+    GLuint counter = 0, initial[16] = {0};
+    GLuint output = public_compute.image_atomics ? dispatch_image_atomics() :
+                    dispatch_compute_textures(&counter, initial);
     glFinish();
     assert(directory && glGetError() == GL_NO_ERROR && rendered_compute.syncobj &&
            sync_status[rendered_compute.syncobj] == 1);
@@ -471,7 +556,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         assert(path_length > 0 && (size_t)path_length < sizeof(result_path));
         if (!public_compute.flow)
             assert(!compute_host_import_returned(rendered_compute.host, result_path));
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, data[0]);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
         const PFNGLMAPBUFFERRANGEPROC map_buffer_range =
             (PFNGLMAPBUFFERRANGEPROC)_glapi_get_proc_address("glMapBufferRange");
         const PFNGLUNMAPBUFFERPROC unmap_buffer =
@@ -496,6 +581,12 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x41300000u : 11, 65536, gathered_first, gathered_second,
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
+        if (public_compute.image_atomics) {
+            for (unsigned i = 0; i < 8; ++i) {
+                plain_expected[2 * i] = 0x3f800000u + i;
+                plain_expected[2 * i + 1] = 0xbf800000u + i;
+            }
+        }
         if (public_compute.bounded) {
             plain_expected[8] = plain_expected[12] = 0;
             for (unsigned lane = 0; lane < 4; ++lane)
