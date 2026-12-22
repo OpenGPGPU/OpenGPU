@@ -1657,6 +1657,7 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
     const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
     const bool vertex_fault = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     const bool fragment_fetch = mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT;
+    const bool fragment_ubo = mode == JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT;
     live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || joint_gl_recovery(mode) || cancel)),
         "only the first draw can fault or be cancelled");
     live_prepare_continuation(session, directory, index);
@@ -1703,7 +1704,7 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
         ubo_fault ? native_kernel_capture_joint_uniform_read_fault :
         vertex_fault ? native_kernel_capture_joint_vertex_uniform_read_fault :
         fragment_fetch ? native_kernel_capture_joint_fragment_fetch_fault :
-        mode == JOINT_CONTINUE_READ_FAULT ? native_kernel_capture_joint_fragment_uniform_read_fault :
+        (fragment_ubo || mode == JOINT_CONTINUE_READ_FAULT) ? native_kernel_capture_joint_fragment_uniform_read_fault :
         native_kernel_capture;
     live_require(!capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32),
                  "continued joint geometry capture enqueue");
@@ -1712,8 +1713,9 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
         const struct opengpu_fault_snapshot *fault = &session->gpu.hw.last_fault;
         live_require(fault->error == -EIO && fault->joint_geometry_valid,
                      "missing joint draw fault report");
-        live_require(fault->joint_geometry.status == (fragment_fetch ? 5 : ubo_fault ? 1 : 2) &&
-                     fault->joint_geometry.fault_stage == (fragment_fetch ? 6 : 5),
+        const unsigned expected_status = fragment_fetch ? 5 : fragment_ubo ? 3 : ubo_fault ? 1 : 2;
+        live_require(fault->joint_geometry.status == expected_status &&
+                     fault->joint_geometry.fault_stage == (fragment_fetch || fragment_ubo ? 6 : 5),
                      "unexpected joint draw fault status or stage");
         live_require(fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR),
                      "unexpected joint draw fault flags");
