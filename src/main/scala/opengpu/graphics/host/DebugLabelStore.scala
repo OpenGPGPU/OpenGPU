@@ -19,6 +19,14 @@ class DebugLabelResult extends Bundle {
   val tag = UInt(8.W); val found = Bool(); val length = UInt(5.W); val words = Vec(8, UInt(32.W))
 }
 
+class DebugLabelPort extends Bundle {
+  val write = Flipped(Decoupled(new DebugLabel)); val remove = Flipped(Valid(new DebugLabelKey))
+  val query = Flipped(Decoupled(new DebugLabelQuery)); val result = Decoupled(new DebugLabelResult)
+  val push = Flipped(Valid(new DebugLabel)); val pop = Input(Bool())
+  val count = Output(UInt(4.W)); val full = Output(Bool()); val overflow = Output(Bool())
+  val groupDepth = Output(UInt(4.W)); val group = Output(new DebugLabel); val groupValid = Output(Bool())
+}
+
 /** Bounded object-label table and debug-group stack.
   *
   * Eight labels are retained; writing an existing key replaces it, a new key takes the first free slot, and a write
@@ -31,16 +39,11 @@ class DebugLabelStore(depth: Int = 8) extends Module {
   require(depth == 8, "debug label store retains eight labels and eight groups")
   private val indexWidth = log2Ceil(depth)
   private val countWidth = log2Ceil(depth + 1)
-  val io = IO(new Bundle {
-    val write = Flipped(Decoupled(new DebugLabel)); val remove = Flipped(Valid(new DebugLabelKey))
-    val query = Flipped(Decoupled(new DebugLabelQuery)); val result = Decoupled(new DebugLabelResult)
-    val push = Flipped(Valid(new DebugLabel)); val pop = Input(Bool())
+  val io = IO(new DebugLabelPort {
     val clear = Input(Bool())
-    val count = Output(UInt(countWidth.W)); val full = Output(Bool()); val overflow = Output(Bool())
-    val groupDepth = Output(UInt(countWidth.W)); val group = Output(new DebugLabel); val groupValid = Output(Bool())
   })
   private object State extends ChiselEnum { val idle, respond = Value }
-  private val phase = RegInit(State.idle); private val query = Reg(new DebugLabelQuery)
+  private val phase = RegInit(State.idle); private val result = Reg(new DebugLabelResult)
   private class Entry extends Bundle { val valid = Bool(); val label = new DebugLabel }
   private val entries = RegInit(VecInit(Seq.fill(depth)(0.U.asTypeOf(new Entry))))
   private val stack = Reg(Vec(depth, new DebugLabel)); private val groupDepth = RegInit(0.U(countWidth.W))
@@ -48,14 +51,13 @@ class DebugLabelStore(depth: Int = 8) extends Module {
 
   private def sameKey(a: DebugLabelKey, b: DebugLabelKey): Bool =
     a.objectType === b.objectType && a.objectId === b.objectId
-  private val matches = VecInit((0 until depth).map(i => entries(i).valid && sameKey(entries(i).label.key, query.key)))
-  io.write.ready := true.B
-  io.query.ready := phase === State.idle
-  io.result.valid := phase === State.respond
-  io.result.bits := 0.U.asTypeOf(io.result.bits)
-  io.result.bits.tag := query.tag; io.result.bits.found := matches.asUInt.orR
-  io.result.bits.length := Mux1H(matches, VecInit((0 until depth).map(i => entries(i).label.length)))
-  io.result.bits.words := Mux1H(matches, VecInit((0 until depth).map(i => entries(i).label.words)))
+  private val matches = VecInit(
+    (0 until depth).map(i => entries(i).valid && sameKey(entries(i).label.key, io.query.bits.key))
+  )
+  io.write.ready := !io.clear
+  io.query.ready := phase === State.idle && !io.clear
+  io.result.valid := phase === State.respond && !io.clear
+  io.result.bits := result
   io.count := PopCount(VecInit((0 until depth).map(i => entries(i).valid)))
   io.full := io.count === depth.U
   io.overflow := overflow
@@ -93,6 +95,16 @@ class DebugLabelStore(depth: Int = 8) extends Module {
     }
     when(io.pop && groupDepth =/= 0.U) { groupDepth := groupDepth - 1.U }
   }
-  when(io.query.fire) { query := io.query.bits; phase := State.respond }
-  when(phase === State.respond && io.result.fire) { phase := State.idle }
+  // Snapshot the pre-write table at the query handshake, including misses.
+  when(io.clear) {
+    phase := State.idle
+  }.elsewhen(io.query.fire) {
+    result.tag := io.query.bits.tag
+    result.found := matches.asUInt.orR
+    result.length := Mux1H(matches, VecInit((0 until depth).map(i => entries(i).label.length)))
+    result.words := Mux1H(matches, VecInit((0 until depth).map(i => entries(i).label.words)))
+    phase := State.respond
+  }.elsewhen(io.result.fire) {
+    phase := State.idle
+  }
 }

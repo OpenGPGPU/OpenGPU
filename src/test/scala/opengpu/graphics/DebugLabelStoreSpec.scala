@@ -129,4 +129,31 @@ class DebugLabelStoreSpec extends AnyFlatSpec {
       info("DEBUG_LABELS_HOLD immutable=true exactResult=true")
     }
   }
+  it should "snapshot queries across mutations and cancel outstanding results on clear" in {
+    simulate(new DebugLabelStore) { d =>
+      val t = new Driver(d)
+      val original = Label(2, 17, 31, Vector.tabulate(8)(i => BigInt(19 + i)))
+      val replacement = original.copy(length = 4, words = Vector.fill(8)(BigInt(7)))
+      def request(tag: Int): Unit = {
+        d.io.query.bits.key.objectType.poke(2.U); d.io.query.bits.key.objectId.poke(17.U)
+        d.io.query.bits.tag.poke(tag.U); d.io.query.valid.poke(true.B)
+        d.io.query.ready.expect(true.B); d.clock.step(); d.io.query.valid.poke(false.B)
+      }
+      t.write(original)
+      t.pokeLabel(d.io.write.bits, replacement); d.io.write.valid.poke(true.B)
+      request(3); d.io.write.valid.poke(false.B)
+      t.remove(original)
+      d.io.result.valid.expect(true.B); d.io.result.bits.tag.expect(3.U)
+      d.io.result.bits.found.expect(true.B); d.io.result.bits.length.expect(31.U)
+      original.words.zipWithIndex.foreach { case (word, i) => d.io.result.bits.words(i).expect(word.U) }
+      d.io.result.ready.poke(true.B); d.clock.step(); d.io.result.ready.poke(false.B)
+      request(4); t.write(replacement)
+      d.io.result.valid.expect(true.B); d.io.result.bits.found.expect(false.B)
+      d.io.result.bits.tag.expect(4.U); d.io.result.bits.length.expect(0.U)
+      d.io.clear.poke(true.B); d.io.result.valid.expect(false.B); d.io.query.ready.expect(false.B)
+      d.clock.step(); d.io.clear.poke(false.B)
+      d.io.result.valid.expect(false.B); d.io.query.ready.expect(true.B)
+      assert(t.query(original, 5).isEmpty)
+    }
+  }
 }
