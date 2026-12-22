@@ -55,8 +55,9 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
     }
     if (request == DRM_IOCTL_OPENGPU_INVALIDATE && public_compute.read_fault) {
         const struct drm_opengpu_invalidate *publish = argument;
-        assert(publish->context_id == rendered_compute.context && rendered_compute.syncobj &&
-               (int)sync_status[rendered_compute.syncobj] == -EIO);
+        if (publish->context_id != rendered_compute.context)
+            return false;
+        assert(rendered_compute.syncobj && (int)sync_status[rendered_compute.syncobj] == -EIO);
         *error = compute_host_publish_buffer(rendered_compute.host, publish);
         assert(*error == -EBUSY);
         public_compute.publication_blocked = true;
