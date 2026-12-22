@@ -65,6 +65,13 @@ class SampleProtocolTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         combined_store_results(slot, pixels, words)
                     words[index] ^= 1
+                short = words[:slot + 1] + [0xa5a5a5a5] * (4 - slot)
+                self.assertEqual(combined_store_results(slot, pixels, short, robust=True), vectors)
+                for index in range(1, 5):
+                    short[index] ^= 1
+                    with self.assertRaises(ValueError):
+                        combined_store_results(slot, pixels, short, robust=True)
+                    short[index] ^= 1
                 # A ticket displaced by four preserves the store index but is out of range.
                 pixels[0] = tuple(v + 4 for v in pixels[0])
                 with self.assertRaisesRegex(ValueError, 'atomic return'):
@@ -107,7 +114,6 @@ class SampleProtocolTests(unittest.TestCase):
                     combined_storage(memory, space, [], root, views)
                 ram[offset] ^= 1
 
-
         writable = []
         for slot, view in enumerate(views):
             base = view['allocation']['physical'] + 256
@@ -125,6 +131,20 @@ class SampleProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 combined_storage(memory, space, writable, root, views, stores=True)
             ram[root + 64 * (slot + 1) + 36] = 1
+
+        for slot, view in enumerate(views):
+            length = 4 * (slot + 1)
+            view['bytes'] = length
+            base = writable[slot][0]
+            writable[slot] = (base, base + length)
+            struct.pack_into('<I', ram, root + 64 * (slot + 1) + 44, base + 0x10000 + length)
+        combined_storage(memory, space, writable, root, views, stores=True, robust=True)
+        for slot in range(4):
+            limit = root + 64 * (slot + 1) + 44
+            ram[limit] += 4
+            with self.assertRaises(ValueError):
+                combined_storage(memory, space, writable, root, views, stores=True, robust=True)
+            ram[limit] -= 4
 
     def test_robust_image_coordinates_require_both_neighboring_levels_and_all_operations(self):
         from native_fragment_buffer_oracle import check_image_neighbors, check_image_operations
