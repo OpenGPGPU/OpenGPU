@@ -194,6 +194,27 @@ class OracleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)
 
+    def test_full_image_group_checks_last_lane_and_guards(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-group-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, imageGroup=(4, 4, 8), inputPhysical=0x2000,
+                               gather=dict(physical=0x2200), outputPhysical=0x2400)
+            counts = struct.pack('<128I', *range(1, 129))
+            floats = struct.pack('<128I', *range(0xbf800000, 0xbf800080))
+            memory(initial, counts + floats + bytes(1024))
+            pairs = b''.join(struct.pack('<II', i + 1, 0xbf800000 + i) for i in range(128))
+            expected = struct.pack('<128I', *range(2, 130)) + counts + pairs
+            memory(returned, expected)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for address in (0x21fc, 0x23fc, 0x2400, 0x25fc, 0x27f8, 0x27fc, 0x2800):
+                memory(returned, expected, [(address, 1)])
+                with self.subTest(address=address), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+
     def test_compute_image_bounds_require_zero_returns_and_untouched_texels(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
