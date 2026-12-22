@@ -537,7 +537,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
-                                                                 false, public_compute.es32, false, public_compute.bounded);
+                                                                 false, false, false, public_compute.bounded);
     if (public_compute.bounded) {
         assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
         /* ES 3.1 exposes this query only with KHR_robustness. */

@@ -1,0 +1,7 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1873,3 +1873,3 @@
+ #endif
+-   if (api == API_OPENGLES2 && (legacy || (es32 && !strcmp(es32, "1"))) &&
++   if (api == API_OPENGLES2 && (legacy || !es32 || !strcmp(es32, "1")) &&
+        !strcmp(screen->get_name(screen), "opengpu")) {
