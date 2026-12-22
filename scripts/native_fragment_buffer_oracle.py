@@ -103,7 +103,7 @@ def check_image_neighbors(page, binding, layers=1, *, volume=False):
                         'wrong original neighboring image level')
 
 
-def check_image_operations(program, *, robust, layered=False, atomic=False):
+def check_image_operations(program, *, robust, layered=False, atomic=False, cube=False):
     resources = [word for (word,) in struct.iter_unpack('<I', program) if word & 0x7f == 0x2b]
     operations = [word >> 26 for word in resources]
     axes = sorted((word >> 12) & 7 for word in resources if word >> 26 == 27)
@@ -112,9 +112,9 @@ def check_image_operations(program, *, robust, layered=False, atomic=False):
     if atomic:
         require(not axes and operations.count(9) == 3 and 10 not in operations, 'unexpected atomic draw accesses')
         return
-    require(axes == ([1, 2, 3] if layered else [1, 2] if robust else []), 'wrong fragment image size axes')
+    require(axes == ([1, 2, 3] if layered and not cube else [1, 2] if robust else []), 'wrong fragment image size axes')
     # Three source reads and one destination store, plus the missed coordinates.
-    require((operations.count(9), operations.count(10)) == ((5, 3) if layered else (7, 5) if robust else (4, 2)),
+    require((operations.count(9), operations.count(10)) == ((6, 4) if cube else (5, 3) if layered else (7, 5) if robust else (4, 2)),
             'missing fragment image load or store')
 
 
@@ -130,7 +130,8 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False,
     require(all(end <= private or start >= private + 1088 for start, end in writable),
             'fragment image metadata must be private read-only memory')
     volume = target == 3
-    layers = 2 if target else 1
+    cube = target == 2
+    layers = 6 if cube else 2 if target else 1
     length = 256 * layers
     contents = [b''.join(image_contents(i, z) for z in range(layers)) for i in range(4)]
     pages = {}
@@ -138,7 +139,7 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False,
         page, size = original_gem(initial, view['allocation'])
         scalar = atomic and view['offset'] == 512
         offset = 512 if scalar else 4096 if volume else 1024 * layers
-        require(size == (8192 if volume else 4096) and page not in pages.values() and view['offset'] == offset and view['bytes'] == length,
+        require(size == (12288 if cube else 8192 if volume else 4096) and page not in pages.values() and view['offset'] == offset and view['bytes'] == length,
                 'wrong original fragment mip view')
         data = initial.read(page + offset, length)
         if scalar:
@@ -158,7 +159,7 @@ def fragment_image_views(initial, space, writable, root, views, *, robust=False,
         expected = (0x47495501, 256, 1, *ident, unit, 1, 1, 2, int(not write or scalar), int(write),
                     fmt, fmt, 1, 1, 1, 1, int(bool(target)), 0, target, 1, base, base + length, 0, base,
                     4, 4, 2 if volume else 1, 2 if target == 1 else 1, 64, 0,
-                    256 if volume else 0, 0, 256 if target == 1 else 0, 0, 0, 4 if scalar else 16) + (0,) * 26
+                    256 if volume else 0, 0, 256 if target in (1, 2) else 0, 0, 0, 4 if scalar else 16) + (0,) * 26
         require(record == expected and space.physical(base, length, writable=write) == page + offset,
                 'wrong GIU1 stage, access, level, format, pitch, bounds or original backing')
         if write:
@@ -197,11 +198,12 @@ def check_atomic_results(pixels, output):
             struct.unpack_from('<I', output, 204)[0] == winners[0], 'inconsistent compare-and-swap winner')
 
 
-def check_fragment_image_results(pixels, output, *, robust=False, layered=False):
+def check_fragment_image_results(pixels, output, *, robust=False, layered=False, cube=False):
     require(len(pixels) == 4, 'expected four active fragment pixels')
-    expected = bytearray(image_contents(1, int(layered)))
-    dimensions = (4, 4, 2, 0) if layered else (4, 4, 0, 0) if robust else (0, 0, 0, 0)
-    planes = (1, 0, 1, 1) if layered else (0, 0, 0, 0)
+    last = 5 if cube else int(layered)
+    expected = bytearray(image_contents(1, last))
+    dimensions = (4, 4, 2, 0) if layered and not cube else (4, 4, 0, 0) if robust else (0, 0, 0, 0)
+    planes = (last, 0, last, last)
     for pixel, p in zip(pixels, (5, 6, 9, 10)):
         values = tuple(0x81000000 + (planes[c] << 20) + (binding << 16) + (p << 8) + c + dimensions[c]
                        for c, binding in enumerate((3, 0, 2, 3)))
@@ -264,7 +266,7 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
                 'short fragment block lost its read-only X component')
     root = field(state, catalog, 'image.address')
     if images:
-        check_image_operations(programs[1], robust=robust, layered=bool(target), atomic=atomic)
+        check_image_operations(programs[1], robust=robust, layered=bool(target), cube=target == 2, atomic=atomic)
         result = fragment_image_views(initial, space, writable, root, description['image_views'],
                                       robust=robust, target=target, atomic=atomic)
     else:
@@ -284,7 +286,7 @@ def _verify_draw(initial, returned, description, programs, capture_data, observe
         if atomic:
             check_atomic_results(pixels, returned.read(result, 256))
         elif images:
-            check_fragment_image_results(pixels, returned.read(result, 256), robust=robust, layered=bool(target))
+            check_fragment_image_results(pixels, returned.read(result, 256), robust=robust, layered=bool(target), cube=target == 2)
         else:
             check_fragment_results(pixels, struct.unpack('<5I', returned.read(result, 20)),
                                    struct.unpack('<8I', returned.read(counter, 32)), robust=robust)

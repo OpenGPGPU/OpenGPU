@@ -15,9 +15,11 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
     const struct drm_opengpu_native_fragment_resources *res = (const void *)(uintptr_t)draw->reserved[1];
     assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
     const bool volume = fragment_image_target == GL_TEXTURE_3D;
+    const bool cube = fragment_image_target == GL_TEXTURE_CUBE_MAP;
     const bool array = fragment_image_target == GL_TEXTURE_2D_ARRAY;
     const unsigned layers = array ? 2 : 1;
     const unsigned depth = volume ? 2 : 1;
+    const unsigned planes = cube ? 6 : layers * depth;
     unsigned writes = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const struct drm_opengpu_compute_image_view *v = &res->images[i];
@@ -25,17 +27,17 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
         const bool rw = write && fragment_image_atomics;
         const unsigned format = rw ? 14 : 26;
         assert(v->slot && v->flags == (OPENGPU_COMPUTE_IMAGE_BY_SIZE |
-               ((array || volume) ? OPENGPU_COMPUTE_IMAGE_LAYERED : 0) |
+               ((cube || array || volume) ? OPENGPU_COMPUTE_IMAGE_LAYERED : 0) |
                (rw ? OPENGPU_COMPUTE_IMAGE_READ : 0) |
                (write ? OPENGPU_COMPUTE_IMAGE_WRITE : OPENGPU_COMPUTE_IMAGE_READ)));
-        assert(v->target == (volume ? 3u : array ? 1u : 0u) && v->level == 1 &&
-               v->offset == (rw ? 512 : volume ? 4096 : 1024 * layers) && v->row_pitch == 64 &&
+        assert(v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) && v->level == 1 &&
+               v->offset == (rw ? 512 : volume ? 4096 : 1024 * planes) && v->row_pitch == 64 &&
                v->storage_format == format && v->image_format == format && v->width == 4 && v->height == 4 &&
                v->depth == depth && v->layers == layers && v->slice_pitch == (volume ? 256 : 0) &&
-               v->layer_pitch == (array ? 256 : 0) && !v->layer);
+               v->layer_pitch == ((cube || array) ? 256 : 0) && !v->layer);
         writes += write;
         public_image_views[i] = (struct drm_opengpu_compute_uniform_view){
-            .handle = v->slot, .offset = v->offset, .bytes = 256 * layers * depth,
+            .handle = v->slot, .offset = v->offset, .bytes = 256 * planes,
         };
         for (unsigned j = 0; j < i; ++j) assert(v->slot != res->images[j].slot);
     }
@@ -63,7 +65,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     fragment_image_target = target;
     const bool layered = target != GL_TEXTURE_2D;
     const bool volume = target == GL_TEXTURE_3D;
-    const unsigned layers = layered ? 2 : 1;
+    const bool cube = target == GL_TEXTURE_CUBE_MAP;
+    const unsigned layers = cube ? 6 : layered ? 2 : 1;
     const unsigned planes[] = {volume ? 4 : layers, layers, volume ? 1 : layers};
     const unsigned first_level = robust ? 0 : 1, end_level = robust ? 3 : 2;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
@@ -95,8 +98,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         (PFNGLTEXSTORAGE3DPROC)_glapi_get_proc_address("glTexStorage3D");
     assert(bind_image && storage && barrier && (!layered || storage3d));
 
-    GLuint framebuffer, textures[4], texels[4][2][16][4];
-    GLuint lower[4][4][64][4], upper[4][2][4][4];
+    GLuint framebuffer, textures[4], texels[4][6][16][4];
+    GLuint lower[4][6][64][4], upper[4][6][4][4];
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
@@ -134,12 +137,17 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
             assert(glGetError() == GL_NO_ERROR);
             continue;
         }
-        if (layered) storage3d(target, 3, GL_RGBA32UI, 8, 8, planes[0]);
+        if (layered && !cube) storage3d(target, 3, GL_RGBA32UI, 8, 8, planes[0]);
         else storage(target, robust ? 3 : 2, GL_RGBA32UI, 8, 8);
         const void *levels[] = {lower[i], texels[i], upper[i]};
         for (unsigned level = first_level; level < end_level; ++level) {
             const unsigned side = 8 >> level;
-            if (layered)
+            if (cube) {
+                for (unsigned face = 0; face < 6; ++face)
+                    glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, level, 0, 0, side, side,
+                                    GL_RGBA_INTEGER, GL_UNSIGNED_INT,
+                                    (const GLuint *)levels[level] + face * side * side * 4);
+            } else if (layered)
                 glTexSubImage3D(target, level, 0, 0, 0, side, side, planes[level], GL_RGBA_INTEGER,
                                 GL_UNSIGNED_INT, levels[level]);
             else
@@ -149,7 +157,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         assert(glGetError() == GL_NO_ERROR);
     }
     char fs[2048];
-    const char *type = volume ? "uimage3D" : "uimage2DArray";
+    const char *type = cube ? "uimageCube" : volume ? "uimage3D" : "uimage2DArray";
     const int length = fragment_image_atomics ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
@@ -172,12 +180,15 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "layout(rgba32ui,binding=2) readonly uniform highp %s d;"
         "layout(location=0) out uvec4 color;"
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);"
-        "uvec4 first=imageLoad(a,ivec3(p,1));"
-        "uvec4 v=uvec4(first.r,imageLoad(b,ivec3(p,0)).g,imageLoad(d,ivec3(p,1)).b,first.a);"
+        "uvec4 first=imageLoad(a,ivec3(p,%u));"
+        "uvec4 v=uvec4(first.r,imageLoad(b,ivec3(p,0)).g,imageLoad(d,ivec3(p,%u)).b,first.a);"
         "ivec2 q=p-ivec2(1);"
-        "v+=imageLoad(a,ivec3(q,-1))|imageLoad(b,ivec3(q,2));"
-        "imageStore(dst,ivec3(q,-1),v);imageStore(dst,ivec3(q,2),v);"
-        "v.xyz+=uvec3(imageSize(dst));imageStore(dst,ivec3(p,1),v);color=v;}", type, type, type, type) :
+        "v+=imageLoad(a,ivec3(q,-1))|imageLoad(b,ivec3(q,%u));"
+        "imageStore(dst,ivec3(q,-1),v);imageStore(dst,ivec3(q,%u),v);"
+        "%scolor=v;%simageStore(dst,ivec3(p,%u),v);}", type, type, type, type,
+        layers - 1, layers - 1, layers, layers,
+        cube ? "v.xy+=uvec2(imageSize(dst));" : "v.xyz+=uvec3(imageSize(dst));",
+        cube ? "v+=imageLoad(d,ivec3(q,8));imageStore(dst,ivec3(q,8),v);" : "", layers - 1) :
         snprintf(fs, sizeof(fs),
         "#version %u es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
@@ -236,8 +247,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                 continue;
             }
             for (unsigned c = 0; c < 4; ++c) {
-                const unsigned z = layered && c != 1;
-                const unsigned dimension = robust && c < 2 ? 4u : layered && c == 2 ? 2u : 0u;
+                const unsigned z = c == 1 ? 0 : layers - 1;
+                const unsigned dimension = robust && c < 2 ? 4u : layered && !cube && c == 2 ? 2u : 0u;
                 texels[1][layers - 1][p][c] = texels[source[c]][z][p][c] + dimension;
                 assert(pixels[i][c] == texels[1][layers - 1][p][c]);
             }
@@ -255,7 +266,10 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                     GLuint result[64][4];
                     const void *expected = level == 0 ? lower[i][z] : level == 1 ? texels[i][z] : upper[i][z];
                     const unsigned side = 8 >> level;
-                    if (layered)
+                    if (cube)
+                        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                               GL_TEXTURE_CUBE_MAP_POSITIVE_X + z, textures[i], level);
+                    else if (layered)
                         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, textures[i], level, z);
                     else
                         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, textures[i], level);
