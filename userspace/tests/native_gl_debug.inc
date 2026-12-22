@@ -759,7 +759,11 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
         (PFNGLGETOBJECTLABELPROC)_glapi_get_proc_address("glGetObjectLabelKHR");
     const PFNGLPUSHDEBUGGROUPPROC push = (PFNGLPUSHDEBUGGROUPPROC)_glapi_get_proc_address("glPushDebugGroup");
     const PFNGLPOPDEBUGGROUPPROC pop = (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroup");
-    assert(label && read_label && push && pop);
+    const PFNGLOBJECTPTRLABELPROC label_ptr =
+        (PFNGLOBJECTPTRLABELPROC)_glapi_get_proc_address("glObjectPtrLabelKHR");
+    const PFNGLGETOBJECTPTRLABELPROC read_ptr =
+        (PFNGLGETOBJECTPTRLABELPROC)_glapi_get_proc_address("glGetObjectPtrLabel");
+    assert(label && read_label && push && pop && label_ptr && read_ptr);
     GLint limit = 0, depth = 0;
     glGetIntegerv(GL_MAX_LABEL_LENGTH, &limit);
     glGetIntegerv(GL_MAX_DEBUG_GROUP_STACK_DEPTH, &depth);
@@ -776,6 +780,15 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
     read_label(GL_BUFFER, buffer, limit, &bytes, copy);
     assert(glGetError() == GL_NO_ERROR && bytes == limit - 1 && !memcmp(text, copy, bytes) && !copy[bytes]);
     label(GL_BUFFER, buffer, -1, "owner");
+    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    assert(fence && glGetError() == GL_NO_ERROR);
+    label_ptr(fence, -1, "completion");
+    const GLuint shader = glCreateShader(GL_VERTEX_SHADER);
+    const GLuint program = glCreateProgram();
+    glAttachShader(program, shader);
+    label(GL_SHADER, shader, -1, "attached");
+    glDeleteShader(shader);
+    assert(glIsShader(shader) && glGetError() == GL_NO_ERROR);
     push(GL_DEBUG_SOURCE_APPLICATION, 1, -1, "owner group");
     gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 2);
 
@@ -791,6 +804,15 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
         read_label(GL_BUFFER, buffer, limit, &bytes, copy);
         assert(glGetError() == GL_NO_ERROR && bytes == 5 && !strcmp(copy, "owner"));
     }
+    label_ptr(fence, limit, text);
+    assert(glGetError() == GL_INVALID_VALUE);
+    read_ptr(fence, limit, &bytes, copy);
+    assert(glGetError() == GL_NO_ERROR && bytes == 10 && !strcmp(copy, "completion"));
+    label_ptr(fence, 4, "peer suffix");
+    read_label(GL_SHADER, shader, limit, &bytes, copy);
+    assert(glGetError() == GL_NO_ERROR && bytes == 8 && !strcmp(copy, "attached"));
+    glDetachShader(program, shader);
+    assert(!glIsShader(shader) && glGetError() == GL_NO_ERROR);
     label(GL_BUFFER, buffer, 4, "peer suffix");
     for (GLint i = 1; i < depth; ++i)
         push(GL_DEBUG_SOURCE_APPLICATION, i, -1, "peer group");
@@ -811,6 +833,14 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
     gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
     read_label(GL_BUFFER, buffer, limit, &bytes, copy);
     assert(glGetError() == GL_NO_ERROR && bytes == 4 && !strcmp(copy, "peer"));
+    read_ptr(fence, limit, &bytes, copy);
+    assert(glGetError() == GL_NO_ERROR && bytes == 4 && !strcmp(copy, "peer"));
+    glDeleteSync(fence);
+    read_ptr(fence, limit, &bytes, copy);
+    assert(glGetError() == GL_INVALID_VALUE);
+    read_label(GL_SHADER, shader, limit, &bytes, copy);
+    assert(glGetError() == GL_INVALID_VALUE);
+    glDeleteProgram(program);
     glDeleteBuffers(1, &buffer);
     free(copy);
     free(text);
