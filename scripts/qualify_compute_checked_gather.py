@@ -35,7 +35,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-IMAGE_RECOVERY_MODES = ('-image-recovery', '-image-fetch-recovery')
+IMAGE_RECOVERY_MODES = ('-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
 PUBLIC_IMAGE_MODES = (*IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
@@ -52,6 +52,7 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
     '-image-fetch-recovery': 'compute instruction fetch fault and same-context retry on retained GEMs',
+    '-image-log-recovery': 'queued device error across log overflow and same-context retry',
     '-image-recovery': 'physical image fault and same-context retry on retained GEMs',
     '-image-read-fault': 'physical image read failure, failed fence and GLES debug callback',
     '-image-debug': 'rejected compute submissions, scoped driver diagnostics and successful retry',
@@ -2519,6 +2520,7 @@ def main():
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-fetch-recovery', '--gles32-compute-textures-image-fetch-recovery',
+            '--gles31-compute-textures-image-log-recovery', '--gles32-compute-textures-image-log-recovery',
             '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
             '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',
             '--gles31-compute-textures-image-debug', '--gles32-compute-textures-image-debug',
