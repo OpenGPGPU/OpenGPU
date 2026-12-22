@@ -1,0 +1,21 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -201,4 +201,9 @@
+                                        PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS),
+               MAX_TEXTURE_IMAGE_UNITS);
++      /* Each OpenGPU GLES texture unit needs both a sampler and a view. */
++      if (api == API_OPENGLES2 && !strcmp(screen->get_name(screen), "opengpu"))
++         pc->MaxTextureImageUnits =
++            _min(pc->MaxTextureImageUnits,
++                 screen->get_shader_param(screen, sh, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS));
+
+       pc->MaxInstructions =
+@@ -769,6 +774,7 @@
+    return stage->MaxInputComponents >= 64 &&
+           stage->MaxOutputComponents >= 64 &&
+-          stage->MaxUniformComponents >= 1024;
++          stage->MaxUniformComponents >= 1024 &&
++          stage->MaxTextureImageUnits >= 16;
+ }
+
+ /**
