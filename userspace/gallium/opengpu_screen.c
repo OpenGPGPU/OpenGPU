@@ -217,6 +217,27 @@ static bool screen_has_es31_texture_units(struct pipe_screen *screen)
     return true;
 }
 
+static bool screen_has_es31_storage(struct pipe_screen *screen)
+{
+    const int alignment = screen->get_param(screen, PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT);
+    const int buffers = screen->get_param(screen, PIPE_CAP_MAX_COMBINED_SHADER_BUFFERS);
+    const int counters = screen->get_param(screen, PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS);
+    const int outputs = screen->get_param(screen, PIPE_CAP_MAX_COMBINED_SHADER_OUTPUT_RESOURCES);
+
+    /* Zero combined caps use Gallium defaults. The compute stage alone
+     * must satisfy the ES 3.1 minima even without fragment storage.
+     * Constant buffer zero holds the 1024 default uniform components. */
+    return alignment > 0 && alignment <= 256 &&
+        (uint32_t)screen->get_param(screen, PIPE_CAP_MAX_SHADER_BUFFER_SIZE_UINT) >= (1u << 27) &&
+        (!buffers || buffers >= 4) && (!counters || counters >= 8) && (!outputs || outputs >= 4) &&
+        screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE) >= 4096 &&
+        screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_CONST_BUFFERS) >= 13 &&
+        screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_SHADER_BUFFERS) >= 4 &&
+        screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_SHADER_IMAGES) >= 4 &&
+        screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTERS) >= 8 &&
+        screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS) >= 1;
+}
+
 static bool screen_has_es31_runtime(struct pipe_screen *screen)
 {
     const struct opengpu_screen *native = oscreen(screen);
@@ -228,6 +249,7 @@ static bool screen_has_es31_runtime(struct pipe_screen *screen)
         pipe_opengpu_screen_native_interleaved_multisample(native->gpu) &&
         pipe_opengpu_screen_native_texture_gather(native->gpu) &&
         screen_has_compute_runtime(native->gpu) && screen_has_es31_texture_units(screen) &&
+        screen_has_es31_storage(screen) &&
         !pipe_opengpu_screen_compute_limits(native->gpu, &items, &axis) && axis >= 128;
 }
 
