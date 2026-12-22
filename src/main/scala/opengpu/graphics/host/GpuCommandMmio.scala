@@ -36,6 +36,16 @@ object GpuCommandMmioRegs {
   val COMPLETION_BYTES_HI = 0x12c
   val COMPLETION_POP = 0x130
 
+  // Device-wide, nonblocking failed-completion history. Only POP accepts writes.
+  val FAULT_MAGIC = 0x640
+  val FAULT_STATUS = 0x644
+  val FAULT_COMPLETION = 0x648
+  val FAULT_BYTES_LO = 0x64c
+  val FAULT_BYTES_HI = 0x650
+  val FAULT_TIME_LO = 0x654
+  val FAULT_TIME_HI = 0x658
+  val FAULT_POP = 0x65c
+
   /** W1P bit0: request a safe unified-command reset. The hardware stops accepting and dispatching new commands, drains
     * in-flight work and memory transactions, resets the command-path state, then raises the completion event. Lives
     * outside the contiguous staging bank (MSAA_CONFIG owns 0x134); the AXI top routes this one address here explicitly.
@@ -636,9 +646,41 @@ class GpuCommandMmio(
 
   // Preserve every legacy field position. The fourth opcode bit uses reserved
   // bit16, rather than shifting status/success into a different ABI layout.
-  private val legacyCompletionMeta =
-    Cat(completion.success, completion.status, completion.opcode(2, 0), completion.commandId)
-  private val completionMeta = Cat(0.U(15.W), completion.opcode(3), legacyCompletionMeta.pad(16))
+  private def packCompletion(c: GpuCommandResult): UInt =
+    Cat(0.U(15.W), c.opcode(3), Cat(c.success, c.status, c.opcode(2, 0), c.commandId).pad(16))
+  private val completionMeta = packCompletion(completion)
+
+  // Observe only accepted failures. The normal completion slot and IRQ never depend on the log.
+  private val faults = Module(new DebugMessageLog)
+  private val cycles = RegInit(0.U(64.W))
+  cycles := cycles + 1.U
+  faults.io.timestamp := cycles
+  faults.io.reset := resetActive || resetRequest
+  faults.io.labels.write.noenq()
+  faults.io.labels.remove := 0.U.asTypeOf(faults.io.labels.remove)
+  faults.io.labels.query.noenq()
+  faults.io.labels.result.ready := true.B
+  faults.io.labels.push := 0.U.asTypeOf(faults.io.labels.push)
+  faults.io.labels.pop := false.B
+  faults.io.idFilterEnable := false.B
+  faults.io.ids := 0.U.asTypeOf(faults.io.ids)
+  faults.io.idValid := 0.U
+  faults.io.filterEnable := false.B
+  faults.io.severityMask := 0.U
+  faults.io.sourceMask := 0.U
+  faults.io.typeMask := 0.U
+  faults.io.in.valid := io.completion.fire && !io.completion.bits.success && !resetActive && !resetRequest
+  faults.io.in.bits := 0.U.asTypeOf(new DebugMessage)
+  faults.io.in.bits.id := packCompletion(io.completion.bits)
+  faults.io.in.bits.length := 8.U
+  faults.io.in.bits.words(0) := io.completion.bits.bytesProcessed(31, 0)
+  faults.io.in.bits.words(1) := io.completion.bits.bytesProcessed(63, 32)
+  private val faultAddress = io.reg.req.bits.addr >= GpuCommandMmioRegs.FAULT_MAGIC.U &&
+    io.reg.req.bits.addr <= GpuCommandMmioRegs.FAULT_POP.U
+  private val faultPop = io.reg.req.bits.addr === GpuCommandMmioRegs.FAULT_POP.U &&
+    io.reg.req.bits.strb === 15.U && io.reg.req.bits.data === 1.U
+  faults.io.out.ready := wFire && faultPop
+  private def faultWord(word: UInt): UInt = Mux(faults.io.out.valid, word, 0.U)
   // Bit 5 reports whether VM register writes would currently be rejected.
   // Older devices read this reserved bit as zero (no readiness indication).
   private val status =
@@ -672,6 +714,15 @@ class GpuCommandMmio(
       GpuCommandMmioRegs.INSTRUCTION_SATP.U -> instructionSatp,
       GpuCommandMmioRegs.SHADER_CONFIG.U -> shaderConfigWord.U(32.W),
       GpuCommandMmioRegs.STATUS.U -> status,
+      // Reading the existing write-pulse register discovers the bank without probing an unmapped address.
+      GpuCommandMmioRegs.COMPLETION_POP.U -> GpuCommandMmioRegs.FAULT_MAGIC.U,
+      GpuCommandMmioRegs.FAULT_MAGIC.U -> "h47444601".U,
+      GpuCommandMmioRegs.FAULT_STATUS.U -> Cat(faults.io.overflow, faults.io.full, faults.io.count),
+      GpuCommandMmioRegs.FAULT_COMPLETION.U -> faultWord(faults.io.out.bits.id),
+      GpuCommandMmioRegs.FAULT_BYTES_LO.U -> faultWord(faults.io.out.bits.words(0)),
+      GpuCommandMmioRegs.FAULT_BYTES_HI.U -> faultWord(faults.io.out.bits.words(1)),
+      GpuCommandMmioRegs.FAULT_TIME_LO.U -> faultWord(faults.io.outTimestamp(31, 0)),
+      GpuCommandMmioRegs.FAULT_TIME_HI.U -> faultWord(faults.io.outTimestamp(63, 32)),
       GpuCommandMmioRegs.COMPLETION.U -> completionMeta,
       GpuCommandMmioRegs.COMPLETION_BYTES_LO.U -> completion.bytesProcessed(31, 0),
       GpuCommandMmioRegs.COMPLETION_BYTES_HI.U -> completion.bytesProcessed(63, 32)
@@ -727,6 +778,7 @@ class GpuCommandMmio(
   io.reg.resp.bits.ok := ((io.reg.req.bits.addr >= GpuCommandMmioRegs.COMMAND_ID.U &&
     io.reg.req.bits.addr < GpuCommandMmioRegs.END.U &&
     (!vmMutation || vmWriteAllowed)) || ((detailAddress || jointDetailAddress) && !io.reg.req.bits.isWrite) ||
+    (faultAddress && (!io.reg.req.bits.isWrite || faultPop)) ||
     (imageAddress && (!io.reg.req.bits.isWrite || imageWriteOk)) ||
     (storageAddress && (!io.reg.req.bits.isWrite || storageWriteOk)) ||
     (atomicCounterAddress && (!io.reg.req.bits.isWrite || atomicCounterWriteOk)) ||
