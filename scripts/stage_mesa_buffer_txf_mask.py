@@ -22,20 +22,24 @@ def sha(path):
 
 
 def stage(mesa, out):
+    return stage_exact(mesa, out, BEFORE, AFTER)
+
+
+def stage_exact(mesa, out, before, after):
     mesa, out = Path(mesa).resolve(strict=True), Path(out).resolve()
     if (mesa / "VERSION").read_text().strip() != "22.3.6":
         raise ValueError("the exact Mesa22.3.6 source is required")
     if out.is_relative_to(mesa.parent):
         raise ValueError("private output must be outside the shared Mesa source/build area")
     actual = sha(mesa / SOURCE)
-    if actual not in (BEFORE, AFTER):
+    if actual not in (before, after):
         raise ValueError("refusing unknown Mesa nir_to_tgsi.c changes: " + actual)
     out.mkdir(parents=True, exist_ok=False)
     target = out / SOURCE
     target.parent.mkdir(parents=True)
     shutil.copyfile(mesa / SOURCE, target)
     shutil.copyfile(mesa / "VERSION", out / "VERSION")
-    if actual == BEFORE:
+    if actual == before:
         env = os.environ.copy()
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             env.pop(key, None)
@@ -44,7 +48,7 @@ def stage(mesa, out):
         for args in (["--check"], []):
             subprocess.run(["git", "apply", "--no-index"] + args + [str(patch)],
                            cwd=out, env=env, check=True)
-    if sha(target) != AFTER:
+    if sha(target) != after:
         raise ValueError("private Mesa TXF patch postimage differs")
     return target
 
