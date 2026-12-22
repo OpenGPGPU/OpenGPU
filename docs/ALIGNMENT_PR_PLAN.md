@@ -771,7 +771,9 @@ GLES 3.1/3.2 的[原上下文重试](DEBUG_MESSAGE_LOG.md#same-context-compute-r
 失败派发无物理写入，Linux 通过实时 AXI 处理错误，原上下文重试通过。共享页表行的请求来源未细分。
 关闭回调时，[设备错误日志](DEBUG_MESSAGE_LOG.md#queued-device-error-across-retry)在最后一个空位接收 EIO，
 经溢出、短读和重试后仍按序交付。像素读回覆盖行长、跳行与跳像素，
-51 字节被拒绝，52 字节只写两个像素行。四分量 uniform 在 15 字节时被拒绝，
+桌面 GL 和 GLES 3.2 的[裁剪读回](CONTEXT_ROBUSTNESS.md#clipped-pixel-pack-destinations)
+在客户端内存与像素打包缓冲区中分别验证 52、76、44 字节布局，少一字节保留全部原值，
+精确长度只写两个可见像素行。四分量 uniform 在 15 字节时被拒绝，
 16 字节时按实际类型读回。两类短缓冲区均保持原样。
 
 显式 GLES 3.2 的真实补丁绘制挂起首个受保护读响应。测试环境模拟定时器到期，
