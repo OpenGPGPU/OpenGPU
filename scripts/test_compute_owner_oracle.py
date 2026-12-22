@@ -234,26 +234,34 @@ class OracleTests(unittest.TestCase):
         parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='image-z-', dir=parent) as directory:
             initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
-            description = dict(imageAtomics=True, imageBounds=True, inputPhysical=0x2000,
-                               gather=dict(physical=0x2100), outputPhysical=0x2200)
-            data = bytearray([0xa5] * 576)
-            for row in range(4):
-                struct.pack_into('<2I', data, row * 64, 10 + 2 * row, 11 + 2 * row)
-                struct.pack_into('<2I', data, 256 + row * 64, 20 + 2 * row, 21 + 2 * row)
-            memory(initial, data)
-            for row, old in enumerate((11, 13, 15, 17)):
-                struct.pack_into('<I', data, row * 64 + 4, old + 1)
-                struct.pack_into('<I', data, row * 64 + 260, old)
-            struct.pack_into('<16I', data, 512, 0, 0, 0, 0, 11, 21, 13, 23,
-                             15, 25, 17, 27, 0, 0, 0, 0)
-            for target in (1, 3):
-                description['imageTarget'] = target
+            for target, mip, span in ((1, 0, 256), (3, 0, 256), (1, 512, 896), (3, 1024, 1344)):
+                description = dict(imageAtomics=True, imageBounds=True, imageTarget=target,
+                                   imageMip=bool(mip), inputPhysical=0x2000,
+                                   gather=dict(physical=0x2000 + span), outputPhysical=0x2000 + 2 * span)
+                data = bytearray([0xa5] * (2 * span + 64))
+                for row in range(4):
+                    start = mip + row * 64
+                    struct.pack_into('<2I', data, start, 10 + 2 * row, 11 + 2 * row)
+                    struct.pack_into('<2I', data, span + start, 20 + 2 * row, 21 + 2 * row)
+                memory(initial, data)
+                for row, old in enumerate((11, 13, 15, 17)):
+                    start = mip + row * 64 + 4
+                    struct.pack_into('<I', data, start, old + 1)
+                    struct.pack_into('<I', data, span + start, old)
+                struct.pack_into('<16I', data, 2 * span, 0, 0, 0, 0, 11, 21, 13, 23,
+                                 15, 25, 17, 27, 0, 0, 0, 0)
                 memory(returned, data)
                 with SparseMemory(initial) as before, SparseMemory(returned) as after:
                     verify_public_gles31(before, after, description)
-                for offset in range(0, len(data), 4):
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, dict(description, imageMip=not mip))
+                # Corrupt both neighboring levels, each selected row and the SSBO.
+                offsets = range(0, len(data), 4) if not mip else (
+                    0, mip - 4, mip + 4, mip + 68, mip + 132, mip + 196, mip + 256, span - 4,
+                    span, span + mip - 4, span + mip + 4, span + mip + 256, 2 * span - 4, 2 * span)
+                for offset in offsets:
                     memory(returned, data, [(0x2000 + offset, 1)])
-                    with self.subTest(target=target, offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.subTest(target=target, mip=mip, offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
