@@ -69,6 +69,7 @@ GLES32_JOINT_DRAWS = {
     '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on both submitting and idle contexts',
     '--gles32-timeout-draw': 'expire the command watchdog during a held GLES 3.2 patch and check both contexts',
     '--gles32-ubo-fault-draw': 'fault an in-range joint uniform read and retry without reset',
+    '--gles32-fragment-ubo-fault-draw': 'fault a short fragment block and retry without reset',
     '--gles32-fragment-fetch-fault-draw': 'inject a physical fragment instruction read error and retry the patch',
     '--gles32-vertex-fault-draw': 'inject a physical vertex read error and retry the robust patch without reset',
     '--gles32-scheduler-timeout-draw': 'expire the scheduler job during a robust GLES 3.2 patch and poll the idle context first',
@@ -2352,7 +2353,7 @@ def main():
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics', '--gles32-resource-bounds',
-            '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_UNIFORM_DRAWS):
+            '--gles32-fragment-ubo-fault-draw', '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or

@@ -2305,8 +2305,18 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     if (bounded)
         assert(request->joint.flags == (OPENGPU_GRAPHICS_UNIFORM_BOUNDS | OPENGPU_VERTEX_ATTRIBUTE_BOUNDS |
                                         OPENGPU_GRAPHICS_TEXEL_FETCH_BOUNDS));
-    const uint64_t uniform_source = public_geometry_uniforms == JOINT_RANGE ?
+    uint64_t uniform_source = public_geometry_uniforms == JOINT_RANGE ?
         public_patch_uniform_source(request, index) : 0;
+    if (public_geometry_mode == JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT) {
+        const struct opengpu_protected_tessellation_state_plan *state =
+            (const void *)(uintptr_t)request->joint.state_plans;
+        assert(request->joint.state_count == 1 && state && state->fragment_uniforms.active_mask == 1);
+        const struct drm_opengpu_compute_uniform_view *view = &state->fragment_uniforms.blocks[0];
+        uint64_t bytes;
+        assert(view->handle && view->offset == 256 && view->bytes == 12);
+        assert(!native_kernel_original_physical(session, view->handle, &uniform_source, &bytes) &&
+               uniform_source && bytes == 4096);
+    }
     if (sample_live_directory) {
         char path[4096];
         const int path_length = snprintf(path, sizeof(path), "%s/%s-inputs.json",
@@ -2317,7 +2327,7 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         const struct opengpu_native_frame_resource *resources =
             (const void *)(uintptr_t)request->joint.resources;
         fputc('{', layout);
-        if (public_geometry_uniforms == JOINT_RANGE)
+        if (uniform_source)
             fprintf(layout, "\"uniformAllocation\":%llu,", (unsigned long long)uniform_source);
         if (bounded) {
             const struct drm_opengpu_native_draw_plan *plans = (const void *)(uintptr_t)request->joint.draw_plans;
@@ -2763,6 +2773,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     const bool range = public_geometry_uniforms == JOINT_RANGE;
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
     const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
+    const bool fragment_ubo = mode == JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT;
     const bool recovery = joint_gl_recovery(mode);
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
@@ -2870,11 +2881,14 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex(); EndPrimitive();}");
-    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER,
-        "#version 320 es\n precision highp float;"
-        "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;"
+#define PATCH_OUTPUTS "#version 320 es\n precision highp float;" \
+        "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;" \
         "layout(location=2) out highp uvec4 out2;layout(location=3) out highp uvec4 out3;"
-        "void main(){out0=uvec4(255u,0u,0u,255u);out1=out0;out2=out0;out3=out0;}");
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, fragment_ubo ?
+        PATCH_OUTPUTS "layout(std140,binding=7) uniform Color {highp uvec4 rgba;};"
+        "void main(){out0=rgba;out1=out0;out2=out0;out3=out0;}" :
+        PATCH_OUTPUTS "void main(){out0=uvec4(255u,0u,0u,255u);out1=out0;out2=out0;out3=out0;}");
+#undef PATCH_OUTPUTS
     glAttachShader(program, vs);
     glAttachShader(program, tcs);
     glAttachShader(program, tes);
@@ -2897,6 +2911,13 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
 #undef JOINT_OFFSETS
     GLuint offsets = 0;
     GLint pick = -1;
+    if (fragment_ubo) {
+        const GLuint data[68] = {[64] = 19, 61, 127, 233};
+        glGenBuffers(1, &offsets);
+        glBindBuffer(GL_UNIFORM_BUFFER, offsets);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
+        bind_patch_uniform_range(offsets, 12);
+    }
     if (uniforms) {
         GLboolean robust = GL_FALSE;
         glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
@@ -3019,7 +3040,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT ?
+    puts(fragment_ubo ? "Robust GLES 3.2 fragment UBO fault and healthy redraw completed without reset." :
+         mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT ?
          "Robust GLES 3.2 fragment fetch fault and healthy redraw completed without reset." :
          ubo_fault ? "Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset." :
          range ? (directory ? "GLES 3.2 joint uniform range and redraw passed." :
