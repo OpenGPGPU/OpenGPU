@@ -9,8 +9,11 @@
 void _util_debug_message(struct util_debug_callback *cb, unsigned *id,
                          enum util_debug_type type, const char *fmt, ...)
 {
-    (void)cb; (void)id; (void)type; (void)fmt;
-    assert(!"unexpected graphics debug callback");
+    assert(cb && cb->debug_message);
+    va_list args;
+    va_start(args, fmt);
+    cb->debug_message(cb->data, id, type, fmt, args);
+    va_end(args);
 }
 
 const struct util_format_description *util_format_description(enum pipe_format format)

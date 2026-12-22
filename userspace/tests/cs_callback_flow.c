@@ -846,8 +846,34 @@ static void predicate_tests(struct pipe_context *p)
  printf("Gallium TGSI predicates:20 real-validator/word-VM cases,%u work-items,full-word masks/nonzero UCMP/parallel alias,10 fail-closed cases PASS\n",checked);
 }
 
+struct failure_messages {
+ unsigned *launch_id, *barrier_id;
+ unsigned launches, barriers;
+};
+
+static void failure_message(void *data,unsigned *id,enum util_debug_type type,const char *fmt,va_list args)
+{
+ struct failure_messages *messages=data;
+ char text[256];
+ int length=vsnprintf(text,sizeof(text),fmt,args);
+ assert(length>0 && (size_t)length<sizeof(text) && type==UTIL_DEBUG_TYPE_ERROR && id);
+ if(strstr(text,"opengpu: compute launch rejected")){
+  assert(!messages->launch_id || messages->launch_id==id);
+  messages->launch_id=id;
+  messages->launches++;
+ }else{
+  assert(strstr(text,"opengpu: compute write publication failed") && strstr(text,strerror(EIO)));
+  messages->barrier_id=id;
+  messages->barriers++;
+ }
+ errno=EDOM; /* The callback must not replace the operation's errno. */
+}
+
 static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resource *r[4],const struct pipe_grid_info *g,unsigned offset)
 {
+ struct failure_messages messages={0};
+ const struct util_debug_callback cb={.data=&messages,.debug_message=failure_message};
+ p->set_debug_callback(p,&cb);
  const struct {unsigned request,nth,accepted;} cases[]={
   {DRM_IOCTL_OPENGPU_CONTEXT_CREATE,1,0}, {DRM_IOCTL_OPENGPU_CREATE_BUFFER,1,0},
   {DRM_IOCTL_OPENGPU_CREATE_BUFFER,2,0}, {DRM_IOCTL_OPENGPU_RESOURCE_BIND,1,0},
@@ -861,10 +887,15 @@ static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resourc
   initialize(r,offset);unsigned before=computes,prior_context=last_compute_context,old_canceled=canceled;
   fail_request=cases[k].request;fail_nth=cases[k].nth;fail_seen=0;
   map_error=k==11;wait_error=k==12;status_error=k==13;
+  unsigned prior_messages=messages.launches;
   p->launch_grid(p,g);assert(computes==before+cases[k].accepted);
+  assert(messages.launches==prior_messages+1 && errno!=EDOM);
   if(wait_error){
    assert(canceled==old_canceled && live_contexts()==2);
    unsigned old_invalidates=invalidates;
+   p->memory_barrier(p,PIPE_BARRIER_SHADER_BUFFER);
+   assert(errno==EIO && messages.barriers==1 && messages.barrier_id!=messages.launch_id);
+   assert(live_contexts()==2 && canceled==old_canceled && invalidates==old_invalidates);
    p->launch_grid(p,g); /* not even namespace deletion may replay an unsignaled job */
    assert(computes==before+1 && canceled==old_canceled && invalidates==old_invalidates && live_contexts()==2);
   }else if(status_error){
@@ -877,10 +908,14 @@ static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resourc
    p->launch_grid(p,g); /* observe original fence, publish, retire namespace; no new dispatch */
    assert(computes==before+1 && canceled==old_canceled && live_contexts()==1);
   }
+  prior_messages=messages.launches;
   initialize(r,offset);before=computes;p->launch_grid(p,g);
+  assert(messages.launches==prior_messages);
   assert(computes==before+1 && last_compute_context!=prior_context && live_contexts()==2);
   check(r,offset,g,0x12345u);
  }
+ assert(messages.barriers==1 && messages.launches==17);
+ p->set_debug_callback(p,NULL);
 }
 
 static void graphics_setup(struct pipe_context *p,struct pipe_resource **color,struct pipe_surface **surface,void **fs)
@@ -1339,10 +1374,10 @@ int main(void)
  for(unsigned i=0;i<4;i++){held_resources[i]=NULL;pipe_resource_reference(&r[i],NULL);}
  p->bind_fs_state(p,NULL);p->delete_fs_state(p,fs);pipe_surface_reference(&surface,NULL);pipe_resource_reference(&color,NULL);
  p->destroy(p);s->destroy(s);disabled_screen_tests();byte_view_tests();no_leaks();
- /* Two accepted-timeout cases each add three polls of the original fence:
-  * immediate reset, repeated poisoned call, and explicit safe recovery. */
- if(computes!=51 || waits!=60)fprintf(stderr,"callback counts submissions=%u waits=%u\n",computes,waits);
- assert(computes==51 && waits==60);indirect_grid_tests();artifact_tests();no_leaks();buffer_publication_tests();
+ /* Two accepted-timeout cases each add four polls of the original fence:
+  * immediate reset, barrier, repeated poisoned call, and explicit safe recovery. */
+ if(computes!=51 || waits!=62)fprintf(stderr,"callback counts submissions=%u waits=%u\n",computes,waits);
+ assert(computes==51 && waits==62);indirect_grid_tests();artifact_tests();no_leaks();buffer_publication_tests();
  printf("Gallium compute callbacks: actual TGSI/pipe/lib/storage validator,5 shapes/128 items,4x128MiB exact metadata,legacy+byte views,14 failure/recovery types in both modes,graphics isolation,%u rejected programs PASS (%u submissions,%u waits)\n",rejected_programs,computes,waits);
  return 0;
 }
