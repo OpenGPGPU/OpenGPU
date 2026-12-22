@@ -629,11 +629,38 @@ static void check_output_limits(struct st_manager *manager, const struct st_cont
     gl_require_integer(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 12);
 }
 
+static void check_image_atomic_program(unsigned minor)
+{
+    const char *version = minor == 1 ?
+        "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n" :
+        "#version 320 es\n";
+    const char *body =
+        "layout(local_size_x=1) in;"
+        "layout(binding=0,r32ui) uniform highp uimage2D counter;"
+        "layout(binding=1,r32f) uniform highp image2D valueImage;"
+        "void main(){highp uint old=imageAtomicAdd(counter,ivec2(0),1u);"
+        "imageAtomicExchange(valueImage,ivec2(0),uintBitsToFloat(old));}";
+    char source[512];
+    int n = snprintf(source, sizeof(source), "%s%s", version, body);
+    assert(n > 0 && (size_t)n < sizeof(source));
+    GLuint shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
+    GLuint program = glCreateProgram();
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    assert(linked && glGetError() == GL_NO_ERROR);
+    glDeleteProgram(program);
+    glDeleteShader(shader);
+}
+
 static void check_compute_features(const struct st_context_attribs *request)
 {
     static const uint64_t features[] = {
         OPENGPU_DRIVER_FEATURE_COMPUTE_SHARED_ATOMICS,
         OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE_ATOMICS,
+        OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_ATOMICS,
+        OPENGPU_DRIVER_FEATURE_COMPUTE_IMAGE_FLOAT_EXCHANGE,
         OPENGPU_DRIVER_FEATURE_COMPUTE_INDIRECT_RESOURCES_V2,
         OPENGPU_DRIVER_FEATURE_COMPUTE_GATHER,
         OPENGPU_DRIVER_FEATURE_COMPUTE_MULTISAMPLE_TEXTURES,
@@ -643,6 +670,8 @@ static void check_compute_features(const struct st_context_attribs *request)
         rendered_compute.disabled_feature = features[i];
         struct st_manager reduced = {.screen = sample_preflight_screen(), .get_param = gl_manager_param};
         rendered_compute.disabled_feature = 0;
+        assert(reduced.screen->get_param(reduced.screen, PIPE_CAP_COMPUTE));
+        assert(reduced.screen->get_param(reduced.screen, PIPE_CAP_ESSL_FEATURE_LEVEL) == 300);
         require_base_rejection(&reduced, request);
         reduced.screen->destroy(reduced.screen);
     }
@@ -673,6 +702,18 @@ static int public_resource_bounds_preflight(const char *path)
             check_base_texture_limits(&manager, &attrs, ctx);
             check_compute_limits(&manager, &attrs, ctx);
             check_compute_features(&attrs);
+            check_image_atomic_program(2);
+            struct st_context_attribs base = attrs;
+            base.minor = 1;
+            assert(!unsetenv("OPENGPU_ES32_VERSION"));
+            struct st_context_iface *es31 = st_api_create_context(&manager, &base, &error, NULL);
+            assert(es31 && error == ST_CONTEXT_SUCCESS && st_api_make_current(es31, NULL, NULL));
+            gl_require_integer(GL_MINOR_VERSION, 1);
+            assert(strstr((const char *)glGetString(GL_EXTENSIONS), "GL_OES_shader_image_atomic"));
+            check_image_atomic_program(1);
+            assert(st_api_make_current(ctx, NULL, NULL));
+            es31->destroy(es31);
+            assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
             check_es32_discovery(&manager, &attrs, ctx);
         }
         GLint flags = -1;
