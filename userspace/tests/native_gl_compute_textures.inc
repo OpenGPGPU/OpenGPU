@@ -5,7 +5,9 @@ static struct {
     unsigned buffer, gather, output;
     GLenum layered_target;
     bool debug_retry, reject_launch, read_fault, publication_blocked;
-    unsigned rejected, released;
+    unsigned rejected, released, publications;
+    bool recovery;
+    char retry_directory[4096];
     bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
@@ -58,6 +60,20 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         if (publish->context_id != rendered_compute.context)
             return false;
         assert(rendered_compute.syncobj && (int)sync_status[rendered_compute.syncobj] == -EIO);
+        if (public_compute.recovery) {
+            assert(!publish->offset && publish->bytes == 64 && publish->out_syncobj < ARRAY_SIZE(live_sync) &&
+                   live_sync[publish->out_syncobj]);
+            const unsigned bit = publish->handle == public_compute.buffer ? 1 :
+                                 publish->handle == public_compute.gather ? 2 :
+                                 publish->handle == public_compute.output ? 4 : 0;
+            assert(bit && !(public_compute.publications & bit));
+            *error = compute_host_phase_invalidate(rendered_compute.host, publish);
+            int32_t status;
+            assert(!*error && !compute_host_sync_status(rendered_compute.host, publish->out_syncobj, &status) && status == 1);
+            sync_status[publish->out_syncobj] = status;
+            public_compute.publications |= bit;
+            return true;
+        }
         *error = compute_host_publish_buffer(rendered_compute.host, publish);
         assert(*error == -EBUSY);
         public_compute.publication_blocked = true;
@@ -80,7 +96,8 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         }
         return true;
     }
-    if (request == DRM_IOCTL_OPENGPU_CONTEXT_DESTROY && public_compute.reject_launch) {
+    if (request == DRM_IOCTL_OPENGPU_CONTEXT_DESTROY &&
+        (public_compute.reject_launch || (public_compute.recovery && public_compute.read_fault))) {
         const struct drm_opengpu_context *destroy = argument;
         assert(rendered_compute.context && destroy->id == rendered_compute.context && !destroy->flags);
         *error = compute_host_context_destroy(rendered_compute.host, destroy->id);
@@ -283,15 +300,18 @@ static int public_compute_texture_wait(unsigned handle, int *result)
                                    (unsigned long long)public_compute.counter_physical) > 0 &&
                !fclose(metadata));
         native_rendered_compute_capture(rendered_compute.host, public_compute.directory,
-                                        public_compute.buffer, public_compute.output, 1, public_compute.flow, public_compute.indirect);
+                                        public_compute.buffer, public_compute.output, 1, public_compute.flow || public_compute.recovery, public_compute.indirect);
         *result = public_compute.read_fault ?
             native_compute_job_retire_failed(rendered_compute.host, public_compute.directory) :
             native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
-        if (public_compute.flow) {
+        if (public_compute.flow || public_compute.recovery) {
             const int count = snprintf(path, sizeof(path), "%s/returned.bytes", public_compute.directory);
             assert(count > 0 && (size_t)count < sizeof(path));
             assert(!compute_host_import_originals(rendered_compute.host, path));
-            native_compute_job_begin_cleanup(rendered_compute.host, public_compute.directory);
+            if (public_compute.recovery && public_compute.read_fault)
+                native_compute_recovery_begin(rendered_compute.host, public_compute.directory);
+            else
+                native_compute_job_begin_cleanup(rendered_compute.host, public_compute.directory);
         }
         return 0;
     }
@@ -346,7 +366,9 @@ static void check_launch_message(GLenum source, GLenum severity, GLsizei length,
     assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
            strstr(message, strerror(public_compute.read_fault ? EIO : EINVAL)));
     if (public_compute.read_fault) {
-        assert(public_compute.publication_blocked && rendered_compute.context && rendered_compute.syncobj &&
+        assert((public_compute.recovery ? public_compute.publications == 7 && public_compute.released == 1 &&
+                !rendered_compute.context : public_compute.publication_blocked && rendered_compute.context));
+        assert(rendered_compute.syncobj &&
                (int)sync_status[rendered_compute.syncobj] == -EIO);
     } else {
         assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
@@ -386,6 +408,19 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
     if (public_compute.read_fault) {
         dispatch(2, 1, 1);
         assert(glGetError() == GL_NO_ERROR && seen.count == 1);
+        if (public_compute.recovery) {
+            const unsigned failed = rendered_compute.syncobj;
+            native_compute_recovery_resume(rendered_compute.host);
+            int n = snprintf(public_compute.retry_directory, sizeof(public_compute.retry_directory),
+                             "%s/retry", public_compute.directory);
+            assert(n > 0 && (size_t)n < sizeof(public_compute.retry_directory));
+            public_compute.directory = public_compute.retry_directory;
+            rendered_compute.syncobj = 0;
+            public_compute.read_fault = false;
+            dispatch(2, 1, 1);
+            assert(glGetError() == GL_NO_ERROR && seen.count == 1 && rendered_compute.syncobj &&
+                   rendered_compute.syncobj != failed && (int)sync_status[failed] == -EIO);
+        }
         callback(NULL, NULL);
         glDisable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDisable(GL_DEBUG_OUTPUT);
@@ -520,7 +555,7 @@ static GLuint dispatch_image_atomics(void)
     assert(glGetError() == GL_NO_ERROR);
     if (public_compute.debug_retry || public_compute.read_fault)
         check_compute_launch_debug(dispatch);
-    if (public_compute.read_fault)
+    if (public_compute.read_fault || public_compute.recovery)
         return output;
     dispatch(2, 1, 1);
     assert(glGetError() == GL_NO_ERROR);
@@ -777,7 +812,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         char result_path[4096];
         const int path_length = snprintf(result_path, sizeof(result_path), "%s/results/record-0.memory", directory);
         assert(path_length > 0 && (size_t)path_length < sizeof(result_path));
-        if (!public_compute.flow)
+        if (!public_compute.flow && !public_compute.recovery)
             assert(!compute_host_import_returned(rendered_compute.host, result_path));
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
         const PFNGLMAPBUFFERRANGEPROC map_buffer_range =
@@ -855,7 +890,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         puts("GLES compute SSBO read back through the public API.");
         fflush(stdout);
     }
-    if (public_compute.flow)
+    if (public_compute.flow || public_compute.recovery)
         native_compute_job_end_cleanup(rendered_compute.host, public_compute.indirect);
     else
         native_compute_job_finish(rendered_compute.host, directory, public_compute.indirect);
