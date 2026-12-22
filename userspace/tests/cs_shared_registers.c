@@ -61,6 +61,14 @@ int main(void)
 #define T(t,c) operand(TGSI_FILE_TEMPORARY,t,c)
 #define LOCAL operand(TGSI_FILE_SYSTEM_VALUE,0,0)
 #define GROUP operand(TGSI_FILE_SYSTEM_VALUE,1,0)
+    /* NIR packs the byte addresses of shared uint and SSBO uvec2 into
+     * the X and Y components of a single shift. */
+    b.imm[1][1]=2;
+    struct tgsi_full_src_register shifts=operand(TGSI_FILE_IMMEDIATE,1,1);
+    shifts.Register.SwizzleY=0;
+    alu(&b,TGSI_OPCODE_SHL,43,3,LOCAL,shifts);
+    assert(b.expr[43][0].kind==EXPR_LOCAL && b.expr[43][0].scale==4);
+    assert(b.expr[43][1].kind==EXPR_LOCAL && b.expr[43][1].scale==8);
     struct tgsi_full_src_register constants=I(1);constants.Register.SwizzleY=2;
     alu(&b,TGSI_OPCODE_UADD,2,3,GROUP,constants); /* (group+7,group+11) */
     struct tgsi_full_src_register swapped=T(2,1);swapped.Register.SwizzleY=0;
@@ -79,20 +87,22 @@ int main(void)
     alu(&b,TGSI_OPCODE_UADD,2,1,T(2,0),T(2,1)); /* expr -> resident, src == dst */
     counter_read(&b);
     output(&b,0,2,0);output(&b,1,2,1);output(&b,2,3,0);output(&b,3,42,0);
+    output(&b,4,43,0);output(&b,5,43,1);
     word(&b,0x0330000fu);word(&b,OPENGPU_SHADER_CEASE);assert(!b.failed&&b.p.words<=512);
     assert(opengpu_compute_shader_validate_words_shared_resources(b.p.code,b.p.words,12,128,
         false,false,false,true,false,false,false,true,false,shared.base,shared.bytes,shared.lanes));
-    uint32_t bytes[16+512+16],counters[8];
-    for(unsigned i=0;i<544;i++)bytes[i]=0xfeedabcd;
+    uint32_t bytes[16+768+16],counters[8];
+    for(unsigned i=0;i<800;i++)bytes[i]=0xfeedabcd;
     for(unsigned i=0;i<8;i++)counters[i]=0xc0000000u+i;
-    struct cs_vm_view views[4]={{bytes+16,2048,3}},counter={counters,32,3};
+    struct cs_vm_view views[4]={{bytes+16,3072,3}},counter={counters,32,3};
     const uint32_t grid[3]={4,1,1},group[3]={3,0,0},local[3]={128,1,1};
     cs_vm_group_resources_counters_checked(b.p.code,b.p.words,grid,group,local,views,NULL,NULL,NULL,&counter,0);
     for(unsigned id=0;id<128;id++) {
         assert(bytes[16+id]==163859u+id);assert(bytes[16+128+id]==163840u);
         assert(bytes[16+256+id]==0xc0000003u);assert(bytes[16+384+id]==id+7);
+        assert(bytes[16+512+id]==4*id && bytes[16+640+id]==8*id);
     }
-    for(unsigned i=0;i<16;i++)assert(bytes[i]==0xfeedabcd&&bytes[528+i]==0xfeedabcd);
+    for(unsigned i=0;i<16;i++)assert(bytes[i]==0xfeedabcd&&bytes[784+i]==0xfeedabcd);
     for(unsigned i=0;i<8;i++)assert(counters[i]==0xc0000000u+i);
     /* Twenty genuinely resident values still exhaust the exact old physical
      * pool. Symbolic reuse does not invent more physical registers. */
