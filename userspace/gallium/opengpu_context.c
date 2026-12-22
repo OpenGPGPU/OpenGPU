@@ -365,13 +365,15 @@ static void gpu_failed(const char *why)
     fprintf(stderr, "opengpu: %s (%s)\n", why, strerror(errno));
 }
 
-static void gpu_draw_failed(struct pipe_context *pipe, const char *why)
-{
-    const int error = errno;
-    gpu_failed(why);
-    util_debug_message(&pipe->debug, ERROR, "opengpu: %s (%s)", why, strerror(error));
-    errno = error;
-}
+/* util_debug_message allocates one filterable ID per expansion. Keep
+ * unrelated draw, dispatch and publication errors independently selectable. */
+#define GPU_CONTEXT_FAILED(pipe, reason) do { \
+    const int saved_error = errno; \
+    const char *failure_reason = (reason); \
+    gpu_failed(failure_reason); \
+    util_debug_message(&(pipe)->debug, ERROR, "opengpu: %s (%s)", failure_reason, strerror(saved_error)); \
+    errno = saved_error; \
+} while (0)
 
 static bool conditional_render_discards(const struct opengpu_context *ctx)
 {
@@ -4910,7 +4912,7 @@ static void draw_vbo_impl(struct pipe_context *pipe,
                 errno = saved_errno;
             }
             if (draw_status)
-                gpu_draw_failed(pipe, "GPU draw failed");
+                GPU_CONTEXT_FAILED(pipe, "GPU draw failed");
             else if (ctx->vs->mvp)
                 pipe_opengpu_log_vs_kernarg(ctx->gpu);
             pipe_opengpu_fence_reference(&fence, NULL);
@@ -6323,7 +6325,7 @@ static void draw_native_samples(struct pipe_context *pipe, const struct pipe_dra
             : submit_sample_draw(octx(pipe), info, draws + i, token);
         if (result) {
             draw_queries_failed(octx(pipe));
-            gpu_draw_failed(pipe, "native sample submission or retirement failed");
+            GPU_CONTEXT_FAILED(pipe, "native sample submission or retirement failed");
             return;
         }
     }
@@ -6482,7 +6484,7 @@ static void draw_joint_patches(struct pipe_context *pipe, const struct pipe_draw
             unsigned token = drawid_offset + (info->increment_draw_id ? i : 0);
             if (submit_joint_draw(octx(pipe), info, draws + i, token, source, &shader, textures, texture_count)) {
                 draw_queries_failed(octx(pipe));
-                gpu_draw_failed(pipe, "joint PATCHES submission or retirement failed");
+                GPU_CONTEXT_FAILED(pipe, "joint PATCHES submission or retirement failed");
                 break;
             }
         }
@@ -8631,13 +8633,13 @@ static void memory_barrier(struct pipe_context *pipe, unsigned flags)
 {
     struct opengpu_context *ctx = octx(pipe);
     if (wait_joint_draw(ctx)) {
-        gpu_failed("pending joint draw before memory barrier");
+        GPU_CONTEXT_FAILED(pipe, "pending joint draw before memory barrier");
         return;
     }
     if (flags && pipe_opengpu_compute_barrier(ctx->cs_gpu ? ctx->cs_gpu : ctx->gpu,
                                              ctx->fence_timeout_ms)) {
         compute_reset(ctx);
-        gpu_failed("compute write publication failed");
+        GPU_CONTEXT_FAILED(pipe, "compute write publication failed");
     }
 }
 
@@ -9158,7 +9160,7 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
 invalid:
     errno = EINVAL;
 fail:
-    gpu_failed("compute launch rejected");
+    GPU_CONTEXT_FAILED(pipe, "compute launch rejected");
     return;
 reset:
     compute_reset(ctx);
