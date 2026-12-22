@@ -385,6 +385,40 @@ for version in 31 32; do
 done
 ```
 
+## Public GLES shared memory and image atomics
+
+GLES 3.1 with the image atomic extension and core GLES 3.2 both
+reported 16,384 bytes of compute shared storage. A 128 × 1 × 1
+workgroup filled all 4,096 uints in 32 stripes. After a shared memory
+fence and a workgroup barrier, invocation `i` summed the 32 words of
+invocation `i ^ 16` in the adjacent warp. A second barrier preceded
+the image operations. The submitted code contained 32 shared stores,
+32 shared loads and two workgroup barriers.
+
+The pinned [Mesa conversion](../scripts/patches/mesa-22.3.6-shared-binding.patch)
+uses the declared shared MEMORY slot for accesses. Gallium retains the
+4-byte shared and 8-byte SSBO offsets when Mesa computes them together
+in a vector shift. Shared stripe accesses still require a 4-byte scale.
+
+Each version passed in 39,304 service cycles on the dual-CU GSS7/GJP6
+model. The independent check added each expected peer sum to its
+original R32UI word modulo 2³². It checked the R32F exchanges, all 256
+SSBO old-value words, guards, retirement and cleanup. The GLES 3.1
+control without shared storage passed in 3,463 cycles. This exercises
+one workgroup with converged barriers and affine addresses. It does
+not establish general shared pointer or divergent barrier support.
+
+```sh
+python3 -B scripts/test_compute_owner_oracle.py
+# In the pinned Linux container with Mesa and DRM headers
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_shared_own_stripe.py
+# On the host using the resource model
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+      "--public-gles${version}-compute-image-group-shared" || exit
+done
+```
+
 ## Linux direct-compute workgroups
 
 The driver previously rejected local products above 32 even when GCR1 reported
