@@ -1360,7 +1360,6 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-multisample-copy-draw"))
         return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-robust-combined-stores")) {
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
         combined_outputs = combined_stores = true;
         return public_fragment_images(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true, GL_TEXTURE_2D);
     }
@@ -1378,7 +1377,6 @@ int main(int argc, char **argv)
         !strcmp(argv[1], "--gles32-robust-fragment-images") ||
         !strcmp(argv[1], "--gles32-robust-image-cube") ||
         !strcmp(argv[1], "--gles32-robust-image-layers") || !strcmp(argv[1], "--gles32-robust-image-depth"))) {
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
         fragment_image_atomics = !strcmp(argv[1], "--gles32-robust-image-float-exchange") ? GL_R32F :
             !strcmp(argv[1], "--gles32-robust-image-signed-atomics") ? GL_R32I :
             !strcmp(argv[1], "--gles32-robust-image-atomics") ? GL_R32UI : 0;
@@ -1390,7 +1388,6 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-fragment-buffers"))
         return public_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-robust-fragment-buffers")) {
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
         return public_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
@@ -1489,7 +1486,6 @@ int main(int argc, char **argv)
         return result;
     }
     if (argc == 4 && !strcmp(argv[1], "--gles32-robust-api")) {
-        assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
         rendered_compute.host = native_rendered_compute_open(argv[3]);
         native_compute_ioctl = rendered_compute_request;
         const int result = public_reset_status_preflight(argv[2], true);

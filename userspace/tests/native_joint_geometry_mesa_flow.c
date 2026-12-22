@@ -2491,8 +2491,14 @@ static void sample_preflight_load(const char *path)
 {
     assert(!native_sample_preflight_profile(path, &sample_profile, &profile));
     native_parameter_query = sample_preflight_parameter;
-    const char *es32 = getenv("OPENGPU_ES32_VERSION");
-    if (es32 && !strcmp(es32, "1") && !sample_profile.limits.fragment_buffers)
+}
+
+/* GSS6 fixtures predate fragment storage. A combined device must
+ * negotiate its version directly from the observed tables. */
+static void sample_es32_fixture(void)
+{
+    assert(!getenv("OPENGPU_ES32_VERSION"));
+    if (!sample_profile.limits.fragment_buffers)
         assert(!setenv("OPENGPU_ES32_VERSION", "test-gss6", 1));
 }
 

@@ -795,6 +795,8 @@ static int public_reset_status_preflight(const char *path, bool es)
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
            !getenv("MESA_GLES_VERSION_OVERRIDE") && !getenv("MESA_EXTENSION_OVERRIDE"));
     sample_preflight_load(path);
+    if (es)
+        sample_es32_fixture();
     native_parameter_query = public_reset_parameter;
     struct pipe_screen *screen = sample_preflight_screen();
     assert(!screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
