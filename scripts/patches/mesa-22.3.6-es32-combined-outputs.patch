@@ -1,0 +1,10 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1862,5 +1862,6 @@
+           fs->MaxShaderStorageBlocks >= 4 && cs->MaxShaderStorageBlocks >= 4);
+       extensions->ARB_shader_image_load_store = legacy ||
+-         (fs->MaxImageUniforms >= 4 && cs->MaxImageUniforms >= 4);
++         (consts->MaxCombinedShaderOutputResources >= 4 &&
++          fs->MaxImageUniforms >= 4 && cs->MaxImageUniforms >= 4);
+       uint32_t images = 0;
+       extensions->ARB_shader_image_size = legacy ||
