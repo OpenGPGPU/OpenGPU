@@ -30,6 +30,19 @@ def originals(command=17, opcode=14, epoch=1, objects=((1, 0x1000, bytes(8192)),
 
 
 class TransportTests(unittest.TestCase):
+    def test_fetch_fault_excludes_public_allocations_and_truncated_lines(self):
+        from compute_checked_gather_source import public_fetch_fault_plan
+        source = Originals(originals())
+        recipe = dict(codePhysical=0x3000, codeBytes=128)
+        self.assertEqual(public_fetch_fault_plan(recipe, source),
+                         struct.pack('<8sQQ', b'OGCFS001', 0x3000, 0x3040))
+        for address in (0, 0xfc0, 0x1000, 0x2fc0, 0x3004, 0xffffffc0):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                public_fetch_fault_plan(dict(recipe, codePhysical=address), source)
+        for size in (0, 60, 65, 4100):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                public_fetch_fault_plan(dict(recipe, codeBytes=size), source)
+
     def test_image_retry_preserves_binding_order_handles_and_code(self):
         from compute_checked_gather_source import image_recovery_identity
         blobs = tuple((n, n * 4096, bytes(4096)) for n in range(1, 4))
