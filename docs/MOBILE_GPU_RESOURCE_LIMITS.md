@@ -771,6 +771,21 @@ combined storage blocks or output resources to three, storage block size
 to one byte below 128 MiB, or binding alignment to zero or 512 bytes.
 A zero Gallium combined storage-block cap retains its stage-derived default.
 
+The OpenGPU ES 3.1 runtime checks the compute limits returned by both
+advertised Gallium IR paths (TGSI and NIR). Reducing one axis or scalar
+by one rejected 32 context requests across default ES 3.1 and explicit
+ES 3.2, preserving the original context. Both versions accepted the
+exact minima together and reported them through the public GL queries.
+Grid counts were 65,535 per axis, local sizes were (128, 128, 64),
+the total invocation limit was 128 and shared memory was 16,384 bytes.
+These are discovery checks. The per-axis maxima do not override the
+total invocation limit. Reproduce with the combined resource model.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 10800 --public-gles32-resource-bounds-preflight
+```
+
 With all four fragment storage limits set to zero, default 3.1 still
 reported zero for those four queries and retained four compute storage
 blocks, four images, eight counters and one counter buffer.
