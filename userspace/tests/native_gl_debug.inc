@@ -288,12 +288,22 @@ static void require_version_rejection(struct st_manager *manager, const struct s
     gl_require_integer(GL_MINOR_VERSION, 2);
 }
 
-static enum pipe_shader_cap texture_cap;
-static int texture_limit;
+static enum pipe_shader_cap base_cap;
+static int base_limit;
 
-static int reduce_texture_limit(struct pipe_screen *screen, enum pipe_shader_type stage, enum pipe_shader_cap cap)
+static int reduce_base_limit(struct pipe_screen *screen, enum pipe_shader_type stage, enum pipe_shader_cap cap)
 {
-    return stage == limited_stage && cap == texture_cap ? texture_limit : original_shader_param(screen, stage, cap);
+    return stage == limited_stage && cap == base_cap ? base_limit : original_shader_param(screen, stage, cap);
+}
+
+static void require_base_rejection(struct st_manager *manager, const struct st_context_attribs *request)
+{
+    struct st_context_attribs attrs = *request;
+    attrs.minor = 1;
+    assert(!unsetenv("OPENGPU_ES32_VERSION"));
+    require_version_rejection(manager, &attrs);
+    assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+    require_version_rejection(manager, request);
 }
 
 static void check_base_texture_limits(struct st_manager *manager, const struct st_context_attribs *request,
@@ -303,12 +313,12 @@ static void check_base_texture_limits(struct st_manager *manager, const struct s
     const enum pipe_shader_cap caps[] = {PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS, PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS};
     struct pipe_screen *screen = manager->screen;
     original_shader_param = screen->get_shader_param;
-    screen->get_shader_param = reduce_texture_limit;
+    screen->get_shader_param = reduce_base_limit;
     for (unsigned i = 0; i < ARRAY_SIZE(stages); ++i) {
         limited_stage = stages[i];
         for (unsigned j = 0; j < ARRAY_SIZE(caps); ++j) {
-            texture_cap = caps[j];
-            assert(original_shader_param(screen, limited_stage, texture_cap) ==
+            base_cap = caps[j];
+            assert(original_shader_param(screen, limited_stage, base_cap) ==
                    (limited_stage == PIPE_SHADER_COMPUTE ? 32 : 16));
             struct st_context_attribs attrs = *request;
             for (unsigned minor = 1; minor <= 2; ++minor) {
@@ -317,11 +327,11 @@ static void check_base_texture_limits(struct st_manager *manager, const struct s
                     assert(!unsetenv("OPENGPU_ES32_VERSION"));
                 else
                     assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
-                texture_limit = 15;
+                base_limit = 15;
                 require_version_rejection(manager, &attrs);
                 if (limited_stage != PIPE_SHADER_COMPUTE)
                     continue;
-                texture_limit = 16;
+                base_limit = 16;
                 enum st_context_error error = ST_CONTEXT_SUCCESS;
                 struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
                 assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
@@ -380,7 +390,7 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
                                  struct st_context_iface *original)
 {
     static const enum pipe_cap required[] = {
-        PIPE_CAP_INDEP_BLEND_ENABLE, PIPE_CAP_INDEP_BLEND_FUNC, PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT,
+        PIPE_CAP_INDEP_BLEND_ENABLE, PIPE_CAP_INDEP_BLEND_FUNC,
         PIPE_CAP_COPY_BETWEEN_COMPRESSED_AND_PLAIN_FORMATS, PIPE_CAP_DEVICE_RESET_STATUS_QUERY,
     };
     struct pipe_screen *screen = manager->screen;
@@ -402,6 +412,7 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         {PIPE_CAP_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS, 1023},
         {PIPE_CAP_MAX_GS_INVOCATIONS, 31},
         {PIPE_CAP_MAX_SHADER_PATCH_VARYINGS, 29},
+        {PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT, 0},
         {PIPE_CAP_MAX_COMBINED_HW_ATOMIC_COUNTERS, 7},
         {PIPE_CAP_MAX_COMBINED_SHADER_BUFFERS, 3},
         {PIPE_CAP_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, 3},
@@ -412,7 +423,16 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         limited_es32_cap = limits[i].cap;
         limited_es32_value = limits[i].value;
         screen->get_param = limit_es32_cap;
-        require_version_rejection(manager, request);
+        switch (limited_es32_cap) {
+        case PIPE_CAP_MAX_GEOMETRY_OUTPUT_VERTICES:
+        case PIPE_CAP_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS:
+        case PIPE_CAP_MAX_GS_INVOCATIONS:
+        case PIPE_CAP_MAX_SHADER_PATCH_VARYINGS:
+            require_version_rejection(manager, request);
+            break;
+        default:
+            require_base_rejection(manager, request);
+        }
         screen->get_param = original_screen_param;
     }
     original_screen_param = NULL;
@@ -425,13 +445,24 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
 
     const enum pipe_shader_type stages[] = {PIPE_SHADER_COMPUTE, PIPE_SHADER_FRAGMENT};
     original_shader_param = screen->get_shader_param;
+    screen->get_shader_param = reduce_base_limit;
+    limited_stage = PIPE_SHADER_COMPUTE;
+    base_cap = PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE;
+    base_limit = 4092;
+    require_base_rejection(manager, request);
+    base_cap = PIPE_SHADER_CAP_MAX_CONST_BUFFERS;
+    base_limit = 12;
+    require_base_rejection(manager, request);
     screen->get_shader_param = reduce_es32_limit;
     for (unsigned i = 0; i < ARRAY_SIZE(stages); ++i) {
         limited_stage = stages[i];
         for (limited_resource = 0; limited_resource < ARRAY_SIZE(es32_limits); ++limited_resource) {
             assert(original_shader_param(screen, limited_stage, es32_limits[limited_resource].cap) ==
                    es32_limits[limited_resource].minimum);
-            require_version_rejection(manager, request);
+            if (limited_stage == PIPE_SHADER_COMPUTE)
+                require_base_rejection(manager, request);
+            else
+                require_version_rejection(manager, request);
         }
     }
     const enum pipe_shader_type joint[] = {PIPE_SHADER_GEOMETRY, PIPE_SHADER_TESS_CTRL, PIPE_SHADER_TESS_EVAL};
@@ -456,8 +487,25 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     limited_stage = PIPE_SHADER_FRAGMENT;
     limited_resource = ARRAY_SIZE(es32_limits);
     require_version_rejection(manager, request);
-    assert(!setenv("OPENGPU_ES32_VERSION", "test-gss6", 1));
+    struct st_context_attribs base = *request;
+    base.minor = 1;
+    assert(!unsetenv("OPENGPU_ES32_VERSION"));
     enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *compute = st_api_create_context(manager, &base, &error, NULL);
+    assert(compute && error == ST_CONTEXT_SUCCESS && st_api_make_current(compute, NULL, NULL));
+    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, 0);
+    gl_require_integer(GL_MAX_FRAGMENT_IMAGE_UNIFORMS, 0);
+    gl_require_integer(GL_MAX_FRAGMENT_ATOMIC_COUNTERS, 0);
+    gl_require_integer(GL_MAX_FRAGMENT_ATOMIC_COUNTER_BUFFERS, 0);
+    gl_require_integer(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, 4);
+    gl_require_integer(GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4);
+    gl_require_integer(GL_MAX_COMPUTE_ATOMIC_COUNTERS, 8);
+    gl_require_integer(GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS, 1);
+    assert(st_api_make_current(original, NULL, NULL));
+    compute->destroy(compute);
+    assert(!setenv("OPENGPU_ES32_VERSION", "test-gss6", 1));
+    error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *legacy = st_api_create_context(manager, request, &error, NULL);
     assert(legacy && error == ST_CONTEXT_SUCCESS);
     legacy->destroy(legacy);
