@@ -35,7 +35,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-PUBLIC_IMAGE_MODES = ('-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
+PUBLIC_IMAGE_MODES = ('-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
                       '-image-bounds-array-mip-plane', '-image-bounds-3d-mip-plane')
@@ -50,6 +50,7 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds-y': 'robust R32UI and R32F atomics across both Y boundaries',
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
+    '-image-debug': 'rejected compute submissions, scoped driver diagnostics and successful retry',
     '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
     '-bounded-storage': 'SSBO reads, writes and atomic adds across a partial last vector',
     '-bounded-counter': 'indirect dispatch with a one-word atomic counter binding',
@@ -2406,6 +2407,7 @@ def main():
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
+            '--gles31-compute-textures-image-debug', '--gles32-compute-textures-image-debug',
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',
             '--gles31-compute-textures-image-bounds-cube', '--gles32-compute-textures-image-bounds-cube',
