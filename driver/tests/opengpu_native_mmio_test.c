@@ -294,11 +294,12 @@ static void test_joint_mmio(const char *directory,enum native_joint_replay mode)
 static struct native_kernel_held_receipt test_joint_geometry_held(struct native_kernel_session *s,unsigned index,
     enum native_joint_replay mode)
 {
-    const bool fragment_fault=mode==NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT;
+    const bool fetch=mode==NATIVE_JOINT_FRAGMENT_FETCH_FAULT;
+    const bool fragment_fault=fetch || mode==NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT;
     const bool frame_fault=mode==NATIVE_JOINT_WRITE_FAULT || fragment_fault;
     const bool vertex_fault=mode==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT;
     const bool range_fault=mode==NATIVE_JOINT_UNIFORM_READ_FAULT;
-    u32 completion=frame_fault?0x11f00u:vertex_fault?0x11700u:range_fault?0x10f00u:0x18700u;
+    u32 completion=fetch?0x12f00u:frame_fault?0x11f00u:vertex_fault?0x11700u:range_fault?0x10f00u:0x18700u;
     struct native_kernel_held_receipt held={
         .record_index=index,.command_id=s->gpu.hw.unified_command_id,
         .completion=completion|s->gpu.hw.unified_command_id,
@@ -307,7 +308,7 @@ static struct native_kernel_held_receipt test_joint_geometry_held(struct native_
         .held_irq=GPU_IRQ_ENABLE|GPU_IRQ_PENDING,.held_irq_asserted=1,
     };
     held.gnz3[0]=OPENGPU_JOINT_GEOMETRY_COMPLETION_MAGIC;
-    held.gnz3[1]=frame_fault?0xb3:vertex_fault?0xaa:range_fault?0xa9:0x80;
+    held.gnz3[1]=fetch?0xb5:frame_fault?0xb3:vertex_fault?0xaa:range_fault?0xa9:0x80;
     held.gnz3[3]=s->gpu.hw.joint_geometry_context;held.gnz3[4]=s->gpu.hw.joint_geometry_pass;
     held.gnz3[5]=s->gpu.hw.joint_geometry_generation;held.gnz3[6]=1;
     held.gnz3[7]=range_fault || vertex_fault?0:1;
@@ -680,7 +681,7 @@ static void test_joint_geometry_negative_completion(struct native_kernel_session
 {
     const bool write_fault=mode==NATIVE_JOINT_WRITE_FAULT;
     const bool read_fault=mode==NATIVE_JOINT_UNIFORM_READ_FAULT || mode==NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT ||
-        mode==NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT;
+        mode==NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT || mode==NATIVE_JOINT_FRAGMENT_FETCH_FAULT;
     struct native_kernel_held_receipt held=test_joint_geometry_held(s,0,mode),wrong=held;
     assert((write_fault || read_fault) && held.gnz3[2]==0);
     wrong.gnz3[2]=1;
@@ -689,6 +690,10 @@ static void test_joint_geometry_negative_completion(struct native_kernel_session
     assert(native_kernel_drain_held(s,0,&wrong,retire)==-EINVAL);
     wrong=held;wrong.completion=0x18700u|s->gpu.hw.unified_command_id;
     assert(native_kernel_drain_held(s,0,&wrong,retire)==-EINVAL);
+    if(mode==NATIVE_JOINT_FRAGMENT_FETCH_FAULT) {
+        wrong=test_joint_geometry_held(s,0,NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
+        assert(native_kernel_drain_held(s,0,&wrong,retire)==-EINVAL);
+    }
     if(read_fault) {
         wrong=held;wrong.gnz3[7]^=1;
         assert(native_kernel_drain_held(s,0,&wrong,retire)==-EINVAL);
@@ -1640,6 +1645,7 @@ int main(int argc,char **argv)
     test_joint_geometry_write_fault(argv[1]);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-read-fault",NATIVE_JOINT_UNIFORM_READ_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-vertex-fault",NATIVE_JOINT_VERTEX_UNIFORM_READ_FAULT);
+    test_joint_geometry_read_fault(argv[1],"joint-geometry-fragment-fetch",NATIVE_JOINT_FRAGMENT_FETCH_FAULT);
     test_joint_geometry_read_fault(argv[1],"joint-geometry-fragment-fault",NATIVE_JOINT_FRAGMENT_UNIFORM_READ_FAULT);
     test_joint_geometry_context_switch(argv[1]);
     test_joint_geometry_cancel(argv[1],NATIVE_JOINT_ADMIN);
