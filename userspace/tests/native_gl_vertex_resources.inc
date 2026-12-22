@@ -1393,6 +1393,14 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-image-atomics") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-group-x") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-group-y") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-group-z") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-group-xyz") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-group-x") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-group-y") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-group-z") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-group-xyz") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-atomics") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-gdf-recovery") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-gdf-recovery") ||
@@ -1425,6 +1433,13 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds"))) {
         public_compute.image_atomics = true;
+        const char *group = strstr(argv[1], "-image-group-");
+        if (group) {
+            group += strlen("-image-group-");
+            const bool mixed = !strcmp(group, "xyz");
+            for (unsigned i = 0; i < 3; ++i)
+                public_compute.local[i] = mixed ? (i == 2 ? 8 : 4) : (*group == "xyz"[i] ? 128 : 1);
+        }
         public_compute.log_recovery = strstr(argv[1], "-image-log-recovery") != NULL;
         public_compute.history = strstr(argv[1], "-image-gdf-recovery") != NULL;
         public_compute.recovery = public_compute.history || public_compute.log_recovery || strstr(argv[1], "-image-recovery") != NULL;
