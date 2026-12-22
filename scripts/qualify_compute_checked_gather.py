@@ -87,6 +87,7 @@ GLES_RESOURCE_DRAWS = {
     '--gles32-robust-image-cube': 'robust cube image face bounds and dimensions',
     '--gles32-robust-image-depth': 'robust 3D image operations at both depth limits of a reduced mip',
     '--gles32-robust-image-layers': 'robust fragment array image loads, stores and dimensions across layer boundaries',
+    '--gles32-robust-combined-stores': 'contended atomics with four short SSBOs alongside images and MRT',
     '--gles32-robust-fragment-images': 'robust fragment image accesses at both X and Y boundaries between mips',
     '--gles31-fragment-buffers': 'fragment SSBO load, atomic add, indexed store and a hardware atomic counter',
     '--gles31-combined-stores': 'four contended SSBO atomics and indexed stores with four images and four colors',
@@ -2340,7 +2341,7 @@ def main():
     if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
-            '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
+            '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics', '--gles32-resource-bounds',
             '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
