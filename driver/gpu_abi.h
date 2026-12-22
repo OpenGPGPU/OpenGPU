@@ -136,6 +136,23 @@ typedef int32_t s32;
 #define GPU_REG_UCMD_COMPLETION_BYTES_LO 0x128
 #define GPU_REG_UCMD_COMPLETION_BYTES_HI 0x12c
 #define GPU_REG_UCMD_COMPLETION_POP 0x130
+/* Optional GDF1 device-wide diagnostics. Read COMPLETION_POP first: only
+ * access this bank when it returns GPU_REG_UCMD_FAULT_MAGIC and the mapped
+ * aperture includes FAULT_POP. Then check the magic value. Read the
+ * oldest failed completion with GPU_UCMD_COMPLETION_* then write 1 to POP.
+ * This FIFO is independent of the command completion and its interrupt. */
+#define GPU_REG_UCMD_FAULT_MAGIC      0x640
+#define GPU_REG_UCMD_FAULT_STATUS     0x644
+#define GPU_REG_UCMD_FAULT_COMPLETION 0x648
+#define GPU_REG_UCMD_FAULT_BYTES_LO   0x64c
+#define GPU_REG_UCMD_FAULT_BYTES_HI   0x650
+#define GPU_REG_UCMD_FAULT_TIME_LO    0x654
+#define GPU_REG_UCMD_FAULT_TIME_HI    0x658
+#define GPU_REG_UCMD_FAULT_POP        0x65c
+#define GPU_UCMD_FAULT_MAGIC          0x47444601u
+#define GPU_UCMD_FAULT_COUNT(v)       ((v) & 15u)
+#define GPU_UCMD_FAULT_FULL           (1u << 4)
+#define GPU_UCMD_FAULT_OVERFLOW       (1u << 5)
 /* Safe unified-command reset (W1P bit0).  Write 1 to request: the hardware
  * stops dispatching, drains in-flight commands and memory transactions,
  * resets the command-path state, then clears STATUS.RESET_BUSY and raises
