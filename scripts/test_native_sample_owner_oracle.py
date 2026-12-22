@@ -20,7 +20,8 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import (joint_uniform_line, joint_uniform_source, joint_uniforms, selector_line,
+from native_public_geometry_oracle import (fragment_fetch_line, joint_uniform_line, joint_uniform_source,
+                                           joint_uniforms, selector_line,
                                            vertex_line, verify_public_patch_images)
 from native_joint_geometry_mesa_oracle import expected_image, mesa_records
 import native_sample_owner_oracle as oracle
@@ -94,6 +95,23 @@ class PublicPatchTests(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 joint_uniform_source(memory, 8192, [])
             ram[index] ^= 1
+
+    def test_fragment_fetch_requires_a_private_executable_line(self):
+        programs = [(64, 128), (128, 192), (192, 256), (256, 320), (320, 336)]
+        self.assertEqual(fragment_fetch_line(programs, [(384, 4096)]), 320)
+        for start in (0, 324):
+            with self.subTest(start=start), self.assertRaises(ValueError):
+                fragment_fetch_line([*programs[:-1], (start, start + 16)], [])
+        for interval in ((316, 321), (383, 384), (316, 400)):
+            with self.subTest(interval=interval), self.assertRaises(ValueError):
+                fragment_fetch_line(programs, [interval])
+            for stage in range(4):
+                aliased = programs.copy()
+                aliased[stage] = interval
+                with self.subTest(stage=stage, interval=interval), self.assertRaises(ValueError):
+                    fragment_fetch_line(aliased, [])
+        with self.assertRaises(ValueError):
+            fragment_fetch_line(programs[:-1], [])
 
     def test_selector_fault_rejects_physical_aliases_across_distinct_virtual_pages(self):
         ram = bytearray(8 * 4096)

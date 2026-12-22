@@ -148,7 +148,7 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
             (context, row['pass'], row['generation']), selector, range_bytes=size)
         if full_range:
             target = (joint_uniform_line(initial, satp, blocks[0], writable) if selector_stage is None else
-                          selector_line(initial, satp, blocks, selectors, selector_stage, writable))
+                      selector_line(initial, satp, blocks, selectors, selector_stage, writable))
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     programs = []
