@@ -103,7 +103,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "8d40124d6ccda604a2f098e6b92671bff1ad76ea07b6a63d5bace6af6b045cb4",
+        "28bd99214f1e2aa2d7a17a9f69360383039a41801ac17de16b9ce6ef7e3bb6fd",
     ),
 }
 PRIOR_POSTIMAGES = {

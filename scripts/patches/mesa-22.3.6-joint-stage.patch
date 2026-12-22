@@ -1,5 +1,20 @@
 --- a/src/mesa/state_tracker/st_extensions.c
 +++ b/src/mesa/state_tracker/st_extensions.c
+@@ -354,4 +354,13 @@
+
++      /* st_glsl_to_nir lowers indirect uniform and UBO dereferences
++       * for joint stages. Keep EmitNoIndirectUniform set for that pass. */
++      const bool lower_joint_uniforms = prefer_nir &&
++         (sh == PIPE_SHADER_TESS_CTRL || sh == PIPE_SHADER_TESS_EVAL ||
++          sh == PIPE_SHADER_GEOMETRY) &&
++         !strcmp(screen->get_name(screen), "opengpu") &&
++         (screen->get_shader_param(screen, sh, PIPE_SHADER_CAP_SUPPORTED_IRS) &
++          (1u << PIPE_SHADER_IR_NIR));
+       if ((sh != PIPE_SHADER_COMPUTE || compute) && pc->MaxNativeInstructions &&
+-          (options->EmitNoIndirectUniform || pc->MaxUniformBlocks < 12)) {
++          ((options->EmitNoIndirectUniform && !lower_joint_uniforms) ||
++           pc->MaxUniformBlocks < 12)) {
+          can_ubo = false;
 @@ -1352,10 +1352,7 @@
     /* The compatibility profile also requires GLSLVersionCompat >= 400. */
 -   /* OpenGPU's joint geometry path implements tessellation on the
