@@ -1329,6 +1329,31 @@ def verify_gallium_normalized_packing(initial, returned, description, programs, 
                                          pixels=row * 4)
 
 
+def arithmetic_pixel(case, column):
+    if case == 'abs-sign':
+        a, b = column - 3, column - 1
+        result = (abs(a), abs(b), (a > 0) - (a < 0), (b > 0) - (b < 0))
+    else:
+        a, b = 0x7ffffffd + column, 0x80000001
+        if case == 'carry-borrow':
+            result = (a + b, (a + b) >> 32, a - b, int(a < b))
+        else:
+            require(case == 'minmax', 'unknown integer graphics case')
+            signed = sorted((a, b), key=lambda x: x ^ 0x80000000)
+            result = (*sorted((a, b)), *signed)
+    return struct.pack('<4I', *(word & 0xffffffff for word in result))
+
+
+def verify_gallium_arithmetic(initial, returned, description, programs, capture_data, observed_profile,
+                              *, owner_profile, stage, case):
+    # Both candidate provoking vertices have x = -1, giving column 2.
+    columns = (2,) * 4 if stage == 'vertex' else range(4)
+    row = b''.join(arithmetic_pixel(case, column) for column in columns)
+    return verify_gallium_integer_shader(initial, returned, description, programs, capture_data, observed_profile,
+                                         owner_profile=owner_profile, version=1 if stage == 'vertex' else 4,
+                                         pixels=row * 4)
+
+
 def verify_gallium_bitfields(initial, returned, description, programs, capture_data, observed_profile,
                              *, owner_profile, stage, case):
     def color(column):

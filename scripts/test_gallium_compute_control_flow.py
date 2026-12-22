@@ -232,6 +232,21 @@ void main()
 ''')
 
 
+def write_arithmetic_graphics_sources(out):
+    # Reuse the integer-bitfields fixture's flat RGBA32UI interface.
+    operands = 'uint x = 0x7ffffffdu + column; uint y = 0x80000001u;\n    '
+    write_integer_graphics_sources(out, 'integer-bitfields', {
+        'carry-borrow': operands + '''uint carry, borrow;
+    uint sum = uaddCarry(x, y, carry);
+    uint difference = usubBorrow(x, y, borrow);
+    color = uvec4(sum, carry, difference, borrow);''',
+        'minmax': operands + '''color = uvec4(min(x, y), max(x, y),
+                  uint(min(int(x), int(y))), uint(max(int(x), int(y))));''',
+        'abs-sign': '''ivec2 values = ivec2(int(column)) - ivec2(3, 1);
+    color = uvec4(abs(values), sign(values));''',
+    })
+
+
 def write_bitfield_graphics_sources(out):
     from compute_owner_cases import GRAPHICS_BITFIELD_CASES
 

@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import time
 
-from compute_owner_cases import GRAPHICS_BITFIELD_CASES, NORMALIZED_PACKING_FORMATS
+from compute_owner_cases import GRAPHICS_ARITHMETIC_CASES, GRAPHICS_BITFIELD_CASES, NORMALIZED_PACKING_FORMATS
 from native_vertex_fetch_oracle import INDEX_WIDTHS
 from native_sample_owner_protocol import (strict_json, bridge_profile_bytes, held_bytes,
     retired_bytes, cleanup_authorization, final_authorization, checked_cleanup)
@@ -27,7 +27,7 @@ from native_sample_owner_oracle import (CASES, GALLIUM_RESOLVE_CASES, GALLIUM_SA
                                         RGB_COLUMN_RESOLVES,
                                         SparseMemory, capture,
                                         case_owner_profile, original_gem, program, verify, verify_gallium_draw,
-                                        verify_gallium_bitfields, verify_gallium_extended_multiply,
+                                        verify_gallium_arithmetic, verify_gallium_bitfields, verify_gallium_extended_multiply,
                                         verify_gallium_half_packing, verify_gallium_normalized_packing,
                                         verify_gallium_rendered_cube_array,
                                         verify_gallium_rendered_msaa,
@@ -383,7 +383,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     buffer_profile = resource_bounds or owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
     stores = args.public_gles31_combined_stores or args.public_gles32_robust_combined_stores
     combined = args.public_gles31_combined_outputs or stores
-    fragment_buffers = buffer_profile and not public_gles_textures
+    fragment_buffers = buffer_profile and not public_gles_textures and not args.gallium_integer_arithmetic
     require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
             'the ordered dither draw requires an explicit GSS7 profile')
     require((joint_rtl is not None) == (owner_profile in (
@@ -1043,6 +1043,8 @@ def main(argv=None):
                       help='replay packHalf2x16 and unpackHalf2x16 from the original fragment shader')
     mode.add_argument('--gallium-normalized-packing', nargs=2, metavar=('STAGE', 'CASE'),
                       help='replay vertex or fragment normalized packing builtins from original ESSL')
+    mode.add_argument('--gallium-integer-arithmetic', nargs=2, metavar=('STAGE', 'CASE'),
+                      help='replay vertex or fragment integer arithmetic on the resource model')
     mode.add_argument('--gallium-integer-bitfields', nargs=2, metavar=('STAGE', 'CASE'),
                       help='replay vertex or fragment bitfield builtins from original ESSL')
     mode.add_argument('--gallium-sample-qualifiers', action='store_true',
@@ -1970,7 +1972,7 @@ def main(argv=None):
                                args.gallium_special_textures or args.gallium_packed_stencil or
                                args.gallium_rendered_msaa or args.gallium_rendered_cube_array or
                                args.gallium_extended_multiply or args.gallium_half_packing or
-                               args.gallium_normalized_packing or args.gallium_integer_bitfields or
+                               args.gallium_normalized_packing or args.gallium_integer_bitfields or args.gallium_integer_arithmetic or
                                args.gallium_indirect_draw or args.public_gl_indirect_draw or
                                args.gallium_resolve or draw):
         parser.error('the shared Verilator executor requires an original GL or Gallium sample replay')
@@ -2731,8 +2733,13 @@ def main(argv=None):
               'GNY2, guards and observed context cleanup: PASS')
         return
 
-    if args.gallium_integer_bitfields or args.gallium_normalized_packing:
-        if args.gallium_normalized_packing:
+    if args.gallium_integer_arithmetic or args.gallium_integer_bitfields or args.gallium_normalized_packing:
+        if args.gallium_integer_arithmetic:
+            stage, case = args.gallium_integer_arithmetic
+            cases, verify_case = GRAPHICS_ARITHMETIC_CASES, verify_gallium_arithmetic
+            if shared_profile:
+                shared_profile = SAMPLE_JOINT_RESOURCE_PROFILE
+        elif args.gallium_normalized_packing:
             stage, case = args.gallium_normalized_packing
             cases, verify_case = NORMALIZED_PACKING_FORMATS, verify_gallium_normalized_packing
         else:
