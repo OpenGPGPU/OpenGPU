@@ -662,3 +662,27 @@ OPENGPU_TEST_SANITIZERS=1 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
   python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
+
+### Short fragment uniform block read error
+
+A robust GLES 3.2 PATCHES draw on two CUs bound 12 bytes at offset 256
+of a buffer containing the four unsigned words (19, 61, 127, 233).
+The fragment shader read the whole vector. The replay verified the
+original buffer and the bounded private view on both submissions.
+
+A physical read error on the first in-range snapshot line produced
+GNZ3 stage 6, status 3 and Linux EIO after 32,318 service cycles.
+All four 4×4 multisample attachments retained their clear values.
+The same context, program and original buffer drew into fresh attachments
+in 47,366 service cycles. All four samples of each covered pixel in each
+attachment contained (19, 61, 127, 0). Reset queries before the error,
+after it and after the retry returned GL_NO_ERROR. This checks one short
+fragment UBO view and one recoverable data error.
+
+Use the combined resource-bounds model built above and run
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --timeout 10800 --public-gles32-fragment-ubo-fault-draw
+python3 -B scripts/test_native_sample_owner_oracle.py PublicPatchTests
+```
