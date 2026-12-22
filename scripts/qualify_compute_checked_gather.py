@@ -55,8 +55,12 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-draw': 'two clipped triangles sharing an edge at large W',
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
-GLES32_JOINT_DRAWS = {
+GLES32_UNIFORM_DRAWS = {
     '--gles32-joint-uniforms': 'change a runtime uniform index across two public TCS, TES and GS draws',
+    '--gles32-joint-uniform-range': 'expand one short UBO across public TCS, TES and GS without changing the index',
+}
+GLES32_JOINT_DRAWS = {
+    **GLES32_UNIFORM_DRAWS,
     '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on both submitting and idle contexts',
     '--gles32-timeout-draw': 'expire the command watchdog during a held GLES 3.2 patch and check both contexts',
     '--gles32-vertex-fault-draw': 'inject a physical vertex read error and retry the robust patch without reset',
@@ -209,7 +213,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                 '--gles31-blend-subtract-draw', '--gles31-blend-depth-draw', '--gles31-four-attachments-blend-depth-draw', '--gles31-four-attachments-blend-depth-stencil-draw', '--gles31-four-attachments-blend-depth-scissor-draw', '--gles31-four-attachments-independent-blend-draw', '--gles31-four-attachments-independent-blend-depth-stencil-draw',
                                 '--gles31-invalid-blend-state-draw', '--gles31-blend-depth-scissor-draw', '--gles31-blend-alpha-draw', '--gles31-blend-reverse-subtract-draw', '--gles31-blend-minmax-draw', '--gles31-blend-stencil-draw', '--gles31-blend-alpha-subtract-draw', '--gles31-blend-reverse-alpha-draw', '--gles31-blend-inv-dst-color-draw', '--gles31-blend-src-alpha-saturate-draw', '--gles31-blend-cull-draw', '--gles31-blend-depth-stencil-draw', '--gles31-color-mask-zero-draw') else b'')
     # Live draws build their own bridge packet from a fresh sample probe.
-    if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', '--gles32-joint-uniforms', *GLES32_FRAGMENT_DRAWS,
+    if gles_preflight in ('--gles31-raster-query', '--gles32-geometry-draw', *GLES32_UNIFORM_DRAWS, *GLES32_FRAGMENT_DRAWS,
                          '--gles31-line-guard-band-draw', '--gles31-point-guard-band-draw'):
         extra += observe_graphics_capabilities(build, directory, identities, kind='raster')
     if gles_preflight and gles_preflight.startswith('--gles32-'):
@@ -2313,9 +2317,10 @@ def main():
     cases.add_argument('--public-gles32-geometry-draw-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-geometry-draw',
                        help='submit a geometry draw through default GLES 3.2')
-    cases.add_argument('--public-gles32-joint-uniforms-preflight', dest='gles_preflight',
-                       action='store_const', const='--gles32-joint-uniforms',
-                       help='submit a public GLES 3.2 patch with three dynamically indexed UBO reads')
+    for mode in GLES32_UNIFORM_DRAWS:
+        cases.add_argument('--public-' + mode[2:] + '-preflight', dest='gles_preflight',
+                           action='store_const', const=mode,
+                           help='submit the first GLES 3.2 patch with three dynamically indexed UBO reads')
     for mode, help_text in GLES32_JOINT_DRAWS.items():
         cases.add_argument('--public-' + mode[2:], dest='gles_resource_draw',
                            action='store_const', const=mode, help=help_text)
@@ -2334,7 +2339,7 @@ def main():
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics', '--gles32-resource-bounds',
-            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-joint-uniforms'):
+            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
