@@ -740,12 +740,24 @@ done
 
 ### GLES 3.2 capability checks
 
-GLES 3.1 and opt-in 3.2 require compute shared and storage atomics,
+The OpenGPU GLES 3.1 and opt-in 3.2 profiles require compute shared
+and storage atomics, integer image atomics, R32F image exchange,
 indirect dispatch, texture gather and multisample texture access. The
 joint GLES fixture declares GCI1 and validates its register values even
 for direct dispatch. The resource bounds preflight masks each driver feature
 on a fresh screen and checks that both context requests fail with a
-version error. Reproduce the full-profile indirect dispatch with
+version error. All seven reduced screens retain Gallium compute and
+create a GLES 3.0 context without the image atomic extension.
+
+Image atomics are optional in GLES 3.1. The pinned Mesa 22.3.6 extension
+table always exposes `GL_OES_shader_image_atomic` at that version, so
+OpenGPU checks both image features before offering this profile. The
+preflight compiles and links a compute shader with R32UI atomic add and
+R32F exchange using the ESSL 3.10 extension and ESSL 3.20 core builtins.
+The same 3.10 shader fails compilation without the extension. This check
+does not dispatch the shader.
+
+Reproduce the full-profile indirect dispatch with
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
