@@ -2248,7 +2248,7 @@ static int wait_public_geometry(unsigned handle, int *status)
         return sample_fixture_wait(handle, status);
     if (public_geometry_mode != JOINT_CONTINUE_NORMAL || public_geometry_uniforms) {
         const unsigned index = sample_expected.waits;
-        assert(!index || (index == 1 && (public_geometry_uniforms || public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT)));
+        assert(!index || (index == 1 && (public_geometry_uniforms || joint_gl_recovery(public_geometry_mode))));
         joint_geometry_live_continuation_draw(session, sample_live_directory, index,
                                               index ? JOINT_CONTINUE_NORMAL : public_geometry_mode);
     } else {
@@ -2258,8 +2258,7 @@ static int wait_public_geometry(unsigned handle, int *status)
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == (joint_gl_timeout(public_geometry_mode) ? -ETIMEDOUT :
                        public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED :
-                       (public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT ||
-                        public_geometry_mode == JOINT_CONTINUE_GL_UBO_FAULT) && !sample_expected.waits ? -EIO : 1));
+                       joint_gl_recovery(public_geometry_mode) && !sample_expected.waits ? -EIO : 1));
     ++sample_expected.waits;
     return 0;
 }
@@ -2298,7 +2297,7 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         return 0;
     }
     const unsigned index = sample_expected.submits;
-    const bool recovery = public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
+    const bool recovery = joint_gl_recovery(public_geometry_mode);
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY &&
            (!index || ((recovery || public_geometry_uniforms) && index == 1 && sample_expected.waits == 1)));
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
@@ -2764,7 +2763,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     const bool range = public_geometry_uniforms == JOINT_RANGE;
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
     const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
-    const bool recovery = ubo_fault || mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
+    const bool recovery = joint_gl_recovery(mode);
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
     assert(!(cancel || recovery) || directory);
@@ -3020,7 +3019,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(ubo_fault ? "Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset." :
+    puts(mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT ?
+         "Robust GLES 3.2 fragment fetch fault and healthy redraw completed without reset." :
+         ubo_fault ? "Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset." :
          range ? (directory ? "GLES 3.2 joint uniform range and redraw passed." :
                               "GLES 3.2 short uniform range submission passed.") :
          uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :

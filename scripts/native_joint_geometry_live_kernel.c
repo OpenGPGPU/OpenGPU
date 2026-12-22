@@ -1656,7 +1656,8 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
     const bool cancel = mode == JOINT_CONTINUE_CANCEL || mode == JOINT_CONTINUE_GL_CANCEL || timeout;
     const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
     const bool vertex_fault = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
-    live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || vertex_fault || ubo_fault || cancel)),
+    const bool fragment_fetch = mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT;
+    live_require(mode == JOINT_CONTINUE_NORMAL || (!index && (mode == JOINT_CONTINUE_READ_FAULT || joint_gl_recovery(mode) || cancel)),
         "only the first draw can fault or be cancelled");
     live_prepare_continuation(session, directory, index);
     char name[96], path[4096];
@@ -1701,23 +1702,24 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
     int (*capture)(struct native_kernel_session *, unsigned, const char *, uint64_t, uint32_t) =
         ubo_fault ? native_kernel_capture_joint_uniform_read_fault :
         vertex_fault ? native_kernel_capture_joint_vertex_uniform_read_fault :
-        mode == JOINT_CONTINUE_READ_FAULT ? native_kernel_capture_joint_fragment_uniform_read_fault :
+        (mode == JOINT_CONTINUE_READ_FAULT || fragment_fetch) ? native_kernel_capture_joint_fragment_uniform_read_fault :
         native_kernel_capture;
     live_require(!capture(session, index, path, OPENGPU_TEST_GEOMETRY_DRAW_CYCLES, 32),
                  "continued joint geometry capture enqueue");
     joint_geometry_live_observe(session, index);
-    if (vertex_fault || ubo_fault) {
+    if (joint_gl_recovery(mode)) {
         const struct opengpu_fault_snapshot *fault = &session->gpu.hw.last_fault;
         live_require(fault->error == -EIO && fault->joint_geometry_valid,
-                     "missing patch input fault report");
-        live_require(fault->joint_geometry.status == (ubo_fault ? 1 : 2) && fault->joint_geometry.fault_stage == 5,
-                     "unexpected patch input fault status or stage");
+                     "missing joint draw fault report");
+        live_require(fault->joint_geometry.status == (fragment_fetch ? 3 : ubo_fault ? 1 : 2) &&
+                     fault->joint_geometry.fault_stage == (fragment_fetch ? 6 : 5),
+                     "unexpected joint draw fault status or stage");
         live_require(fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR),
-                     "unexpected patch input fault flags");
+                     "unexpected joint draw fault flags");
         live_require(fault->owner_cookie == session->context.vm.owner_cookie,
-                     "patch input fault lost its owner");
+                     "joint draw fault lost its owner");
         live_require(!session->gpu.hw.reset_pending && !session->context.vm.reset_lost &&
-                     !session->context.vm.reset_status, "patch input read fault changed reset state");
+                     !session->context.vm.reset_status, "joint draw read fault changed reset state");
     }
 }
 

@@ -95,8 +95,18 @@ def joint_uniform_line(initial, satp, block, writable):
     return line
 
 
+def fragment_fetch_line(programs, writable):
+    """The first FS instruction must occupy an isolated executable line."""
+    require(len(programs) == 5, 'missing linked shader')
+    line = programs[-1][0]
+    require(line and not line & 63 and
+            all(end <= line or start >= line + 64 for start, end in (*programs[:-1], *writable)),
+            'fragment fetch aliases another shader or writable storage')
+    return line
+
+
 def public_patch(initial, regs, context, row, code, writable, allocation, *,
-                 selector=None, uniform_source=None, full_range=False, selector_stage=None):
+                 selector=None, uniform_source=None, full_range=False, selector_stage=None, fragment_fetch=False):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -124,7 +134,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
-    block_line = None
+    require(not fragment_fetch or selector is None, 'conflicting uniform and fragment fault targets')
+    target = None
     require(selector_stage is None or full_range, "selector fault requires full-range uniforms")
     require(not full_range or uniform_source is not None, 'fault retry requires the full original UBO')
     if uniform_source is not None:
@@ -136,14 +147,19 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
             words, (sequence[500], sequence[505], gng[24]),
             (context, row['pass'], row['generation']), selector, range_bytes=size)
         if full_range:
-            block_line = (joint_uniform_line(initial, satp, blocks[0], writable) if selector_stage is None else
+            target = (joint_uniform_line(initial, satp, blocks[0], writable) if selector_stage is None else
                           selector_line(initial, satp, blocks, selectors, selector_stage, writable))
     frame = words(job[21], 512)
     state = words(frame[292], 128)
+    programs = []
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):
-        require(0 < len(original) <= 2048 and not len(original) % 4 and not pc & 3 and
-                initial.read(physical(initial, satp, pc, len(original), 11), len(original)) == original,
-                'public patch RX code differs from the linked shader')
+        require(0 < len(original) <= 2048 and not len(original) % 4 and not pc & 3,
+                'invalid linked shader size or alignment')
+        start = physical(initial, satp, pc, len(original), 11)
+        require(initial.read(start, len(original)) == original, 'public patch RX code differs from the linked shader')
+        programs.append((start, start + len(original)))
+    if fragment_fetch:
+        target = fragment_fetch_line(programs, writable)
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
         require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (256, 1, 1) and
@@ -151,7 +167,7 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
                 any(start <= image['allocation'] and image['allocation'] + 1024 <= end for start, end in writable),
                 'public patch lost an original four-sample attachment')
     vertex = vertex_line(initial, satp, draw, allocation, writable) if allocation is not None else None
-    return vertex, block_line
+    return vertex, target
 
 
 def verify_public_patch_images(before, after, row, writable, *, rendered=False, shifted=False, previous=None):
