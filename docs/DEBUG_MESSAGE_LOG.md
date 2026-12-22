@@ -142,24 +142,29 @@ bash scripts/build_arti_guest_driver.sh "$OUT"
 
 On the dual-CU GSS7/GJP6 model, GLES 3.1 and 3.2 each ran the
 [same-context retry](#same-context-compute-recovery) with a physical
-read error on the first R32UI line. The Linux compute fixture probed
-GDF1 before dispatch. During the held failure, the production IRQ drain
-issued six log reads, one diagnostic POP and an empty-status check.
-All eleven accesses including discovery went synchronously to the same
-running AXI host. The controller checked the requests and responses,
-the held completion, the 64-bit byte count and the driver's private
-fault snapshot. Diagnostic POP preserved the live command and IRQ.
+read error on the first R32UI line. Before each dispatch the Linux
+fixture probed three GDF1 registers. The production IRQ handler read
+status and IRQ, acknowledged the interrupt, restored IRQ enable, read
+the unified status, completion and byte count, and popped the command.
+On failure it also read six diagnostic words, popped the diagnostic
+record and checked for an empty log before popping the command.
+Diagnostic POP preserved the command and the post-acknowledgement IRQ.
+
+All 20 accesses on failure and 12 on retry went to the same live AXI
+host. The controller checked raw responses against the held receipt
+and the Linux snapshot. The simulator compared the ordinary retirement
+trace with the executed operations without repeating the writes.
 The retry left the log empty.
 
 Both runs recorded acceptance at device cycle 1,720. Service intervals
-were 1,587 cycles for failure and 3,398 for retry, including the extra
+were 1,589 cycles for failure and 3,398 for retry, including the extra
 diagnostic checks. The device counter starts before the measured
 dispatch interval. The GLES 3.1 regression without diagnostic access
 passed in 1,564 and 3,396 cycles. The Mesa callback receives the fence
 error. The timestamp stays in the host fixture. This exercises Linux
-driver code with a modeled kernel boundary and live GDF1 registers.
-Ordinary completion accesses still use held receipts and retirement
-replay. A booted Linux guest remains unverified.
+driver code with a modeled kernel boundary. The fixture invokes the IRQ
+handler after observing the held receipt. Interrupt delivery in a booted
+Linux guest remains unverified.
 
 ```sh
 # Use the pinned tools from LOCAL_QUALIFICATION_ENVIRONMENT.md.
