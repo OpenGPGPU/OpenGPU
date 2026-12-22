@@ -740,7 +740,7 @@ done
 
 ### GLES 3.2 capability checks
 
-The OpenGPU GLES 3.1 and opt-in 3.2 profiles require compute shared
+The OpenGPU GLES 3.1 and 3.2 profiles require compute shared
 and storage atomics, integer image atomics, R32F image exchange,
 indirect dispatch, texture gather and multisample texture access. The
 joint GLES fixture declares GCI1 and validates its register values even
@@ -765,14 +765,21 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --resource-bounds --timeout 10800 --public-gles31-compute-bounded-indirect
 ```
 
-With `OPENGPU_ES32_VERSION=1`, Mesa 22.3.6 uses Gallium's independent
-blend enable, independent blend function and compressed/plain image copy
-capabilities. The public replay reads the indexed blend and texture format
+With no version or extension override, a minimum ES 2.0 request on the
+combined GSS7/GJP6 resource model negotiated GLES 3.2 and ESSL 3.20.
+Ordinary, robust and subsequent ordinary contexts all passed. The indexed
+extension list included OES geometry, tessellation and image atomics,
+KHR robustness, debug, ASTC LDR and advanced blending. It excluded
+`GL_KHR_robust_buffer_access_behavior`. Querying the first invalid index
+returned `GL_INVALID_VALUE`.
+
+Mesa 22.3.6 uses Gallium's independent blend enable, independent blend
+function and compressed/plain image copy capabilities. The public replay reads the indexed blend and texture format
 tables from the model. Reset queries require unified reset and an affirmative
 Linux context reset support query. The native host fixture derives the
 query result from the same capability bit as the Linux ioctl.
 
-The explicit ES path checks effective limits after Mesa reserves any
+The ES path checks effective limits after Mesa reserves any
 SSBO slots for emulated counters. Fragment and compute each need four
 storage blocks, four image uniforms, eight counters and one counter
 buffer. The combined limits must allow at least eight counters and four storage
@@ -817,9 +824,16 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
 With all four fragment storage limits set to zero, default 3.1 still
 reported zero for those four queries and retained four compute storage
 blocks, four images, eight counters and one counter buffer.
-Setting the opt-in to `0` also failed the 3.2 request. Restoring
-it allowed a robust context followed by an ordinary one. With the
-variable unset the default checks passed at GLES 3.1.
+Withholding independent blend enable, independent blend function, image
+copy, reset queries or image dimensions individually also gave automatic
+requests GLES 3.1 and ESSL 3.10 with four compute image uniforms. The
+original 3.2 context remained usable in all five cases. The 3.1 controls
+for exact compute and sampler minima omit the dimension query.
+
+`OPENGPU_ES32_VERSION=0` disables the 3.2 checks. Leaving it unset or
+setting it to `1` selects the same capability checks. Neither selection
+allows a 3.2 request without image dimensions. Restoring full discovery
+with the variable unset allowed 3.2 again.
 
 Only the native test producer builds Mesa with `OPENGPU_TEST_GSS6`.
 Its `test-gss6` selector preserves old draw fixtures with zero fragment
@@ -849,7 +863,7 @@ for mode in 31-fragment-images 31-fragment-buffers 32-robust-fragment-images 32-
 done
 ```
 
-Default GLES 3.2 and robust buffer access behavior remain unqualified.
+Default 3.2 negotiation does not qualify robust buffer access behavior.
 The [combined context checks](CONTEXT_ROBUSTNESS.md#combined-resource-contexts)
 reproduce negotiation. Device replay also passed the
 [scheduler timeout](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
@@ -858,7 +872,7 @@ and [robust fragment storage draw](CONTEXT_ROBUSTNESS.md#robust-fragment-storage
 ### Combined shader output admission
 
 The combined GSS7/GJP6 profile reports 12 shader output resources. Default
-GLES 3.1 and opt-in GLES 3.2 both linked a fragment shader using four image
+GLES 3.1 and GLES 3.2 both linked a fragment shader using four image
 uniforms, four shader storage blocks and four color locations. The OpenGPU
 ES linker counts the active images and storage blocks across linked stages
 and the fragment color locations after Mesa synchronizes NIR output masks.
@@ -888,7 +902,7 @@ Each returned exactly four consecutive old values. The device and Mesa
 readbacks matched for the four buffers, four images and four colors.
 
 Default GLES 3.1 exposed 32 bytes per block and all 16 indexed stores
-succeeded. Opt-in robust GLES 3.2 used the same 391-word fragment program
+succeeded. Automatically negotiated robust GLES 3.2 used the same 391-word fragment program
 with 4, 8, 12 and 16 bytes visible from offset 256. All 16 atomic adds
 succeeded. Only 0, 1, 2 and 3 indexed stores respectively changed memory.
 The ten excluded words and surrounding guards retained their original
@@ -957,12 +971,12 @@ Four screen limits were reduced independently to 255 GS output vertices,
 OpenGPU GLES checks the effective Mesa limits before enabling geometry or
 tessellation. The combined TCS output limit is fixed at 2048 components
 and has no independent Gallium cap to reduce. Default ES 3.1 resource
-queries passed. The explicit ES 3.2 five-stage control preserved the
+queries passed. The automatically negotiated ES 3.2 five-stage control preserved the
 four cleared attachments in 24,947 service cycles. The [vertex fault
 and redraw](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
 retired in 7,743 and 43,939 service cycles respectively, with no reset
 and matching pixels on all four attachments. These draws do not qualify
-arbitrary indirect uniform expressions or default ES 3.2.
+arbitrary indirect uniform expressions or full ES 3.2 conformance.
 
 Run the staging test in the pinned Linux environment and the remaining
 checks with the combined resource model.

@@ -293,7 +293,7 @@ python3 -B scripts/test_gallium_texture_namespace.py --checked-texture-arrays --
 
 ### Public compute image atomics
 
-Default GLES 3.1 with `GL_OES_shader_image_atomic` and explicit GLES 3.2
+GLES 3.1 with `GL_OES_shader_image_atomic` and GLES 3.2
 with core ESSL 3.20 each dispatched two groups of four invocations on the
 dual-CU resource model. Each invocation addressed a distinct texel of two
 8×1 images. It incremented an R32UI word and passed its old bits to
