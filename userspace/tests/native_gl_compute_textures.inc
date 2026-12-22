@@ -3,6 +3,7 @@ static struct {
     const char *directory;
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
+    GLenum layered_target;
     bool image_atomics, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
@@ -92,9 +93,15 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
                (submit->bindings[0].access & OPENGPU_COMPUTE_STORAGE_WRITE));
         for (unsigned i = 0; i < 2; ++i) {
             const struct drm_opengpu_compute_image_view *v = &submit->images[i];
-            assert(v->slot == 39 + i && !v->target && !v->offset && !v->level &&
-                   v->width == (public_compute.bounds_y ? 4 : 8) &&
-                   v->height == (public_compute.bounds_y ? 2 : 1) &&
+            const bool volume = public_compute.layered_target == GL_TEXTURE_3D;
+            const bool array = public_compute.layered_target == GL_TEXTURE_2D_ARRAY;
+            assert(v->slot == 39 + i && v->target == (volume ? 3u : array ? 1u : 0u) &&
+                   !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (volume || array) &&
+                   !v->offset && !v->level && !v->layer && v->row_pitch == 64 &&
+                   v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
+                   v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (array ? 128 : 0) &&
+                   v->width == (public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
+                   v->height == (public_compute.layered_target || public_compute.bounds_y ? 2 : 1) &&
                    v->image_format == v->storage_format &&
                    v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
                    (v->flags & OPENGPU_COMPUTE_IMAGE_READ) && (v->flags & OPENGPU_COMPUTE_IMAGE_WRITE));
@@ -298,23 +305,27 @@ static GLuint dispatch_image_atomics(void)
 {
     const char *version = public_compute.es32 ? "#version 320 es\n" :
         "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n";
-    const char *body =
-        "precision highp int; precision highp float;"
-        "layout(local_size_x=4) in;"
-        "layout(binding=0,r32ui) coherent uniform highp uimage2D counter;"
-        "layout(binding=1,r32f) coherent uniform highp image2D valueImage;"
-        "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
-        "void main(){uint i=gl_GlobalInvocationID.x; ivec2 p=pixel(i);"
-        "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
-        "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
-        "oldValues[i]=uvec2(old,floatBitsToUint(prior));}";
-    char source[1024];
-    const char *coordinate = public_compute.bounds_y ? "ivec2(1+int(i&1u),int(i>>1u)-1)" :
+    const GLenum target = public_compute.layered_target ? public_compute.layered_target : GL_TEXTURE_2D;
+    const char *type = target == GL_TEXTURE_3D ? "image3D" :
+                       target == GL_TEXTURE_2D_ARRAY ? "image2DArray" : "image2D";
+    const char *coordinate = public_compute.layered_target ? "ivec3(1,int(i&1u),int(i>>1u)-1)" :
+                             public_compute.bounds_y ? "ivec2(1+int(i&1u),int(i>>1u)-1)" :
                              public_compute.bounded ? "ivec2(int(i)-1+2*int(i>>2u),0)" :
                              public_compute.contended ? "ivec2(3,0)" : "ivec2(int(i),0)";
+    char source[1024];
     int length = snprintf(source, sizeof(source),
-                          "%sconst bool contended=%s;\nhighp ivec2 pixel(highp uint i){return %s;}\n%s",
-                          version, public_compute.contended ? "true" : "false", coordinate, body);
+        "%sconst bool contended=%s;\n"
+        "precision highp int; precision highp float;"
+        "layout(local_size_x=4) in;"
+        "layout(binding=0,r32ui) coherent uniform highp u%s counter;"
+        "layout(binding=1,r32f) coherent uniform highp %s valueImage;"
+        "layout(std430,binding=0) buffer Result { uvec2 oldValues[]; };"
+        "void main(){uint i=gl_GlobalInvocationID.x; %s p=%s;"
+        "uint old=imageAtomicAdd(counter,p,contended ? (1u << i) : 1u);"
+        "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
+        "oldValues[i]=uvec2(old,floatBitsToUint(prior));}",
+        version, public_compute.contended ? "true" : "false", type, type,
+        public_compute.layered_target ? "ivec3" : "ivec2", coordinate);
     assert(length > 0 && (size_t)length < sizeof(source));
     GLuint program = glCreateProgram(), shader = compile_gl_shader(GL_COMPUTE_SHADER, source);
     glAttachShader(program, shader);
@@ -327,7 +338,8 @@ static GLuint dispatch_image_atomics(void)
         (PFNGLBINDIMAGETEXTUREPROC)_glapi_get_proc_address("glBindImageTexture");
     const PFNGLTEXSTORAGE2DPROC storage = (PFNGLTEXSTORAGE2DPROC)_glapi_get_proc_address("glTexStorage2D");
     const PFNGLDISPATCHCOMPUTEPROC dispatch = (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
-    assert(bind_image && storage && dispatch);
+    const PFNGLTEXSTORAGE3DPROC storage3d = (PFNGLTEXSTORAGE3DPROC)_glapi_get_proc_address("glTexStorage3D");
+    assert(bind_image && storage && dispatch && (!public_compute.layered_target || storage3d));
     GLuint images[2], output, initial[16] = {0};
     if (public_compute.bounded)
         for (unsigned i = 0; i < ARRAY_SIZE(initial); ++i)
@@ -338,13 +350,19 @@ static GLuint dispatch_image_atomics(void)
         GLuint bits[8];
         for (unsigned i = 0; i < 8; ++i)
             bits[i] = image_atomic_seed(unit, i);
-        glBindTexture(GL_TEXTURE_2D, images[unit]);
-        const GLsizei width = public_compute.bounds_y ? 4 : 8;
-        const GLsizei height = public_compute.bounds_y ? 2 : 1;
-        storage(GL_TEXTURE_2D, 1, format, width, height);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, unit ? GL_RED : GL_RED_INTEGER,
-                        unit ? GL_FLOAT : GL_UNSIGNED_INT, bits);
-        bind_image(unit, images[unit], 0, GL_FALSE, 0, GL_READ_WRITE, format);
+        glBindTexture(target, images[unit]);
+        const GLenum red = unit ? GL_RED : GL_RED_INTEGER;
+        const GLenum data_type = unit ? GL_FLOAT : GL_UNSIGNED_INT;
+        if (public_compute.layered_target) {
+            storage3d(target, 1, format, 2, 2, 2);
+            glTexSubImage3D(target, 0, 0, 0, 0, 2, 2, 2, red, data_type, bits);
+        } else {
+            const GLsizei width = public_compute.bounds_y ? 4 : 8;
+            const GLsizei height = public_compute.bounds_y ? 2 : 1;
+            storage(target, 1, format, width, height);
+            glTexSubImage2D(target, 0, 0, 0, width, height, red, data_type, bits);
+        }
+        bind_image(unit, images[unit], 0, !!public_compute.layered_target, 0, GL_READ_WRITE, format);
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
@@ -628,7 +646,9 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         if (public_compute.image_atomics && !public_compute.contended) {
             for (unsigned i = 0; i < 8; ++i) {
                 static const int y_indices[] = {-1, -1, 1, 2, 5, 6, -1, -1};
-                const int x = public_compute.bounds_y ? y_indices[i] :
+                static const int z_indices[] = {-1, -1, 1, 3, 5, 7, -1, -1};
+                const int x = public_compute.layered_target ? z_indices[i] :
+                              public_compute.bounds_y ? y_indices[i] :
                               public_compute.bounded ? (int)i + (i < 4 ? -1 : 1) : (int)i;
                 for (unsigned unit = 0; unit < 2; ++unit)
                     plain_expected[2 * i + unit] = x < 0 || x >= 8 ? 0 : image_atomic_seed(unit, x);
