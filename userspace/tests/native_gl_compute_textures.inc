@@ -264,6 +264,14 @@ static int public_compute_texture_wait(unsigned handle, int *result)
     _Exit(0);
 }
 
+static GLuint image_atomic_seed(unsigned unit, unsigned index)
+{
+    /* Exchange opposite signs of zero at both ends of the row. */
+    if (index == 0 || index == 7)
+        return (unit ^ (index == 7)) ? 0x80000000u : 0;
+    return (unit ? 0xbf800000u : 0x3f800000u) + index;
+}
+
 static GLuint dispatch_image_atomics(void)
 {
     const char *version = public_compute.es32 ? "#version 320 es\n" :
@@ -299,7 +307,7 @@ static GLuint dispatch_image_atomics(void)
         GLenum format = unit ? GL_R32F : GL_R32UI;
         GLuint bits[8];
         for (unsigned i = 0; i < 8; ++i)
-            bits[i] = unit ? 0xbf800000u + i : 0x3f800000u + i;
+            bits[i] = image_atomic_seed(unit, i);
         glBindTexture(GL_TEXTURE_2D, images[unit]);
         storage(GL_TEXTURE_2D, 1, format, 8, 1);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 8, 1, unit ? GL_RED : GL_RED_INTEGER,
@@ -587,8 +595,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
             public_compute.buffer_float ? 0x42140000u : 37, 65536, gathered_first, gathered_second};
         if (public_compute.image_atomics) {
             for (unsigned i = 0; i < 8; ++i) {
-                plain_expected[2 * i] = 0x3f800000u + i;
-                plain_expected[2 * i + 1] = 0xbf800000u + i;
+                plain_expected[2 * i] = image_atomic_seed(0, i);
+                plain_expected[2 * i + 1] = image_atomic_seed(1, i);
             }
         }
         if (public_compute.bounded) {

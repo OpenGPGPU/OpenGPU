@@ -438,11 +438,12 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
             'image atomic dispatch must retain two rows, the SSBO and the dispatch arguments')
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
+        pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
                 view[15:22] == (0,) * 7 and view[25] == view[22] and view[26:30] == (8, 1, 1, 1) and
                 translate(memory, satp, view[25], 15) == base and
                 translate(memory, satp, view[25] + 31, 15) == base + 31 and
-                memory.read(base, 32) == struct.pack('<8I', *range(seed, seed + 8)),
+                memory.read(base, 32) == struct.pack('<8I', *pixels),
                 f'wrong image atomic descriptor, mapping or original pixels for unit {unit}')
     storage = description['storageRoot']
     descriptor = words(storage, 16)
