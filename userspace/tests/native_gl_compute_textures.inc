@@ -387,7 +387,22 @@ static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint
     ++seen->count;
 }
 
-static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
+static void check_recovery_bindings(GLuint program, const GLuint images[2], GLuint output)
+{
+    const PFNGLGETINTEGERI_VPROC indexed = (PFNGLGETINTEGERI_VPROC)_glapi_get_proc_address("glGetIntegeri_v");
+    assert(indexed);
+    gl_require_integer(GL_CURRENT_PROGRAM, program);
+    GLint name = 0;
+    for (unsigned unit = 0; unit < 2; ++unit) {
+        indexed(GL_IMAGE_BINDING_NAME, unit, &name);
+        assert(glGetError() == GL_NO_ERROR && (GLuint)name == images[unit]);
+    }
+    indexed(GL_SHADER_STORAGE_BUFFER_BINDING, 0, &name);
+    assert(glGetError() == GL_NO_ERROR && (GLuint)name == output);
+}
+
+static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint program,
+                                       const GLuint images[2], GLuint output)
 {
     const PFNGLDEBUGMESSAGECALLBACKPROC callback =
         (PFNGLDEBUGMESSAGECALLBACKPROC)_glapi_get_proc_address("glDebugMessageCallbackKHR");
@@ -410,6 +425,7 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
         assert(glGetError() == GL_NO_ERROR && seen.count == 1);
         if (public_compute.recovery) {
             const unsigned failed = rendered_compute.syncobj;
+            check_recovery_bindings(program, images, output);
             native_compute_recovery_resume(rendered_compute.host);
             int n = snprintf(public_compute.retry_directory, sizeof(public_compute.retry_directory),
                              "%s/retry", public_compute.directory);
@@ -418,6 +434,7 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
             rendered_compute.syncobj = 0;
             public_compute.read_fault = false;
             dispatch(2, 1, 1);
+            check_recovery_bindings(program, images, output);
             assert(glGetError() == GL_NO_ERROR && seen.count == 1 && rendered_compute.syncobj &&
                    rendered_compute.syncobj != failed && (int)sync_status[failed] == -EIO);
         }
@@ -554,7 +571,7 @@ static GLuint dispatch_image_atomics(void)
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
     assert(glGetError() == GL_NO_ERROR);
     if (public_compute.debug_retry || public_compute.read_fault)
-        check_compute_launch_debug(dispatch);
+        check_compute_launch_debug(dispatch, program, images, output);
     if (public_compute.read_fault || public_compute.recovery)
         return output;
     dispatch(2, 1, 1);
