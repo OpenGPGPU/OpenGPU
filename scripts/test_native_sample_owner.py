@@ -141,6 +141,48 @@ class SampleProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_atomic_results(wrong, output)
 
+    def test_cube_face_bounds_and_two_axis_size(self):
+        from native_fragment_buffer_oracle import (check_fragment_image_results, check_image_neighbors,
+                                                   check_image_operations)
+        import struct
+
+        page = bytearray(12288)
+        for face in range(6):
+            for start, side, pitch, seed in ((face * 1024, 8, 128, 0x42010000),
+                                             (7680 + face * 128, 2, 64, 0x63010000)):
+                for p in range(side * side):
+                    offset = start + (p // side) * pitch + (p % side) * 16
+                    struct.pack_into('<4I', page, offset,
+                                     *(seed + (face << 20) + 256 * p + c for c in range(4)))
+        check_image_neighbors(page, 1, 6)
+        for offset in (0, 6143, 7680, 8415):
+            page[offset] ^= 1
+            with self.assertRaises(ValueError):
+                check_image_neighbors(page, 1, 6)
+            page[offset] ^= 1
+
+        words = [9 << 26] * 6 + [10 << 26] * 4 + [(27 << 26) | (axis << 12) for axis in (1, 2)]
+        program = b''.join(struct.pack('<I', word | 0x2b) for word in words)
+        check_image_operations(program, robust=True, layered=True, cube=True)
+        for bad in (program[4:], program[0:24] + program[28:], program + struct.pack('<I', (27 << 26) | 0x302b)):
+            with self.assertRaises(ValueError):
+                check_image_operations(bad, robust=True, layered=True, cube=True)
+
+        image, pixels = bytearray(256), []
+        for p in range(16):
+            if p in (5, 6, 9, 10):
+                values = tuple(v + 256 * p for v in (0x81530004, 0x81000005, 0x81520002, 0x81530003))
+                pixels.append(values)
+            else:
+                values = tuple(0x81510000 + 256 * p + c for c in range(4))
+            struct.pack_into('<4I', image, p * 16, *values)
+        check_fragment_image_results(pixels, image, robust=True, layered=True, cube=True)
+        for offset in (0, 80, 160, 255):
+            image[offset] ^= 1
+            with self.assertRaises(ValueError):
+                check_fragment_image_results(pixels, image, robust=True, layered=True, cube=True)
+            image[offset] ^= 1
+
     def test_array_image_layer_selection_dimensions_and_mip_guards(self):
         from native_fragment_buffer_oracle import (check_image_neighbors, check_image_operations,
                                                    check_fragment_image_results)
