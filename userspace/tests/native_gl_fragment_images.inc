@@ -4,6 +4,14 @@ static struct drm_opengpu_compute_uniform_view public_image_views[4];
 static bool robust_fragment_images, fragment_image_atomics, combined_outputs, combined_stores;
 static GLenum fragment_image_target;
 
+static unsigned combined_block_bytes(unsigned slot)
+{
+    /* The atomic word fits in every view. Only the first slot words of
+     * saved[] fit in the robust case, despite identical backing sizes. */
+    if (robust_fragment_images) return 4 * (1 + slot);
+    return combined_stores ? 32 : 16;
+}
+
 static int submit_public_fragment_images(unsigned long request, void *argument)
 {
     assert(request == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
@@ -18,7 +26,7 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
         assert(res->buffers.readable == 15 && res->buffers.writable == (combined_stores ? 15 : 0) && !res->buffers.counter.handle);
         for (unsigned i = 0; i < 4; ++i) {
             const struct drm_opengpu_compute_uniform_view *v = &res->buffers.storage[i];
-            assert(v->handle && v->offset == 256 && v->bytes == (combined_stores ? 32 : 16));
+            assert(v->handle && v->offset == 256 && v->bytes == combined_block_bytes(i));
         }
     } else {
         assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
@@ -134,14 +142,14 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
             words[64] = seeds[i];
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[i]);
             glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(words), words, GL_STATIC_DRAW);
-            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, i, buffers[i], 256, combined_stores ? 32 : 16);
+            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, i, buffers[i], 256, combined_block_bytes(i));
         }
     }
     const GLuint vertex = bind_gl_triangle();
     glViewport(0, 0, 2, 2);
     /* Exercise the full public namespace with four active shader images.
      * The read units share their low six bits to expose truncated indices. */
-    const bool sparse = robust && !layered && !fragment_image_atomics;
+    const bool sparse = robust && !combined_outputs && !layered && !fragment_image_atomics;
     const GLuint units[] = {0, sparse ? 191 : 1, sparse ? 64 : 2, sparse ? 128 : 3};
     gl_require_integer(GL_MAX_IMAGE_UNITS, 192);
     glGenTextures(4, textures);
@@ -207,7 +215,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     char fs[2048];
     const char *type = cube ? "uimageCube" : volume ? "uimage3D" : "uimage2DArray";
     const int length = combined_outputs ? snprintf(fs, sizeof(fs),
-        "#version 310 es\nprecision highp int;"
+        "#version %u es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
         "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
         "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
@@ -216,7 +224,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "layout(location=0) out uvec4 colors[4];"
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);imageStore(dst,p,v);"
-        "%s}", combined_stores ? "" : "readonly", combined_stores ? "uint saved[4];" : "", combined_stores ?
+        "%s}", robust ? 320u : 310u, combined_stores ? "" : "readonly", combined_stores ? "uint saved[4];" : "", combined_stores ?
         "uint t=atomicAdd(data[0].value,1u);data[0].saved[t&3u]=v.x;colors[0]=v+t;"
         "t=atomicAdd(data[1].value,1u);data[1].saved[t&3u]=v.y;colors[1]=v+t;"
         "t=atomicAdd(data[2].value,1u);data[2].saved[t&3u]=v.z;colors[2]=v+t;"
@@ -312,7 +320,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                     const unsigned rank = ticket - seeds[slot];
                     assert(rank < 4 && !(seen & (1u << rank)));
                     seen |= 1u << rank;
-                    expected[65 + (ticket & 3)] = texels[units_by_component[slot]][0][p][slot];
+                    if (!robust || (ticket & 3) < slot)
+                        expected[65 + (ticket & 3)] = texels[units_by_component[slot]][0][p][slot];
                 } else {
                     assert(ticket == seeds[slot]);
                 }
@@ -347,7 +356,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
             }
             for (unsigned c = 0; c < 4; ++c) {
                 const unsigned z = c == 1 ? 0 : layers - 1;
-                const unsigned dimension = robust && c < 2 ? 4u : layered && !cube && c == 2 ? 2u : 0u;
+                const unsigned dimension = robust && !combined_outputs && c < 2 ? 4u : layered && !cube && c == 2 ? 2u : 0u;
                 texels[1][layers - 1][p][c] = texels[source[c]][z][p][c] + dimension;
                 if (!combined_outputs) assert(pixels[i][c] == texels[1][layers - 1][p][c]);
             }

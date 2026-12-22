@@ -381,7 +381,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
     dither_test = public_multisample in DITHER_CASES
     resource_bounds = owner_profile == SAMPLE_JOINT_RESOURCE_PROFILE
     buffer_profile = resource_bounds or owner_profile == SAMPLE_JOINT_BUFFER_PROFILE
-    stores = args.public_gles31_combined_stores
+    stores = args.public_gles31_combined_stores or args.public_gles32_robust_combined_stores
     combined = args.public_gles31_combined_outputs or stores
     fragment_buffers = buffer_profile and not public_gles_textures
     require(dither_test == (owner_profile == SAMPLE_JOINT_DITHER_PROFILE),
@@ -666,7 +666,7 @@ def run(args, *, owner_profile, input_name, source_paths, verify_case, context, 
                     print(f"Public ASTC block modes retired in {retired['serviceCycles']} service cycles.")
             if fragment_buffers:
                 if robust_fragment:
-                    label = 'fragment image' if fragment_images else 'short SSBO'
+                    label = 'fragment combined store' if stores else 'fragment image' if fragment_images else 'short SSBO'
                     confirmation = f'Robust GLES 3.2 {label} readback passed.'
                 else:
                     label = ('combined store' if stores else 'combined output' if combined else
@@ -1108,6 +1108,8 @@ def main(argv=None):
     mode.add_argument('--public-gles31-sampler-array', dest='public_gles_textures', action='store_const',
                       const='3.1 dynamic sampler array',
                       help='replay a dynamically indexed public GLES 3.1 sampler array')
+    mode.add_argument('--public-gles32-robust-combined-stores', action='store_true',
+                      help='verify indexed stores to four differently bounded SSBOs alongside images and MRT')
     mode.add_argument('--public-gles31-combined-stores', action='store_true',
                       help='check per-block atomic old values and indexed stores with image and MRT output')
     mode.add_argument('--public-gles31-combined-outputs', action='store_true',
@@ -1891,8 +1893,8 @@ def main(argv=None):
     cube = args.public_gles32_robust_image_cube
     layered = args.public_gles32_robust_image_layers or volume or cube
     atomic = args.public_gles32_robust_image_atomics
-    robust_images = args.public_gles32_robust_fragment_images or layered or atomic
-    stores = args.public_gles31_combined_stores
+    robust_images = args.public_gles32_robust_fragment_images or args.public_gles32_robust_combined_stores or layered or atomic
+    stores = args.public_gles31_combined_stores or args.public_gles32_robust_combined_stores
     combined = args.public_gles31_combined_outputs or stores
     images = args.public_gles31_fragment_images or robust_images or combined
     if robust_buffers or args.public_gles31_fragment_buffers or images:
@@ -1908,7 +1910,8 @@ def main(argv=None):
             source_paths=('{ipc}/original-vs.words', '{ipc}/original-fs.words'),
             verify_case=verify_case, fragment_images=images, robust_fragment=robust,
             context=GALLIUM_SAMPLE_IDENTITY, gl_color_readback=True)
-        print('Default GLES 3.1 four contended SSBOs, indexed stores, images and MRT: PASS' if stores else
+        print('Robust GLES 3.2 four short SSBOs, atomic returns, images and MRT: PASS' if stores and robust else
+              'Default GLES 3.1 four contended SSBOs, indexed stores, images and MRT: PASS' if stores else
               'Default GLES 3.1 four images, four storage blocks and four colors: PASS' if combined else
               'Public GLES 3.2 robust SSBO stores, guard, counter and cleanup: PASS' if robust_buffers else
               'Public GLES 3.2 robust image atomic bounds, old values and cleanup: PASS' if atomic else
