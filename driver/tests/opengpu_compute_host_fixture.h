@@ -22,6 +22,7 @@ int compute_host_enable_sample_profile(struct compute_host_session *,
 /* Explicit GCI1 platform declaration, using the same complete112-word factory
  * and ten auxiliary observations. Legacy opens never enable this transport. */
 struct compute_host_session *compute_host_open_indirect(const struct compute_host_profile_word *,size_t count);
+struct compute_host_session *compute_host_open_indirect_publication(const struct compute_host_profile_word *,size_t count);
 struct compute_host_session *compute_host_open_buffer_publication(const struct compute_host_profile_word *,size_t count);
 /* Select a private CPU allocator namespace before any owner allocation. Actual
  * GEM/MMU addresses still come from the original buffer-allocation primitive. */

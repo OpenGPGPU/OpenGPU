@@ -34,7 +34,6 @@ void native_sample_gl_continue_draw_live(struct native_kernel_session *, const c
 struct compute_host_session;
 struct compute_host_session *native_rendered_compute_open(const char *profile);
 struct compute_host_session *native_published_compute_open(const char *profile);
-struct compute_host_session *native_indirect_compute_open(const char *profile);
 struct compute_host_snapshot;
 void native_compute_snapshot(struct compute_host_session *, struct compute_host_snapshot *, bool indirect);
 void native_rendered_compute_capture(struct compute_host_session *, const char *directory,

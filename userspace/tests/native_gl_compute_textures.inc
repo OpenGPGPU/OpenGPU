@@ -237,8 +237,7 @@ static int public_compute_texture_wait(unsigned handle, int *result)
 
 static int public_compute_textures_impl(const char *graphics_profile, const char *compute_profile, const char *directory)
 {
-    rendered_compute.host = public_compute.indirect ? native_indirect_compute_open(compute_profile) :
-                            public_compute.flow ? native_published_compute_open(compute_profile) :
+    rendered_compute.host = public_compute.flow && !public_compute.indirect ? native_published_compute_open(compute_profile) :
                                                  native_rendered_compute_open(compute_profile);
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;

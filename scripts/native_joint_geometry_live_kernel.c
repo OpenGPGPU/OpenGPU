@@ -602,7 +602,7 @@ void native_sample_gl_continue_draw_live(struct native_kernel_session *session, 
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "opengpu_compute_host_fixture.h"
 
-static struct compute_host_session *open_rendered_compute(const char *path, bool publish, bool indirect)
+static struct compute_host_session *open_rendered_compute(const char *path, bool publish)
 {
     FILE *f = fopen(path, "rb");
     live_require(f != NULL, "compute discovery open");
@@ -630,9 +630,9 @@ static struct compute_host_session *open_rendered_compute(const char *path, bool
     }
     live_end(f);
     live_require(!compute_host_allocation_base(0x30000000), "disjoint compute allocation range");
-    struct compute_host_session *compute = indirect ? compute_host_open_indirect(words, 122) :
-                                                    publish ? compute_host_open_buffer_publication(words, 122) :
-                                                    compute_host_open(words, 122);
+    /* Joint GLES declares GCI1 even when this workload only dispatches directly. */
+    struct compute_host_session *compute = publish ? compute_host_open_indirect_publication(words, 122) :
+                                                    compute_host_open_indirect(words, 122);
     live_require(compute && !compute_host_enable_checked_gather(compute, gather, sizeof(gather) / sizeof(gather[0])) &&
         !compute_host_enable_sample_profile(compute, sample, OPENGPU_PARAM_NATIVE_SAMPLE_WORDS),
         "compute attachment capability validation");
@@ -641,17 +641,12 @@ static struct compute_host_session *open_rendered_compute(const char *path, bool
 
 struct compute_host_session *native_rendered_compute_open(const char *path)
 {
-    return open_rendered_compute(path, false, false);
+    return open_rendered_compute(path, false);
 }
 
 struct compute_host_session *native_published_compute_open(const char *path)
 {
-    return open_rendered_compute(path, true, false);
-}
-
-struct compute_host_session *native_indirect_compute_open(const char *path)
-{
-    return open_rendered_compute(path, false, true);
+    return open_rendered_compute(path, true);
 }
 
 void native_compute_snapshot(struct compute_host_session *compute, struct compute_host_snapshot *snapshot, bool indirect)
