@@ -273,6 +273,9 @@ static bool screen_has_es31_runtime(struct pipe_screen *screen)
         screen_has_compute_runtime(native->gpu) && screen_has_es31_texture_units(screen) &&
         pipe_opengpu_screen_compute_shared_atomics(native->gpu) &&
         pipe_opengpu_screen_compute_storage_atomics(native->gpu) &&
+        /* Mesa 22.3.6 always exposes OES_shader_image_atomic on ES 3.1.
+         * The float exchange query also requires integer image atomics. */
+        pipe_opengpu_screen_compute_image_float_exchange(native->gpu) &&
         pipe_opengpu_screen_compute_indirect(native->gpu) &&
         pipe_opengpu_screen_compute_gather(native->gpu) &&
         pipe_opengpu_screen_compute_multisample_textures(native->gpu) &&
