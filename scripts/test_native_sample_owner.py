@@ -316,6 +316,40 @@ class SampleProtocolTests(unittest.TestCase):
                 check_fragment_image_results(pixels, image, robust=True, layered=True, cube=True)
             image[offset] ^= 1
 
+    def test_volume_color_selects_only_the_last_slice_of_mip_one(self):
+        from native_fragment_buffer_oracle import volume_color_offset
+        from native_sample_owner_oracle import verify_guards
+        from unittest.mock import Mock
+
+        page = bytearray(4096)
+        struct.pack_into('<256I', page, 0, *range(0x75000000, 0x75000100))
+        struct.pack_into('<8I', page, 1024, *range(0x75010000, 0x75010008))
+        struct.pack_into('<8I', page, 1088, *range(0x75010008, 0x75010010))
+        struct.pack_into('<4I', page, 1280, *range(0x75020000, 0x75020004))
+        self.assertEqual(volume_color_offset(page), 1152)
+        with self.assertRaises(ValueError):
+            volume_color_offset(page[:-1])
+        for offset in (0, 1023, 1024, 1119, 1152, 1247, 1280, 1295):
+            page[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                volume_color_offset(page)
+            page[offset] ^= 1
+
+        def memory(data):
+            return Mock(ranges=[(4096, 8192, 0)],
+                        read=lambda address, size: data[address - 4096:address - 4096 + size])
+
+        result = page.copy()
+        for row in (1152, 1216):
+            result[row:row + 32] = bytes([255]) * 32
+        allowed = [(4096 + row, 4096 + row + 32) for row in (1152, 1216)]
+        verify_guards(memory(page), memory(result), allowed)
+        for offset in (0, 1024, 1151, 1184, 1215, 1248, 1280, 4095):
+            result[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                verify_guards(memory(page), memory(result), allowed)
+            result[offset] ^= 1
+
     def test_array_image_layer_selection_dimensions_and_mip_guards(self):
         from native_fragment_buffer_oracle import (check_image_neighbors, check_image_operations,
                                                    check_fragment_image_results)

@@ -272,6 +272,23 @@ def fragment_profile(resource_bounds, robust):
     return SAMPLE_JOINT_RESOURCE_PROFILE if resource_bounds else SAMPLE_JOINT_BUFFER_PROFILE
 
 
+def volume_color_offset(page):
+    """A 4x4x4 RGBA32UI volume with 64-byte rows, rendered at mip 1, Z=1."""
+    require(len(page) == 4096, 'wrong volume color allocation')
+    for level, offset in enumerate((0, 1024, 1280)):
+        side = 4 >> level
+        for z in range(side):
+            for y in range(side):
+                row = z * side + y
+                base = 0x75000000 + (level << 16) + 4 * row * side
+                expected = (bytes(32) if (level, z) == (1, 1) else
+                            struct.pack(f'<{4 * side}I', *range(base, base + 4 * side)))
+                start = offset + row * 64
+                require(page[start:start + len(expected)] == expected,
+                        f'wrong volume color contents at mip {level}, Z={z}, Y={y}')
+    return 1024 + 128
+
+
 def verify_fragment_draw(initial, returned, description, programs, capture_data, observed_profile,
                          *, images, robust, owner_profile, target=0, atomic=False, combined=False, stores=False):
     require(not stores or (combined and images), 'invalid combined store mode')
@@ -330,19 +347,7 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
     for slot, allocation in enumerate(colors):
         color, size = original_gem(initial, allocation)
         if target == 3:
-            require(size == 4096, 'wrong volume color allocation')
-            for level, offset in enumerate((0, 1024, 1280)):
-                side = 4 >> level
-                for z in range(side):
-                    if (level, z) == (1, 1):
-                        continue
-                    for y in range(side):
-                        row = z * side + y
-                        base = 0x75000000 + (level << 16) + 4 * row * side
-                        require(initial.read(color + offset + row * 64, side * 16) ==
-                                struct.pack(f'<{4 * side}I', *range(base, base + 4 * side)),
-                                'wrong neighboring volume color slice')
-            color += 1024 + 128  # level one, Z = 1
+            color += volume_color_offset(initial.read(color, size))
         color_fields = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
         view = f'FRAME_IMAGE_VIEWS{slot}_'
         require(field(state, catalog, f'fragment.colorTypes[{slot}]') == 1 and
