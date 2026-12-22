@@ -541,11 +541,19 @@ changes with the same linked program.
   second vector, so each stage must read zero. Clamping to vector 0 would
   produce +4. Expanding the binding to 32 bytes exposes `4 + 8 - 11 = 1`.
 
+The short-range submission preflight passed on the combined profile.
+Public program queries reported the same three stage references for the
+block, array and selector. Binding 7 exposed 16 bytes while the linked block
+still reported 32 bytes, one active array of two vec4 values at offset zero
+with a 16-byte stride, and selector value 1.
+
 The oracle checks stage descriptors and selectors before execution and
 compares every attachment sample after each draw. These cases cover the
 combined resource-bounds model and do not establish default GLES 3.2 support.
 
 ```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --public-gles32-joint-uniform-range-preflight
 for mode in joint-uniform-range joint-uniforms; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
     --timeout 10800 "--public-gles32-$mode" || exit
