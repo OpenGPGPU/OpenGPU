@@ -179,6 +179,45 @@ class OracleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)
 
+    def test_compute_image_contention_requires_two_legal_histories(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='image-contention-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, imageContention=True, inputPhysical=0x2000,
+                               gather=dict(physical=0x2040), outputPhysical=0x2080)
+            data = bytearray(192)
+            count, value = 0x3f800003, 0xbf800003
+            struct.pack_into('<I', data, 12, count)
+            struct.pack_into('<I', data, 76, value)
+            memory(initial, data)
+            # Different legal serializations of the two images.
+            old = [None] * 8
+            for lane in (4, 5, 1, 6, 2, 7, 0, 3):
+                old[lane] = count
+                count += 1 << lane
+            for lane in (1, 4, 7, 0, 6, 3, 5, 2):
+                struct.pack_into('<II', data, 128 + lane * 8, old[lane], value)
+                value = old[lane]
+            struct.pack_into('<I', data, 12, count)
+            struct.pack_into('<I', data, 76, value)
+            memory(returned, data)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                verify_public_gles31(before, after, description)
+            for offset in (8, 12, 16, 72, 76, 80, 128, 132, 184, 188, 192):
+                memory(returned, data, [(0x2000 + offset, 1)])
+                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    with self.assertRaises(ValueError):
+                        verify_public_gles31(before, after, description)
+            # Preserve the multiset and final word but disconnect a cycle:
+            # 4 now returns its own operand, and 7 bypasses 4.
+            a, b = 132 + 4 * 8, 132 + 7 * 8
+            data[a:a + 4], data[b:b + 4] = data[b:b + 4], data[a:a + 4]
+            memory(returned, data)
+            with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                with self.assertRaisesRegex(ValueError, 'no legal source linearization'):
+                    verify_public_gles31(before, after, description)
+
     def test_partial_storage_vector_preserves_three_excluded_words(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
