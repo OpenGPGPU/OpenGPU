@@ -14,8 +14,9 @@ do not establish a connection to the RTL message envelope.
   slot. A write when the table is full is dropped and sets the sticky overflow
   flag.
 - Removing a key clears its slot. Queries return the stored label or a
-  not-found result tagged with the caller's tag, and hold the result under
-  backpressure.
+  not-found result tagged with the caller's tag. The query samples the
+  table before same-cycle writes and holds that snapshot until consumed
+  or cancelled by clear.
 - The group stack stores complete labels. Push appends when the stack has
   room and drops with the same overflow flag when full; pop removes the
   current group and is ignored at depth zero. `groupValid` and `group` expose
@@ -25,7 +26,7 @@ do not establish a connection to the RTL message envelope.
 
 ## Directed evidence
 
-`DebugLabelStoreSpec` passes four cases:
+`DebugLabelStoreSpec` passes five cases:
 
 - eight labels with exact payload round-trips, in-place replacement, removal
   and re-addition, and count/full tracking;
@@ -33,7 +34,9 @@ do not establish a connection to the RTL message envelope.
   an empty table and admitting a fresh label;
 - eight pushed groups with current-label tracking at every depth, a ninth
   push dropped, pop-to-empty and push after clear;
-- held query results under backpressure.
+- held query results under backpressure;
+- a simultaneous replacement followed by removal, insertion after a miss,
+  and cancellation of an outstanding response on clear.
 
 ```sh
 sbt 'testOnly opengpu.graphics.DebugLabelStoreSpec'

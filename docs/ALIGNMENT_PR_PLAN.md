@@ -752,7 +752,8 @@ ESSL 3.10 未启用图像原子扩展时编译失败。启用扩展和 3.20 核�
 [结果与复现](GALLIUM_COMPUTE.md#protected-signed-integer-absolute-value-and-sign)
 
 P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应用消息，原始驱动错误
-进入同步回调，RTL 消息及标签存储单独检查。GLES 3.1 和 3.2 的
+进入同步回调，RTL [消息日志](DEBUG_MESSAGE_LOG.md#transport-envelope)联合检查 ID 与类别过滤、分组键和时间戳，
+并在复位时清空日志及标签查询。Mesa 与 RTL 的交付路径仍分别验收。GLES 3.1 和 3.2 的
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。原上下文重试通过。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
