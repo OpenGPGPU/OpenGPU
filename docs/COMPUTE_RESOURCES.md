@@ -311,6 +311,9 @@ final words. The mapped SSBO check followed both chains independently.
 Each version took 3,574 service cycles. The test does not assume a
 particular workgroup placement or measure simultaneous CU occupancy.
 
+The [physical read failure](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
+on the first image returned a failed fence and left both images unchanged.
+
 The [robust variant](CONTEXT_ROBUSTNESS.md#robust-compute-image-boundaries)
 covered both ends of the row in 3,568 service cycles per version.
 The two-row variant crossed both Y boundaries in 3,397 cycles per
