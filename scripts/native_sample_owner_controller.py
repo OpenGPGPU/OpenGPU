@@ -911,12 +911,14 @@ def run_public_geometry_live(args, es32=False, fault=None):
                         first_command = command_id
                         mode = ('--active-joint-geometry-continuation' if recovery else
                                 '--active-joint-geometry-owner-series')
-                        if timed_out:
+                        if cancel:
                             peer = regular(session / 'timeout-peer.vm')
                             identities[peer] = joint_digest(peer)
                             check_timeout_peer(peer.read_bytes(), initial, context, satp, writable)
-                            mode = ('--active-joint-geometry-scheduler-peer' if fault == 'scheduler' else
-                                    '--active-joint-geometry-timeout-peer')
+                            # Both administrative and scheduler aborts mask IRQs and
+                            # poll completion before reset. Only the watchdog skips this.
+                            mode = ('--active-joint-geometry-timeout-peer' if fault == 'watchdog' else
+                                    '--active-joint-geometry-scheduler-peer')
                         running = subprocess.Popen([executor, mode, str(memory), str(results), str(session), str(count)],
                                                    stdout=output, stderr=subprocess.STDOUT, env=env,
                                                    start_new_session=True)
