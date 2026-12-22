@@ -99,7 +99,7 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (volume || cube || array) &&
                    !v->offset && !v->level && !v->layer && v->row_pitch == 64 &&
-                   v->depth == (volume ? 2 : 1) && v->layers == (cube ? 6 : array ? 2 : 1) &&
+                   v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
                    v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
                    v->width == (cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
                    v->height == (!cube && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&

@@ -438,12 +438,12 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     layouts = {
         0: ((4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
         1: ((2, 2), 1, 2, 0, 128),
-        2: ((1, 1), 1, 6, 0, 64),
+        2: ((1, 1), 1, 1, 0, 64),
         3: ((2, 2), 2, 1, 128, 0),
     }
     require(target in layouts, 'unexpected image atomic target')
     shape, depth, layers, slice_pitch, layer_pitch = layouts[target]
-    row_count = shape[1] * depth * layers
+    row_count = 6 if target == 2 else shape[1] * depth * layers
     row_bytes = shape[0] * 4
     extent = 64 * (row_count - 1) + row_bytes
     rows = [(base + 64 * y, base + 64 * y + row_bytes)
