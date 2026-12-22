@@ -306,6 +306,82 @@ static void require_base_rejection(struct st_manager *manager, const struct st_c
     require_version_rejection(manager, request);
 }
 
+static int (*original_compute_param)(struct pipe_screen *, enum pipe_shader_ir, enum pipe_compute_cap, void *);
+static enum pipe_shader_ir limited_ir;
+static const struct {
+    enum pipe_compute_cap cap;
+    unsigned axis;
+    uint64_t minimum;
+} compute_limits[] = {
+    {PIPE_COMPUTE_CAP_MAX_GRID_SIZE, 0, 65535},
+    {PIPE_COMPUTE_CAP_MAX_GRID_SIZE, 1, 65535},
+    {PIPE_COMPUTE_CAP_MAX_GRID_SIZE, 2, 65535},
+    {PIPE_COMPUTE_CAP_MAX_BLOCK_SIZE, 0, 128},
+    {PIPE_COMPUTE_CAP_MAX_BLOCK_SIZE, 1, 128},
+    {PIPE_COMPUTE_CAP_MAX_BLOCK_SIZE, 2, 64},
+    {PIPE_COMPUTE_CAP_MAX_THREADS_PER_BLOCK, 0, 128},
+    {PIPE_COMPUTE_CAP_MAX_LOCAL_SIZE, 0, 16384},
+};
+static unsigned compute_limit;
+
+static int reduce_compute_limit(struct pipe_screen *screen, enum pipe_shader_ir ir,
+                                enum pipe_compute_cap cap, void *result)
+{
+    int bytes = original_compute_param(screen, ir, cap, result);
+    if (!result)
+        return bytes;
+    const bool exact = compute_limit == ARRAY_SIZE(compute_limits);
+    for (unsigned i = 0; i < ARRAY_SIZE(compute_limits); ++i) {
+        if (cap != compute_limits[i].cap || (!exact && (ir != limited_ir || i != compute_limit)))
+            continue;
+        unsigned axis = compute_limits[i].axis;
+        assert(bytes >= (int)((axis + 1) * sizeof(uint64_t)));
+        uint64_t *values = result;
+        assert(values[axis] >= compute_limits[i].minimum);
+        values[axis] = compute_limits[i].minimum - !exact;
+    }
+    return bytes;
+}
+
+static void check_compute_limits(struct st_manager *manager, const struct st_context_attribs *request,
+                                 struct st_context_iface *original)
+{
+    struct pipe_screen *screen = manager->screen;
+    const enum pipe_shader_ir paths[] = {PIPE_SHADER_IR_TGSI, PIPE_SHADER_IR_NIR};
+    original_compute_param = screen->get_compute_param;
+    screen->get_compute_param = reduce_compute_limit;
+    for (unsigned i = 0; i < ARRAY_SIZE(paths); ++i) {
+        limited_ir = paths[i];
+        for (compute_limit = 0; compute_limit < ARRAY_SIZE(compute_limits); ++compute_limit)
+            require_base_rejection(manager, request);
+    }
+    /* At the exact minima, both versions must expose all three axes. */
+    for (unsigned minor = 1; minor <= 2; ++minor) {
+        struct st_context_attribs attrs = *request;
+        attrs.minor = minor;
+        if (minor == 1)
+            assert(!unsetenv("OPENGPU_ES32_VERSION"));
+        else
+            assert(!setenv("OPENGPU_ES32_VERSION", "1", 1));
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        gl_require_integer(GL_MINOR_VERSION, minor);
+        gl_require_integer(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, 128);
+        gl_require_integer(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, 16384);
+        for (GLuint axis = 0; axis < 3; ++axis) {
+            GLint count = 0, size = 0;
+            glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &count);
+            glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &size);
+            assert(glGetError() == GL_NO_ERROR && count == 65535 && size == (axis == 2 ? 64 : 128));
+        }
+        assert(st_api_make_current(original, NULL, NULL));
+        ctx->destroy(ctx);
+    }
+    screen->get_compute_param = original_compute_param;
+    original_compute_param = NULL;
+}
+
 static void check_base_texture_limits(struct st_manager *manager, const struct st_context_attribs *request,
                                       struct st_context_iface *original)
 {
@@ -563,6 +639,7 @@ static int public_resource_bounds_preflight(const char *path)
         if (!i) {
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
+            check_compute_limits(&manager, &attrs, ctx);
             check_es32_discovery(&manager, &attrs, ctx);
         }
         GLint flags = -1;

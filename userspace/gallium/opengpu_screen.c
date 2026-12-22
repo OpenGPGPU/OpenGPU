@@ -238,6 +238,26 @@ static bool screen_has_es31_storage(struct pipe_screen *screen)
         screen->get_shader_param(screen, PIPE_SHADER_COMPUTE, PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS) >= 1;
 }
 
+static bool screen_has_es31_work_groups(struct pipe_screen *screen)
+{
+    /* Mesa queries the advertised IR paths through Gallium. Native capacity
+     * alone cannot establish the limits visible to the GL context. */
+    const enum pipe_shader_ir paths[] = {PIPE_SHADER_IR_TGSI, PIPE_SHADER_IR_NIR};
+    if (!screen->get_compute_param)
+        return false;
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        uint64_t grid[3] = {0}, block[3] = {0}, threads = 0, shared = 0;
+        if (screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_GRID_SIZE, grid) != sizeof(grid) ||
+            screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_BLOCK_SIZE, block) != sizeof(block) ||
+            screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_THREADS_PER_BLOCK, &threads) != sizeof(threads) ||
+            screen->get_compute_param(screen, paths[i], PIPE_COMPUTE_CAP_MAX_LOCAL_SIZE, &shared) != sizeof(shared) ||
+            grid[0] < 65535 || grid[1] < 65535 || grid[2] < 65535 ||
+            block[0] < 128 || block[1] < 128 || block[2] < 64 || threads < 128 || shared < 16384)
+            return false;
+    }
+    return true;
+}
+
 static bool screen_has_es31_runtime(struct pipe_screen *screen)
 {
     const struct opengpu_screen *native = oscreen(screen);
@@ -249,7 +269,7 @@ static bool screen_has_es31_runtime(struct pipe_screen *screen)
         pipe_opengpu_screen_native_interleaved_multisample(native->gpu) &&
         pipe_opengpu_screen_native_texture_gather(native->gpu) &&
         screen_has_compute_runtime(native->gpu) && screen_has_es31_texture_units(screen) &&
-        screen_has_es31_storage(screen) &&
+        screen_has_es31_storage(screen) && screen_has_es31_work_groups(screen) &&
         !pipe_opengpu_screen_compute_limits(native->gpu, &items, &axis) && axis >= 128;
 }
 
