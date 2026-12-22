@@ -559,6 +559,28 @@ For a device replay, give the producer the controller's `{ipc}/profile.bin`
 and `{ipc}` as its last two arguments. Select the same stage and case with
 `native_sample_owner_controller.py --gallium-integer-bitfields "$STAGE" "$CASE"`.
 
+## Integer arithmetic in graphics stages
+
+Three original ESSL 3.10 shader pairs ran through Mesa and Gallium on the
+dual-CU GSS7/GJP6 resource model. Each case ran once in the vertex stage
+and once in the fragment stage. Each 4×4 draw matched all four words of
+every RGBA32UI pixel, byte guards, GNY2 completion and context cleanup.
+These six draws check the Gallium path. They do not qualify the default
+public GLES version.
+
+The fragment shader used columns 0 through 3. The flat vertex result
+used column 2 because both possible provoking vertices have X = −1.
+Carry and borrow inputs included a sum of exactly 2³², unsigned underflow
+and a subtraction without borrow. The same inputs tested opposite signed
+and unsigned orderings across the sign bit. The final case returned the
+absolute values and signs of (column − 3, column − 1).
+
+```sh
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --gallium-integer-arithmetic carry-borrow minmax abs-sign
+```
+
 ## Protected integer carry and borrow
 
 The pinned Mesa frontend lowers original ESSL 3.10 `uaddCarry` and
@@ -588,8 +610,7 @@ The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all
 cycles. The shader computed signed and unsigned minimum and maximum on
 two-component inputs, including ties, zero and values on both sides of the
 signed boundary. Input and output guards, retirement and context cleanup
-passed. Original vertex and fragment shaders using all four operations
-passed protected submission preflight with the pinned Mesa producer.
+passed. The graphics replay above also covered all four operations.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py \
@@ -607,7 +628,7 @@ The assertion-enabled dual-CU GSS6/GJP6 model at `84b1bf937` matched all
 cycles. The shader clamps `INT_MIN` before taking the absolute value and
 uses the original value for `sign`. The oracle checked negative, zero and
 positive inputs, both buffer guards, device retirement and context cleanup.
-Original vertex and fragment shaders passed protected submission preflight.
+The graphics replay above also checked negative, zero and positive values.
 
 ```sh
 python3 -B scripts/qualify_compute_checked_gather.py \

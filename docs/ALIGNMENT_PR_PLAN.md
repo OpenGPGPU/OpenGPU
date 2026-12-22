@@ -736,12 +736,14 @@ ESSL 3.10 未启用图像原子扩展时编译失败。启用扩展和 3.20 核�
 [结果与复现](GALLIUM_COMPUTE.md#protected-integer-bitfields)
 
 原 ESSL 3.10 的进位借位及有符号和无符号 `min`、`max` 在双 CU 上分别核对了
-128 个 SSBO 结果字、保护区和退役清理。原始顶点和片元着色器通过保护提交预检。
+128 个 SSBO 结果字、保护区和退役清理。两组顶点和片元绘制均通过双 CU 设备回放。
 [进位借位](GALLIUM_COMPUTE.md#protected-integer-carry-and-borrow) ·
 [整数最小值和最大值](GALLIUM_COMPUTE.md#protected-integer-minimum-and-maximum)
 
 原 ESSL 3.10 的有符号 `abs` 和 `sign` 在双 CU 计算派发中核对了 128 个 SSBO 结果字、
-保护区和退役清理。原始顶点和片元着色器通过保护提交预检。
+保护区和退役清理。顶点和片元绘制也通过了双 CU 回放。
+上述三组[整数运算绘制](GALLIUM_COMPUTE.md#integer-arithmetic-in-graphics-stages)共核对
+96 个 RGBA32UI 像素、保护区、GNY2 完成状态及上下文清理。顶点结果取主导顶点，片元覆盖四列输入。
 [结果与复现](GALLIUM_COMPUTE.md#protected-signed-integer-absolute-value-and-sign)
 
 P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应用消息，原始驱动错误
