@@ -48,6 +48,7 @@ def joint_uniforms(words, roots, identity, selector, *, range_bytes=None):
     blocks = []
     tables = []
     defaults = set()
+    selectors = {}
     for stage, version, address in zip((4, 5, 3), (3, 3, 2), roots, strict=True):
         root = words(address, 16)
         table, default = root[10], root[13]
@@ -69,12 +70,24 @@ def joint_uniforms(words, roots, identity, selector, *, range_bytes=None):
                     f'<{len(data) // 4}I', data), 'wrong indexed block extent or contents')
             else:
                 require(4 <= end - start <= 4096 and words(start, 1) == (selector,), 'wrong uniform selector')
+                selectors[stage] = start
     require(tables[0] == tables[1] != tables[2] and len(defaults) == 3, 'wrong joint uniform sharing')
-    return blocks[0]
+    return blocks, selectors
+
+
+def selector_line(initial, satp, blocks, selectors, stage, writable):
+    """Do not attribute a shared physical uniform line to one shader."""
+    require(stage in selectors and set(selectors) == {4, 5, 3}, 'unknown joint selector stage')
+    lines = {key: joint_uniform_line(initial, satp, address, writable)
+             for key, address in selectors.items()}
+    data = {joint_uniform_line(initial, satp, address, writable) for address in blocks}
+    require(len(set(lines.values())) == 3 and data.isdisjoint(lines.values()),
+            'joint selector aliases another uniform line')
+    return lines[stage]
 
 
 def joint_uniform_line(initial, satp, block, writable):
-    """Both vectors of the checked TCS block occupy one physical cache line."""
+    """Resolve a checked uniform view to its read-only physical line."""
     line = physical(initial, satp, block, 64, 3)
     require(line and not line & 63 and
             all(end <= line or start >= line + 64 for start, end in writable),
@@ -83,7 +96,7 @@ def joint_uniform_line(initial, satp, block, writable):
 
 
 def public_patch(initial, regs, context, row, code, writable, allocation, *,
-                 selector=None, uniform_source=None, full_range=False):
+                 selector=None, uniform_source=None, full_range=False, selector_stage=None):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -112,16 +125,18 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
     block_line = None
+    require(selector_stage is None or full_range, "selector fault requires full-range uniforms")
     require(not full_range or uniform_source is not None, 'fault retry requires the full original UBO')
     if uniform_source is not None:
         require(selector == 1 and row['pass'] in (1, 2), 'unexpected uniform range draw')
         joint_uniform_source(initial, uniform_source, writable)
     if selector is not None:
         size = 32 if full_range else 16 * row['pass'] if uniform_source is not None else None
-        block = joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
+        blocks, selectors = joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
                                (context, row['pass'], row['generation']), selector, range_bytes=size)
         if full_range:
-            block_line = joint_uniform_line(initial, satp, block, writable)
+            block_line = (joint_uniform_line(initial, satp, blocks[0], writable) if selector_stage is None else
+                          selector_line(initial, satp, blocks, selectors, selector_stage, writable))
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):
