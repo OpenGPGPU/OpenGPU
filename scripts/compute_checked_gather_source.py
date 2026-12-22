@@ -434,6 +434,18 @@ def image_recovery_identity(memory, recipe, originals):
     return bindings, memory.read(recipe['codePhysical'], recipe['codeBytes'])
 
 
+def public_fetch_fault_plan(recipe, originals):
+    """Target one executable line after public_gles31_ready checks the captured PC translation."""
+    first = uint(recipe['codePhysical'])
+    size = uint(recipe['codeBytes'])
+    require(first and first % 64 == 0 and first + size <= 1 << 32 and
+            64 <= size <= 4096 and size % 4 == 0, 'invalid compute instruction fault range')
+    for obj in originals.objects.values():
+        start, end = obj.extent
+        require(first + size <= start or end <= first, 'executable overlaps original GLES storage')
+    return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
+
+
 def public_image_fault_plan(memory, description):
     """Select the first R32UI source line after checking the public dispatch."""
     first = uint(description.get('inputPhysical'))
