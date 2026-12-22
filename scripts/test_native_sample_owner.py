@@ -167,10 +167,22 @@ class SampleProtocolTests(unittest.TestCase):
         load = struct.pack('<I', (9 << 26) | 0x2b)
         store = struct.pack('<I', (10 << 26) | 0x2b)
         check_image_operations(load * 4 + store * 2, robust=False)
-        check_image_operations(load * 3 + store, robust=False, combined=True)
+        storage = struct.pack('<I', (15 << 26) | 0x2b) * 4
+        check_image_operations(load * 3 + store + storage, robust=False, combined=True)
         for bad in (load * 2 + store, load * 3, load * 4 + store * 2):
             with self.assertRaises(ValueError):
-                check_image_operations(bad, robust=False, combined=True)
+                check_image_operations(bad + storage, robust=False, combined=True)
+        ops = b''.join(struct.pack('<I', (op << 26) | (sub << 12) | 0x2b)
+                       for op, sub in ((24, 0), (25, 1), (14, 0), (16, 0)))
+        program = load * 3 + store + ops * 4
+        check_image_operations(program, robust=False, combined=True, stores=True)
+        for at in range(16, len(program), 4):
+            with self.subTest(offset=at), self.assertRaises(ValueError):
+                check_image_operations(program[:at] + program[at+4:], robust=False, combined=True, stores=True)
+        wrong = bytearray(program)
+        wrong[21] ^= 0x10
+        with self.assertRaises(ValueError):
+            check_image_operations(wrong, robust=False, combined=True, stores=True)
         width, height = (struct.pack('<I', (27 << 26) | (axis << 12) | 0x2b) for axis in (1, 2))
         check_image_operations(load * 7 + store * 5 + width + height, robust=True)
         for invalid in (b'', width, height, width * 2, height * 2, width + height * 2):
