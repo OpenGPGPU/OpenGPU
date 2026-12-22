@@ -132,8 +132,8 @@ struct opengpu_device { struct {
     u64 regs_size,unified_expected_bytes,unified_owner_cookie,fence_context,fence_seqno;
     int submit_lock,fence_lock,timeout_work,completion_work,poll_work;
     struct dma_fence *unified_fence,*companion_fence,*active_fence;
-    u32 companion_command_id;bool unified_pair;
-    struct { struct opengpu_native_completion native; bool native_valid; struct opengpu_tessellation_completion tessellation; bool tessellation_valid; bool joint_geometry_valid; struct opengpu_tessellation_joint_geometry_completion joint_geometry; int error; u32 flags,status; } last_fault;
+    u32 companion_command_id;bool unified_pair,fault_history;
+    struct { u64 device_cycles; bool device_cycles_valid; struct opengpu_native_completion native; bool native_valid; struct opengpu_tessellation_completion tessellation; bool tessellation_valid; bool joint_geometry_valid; struct opengpu_tessellation_joint_geometry_completion joint_geometry; int error; u32 flags,status; } last_fault;
     struct opengpu_compute_local_limits compute_local_limits;
     struct opengpu_compute_shared_limits compute_shared_limits;
 } hw;struct {int admission_lock;} compute; u32 regs[512],captured[8],active_root; unsigned kicks,pops,uniform_writes,invalidations; };
