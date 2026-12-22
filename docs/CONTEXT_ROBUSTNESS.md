@@ -625,3 +625,40 @@ for suite in native_sample_owner_oracle native_joint_geometry_live_oracle native
   python3 -B "scripts/test_$suite.py" || exit
 done
 ```
+
+### Fragment instruction fetch error
+
+The robust public GLES 3.2 PATCHES draw on two CUs used four 4×4
+attachments with four samples each. The replay checked all five linked
+executables against the RX mappings and injected one physical read
+error at the first fragment instruction line. That line was disjoint
+from the other programs and all writable ranges.
+
+The failed draw retired in 31,815 service cycles with one completed
+patch, no image stores or resolves and unchanged clear samples.
+Linux retained the submitting owner and the fence returned EIO. The
+same context and linked program drew into fresh attachments in 43,905
+service cycles. Every sample matched, and reset queries before the
+fault, after it and after retry returned GL_NO_ERROR.
+
+GNZ3 stage 6 carries status 5 for the shader trap and status 3 for
+a fragment data fault. The private replay formats `OGCAP018` and
+`OGCAP011` check those cases separately. The injected physical line
+identifies the instruction fetch. Status 5 alone does not identify a PC.
+
+Build the combined model with the updated capture parser using the
+[local environment](LOCAL_QUALIFICATION_ENVIRONMENT.md), then run:
+
+```sh
+python3 -B scripts/prepare_joint_geometry_verilator.py --resource-bounds \
+  --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --timeout 10800 --public-gles32-fragment-fetch-fault-draw
+for suite in native_sample_owner_oracle native_joint_geometry_live_oracle native_sample_owner; do
+  python3 -B "scripts/test_$suite.py" || exit
+done
+# In the pinned Linux environment
+OPENGPU_TEST_SANITIZERS=1 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  python3 -B scripts/test_native_mmio_capture.py --executor-root .
+```
