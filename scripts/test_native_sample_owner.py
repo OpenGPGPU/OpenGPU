@@ -112,6 +112,9 @@ class SampleProtocolTests(unittest.TestCase):
             page[offset] ^= 1
         program = struct.pack('<II', (23 << 26) | 0x102b, (9 << 26) | 0x2b) * 3
         program += struct.pack('<II', (23 << 26) | 0x102b, (23 << 26) | 0x702b)
+        with self.assertRaises(ValueError):
+            check_image_operations(program, robust=True, atomic=True)
+        program += struct.pack("<I", (23 << 26) | 0x702b)
         check_image_operations(program, robust=True, atomic=True)
         with self.assertRaises(ValueError):
             check_image_operations(program[4:], robust=True, atomic=True)
