@@ -763,7 +763,13 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
         (PFNGLOBJECTPTRLABELPROC)_glapi_get_proc_address("glObjectPtrLabelKHR");
     const PFNGLGETOBJECTPTRLABELPROC read_ptr =
         (PFNGLGETOBJECTPTRLABELPROC)_glapi_get_proc_address("glGetObjectPtrLabel");
-    assert(label && read_label && push && pop && label_ptr && read_ptr);
+    const PFNGLDEBUGMESSAGECALLBACKPROC callback =
+        (PFNGLDEBUGMESSAGECALLBACKPROC)_glapi_get_proc_address("glDebugMessageCallback");
+    const PFNGLDEBUGMESSAGECONTROLPROC control =
+        (PFNGLDEBUGMESSAGECONTROLPROC)_glapi_get_proc_address("glDebugMessageControl");
+    const PFNGLDEBUGMESSAGEINSERTPROC insert =
+        (PFNGLDEBUGMESSAGEINSERTPROC)_glapi_get_proc_address("glDebugMessageInsert");
+    assert(label && read_label && push && pop && label_ptr && read_ptr && callback && control && insert);
     GLint limit = 0, depth = 0;
     glGetIntegerv(GL_MAX_LABEL_LENGTH, &limit);
     glGetIntegerv(GL_MAX_DEBUG_GROUP_STACK_DEPTH, &depth);
@@ -789,12 +795,26 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
     label(GL_SHADER, shader, -1, "attached");
     glDeleteShader(shader);
     assert(glIsShader(shader) && glGetError() == GL_NO_ERROR);
+    struct public_debug_messages owner_seen = {0}, peer_seen = {0};
+    const GLuint marker = 73;
+    glEnable(GL_DEBUG_OUTPUT);
+    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    callback(public_debug_message, &owner_seen);
+    control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
     push(GL_DEBUG_SOURCE_APPLICATION, 1, -1, "owner group");
+    control(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, GL_DONT_CARE, 1, &marker, GL_FALSE);
     gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 2);
 
     enum st_context_error error = ST_CONTEXT_SUCCESS;
     struct st_context_iface *peer = st_api_create_context(manager, attrs, &error, owner);
     assert(peer && error == ST_CONTEXT_SUCCESS && st_api_make_current(peer, NULL, NULL));
+    glEnable(GL_DEBUG_OUTPUT);
+    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    callback(public_debug_message, &peer_seen);
+    control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
+    insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, marker,
+           GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
+    assert(peer_seen.count == 1 && peer_seen.id == marker && !owner_seen.count);
     gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
     read_label(GL_BUFFER, buffer, limit, &bytes, copy);
     assert(glGetError() == GL_NO_ERROR && bytes == 5 && !strcmp(copy, "owner"));
@@ -829,8 +849,17 @@ static void check_shared_debug_state(struct st_manager *manager, const struct st
     assert(st_api_make_current(owner, NULL, NULL));
     peer->destroy(peer);
     gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 2);
+    insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, marker,
+           GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
+    assert(!owner_seen.count && peer_seen.count == 1);
     pop();
     gl_require_integer(GL_DEBUG_GROUP_STACK_DEPTH, 1);
+    insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, marker,
+           GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
+    assert(owner_seen.count == 1 && owner_seen.id == marker && peer_seen.count == 1);
+    callback(NULL, NULL);
+    glDisable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    glDisable(GL_DEBUG_OUTPUT);
     read_label(GL_BUFFER, buffer, limit, &bytes, copy);
     assert(glGetError() == GL_NO_ERROR && bytes == 4 && !strcmp(copy, "peer"));
     read_ptr(fence, limit, &bytes, copy);
