@@ -1394,6 +1394,8 @@ int main(int argc, char **argv)
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-image-atomics") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-atomics") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-debug") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-debug") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-cube") ||
@@ -1415,6 +1417,7 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds"))) {
         public_compute.image_atomics = true;
+        public_compute.debug_retry = strstr(argv[1], "-image-debug") != NULL;
         public_compute.bounded = strstr(argv[1], "-image-bounds") != NULL;
         public_compute.layered_target = strstr(argv[1], "-bounds-cube") ? GL_TEXTURE_CUBE_MAP :
                                         strstr(argv[1], "-bounds-array") ? GL_TEXTURE_2D_ARRAY :

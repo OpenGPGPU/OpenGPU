@@ -4,6 +4,8 @@ static struct {
     unsigned handles[OPENGPU_MAX_RESOURCE_BINDINGS + 1];
     unsigned buffer, gather, output;
     GLenum layered_target;
+    bool debug_retry, reject_launch;
+    unsigned rejected, released;
     bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
@@ -68,6 +70,15 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         }
         return true;
     }
+    if (request == DRM_IOCTL_OPENGPU_CONTEXT_DESTROY && public_compute.reject_launch) {
+        const struct drm_opengpu_context *destroy = argument;
+        assert(rendered_compute.context && destroy->id == rendered_compute.context && !destroy->flags);
+        *error = compute_host_context_destroy(rendered_compute.host, destroy->id);
+        assert(!*error);
+        rendered_compute.context = 0;
+        ++public_compute.released;
+        return true;
+    }
     if (request == DRM_IOCTL_OPENGPU_RESOURCE_BIND) {
         const struct drm_opengpu_resource *binding = argument;
         if (!rendered_compute.context || binding->context_id != rendered_compute.context)
@@ -112,6 +123,15 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         public_compute.gather = public_compute.handles[40];
         public_compute.output = public_compute.handles[35];
         assert(public_compute.buffer && public_compute.gather && public_compute.output);
+        if (public_compute.reject_launch) {
+            /* Exercise the Linux submission validator without changing the Mesa binding. */
+            struct drm_opengpu_compute_image_resources invalid = *submit;
+            invalid.images[0].width = 0;
+            *error = compute_host_submit_image_resources(rendered_compute.host, &invalid);
+            assert(*error == -EINVAL);
+            ++public_compute.rejected;
+            return true;
+        }
         *error = compute_host_submit_image_resources(rendered_compute.host, submit);
         if (!*error)
             rendered_compute.syncobj = launch->out_syncobj;
@@ -303,6 +323,54 @@ static void check_contended_images(const GLuint words[16])
     }
 }
 
+static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint id, GLenum severity,
+    GLsizei length, const GLchar *message, const void *user)
+{
+    if (type != GL_DEBUG_TYPE_ERROR)
+        return;
+    unsigned *seen = (unsigned *)user;
+    assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
+    assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
+           strstr(message, strerror(EINVAL)));
+    assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
+    ++*seen;
+}
+
+static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch)
+{
+    const PFNGLDEBUGMESSAGECALLBACKPROC callback =
+        (PFNGLDEBUGMESSAGECALLBACKPROC)_glapi_get_proc_address("glDebugMessageCallbackKHR");
+    const PFNGLDEBUGMESSAGECONTROLPROC control =
+        (PFNGLDEBUGMESSAGECONTROLPROC)_glapi_get_proc_address("glDebugMessageControlKHR");
+    const PFNGLPUSHDEBUGGROUPPROC push =
+        (PFNGLPUSHDEBUGGROUPPROC)_glapi_get_proc_address("glPushDebugGroupKHR");
+    const PFNGLPOPDEBUGGROUPPROC pop =
+        (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroupKHR");
+    assert(callback && control && push && pop);
+    unsigned seen = 0;
+    glEnable(GL_DEBUG_OUTPUT);
+    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    callback(compute_launch_message, &seen);
+    control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
+    public_compute.reject_launch = true;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i == 1) {
+            push(GL_DEBUG_SOURCE_APPLICATION, 81, -1, "mute compute");
+            control(GL_DEBUG_SOURCE_API, GL_DEBUG_TYPE_ERROR, GL_DONT_CARE, 0, NULL, GL_FALSE);
+        }
+        dispatch(2, 1, 1);
+        assert(glGetError() == GL_NO_ERROR && !rendered_compute.syncobj);
+        assert(public_compute.rejected == i + 1 && public_compute.released == i + 1);
+        assert(seen == (i == 2 ? 2 : 1));
+        if (i == 1)
+            pop();
+    }
+    public_compute.reject_launch = false;
+    callback(NULL, NULL);
+    glDisable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    glDisable(GL_DEBUG_OUTPUT);
+}
+
 static GLuint dispatch_image_atomics(void)
 {
     const char *version = public_compute.es32 ? "#version 320 es\n" :
@@ -392,6 +460,8 @@ static GLuint dispatch_image_atomics(void)
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initial), initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
     assert(glGetError() == GL_NO_ERROR);
+    if (public_compute.debug_retry)
+        check_compute_launch_debug(dispatch);
     dispatch(2, 1, 1);
     assert(glGetError() == GL_NO_ERROR);
     return output;
