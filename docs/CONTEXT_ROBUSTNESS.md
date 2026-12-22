@@ -346,7 +346,22 @@ both a partial overwrite and a live swizzled read at the limit. The
 [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches)
 also passed the robust SSBO regression above.
 
+The ASan/UBSan host fixture also passed 40 fragment TGSI image atomic
+cases on unit 3. For each of ABIs 4, 6 and 8, the compiler emitted one
+atomic with the expected operation for 16 integer cases and R32F exchange.
+The native validator rejected each program when read, write or atomic
+permission was removed. The ABI 4 compiler rejected the other 23 cases
+(read-only declarations, mismatched signedness or unsupported float
+operations) without publishing a partial result. The coordinates (−1, 4)
+are compiler inputs only. Returned values and memory effects on the
+device remain unverified for these programs.
+
+In the pinned Linux container, set the library paths before the host run.
+
 ```sh
+export LD_LIBRARY_PATH="$PWD/depends/aarch64-root/lib"
+export OPENGPU_MESA_LINK_LIBS="-l:libz.so.1 $LD_LIBRARY_PATH/libexpat.so.1.6.7"
+export ASAN_OPTIONS=detect_leaks=0
 python3 -B scripts/test_gallium_graphics_uniforms.py --sanitize --build /tmp/graphics --native-kernel-root "$PWD"
 python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/test_gallium_resource_shapes.py
