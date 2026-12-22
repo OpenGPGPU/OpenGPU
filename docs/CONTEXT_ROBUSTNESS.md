@@ -339,9 +339,17 @@ Mesa framebuffer readback across 24 array planes and 28 volume slices.
 Gallium selects a single 3D color slice by the chosen mip's plane count.
 The surface callback accepted the last valid slice at depths 5, 2 and 1
 and rejected the next slice, ranges spanning two slices, multisampling
-and missing render-target permission. This covers single-sample RGBA32UI
-image operations and color readback. Drawing directly into a volume
-slice still needs a device check.
+and missing render-target permission.
+
+The two-CU depth case also rendered directly into a separate 4×4×4
+single-sample RGBA32UI texture. A framebuffer attached mip 1, Z = 1,
+the last slice of the 2×2×2 mip. The protected color view began at byte
+1,152 of the original allocation. Only the two 32-byte pixel rows at
+offsets 1,152 and 1,216 changed during the draw. The physical memory
+check covered row padding and allocation guards. Mesa read back all
+seven slices across the three mips and matched the four computed pixels
+and the six untouched slices. This checks a single selected slice,
+without layered rendering or multisampling.
 
 The robust GLES 3.2 cube draw used four layered RGBA32UI images. The
 two-CU model executed six loads, four stores and two size queries per
