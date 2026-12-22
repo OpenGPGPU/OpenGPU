@@ -826,8 +826,21 @@ read-only SSBO value to each of four integer color outputs. The controller
 checked the GIR2 image and storage tables, page permissions, twelve distinct
 original allocations, all 64 color words, the destination image border and
 unchanged input bytes. Mesa read back all four renderbuffers and all four
-image views. This case does not test concurrent SSBO writes or time a
-product frame.
+image views.
+
+Two further draws used four writable SSBOs. Each fragment atomically
+incremented the first word of each block, added its old value to the
+corresponding color and used the low two bits to index a store of one
+image component. The four blocks need not agree on fragment order.
+Each returned exactly four consecutive old values. The device and Mesa
+readbacks matched for the four buffers, four images and four colors.
+
+Default GLES 3.1 exposed 32 bytes per block and all 16 indexed stores
+succeeded. Opt-in robust GLES 3.2 used the same 391-word fragment program
+with 4, 8, 12 and 16 bytes visible from offset 256. All 16 atomic adds
+succeeded. Only 0, 1, 2 and 3 indexed stores respectively changed memory.
+The ten excluded words and surrounding guards retained their original
+bytes. These small draws do not measure product throughput.
 
 Run with the combined model and use the pinned Linux environment for staging.
 
@@ -839,13 +852,15 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
   --public-gles32-resource-bounds-preflight
 ```
 
-Reproduce the combined draw on the resource-bounds model.
+Reproduce the combined draws on the resource-bounds model.
 
 ```sh
 python3 -B scripts/test_native_sample_owner.py
 python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --public-gles31-combined-outputs-preflight
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles31-combined-outputs
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles31-combined-stores
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-robust-combined-stores
 ```
 
 ### Joint stage discovery
