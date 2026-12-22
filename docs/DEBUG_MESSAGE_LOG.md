@@ -113,6 +113,37 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --resource-bounds --public-gles32-reset-draw
 ```
 
+## Device compute image read failure
+
+On the shared dual-CU resource model, GLES 3.1 and 3.2 each submitted
+two workgroups of four invocations. The AXI agent injected read errors
+only on the first 64-byte line of the original 8×1 R32UI image. The
+controller checked the GIU1 mapping and initial texels before arming
+the fault. The held kernel completion matched the submitted command
+ID with execution failure and zero processed bytes. The injected read
+count was positive and matched all physical read errors through IRQ
+retirement. No physical writes occurred. The controller compared every
+byte of the original memory image, including the second R32F image and
+result SSBO.
+
+The Linux host fixture drained the completion and signaled the failed
+fence with EIO. Gallium reported one synchronous API error of medium
+severity to the current GLES callback. Both runs took 1,564 service
+cycles and passed observed job and VM cleanup. The fixture rejects
+publication after failure with EBUSY. These runs do not establish
+successful publication, same-context recovery or hardware debug-log
+transport. The callback reports the fence error through Gallium.
+
+```sh
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-read-fault" || exit
+done
+python3 -B scripts/test_compute_owner_protocol.py
+python3 -B scripts/test_compute_image_source.py
+python3 -B scripts/test_compute_owner_oracle.py
+```
+
 ## Message-ID filter list
 
 `DebugMessageIdFilterUnit` holds up to sixteen 32-bit message IDs. When its
