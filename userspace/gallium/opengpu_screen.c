@@ -202,6 +202,21 @@ static bool screen_has_compute_runtime(struct pipe_opengpu_screen *gpu)
         !pipe_opengpu_screen_compute_shared_limits(gpu, &base, &bytes, &lanes) && bytes >= 16384;
 }
 
+static bool screen_has_es31_texture_units(struct pipe_screen *screen)
+{
+    /* Each base stage must bind 16 independent sampler/view pairs.
+     * Surplus compute slots cannot compensate for a short raster stage. */
+    const enum pipe_shader_type stages[] = {PIPE_SHADER_VERTEX, PIPE_SHADER_FRAGMENT, PIPE_SHADER_COMPUTE};
+    if (!screen->get_shader_param)
+        return false;
+    for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); ++i) {
+        if (screen->get_shader_param(screen, stages[i], PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS) < 16 ||
+            screen->get_shader_param(screen, stages[i], PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) < 16)
+            return false;
+    }
+    return true;
+}
+
 static bool screen_has_es31_runtime(struct pipe_screen *screen)
 {
     const struct opengpu_screen *native = oscreen(screen);
@@ -212,7 +227,7 @@ static bool screen_has_es31_runtime(struct pipe_screen *screen)
         native->sample_frame.samples >= 4 && screen_attachmentless_samples(screen, native->sample_frame.samples) &&
         pipe_opengpu_screen_native_interleaved_multisample(native->gpu) &&
         pipe_opengpu_screen_native_texture_gather(native->gpu) &&
-        screen_has_compute_runtime(native->gpu) &&
+        screen_has_compute_runtime(native->gpu) && screen_has_es31_texture_units(screen) &&
         !pipe_opengpu_screen_compute_limits(native->gpu, &items, &axis) && axis >= 128;
 }
 
