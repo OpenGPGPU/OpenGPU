@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Four independent GL image bindings. The TGSI unit order is private to Mesa. */
 static struct drm_opengpu_compute_uniform_view public_image_views[4];
-static bool robust_fragment_images, fragment_image_atomics, combined_outputs;
+static bool robust_fragment_images, fragment_image_atomics, combined_outputs, combined_stores;
 static GLenum fragment_image_target;
 
 static int submit_public_fragment_images(unsigned long request, void *argument)
@@ -15,10 +15,10 @@ static int submit_public_fragment_images(unsigned long request, void *argument)
     const struct drm_opengpu_native_fragment_resources *res = (const void *)(uintptr_t)draw->reserved[1];
     if (combined_outputs) {
         public_fragment_views = res->buffers;
-        assert(res->buffers.readable == 15 && !res->buffers.writable && !res->buffers.counter.handle);
+        assert(res->buffers.readable == 15 && res->buffers.writable == (combined_stores ? 15 : 0) && !res->buffers.counter.handle);
         for (unsigned i = 0; i < 4; ++i) {
             const struct drm_opengpu_compute_uniform_view *v = &res->buffers.storage[i];
-            assert(v->handle && v->offset == 256 && v->bytes == 16);
+            assert(v->handle && v->offset == 256 && v->bytes == (combined_stores ? 32 : 16));
         }
     } else {
         assert(!memcmp(&res->buffers, &(struct drm_opengpu_native_fragment_buffers){0}, sizeof(res->buffers)));
@@ -134,7 +134,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
             words[64] = seeds[i];
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[i]);
             glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(words), words, GL_STATIC_DRAW);
-            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, i, buffers[i], 256, 16);
+            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, i, buffers[i], 256, combined_stores ? 32 : 16);
         }
     }
     const GLuint vertex = bind_gl_triangle();
@@ -212,12 +212,17 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         "layout(rgba32ui,binding=1) writeonly uniform highp uimage2D dst;"
         "layout(rgba32ui,binding=0) readonly uniform highp uimage2D b;"
         "layout(rgba32ui,binding=2) readonly uniform highp uimage2D d;"
-        "layout(std430,binding=0) readonly buffer Data { uint value; } data[4];"
+        "layout(std430,binding=0) %s buffer Data { uint value; %s } data[4];"
         "layout(location=0) out uvec4 colors[4];"
         "void main(){ivec2 p=ivec2(gl_FragCoord.xy)+ivec2(1);uvec4 first=imageLoad(a,p);"
         "uvec4 v=uvec4(first.r,imageLoad(b,p).g,imageLoad(d,p).b,first.a);imageStore(dst,p,v);"
+        "%s}", combined_stores ? "" : "readonly", combined_stores ? "uint saved[4];" : "", combined_stores ?
+        "uint t=atomicAdd(data[0].value,1u);data[0].saved[t&3u]=v.x;colors[0]=v+t;"
+        "t=atomicAdd(data[1].value,1u);data[1].saved[t&3u]=v.y;colors[1]=v+t;"
+        "t=atomicAdd(data[2].value,1u);data[2].saved[t&3u]=v.z;colors[2]=v+t;"
+        "t=atomicAdd(data[3].value,1u);data[3].saved[t&3u]=v.w;colors[3]=v+t;" :
         "colors[0]=v+data[0].value;colors[1]=v+data[1].value;"
-        "colors[2]=v+data[2].value;colors[3]=v+data[3].value;}") :
+        "colors[2]=v+data[2].value;colors[3]=v+data[3].value;") :
         fragment_image_atomics ? snprintf(fs, sizeof(fs),
         "#version 320 es\nprecision highp int;"
         "layout(rgba32ui,binding=3) readonly uniform highp uimage2D a;"
@@ -286,7 +291,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     }
     assert(glGetError() == GL_NO_ERROR);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    barrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+    barrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT |
+            (combined_stores ? GL_BUFFER_UPDATE_BARRIER_BIT : 0));
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (directory) {
@@ -294,13 +300,31 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
         for (unsigned slot = 0; slot < count; ++slot) {
             glReadBuffer(targets[slot]);
             glReadPixels(0, 0, 2, 2, GL_RGBA_INTEGER, GL_UNSIGNED_INT, pixels);
-            if (combined_outputs)
-                for (unsigned i = 0; i < 4; ++i)
-                    for (unsigned c = 0; c < 4; ++c) {
-                        const unsigned unit = c == 1 ? 0 : c == 2 ? 2 : 3;
-                        const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
-                        assert(pixels[i][c] == texels[unit][0][p][c] + seeds[slot]);
-                    }
+            if (!combined_outputs) continue;
+            GLuint expected[80], seen = 0;
+            memset(expected, 0xa5, sizeof(expected));
+            expected[64] = seeds[slot] + (combined_stores ? 4 : 0);
+            for (unsigned i = 0; i < 4; ++i) {
+                const unsigned p = 5 + (i & 1) + (i >> 1) * 4;
+                const GLuint ticket = pixels[i][0] - texels[3][0][p][0];
+                const unsigned units_by_component[] = {3, 0, 2, 3};
+                if (combined_stores) {
+                    const unsigned rank = ticket - seeds[slot];
+                    assert(rank < 4 && !(seen & (1u << rank)));
+                    seen |= 1u << rank;
+                    expected[65 + (ticket & 3)] = texels[units_by_component[slot]][0][p][slot];
+                } else {
+                    assert(ticket == seeds[slot]);
+                }
+                for (unsigned c = 0; c < 4; ++c)
+                    assert(pixels[i][c] == texels[units_by_component[c]][0][p][c] + ticket);
+            }
+            if (combined_stores) {
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[slot]);
+                const void *mapped = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(expected), GL_MAP_READ_BIT);
+                assert(seen == 15 && mapped && !memcmp(mapped, expected, sizeof(expected)));
+                assert(glUnmapBuffer(GL_SHADER_STORAGE_BUFFER) && glGetError() == GL_NO_ERROR);
+            }
         }
         glReadBuffer(GL_COLOR_ATTACHMENT0);
         assert(glGetError() == GL_NO_ERROR);
@@ -368,6 +392,7 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     printf("%s fragment %s %s\n", robust ? "Robust GLES 3.2" : "Default GLES 3.1",
-           combined_outputs ? "combined output" : "image", directory ? "readback passed." : "submission passed CPU preflight.");
+           combined_stores ? "combined store" : combined_outputs ? "combined output" : "image",
+           directory ? "readback passed." : "submission passed CPU preflight.");
     return 0;
 }

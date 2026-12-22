@@ -559,10 +559,12 @@ void native_sample_gl_images_live(struct native_kernel_session *session, const c
         publish_gl_buffer_views(session, "gl-fragment-storage.json", storage, 4, NULL);
     publish_sample_gl_draw(session, 0, plan, 1, colors, count, NULL, NULL);
     live_run_record(session);
-    unsigned handles[8];
+    unsigned handles[12];
     memcpy(handles, colors, count * sizeof(unsigned));
     for (unsigned i = 0; i < 4; ++i) handles[count+i] = views[i].handle;
-    sample_gl_readback(session, handles, count + 4);
+    if (storage)
+        for (unsigned i = 0; i < 4; ++i) handles[count+4+i] = storage[i].handle;
+    sample_gl_readback(session, handles, count + (storage ? 8 : 4));
 }
 
 void native_sample_gl_buffers_live(struct native_kernel_session *session, const char *directory,
