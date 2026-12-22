@@ -3047,8 +3047,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
          uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :
                                  "GLES 3.2 joint uniform submission passed.") :
          recovery ? "Robust GLES 3.2 vertex fault and healthy redraw completed without reset." :
-         directory ? "Opt-in OpenGL ES 3.2 geometry draw completed with device readback." :
-                     "Opt-in OpenGL ES 3.2 geometry draw passed protected submission.");
+         directory ? "OpenGL ES 3.2 geometry draw completed with device readback." :
+                     "OpenGL ES 3.2 geometry draw passed protected submission.");
     return 0;
 }
 
