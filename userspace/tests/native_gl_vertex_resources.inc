@@ -904,6 +904,10 @@ int main(int argc, char **argv)
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_TIMEOUT);
     if (argc == 5 && !strcmp(argv[1], "--gles32-scheduler-timeout-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_SCHEDULER);
+    if (argc == 5 && !strcmp(argv[1], "--gles32-ubo-fault-draw")) {
+        public_geometry_uniforms = JOINT_RANGE;
+        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_UBO_FAULT);
+    }
     if (argc == 5 && !strcmp(argv[1], "--gles32-vertex-fault-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_VERTEX_FAULT);
     if (argc == 4 && !strcmp(argv[1], "--gles31-raster-query"))

@@ -2249,7 +2249,8 @@ static int wait_public_geometry(unsigned handle, int *status)
     *status = native_kernel_syncobj_status(session, handle);
     assert(*status == (joint_gl_timeout(public_geometry_mode) ? -ETIMEDOUT :
                        public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED :
-                       public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT && !sample_expected.waits ? -EIO : 1));
+                       (public_geometry_mode == JOINT_CONTINUE_GL_VERTEX_FAULT ||
+                        public_geometry_mode == JOINT_CONTINUE_GL_UBO_FAULT) && !sample_expected.waits ? -EIO : 1));
     ++sample_expected.waits;
     return 0;
 }
@@ -2267,7 +2268,7 @@ static uint64_t public_patch_uniform_source(const struct drm_opengpu_submit_tess
     for (unsigned i = 0; i < 3; ++i) {
         const struct drm_opengpu_compute_uniform_view *view = &stages[i]->blocks[0];
         assert(stages[i]->active_mask == 1 && handle && view->handle == handle &&
-               view->offset == 256 && view->bytes == (index ? 32 : 16));
+               view->offset == 256 && view->bytes == (index || public_geometry_mode == JOINT_CONTINUE_GL_UBO_FAULT ? 32 : 16));
     }
     uint64_t physical, bytes;
     assert(!native_kernel_original_physical(session, handle, &physical, &bytes) && bytes == 4096);
@@ -2753,7 +2754,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     const bool uniforms = public_geometry_uniforms;
     const bool range = public_geometry_uniforms == JOINT_RANGE;
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
-    const bool recovery = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
+    const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
+    const bool recovery = ubo_fault || mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
     assert(!(cancel || recovery) || directory);
@@ -2898,7 +2900,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
              * Clamping to the first would shift X by four and miss the scissor. */
             const GLfloat data[18][4] = {[16] = {16, 32, -44, 99}, [17] = {4, 8, -11, 77}};
             glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STATIC_DRAW);
-            bind_patch_uniform_range(offsets, 16);
+            bind_patch_uniform_range(offsets, ubo_fault ? 32 : 16);
         } else {
             /* Index 1 gives zero translation. Index 0 shifts NDC X by +1. */
             const GLfloat data[][4] = {{16, 32, -47, 99}, {4, 8, -12, 77}};
@@ -2925,7 +2927,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel || recovery)
         public_geometry_debug_scope(program, &phase, false);
-    if (uniforms && directory) {
+    if (uniforms && directory && !recovery) {
         const unsigned original_syncobj = sample_expected.syncobj;
         glDisable(GL_SCISSOR_TEST);
         public_patch_targets(retry);
@@ -2943,9 +2945,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         joint_geometry_live_finish(session, 2);
         glDeleteRenderbuffers(4, retry);
     }
-    if (offsets)
-        glDeleteBuffers(1, &offsets);
     if (recovery) {
+        if (ubo_fault)
+            check_patch_uniforms(program, pick, 1);
         assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 2);
         gl_require_integer(GL_CURRENT_PROGRAM, program);
         /* The original attachments retain the failed writer. Keep them alive
@@ -2963,6 +2965,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         joint_geometry_live_finish(session, 2);
         glDeleteRenderbuffers(4, retry);
     }
+    if (offsets)
+        glDeleteBuffers(1, &offsets);
     if (cancel) {
         /* Poll in both orders. Consuming one cause must leave the other pending. */
         if (!scheduler)
@@ -3007,7 +3011,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glDeleteFramebuffers(1, &framebuffer);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(range ? (directory ? "GLES 3.2 joint uniform range and redraw passed." :
+    puts(ubo_fault ? "Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset." :
+         range ? (directory ? "GLES 3.2 joint uniform range and redraw passed." :
                               "GLES 3.2 short uniform range submission passed.") :
          uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :
                                  "GLES 3.2 joint uniform submission passed.") :

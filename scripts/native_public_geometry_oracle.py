@@ -45,6 +45,7 @@ def joint_uniforms(words, roots, identity, selector, *, range_bytes=None):
             'invalid uniform range or changing selector')
     data = (RANGED_OFFSETS[:range_bytes] if range_bytes is not None else
             struct.pack('<8f', 16, 32, -47, 99, 4, 8, -12, 77))
+    blocks = []
     tables = []
     defaults = set()
     for stage, version, address in zip((4, 5, 3), (3, 3, 2), roots, strict=True):
@@ -63,14 +64,16 @@ def joint_uniforms(words, roots, identity, selector, *, range_bytes=None):
                     (0x47554200 + version, 64, version, *identity, slot, mask, start, end, 0,
                      start, (end + 63) & ~63, 0, 1, 0), f'wrong joint uniform view for stage {stage}')
             if slot == 0:
+                blocks.append(start)
                 require(end - start == len(data) and words(start, len(data) // 4) == struct.unpack(
                     f'<{len(data) // 4}I', data), 'wrong indexed block extent or contents')
             else:
                 require(4 <= end - start <= 4096 and words(start, 1) == (selector,), 'wrong uniform selector')
     require(tables[0] == tables[1] != tables[2] and len(defaults) == 3, 'wrong joint uniform sharing')
+    return blocks[0]
 
 
-def public_patch(initial, regs, context, row, code, writable, allocation, *, selector=None, uniform_source=None):
+def public_patch(initial, regs, context, row, code, writable, allocation, *, selector=None, uniform_source=None, full_range=False):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -98,13 +101,20 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *, sel
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
+    block_line = None
+    require(not full_range or uniform_source is not None, 'fault retry requires the full original UBO')
     if uniform_source is not None:
         require(selector == 1 and row['pass'] in (1, 2), 'unexpected uniform range draw')
         joint_uniform_source(initial, uniform_source, writable)
     if selector is not None:
-        joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
-                       (context, row['pass'], row['generation']), selector,
-                       range_bytes=16 * row['pass'] if uniform_source is not None else None)
+        size = 32 if full_range else 16 * row['pass'] if uniform_source is not None else None
+        block = joint_uniforms(words, (sequence[500], sequence[505], gng[24]),
+                               (context, row['pass'], row['generation']), selector, range_bytes=size)
+        if full_range:
+            block_line = physical(initial, satp, block, 64, 3)
+            require(block_line and not block_line & 63 and
+                    all(end <= block_line or start >= block_line + 64 for start, end in writable),
+                    'joint UBO fault requires an isolated read-only line')
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):
@@ -117,7 +127,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *, sel
                 physical(initial, satp, frame[offset], 1024, 7) == image['allocation'] and
                 any(start <= image['allocation'] and image['allocation'] + 1024 <= end for start, end in writable),
                 'public patch lost an original four-sample attachment')
-    return vertex_line(initial, satp, draw, allocation, writable) if allocation is not None else None
+    vertex = vertex_line(initial, satp, draw, allocation, writable) if allocation is not None else None
+    return vertex, block_line
 
 
 def verify_public_patch_images(before, after, row, writable, *, rendered=False, shifted=False, previous=None):

@@ -800,12 +800,13 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
-    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex')),
+    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'ubo')),
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
             'invalid indexed UBO replay')
-    ranged = uniforms == 'range'
-    recovery = fault == 'vertex'
+    ubo_fault = fault == 'ubo'
+    ranged = uniforms == 'range' or ubo_fault
+    recovery = fault == 'vertex' or ubo_fault
     count = 2 if recovery or uniforms else 1
     timed_out = fault in ('watchdog', 'scheduler')
     cancel = fault == 'admin' or timed_out
@@ -897,7 +898,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                 uniform_source = description.pop('uniformAllocation', None) if ranged else None
                 require(not ranged or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
-                case = 'cancel' if cancel else VERTEX_READ_FAULT if inject else 'normal'
+                fault_mode = 'read-fault' if ubo_fault else VERTEX_READ_FAULT
+                case = 'cancel' if cancel else fault_mode if inject else 'normal'
                 with SparseMemory(memory) as initial:
                     context, (row,) = mesa_records(description, initial, pixel_mask=True,
                                                    ordinary_domain=1, ordinary_retry=bool(index))
@@ -906,8 +908,10 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     require(not write_fault, 'geometry draw unexpectedly requested a write fault')
                     satp = regs[0x14c]
                     selector = 1 if ranged else 1 - index if uniforms else None
-                    vertex = public_patch(initial, regs, context, row, code, writable, allocation,
-                                          selector=selector, uniform_source=uniform_source)
+                    vertex, block = public_patch(initial, regs, context, row, code, writable, allocation,
+                                                 selector=selector, uniform_source=uniform_source,
+                                                 full_range=ubo_fault)
+                    fault_line = (block if ubo_fault else vertex) if inject else 0
                     sources = (context, satp, vertex, code, uniform_source)
                     if index:
                         require(sources == original and command_id != first_command,
@@ -939,25 +943,25 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                         continue
                     if inject:
                         plan = session / (stem + '.uniform-fault.plan')
-                        atomic(plan, b'OGJFP001' + struct.pack('<Q', vertex))
+                        atomic(plan, b'OGJFP001' + struct.pack('<Q', fault_line))
                         identities[plan] = joint_digest(plan)
                     held_path = session / (stem + '.held.json')
                     wait_file(held_path, bridge, running, args.timeout)
                     held = receipt_words(strict_json(held_path), 'held', command_id, context, row,
-                                         mode=case, read_fault_line=vertex if inject else 0)
+                                         mode=case, read_fault_line=fault_line)
                     check_inputs(identities)
                     atomic(session / (stem + '.held.response'), b'OGJH0001' + held)
                     retired_path = session / (stem + '.retired.json')
                     wait_file(retired_path, bridge, running, args.timeout)
                     retired = strict_json(retired_path)
                     response = retired_receipt(retired, held, command_id, context, row, mode=case,
-                                               read_fault_line=vertex if inject else 0, companion_pending=False)
+                                               read_fault_line=fault_line, companion_pending=False)
                     wait_file(result, bridge, running, args.timeout)
                     identities[result] = joint_digest(result)
                     with SparseMemory(result) as after:
                         verify_public_patch_images(initial, after, row, writable,
                                                    rendered=uniforms is not None or bool(index),
-                                                   shifted=uniforms is not None and index == 1, previous=prior)
+                                                   shifted=(uniforms is not None or ubo_fault) and index == 1, previous=prior)
                     check_inputs(identities)
                     atomic(session / (stem + '.retired.response'), response)
                     print(f'Public patch {index} ({case}) retired in {retired["serviceCycles"]} service cycles',
@@ -971,6 +975,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             atomic(session / 'final-authorized.response', b'OGJOK001' + struct.pack('<I', count))
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
         confirmation = {
+            'ubo': 'Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset.',
             'vertex': 'Robust GLES 3.2 vertex fault and healthy redraw completed without reset.',
             'scheduler': 'OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.',
             'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
@@ -1772,6 +1777,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 timeout draw',
                       help='abort a live GLES 3.2 geometry draw with a modeled timeout and check both contexts')
+    mode.add_argument('--public-gles32-ubo-fault-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 UBO fault draw',
+                      help='retry a robust GLES 3.2 patch after an in-range joint UBO read error')
     mode.add_argument('--public-gles32-vertex-fault-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 vertex fault draw',
                       help='retry a robust GLES 3.2 geometry draw after a physical vertex read error')
@@ -1976,6 +1984,10 @@ def main(argv=None):
         if args.public_gles_textures == '3.2 timeout draw':
             run_public_geometry_live(args, es32=True, fault='watchdog')
             print('Public GLES 3.2 held read, timeout abort, guilty and innocent resets and cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 UBO fault draw':
+            run_public_geometry_live(args, es32=True, fault='ubo')
+            print('Robust GLES 3.2 joint UBO fault, no reset and same-context redraw: PASS')
             return
         if args.public_gles_textures == '3.2 vertex fault draw':
             run_public_geometry_live(args, es32=True, fault='vertex')

@@ -63,6 +63,7 @@ GLES32_JOINT_DRAWS = {
     **GLES32_UNIFORM_DRAWS,
     '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on both submitting and idle contexts',
     '--gles32-timeout-draw': 'expire the command watchdog during a held GLES 3.2 patch and check both contexts',
+    '--gles32-ubo-fault-draw': 'fault an in-range joint uniform read and retry without reset',
     '--gles32-vertex-fault-draw': 'inject a physical vertex read error and retry the robust patch without reset',
     '--gles32-scheduler-timeout-draw': 'expire the scheduler job during a robust GLES 3.2 patch and poll the idle context first',
 }
@@ -2339,7 +2340,7 @@ def main():
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics', '--gles32-resource-bounds',
-            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', *GLES32_UNIFORM_DRAWS):
+            '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
