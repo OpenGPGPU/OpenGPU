@@ -64,6 +64,50 @@ One directed case
 covers timestamp/label attachment, cleared labels, zero object type and held
 records (`DEBUG_ENVELOPE`).
 
+## Unified command fault history
+
+The unified AXI host records failed completion handshakes in an eight-entry
+device-wide RTL log. A stalled completion produces no duplicate. Successes
+and completions discarded during command reset produce no entry. A full log
+drops the incoming failure and keeps overflow set until empty. The log never
+blocks command retirement, changes the IRQ or pops the normal completion.
+The command reset clears all records. The 64-bit host clock counter continues
+through a command reset and starts at zero on hardware reset.
+
+Read the unified COMPLETION_POP register at 0x130 without writing it.
+A return value of 0x640 identifies the bank. Check the mapped aperture
+covers 0x65f before checking the magic. Use one serialized device owner.
+The records have no process identity and must not be forwarded to an
+application by matching a reused command ID alone.
+
+| Offset | Meaning |
+| --- | --- |
+| 0x640 | GDF1 magic 0x47444601 |
+| 0x644 | Count in bits 3:0, full in bit 4, sticky overflow in bit 5 |
+| 0x648 | Oldest failure in the normal completion encoding, including opcode bit 3 at bit 16 |
+| 0x64c, 0x650 | Low and high words of the completed byte count |
+| 0x654, 0x658 | Low and high words of the acceptance cycle |
+| 0x65c | Full-word write of 1 consumes the oldest fault. Reads return zero |
+
+The five record words read zero when empty. Other writes return SLVERR.
+The device stores the packed completion as the message ID and the byte
+count as its eight-byte payload. This bank uses no group keys or filters.
+It provides host diagnostics only. The Linux fence path and Mesa callbacks
+below do not consume this bank.
+
+All 27 tests in the three suites passed. The register and host cases
+checked backpressure, overflow, independent pops, reset and illegal AXI
+writes. The single-CU 16×16 system cases checked image atomic failures
+on image, descriptor and page-table reads, access denials and a failed
+write response after an accepted write. The recorded completion and
+byte count matched the live values. The full record survived retirement
+and a successful retry. Accepted writes need not roll back.
+
+```sh
+sbt -J-Xmx12G -Dopengpu.simJobs=4 'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.GpuCommandMmioSpec opengpu.system.GpuHostAxiSpec opengpu.system.GpuHostImageAtomicCommandSpec'
+```
+
 ## Public debug log
 
 The default Mesa GLES preflight checked synchronous callbacks, filtering
