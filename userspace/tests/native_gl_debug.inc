@@ -242,12 +242,13 @@ static const struct {
     {PIPE_SHADER_CAP_MAX_HW_ATOMIC_COUNTER_BUFFERS, 1},
 };
 static unsigned limited_resource;
+static enum pipe_shader_cap missing_joint_cap;
 
 static int reduce_es32_limit(struct pipe_screen *screen, enum pipe_shader_type stage, enum pipe_shader_cap cap)
 {
     if (stage == limited_stage) {
         if (stage == PIPE_SHADER_GEOMETRY || stage == PIPE_SHADER_TESS_CTRL || stage == PIPE_SHADER_TESS_EVAL)
-            return cap == PIPE_SHADER_CAP_MAX_INSTRUCTIONS ? 0 : original_shader_param(screen, stage, cap);
+            return cap == missing_joint_cap ? 0 : original_shader_param(screen, stage, cap);
         for (unsigned i = 0; i < ARRAY_SIZE(es32_limits); ++i) {
             if (cap != es32_limits[i].cap)
                 continue;
@@ -329,7 +330,13 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         limited_stage = joint[i];
         assert(original_shader_param(screen, limited_stage, PIPE_SHADER_CAP_MAX_INSTRUCTIONS) == 512);
         assert(original_shader_param(screen, limited_stage, PIPE_SHADER_CAP_MAX_ALU_INSTRUCTIONS) == 512);
-        require_es32_rejection(manager, request);
+        const enum pipe_shader_cap required_joint[] = {
+            PIPE_SHADER_CAP_MAX_INSTRUCTIONS, PIPE_SHADER_CAP_MAX_CONST_BUFFERS, PIPE_SHADER_CAP_SUPPORTED_IRS,
+        };
+        for (unsigned j = 0; j < ARRAY_SIZE(required_joint); ++j) {
+            missing_joint_cap = required_joint[j];
+            require_es32_rejection(manager, request);
+        }
     }
     /* A completely absent fragment ABI must fail strict discovery too.
      * Only the explicit legacy fixture may run on that profile. */
