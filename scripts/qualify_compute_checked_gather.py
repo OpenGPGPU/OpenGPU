@@ -16,7 +16,7 @@ from compute_checked_gather_source import public_gles31_ready, ready, verify, ve
 from compute_indirect_draw import run_indirect_draw
 from compute_indirect_oracle import Originals
 from compute_rendered_attachment import run_attachment
-from compute_owner_cases import (BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_CASE, CARRY_BORROW_SCHEMA,
+from compute_owner_cases import (GRAPHICS_ARITHMETIC_CASES, BITFIELD_CASES, BITFIELD_SCHEMA, CARRY_BORROW_CASE, CARRY_BORROW_SCHEMA,
                                  CHECKED_GATHER_CASE, CHECKED_GATHER_CASES,
                                  CHECKED_GATHER_ATTACHMENT_CASES,
                                  FP32_CASE, FP32_SCHEMA, FP32_EDGES_CASE, FP32_EDGES_SCHEMA,
@@ -479,12 +479,14 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                     prepare=index == 0)
 
 
-def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, cases, *, preflight=False, rgb=False):
+def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, cases, *, preflight=False, rgb=False, arithmetic=None):
     """Run protected clipped resolves or an indexed RGB draw on the shared sample owner."""
     from native_sample_owner_controller import main as sample_replay
 
     build = dut / 'verilator'
-    executor, identities, _, sample = verilator_qualification(build, dut / 'rtl')
+    bounds = bool(arithmetic)
+    executor, identities, _, sample = verilator_qualification(build, dut / 'rtl', ordered_dither=bounds,
+                                                              fragment_buffers=bounds, resource_bounds=bounds)
     require(sample and strict_json(regular(build / 'generation.json')).get('joint_sample_inputs') is True,
             'Gallium framebuffer replay requires shared GSS6/GJP6')
     name = f'gpu-{directory.name}-resolve'
@@ -495,6 +497,27 @@ def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, case
                        check=True, timeout=timeout)
         producer_binary = regular(directory / 'build/native-five-geometry')
         identities[producer_binary] = digest(producer_binary)
+        if arithmetic:
+            from test_gallium_compute_control_flow import write_arithmetic_graphics_sources
+            shaders = directory / 'shaders'
+            write_arithmetic_graphics_sources(shaders)
+            for path in shaders.glob('*/*/*'):
+                identities[regular(path)] = digest(path)
+            container[container.index(f'{directory}:/replay:rw')] = f'{directory}:/replay:ro'
+            container[-1:-1] = ['-v', '{ipc}:{ipc}:rw']
+            for case in arithmetic:
+                for stage in ('vertex', 'fragment'):
+                    check_inputs(identities)
+                    bridge = directory / f'{stage}-{case}-bridge.json'
+                    draw = ['/replay/build/native-five-geometry', '--sample-integer-bitfields', stage,
+                            f'/replay/shaders/{stage}/{case}', '{ipc}/profile.bin', '{ipc}']
+                    atomic(bridge, json.dumps(container + draw).encode() + b'\n')
+                    sample_replay(['--gallium-integer-arithmetic', stage, case, '--executor', str(executor),
+                                   '--executor-qualification', str(build / 'executor.json'),
+                                   '--joint-verilator-rtl', str(dut / 'rtl'), '--bridge-command', str(bridge),
+                                   '--bridge-container-name', name, '--timeout', str(timeout)])
+                    check_inputs(identities)
+            return
         probe = directory / 'sample-profile.json'
         subprocess.run([executor, '--probe-sample-profile', probe], check=True, timeout=timeout)
         profile = directory / 'sample-profile.bin'
@@ -1274,6 +1297,8 @@ def main():
                        help='check 1x/2x/4x attachmentless query counts and shared GL sync objects on two layers')
     cases.add_argument('--public-gles-typed-mrt', type=int, choices=range(len(TYPED_MRT_GROUPS)), action='append',
                        help='replay a typed four-target framebuffer group, repeat to share the Mesa build')
+    cases.add_argument('--gallium-integer-arithmetic', nargs='+', choices=GRAPHICS_ARITHMETIC_CASES,
+                       help='replay each integer case in both graphics stages on the shared resource model')
     cases.add_argument('--gallium-typed-rgb', action='store_true',
                        help='replay a draw to three packed RGB attachments and a four-channel float target')
     cases.add_argument('--gallium-resolve', choices=GALLIUM_RESOLVE_CASES, action='append',
@@ -2380,7 +2405,7 @@ def main():
             (args.public_gles_compute and args.public_gles_compute != '--gles31-compute-textures-flow')):
         parser.error('--resource-bounds requires --case, standalone GLES compute, GLES 3.2 geometry, or fragment resources, robustness or limits preflight')
     cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
-                    args.public_gles_typed_mrt or args.gallium_typed_rgb) else
+                    args.public_gles_typed_mrt or args.gallium_typed_rgb or args.gallium_integer_arithmetic) else
              ['indirect-draw-args'] if args.indirect_draw_args else
              [FP32_CASE] if args.fp32 else
              [FP32_EDGES_CASE] if args.fp32_edges else
@@ -2598,10 +2623,10 @@ def main():
                         '--attachmentless-live' if args.public_gl_visibility_sync else '--gles-typed-mrt')
                 return replay_public_gles(gpu, source, directory, image, args.timeout, identities,
                                           mode, dut, None, mrt_groups=groups)
-            if resolves or args.gallium_typed_rgb:
+            if resolves or args.gallium_typed_rgb or args.gallium_integer_arithmetic:
                 return replay_gallium_framebuffer(gpu, source, directory, dut, image, args.timeout, resolves,
                                                   preflight=args.gallium_resolve_preflight,
-                                                  rgb=args.gallium_typed_rgb)
+                                                  rgb=args.gallium_typed_rgb, arithmetic=args.gallium_integer_arithmetic)
             if args.public_gles_ordered_dither:
                 require(0 < args.timeout <= 86400, 'sample replay timeout must be 1..86400 seconds')
                 _, identities, _, _ = verilator_qualification(dut / 'verilator', dut / 'rtl', ordered_dither=True)
