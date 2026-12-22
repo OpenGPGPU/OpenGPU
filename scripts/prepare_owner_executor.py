@@ -218,6 +218,8 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-es32-discovery.patch',
     'scripts/patches/mesa-22.3.6-es32-stage-limits.patch',
     'scripts/patches/mesa-22.3.6-es32-image-size.patch',
+    'scripts/patches/mesa-22.3.6-joint-stage.patch',
+    'scripts/patches/mesa-22.3.6-cso-joint-stage.patch',
     'scripts/patches/mesa-22.3.6-es32-combined-storage.patch',
     'scripts/patches/mesa-22.3.6-stage-link-limits.patch',
     'scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch',

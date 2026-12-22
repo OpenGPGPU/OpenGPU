@@ -490,8 +490,9 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         case PIPE_SHADER_CAP_PREFERRED_IR: return PIPE_SHADER_IR_NIR;
         case PIPE_SHADER_CAP_SUPPORTED_IRS: return (1u << PIPE_SHADER_IR_NIR) | (1u << PIPE_SHADER_IR_TGSI);
         case PIPE_SHADER_CAP_MAX_INSTRUCTIONS:
-            break;
         case PIPE_SHADER_CAP_MAX_ALU_INSTRUCTIONS:
+            if (joint_stage)
+                return OPENGPU_NATIVE_GEOMETRY_MAX_CODE_WORDS;
             break;
         case PIPE_SHADER_CAP_INTEGERS: return 1;
         case PIPE_SHADER_CAP_MAX_TEMPS: return 5;
