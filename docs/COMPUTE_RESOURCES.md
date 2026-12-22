@@ -299,8 +299,20 @@ dual-CU resource model. Each invocation addressed a distinct texel of two
 8×1 images. It incremented an R32UI word and passed its old bits to
 `imageAtomicExchange` on R32F. The endpoints exchanged opposite signs
 of zero. Both runs took 3,463 service cycles including the dispatch's
-memory traffic. This case checks dependent operations on disjoint pixels.
-It does not measure contention or frame rate.
+memory traffic.
+
+In the contention variant all eight invocations addressed texel (3, 0).
+Invocation i added `1u << i` and exchanged its returned word into the
+float image. The integer value went from 0x3f800003 to 0x3f800102.
+The oracle required a legal order for all eight integer results and
+another for the eight exchanges, using the actual integer result of each
+invocation as its exchange operand. Both orders had to reproduce the
+final words. The mapped SSBO check followed both chains independently.
+Each version took 3,574 service cycles. The test does not assume a
+particular workgroup placement or measure simultaneous CU occupancy.
+
+The [robust variant](CONTEXT_ROBUSTNESS.md#robust-compute-image-boundaries)
+covered both ends of the row in 3,568 service cycles per version.
 
 The host checked both image descriptors and mappings, the writable ranges
 and the original uploads. The independent memory check compared both final
@@ -310,8 +322,13 @@ Both contexts completed cleanup.
 
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles31-compute-image-atomics
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 --public-gles32-compute-image-atomics
+python3 -B scripts/test_compute_atomic_order.py
+for version in 31 32; do
+  for mode in atomics contention bounds; do
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+      "--public-gles${version}-compute-image-${mode}" || exit
+  done
+done
 ```
 
 ## Linux direct-compute workgroups
