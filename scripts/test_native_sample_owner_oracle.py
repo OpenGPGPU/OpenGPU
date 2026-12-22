@@ -474,6 +474,27 @@ class ScreenLinearOracleTests(unittest.TestCase):
         self.assertEqual(oracle.qualifier_draw_sample(1, 3, 0, 3, 4, clear, screen_linear=True), clear)
 
 
+class IntegerArithmeticTests(unittest.TestCase):
+    def test_wrap_borrow_and_sign_boundaries(self):
+        expected = {
+            'carry-borrow': [(0xfffffffe, 0, 0xfffffffc, 1), (0xfffffffb, 0, 1, 0),
+                             (0, 1, 0xfffffffe, 1), (0xfffffffd, 0, 3, 0)],
+            'minmax': [(0x7ffffffd, 0x80000001, 0x80000001, 0x7ffffffd),
+                       (0x7ffffffd, 0x7ffffffe, 0x7ffffffd, 0x7ffffffe),
+                       (0x7fffffff, 0x80000001, 0x80000001, 0x7fffffff),
+                       (0x7ffffffd, 0x80000000, 0x80000000, 0x7ffffffd)],
+            'abs-sign': [(3, 1, 0xffffffff, 0xffffffff), (2, 0, 0xffffffff, 0),
+                         (1, 1, 0xffffffff, 1), (0, 2, 0, 1)],
+        }
+        for case, row in expected.items():
+            for stage in ('vertex', 'fragment'):
+                with self.subTest(case=case, stage=stage), patch.object(oracle, 'verify_gallium_integer_shader') as verify:
+                    oracle.verify_gallium_arithmetic(None, None, None, None, None, None,
+                        owner_profile=None, stage=stage, case=case)
+                    pixels = list(struct.iter_unpack('<4I', verify.call_args.kwargs['pixels']))
+                    self.assertEqual(pixels, [row[2]] * 16 if stage == 'vertex' else row * 4)
+
+
 class NormalizedPackingOracleTests(unittest.TestCase):
     def test_signed_ff_byte_is_one_negative_step_in_both_graphics_stages(self):
         for stage in ('vertex', 'fragment'):

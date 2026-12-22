@@ -1334,7 +1334,7 @@ def arithmetic_pixel(case, column):
         a, b = column - 3, column - 1
         result = (abs(a), abs(b), (a > 0) - (a < 0), (b > 0) - (b < 0))
     else:
-        a, b = 0x7ffffffd + column, 0x80000001
+        a, b = 0x7ffffffd + column, (0x80000001 if column % 2 == 0 else 0x7ffffffd)
         if case == 'carry-borrow':
             result = (a + b, (a + b) >> 32, a - b, int(a < b))
         else:

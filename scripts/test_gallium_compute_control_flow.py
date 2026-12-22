@@ -234,7 +234,7 @@ void main()
 
 def write_arithmetic_graphics_sources(out):
     # Reuse the integer-bitfields fixture's flat RGBA32UI interface.
-    operands = 'uint x = 0x7ffffffdu + column; uint y = 0x80000001u;\n    '
+    operands = 'uint x = 0x7ffffffdu + column; uint y = 0x80000001u - ((column & 1u) << 2u);\n    '
     write_integer_graphics_sources(out, 'integer-bitfields', {
         'carry-borrow': operands + '''uint carry, borrow;
     uint sum = uaddCarry(x, y, carry);
