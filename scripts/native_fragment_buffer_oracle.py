@@ -329,6 +329,20 @@ def verify_fragment_draw(initial, returned, description, programs, capture_data,
     allowed = []
     for slot, allocation in enumerate(colors):
         color, size = original_gem(initial, allocation)
+        if target == 3:
+            require(size == 4096, 'wrong volume color allocation')
+            for level, offset in enumerate((0, 1024, 1280)):
+                side = 4 >> level
+                for z in range(side):
+                    if (level, z) == (1, 1):
+                        continue
+                    for y in range(side):
+                        row = z * side + y
+                        base = 0x75000000 + (level << 16) + 4 * row * side
+                        require(initial.read(color + offset + row * 64, side * 16) ==
+                                struct.pack(f'<{4 * side}I', *range(base, base + 4 * side)),
+                                'wrong neighboring volume color slice')
+            color += 1024 + 128  # level one, Z = 1
         color_fields = f'FRAME_IMAGE_PIXELS_COLORS_COLORS{slot}_'
         view = f'FRAME_IMAGE_VIEWS{slot}_'
         require(field(state, catalog, f'fragment.colorTypes[{slot}]') == 1 and

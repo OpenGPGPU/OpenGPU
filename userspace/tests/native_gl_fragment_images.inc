@@ -124,8 +124,26 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     const unsigned count = combined_outputs ? 4 : 1;
     GLuint colors[4], buffers[4];
     GLenum targets[4];
+    GLuint guards[3][64][4];
+    if (volume) {
+        glGenTextures(1, colors);
+        glBindTexture(GL_TEXTURE_3D, colors[0]);
+        storage3d(GL_TEXTURE_3D, 3, GL_RGBA32UI, 4, 4, 4);
+        for (unsigned level = 0; level < 3; ++level) {
+            const unsigned side = 4u >> level;
+            for (unsigned i = 0; i < side * side * side; ++i)
+                for (unsigned c = 0; c < 4; ++c)
+                    guards[level][i][c] = 0x75000000u + (level << 16) + 4 * i + c;
+            glTexSubImage3D(GL_TEXTURE_3D, level, 0, 0, 0, side, side, side,
+                            GL_RGBA_INTEGER, GL_UNSIGNED_INT, guards[level]);
+        }
+    }
     for (unsigned i = 0; i < count; ++i) {
         targets[i] = GL_COLOR_ATTACHMENT0 + i;
+        if (volume) {
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, targets[i], colors[i], 1, 1);
+            continue;
+        }
         colors[i] = new_sample_renderbuffer(NULL, GL_RGBA32UI, 1, 2, 2);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, targets[i], GL_RENDERBUFFER, colors[i]);
     }
@@ -361,6 +379,20 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
                 if (!combined_outputs) assert(pixels[i][c] == texels[1][layers - 1][p][c]);
             }
         }
+        if (volume) {
+            memcpy(&guards[1][4], pixels, sizeof(pixels));
+            for (unsigned level = 0; level < 3; ++level) {
+                const unsigned side = 4u >> level;
+                for (unsigned z = 0; z < side; ++z) {
+                    GLuint result[16][4];
+                    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, colors[0], level, z);
+                    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+                    glReadPixels(0, 0, side, side, GL_RGBA_INTEGER, GL_UNSIGNED_INT, result);
+                    assert(glGetError() == GL_NO_ERROR &&
+                           !memcmp(result, &guards[level][z * side * side], side * side * sizeof(result[0])));
+                }
+            }
+        }
         if (fragment_image_atomics) {
             assert(tickets == 15 && winner);
             for (unsigned i = 0; i < 4; ++i)
@@ -396,7 +428,8 @@ static int public_fragment_images(const char *graphics_profile, const char *comp
     glDeleteTextures(4, textures);
     glDeleteBuffers(1, &vertex);
     glDeleteFramebuffers(1, &framebuffer);
-    glDeleteRenderbuffers(count, colors);
+    if (volume) glDeleteTextures(1, colors);
+    else glDeleteRenderbuffers(count, colors);
     if (combined_outputs) glDeleteBuffers(4, buffers);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
