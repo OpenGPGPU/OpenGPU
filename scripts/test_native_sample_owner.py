@@ -222,6 +222,54 @@ class SampleProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fragment_profile(bounds, True)
 
+    def test_fragment_atomic_requires_matching_signed_view_and_storage(self):
+        from unittest.mock import Mock
+        from native_fragment_buffer_oracle import fragment_image_views
+
+        ram = bytearray(5 * 4096)
+        root, table = 64, 128
+        struct.pack_into('<16I', ram, root, 0x47495201, 64, 1, 1, 1, 1, 1, 1,
+                         table, table + 1024, 0, 0, 0, 0, 0, 0)
+        views = []
+        for unit, binding in enumerate((3, 1, 0, 2)):
+            page = (binding + 1) * 4096
+            scalar = binding == 1
+            offset, components = (512, 1) if scalar else (1024, 4)
+            base = page + offset
+            views.append(dict(allocation=dict(physical=page, bytes=4096), offset=offset, bytes=256))
+            for level, seed in enumerate((0x42000000, 0x81000000, 0x63000000)):
+                side = 8 >> level
+                start = page + (0, offset, offset + 256)[level]
+                for y in range(side):
+                    row = start + y * max(64, side * components * 4)
+                    words = [seed + (binding << 16) + ((y * side + x) << 8) + c
+                             for x in range(side) for c in range(components)]
+                    struct.pack_into(f'<{len(words)}I', ram, row, *words)
+            fmt = 13 if scalar else 26
+            struct.pack_into('<38I', ram, table + unit * 256,
+                             0x47495501, 256, 1, 1, 1, 1, unit, 1, 1, 2, 1, int(scalar), fmt, fmt,
+                             1, 1, 1, 1, 0, 0, 0, 1, base, base + 256, 0, base, 4, 4, 1, 1,
+                             64, 0, 0, 0, 0, 0, 0, components * 4)
+        memory = Mock(ranges=[(a, a + 4096, 0) for a in range(4096, len(ram), 4096)],
+                      read=lambda address, count: ram[address:address + count],
+                      physical=lambda address, count, writable=False: address)
+        dst = 8192 + 512
+
+        def check(signed):
+            return fragment_image_views(memory, memory, [(dst, dst + 256)], root, views,
+                                        robust=True, atomic=True, signed_atomic=signed)
+
+        for signed, fmt in ((True, 13), (False, 14)):
+            for storage, view in ((fmt, fmt), (fmt, 27 - fmt), (27 - fmt, fmt), (29, 29)):
+                struct.pack_into('<2I', ram, table + 256 + 48, storage, view)
+                if storage == view == fmt:
+                    self.assertEqual(check(signed), dst)
+                    with self.assertRaisesRegex(ValueError, 'GIU1'):
+                        check(not signed)
+                else:
+                    with self.subTest(storage=storage, view=view), self.assertRaisesRegex(ValueError, 'GIU1'):
+                        check(signed)
+
     def test_fragment_atomic_old_values_mips_and_increment(self):
         import struct
         from native_fragment_buffer_oracle import check_atomic_mips, check_atomic_results, check_image_operations
