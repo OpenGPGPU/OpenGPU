@@ -6,7 +6,7 @@ static struct {
     GLenum layered_target;
     bool debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
-    bool recovery;
+    bool recovery, log_recovery;
     char retry_directory[4096];
     bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
@@ -360,11 +360,8 @@ struct compute_launch_diagnostics {
     GLuint id;
 };
 
-static void check_launch_message(GLenum source, GLenum severity, GLsizei length, const GLchar *message)
+static void check_launch_failure_state(void)
 {
-    assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
-    assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
-           strstr(message, strerror(public_compute.read_fault ? EIO : EINVAL)));
     if (public_compute.read_fault) {
         assert((public_compute.recovery ? public_compute.publications == 7 && public_compute.released == 1 &&
                 !rendered_compute.context : public_compute.publication_blocked && rendered_compute.context));
@@ -373,6 +370,14 @@ static void check_launch_message(GLenum source, GLenum severity, GLsizei length,
     } else {
         assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
     }
+}
+
+static void check_launch_message(GLenum source, GLenum severity, GLsizei length, const GLchar *message)
+{
+    assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
+    assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
+           strstr(message, strerror(public_compute.read_fault ? EIO : EINVAL)));
+    check_launch_failure_state();
 }
 
 static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint id, GLenum severity,
@@ -401,6 +406,30 @@ static void check_recovery_bindings(GLuint program, const GLuint images[2], GLui
     assert(glGetError() == GL_NO_ERROR && (GLuint)name == output);
 }
 
+static void check_compute_marker(PFNGLGETDEBUGMESSAGELOGPROC log, GLuint expected)
+{
+    GLenum source, type, severity;
+    GLuint id;
+    GLsizei bytes;
+    GLchar text[sizeof("marker")];
+    assert(log(1, sizeof(text), &source, &type, &id, &severity, &bytes, text) == 1);
+    assert(source == GL_DEBUG_SOURCE_APPLICATION && type == GL_DEBUG_TYPE_MARKER &&
+           severity == GL_DEBUG_SEVERITY_NOTIFICATION && id == expected &&
+           bytes == sizeof(text) && !memcmp(text, "marker", sizeof(text)));
+}
+
+static void check_queued_launch_error(PFNGLGETDEBUGMESSAGELOGPROC log, GLint required)
+{
+    GLenum source, type, severity;
+    GLsizei bytes;
+    GLchar message[256];
+    gl_require_integer(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, required);
+    assert(log(1, required, &source, &type, NULL, &severity, &bytes, message) == 1);
+    assert(bytes == required && !message[bytes - 1] && source == GL_DEBUG_SOURCE_API &&
+           type == GL_DEBUG_TYPE_ERROR && severity == GL_DEBUG_SEVERITY_MEDIUM &&
+           strstr(message, "opengpu: compute launch rejected") && strstr(message, strerror(EIO)));
+}
+
 static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint program,
                                        const GLuint images[2], GLuint output)
 {
@@ -421,8 +450,37 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
     callback(compute_launch_message, &seen);
     control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
     if (public_compute.read_fault) {
+        const PFNGLDEBUGMESSAGEINSERTPROC insert =
+            (PFNGLDEBUGMESSAGEINSERTPROC)_glapi_get_proc_address("glDebugMessageInsertKHR");
+        GLint capacity = 0, required = 0;
+        const unsigned callbacks = public_compute.log_recovery ? 0 : 1;
+        if (public_compute.log_recovery) {
+            assert(insert);
+            callback(NULL, NULL);
+            gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 0);
+            glGetIntegerv(GL_MAX_DEBUG_LOGGED_MESSAGES, &capacity);
+            assert(capacity >= 2);
+            for (GLint i = 1; i < capacity; ++i)
+                insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, i,
+                       GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
+            gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, capacity - 1);
+        }
         dispatch(2, 1, 1);
-        assert(glGetError() == GL_NO_ERROR && seen.count == 1);
+        assert(glGetError() == GL_NO_ERROR && seen.count == callbacks);
+        if (public_compute.log_recovery) {
+            check_launch_failure_state();
+            gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, capacity);
+            insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, capacity,
+                   GL_DEBUG_SEVERITY_NOTIFICATION, -1, "overflow");
+            for (GLint i = 1; i < capacity; ++i)
+                check_compute_marker(log, i);
+            gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 1);
+            glGetIntegerv(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, &required);
+            GLchar text[256];
+            assert(required > 1 && (size_t)required <= sizeof(text));
+            assert(!log(1, required - 1, NULL, NULL, NULL, NULL, NULL, text));
+            gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 1);
+        }
         if (public_compute.recovery) {
             const unsigned failed = rendered_compute.syncobj;
             check_recovery_bindings(program, images, output);
@@ -435,8 +493,17 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
             public_compute.read_fault = false;
             dispatch(2, 1, 1);
             check_recovery_bindings(program, images, output);
-            assert(glGetError() == GL_NO_ERROR && seen.count == 1 && rendered_compute.syncobj &&
+            assert(glGetError() == GL_NO_ERROR && seen.count == callbacks && rendered_compute.syncobj &&
                    rendered_compute.syncobj != failed && (int)sync_status[failed] == -EIO);
+            if (public_compute.log_recovery) {
+                insert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, capacity + 1,
+                       GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
+                gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 2);
+                check_queued_launch_error(log, required);
+                check_compute_marker(log, capacity + 1);
+                gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 0);
+                gl_require_integer(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, 0);
+            }
         }
         callback(NULL, NULL);
         glDisable(GL_DEBUG_OUTPUT_SYNCHRONOUS);

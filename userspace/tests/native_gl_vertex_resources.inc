@@ -1394,6 +1394,8 @@ int main(int argc, char **argv)
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-image-atomics") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-atomics") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-log-recovery") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-log-recovery") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-recovery") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-recovery") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-read-fault") ||
@@ -1421,7 +1423,8 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds"))) {
         public_compute.image_atomics = true;
-        public_compute.recovery = strstr(argv[1], "-image-recovery") != NULL;
+        public_compute.log_recovery = strstr(argv[1], "-image-log-recovery") != NULL;
+        public_compute.recovery = public_compute.log_recovery || strstr(argv[1], "-image-recovery") != NULL;
         public_compute.read_fault = public_compute.recovery || strstr(argv[1], "-image-read-fault") != NULL;
         public_compute.debug_retry = strstr(argv[1], "-image-debug") != NULL;
         public_compute.bounded = strstr(argv[1], "-image-bounds") != NULL;
