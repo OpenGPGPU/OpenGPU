@@ -179,6 +179,41 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
   --public-gles31-compute-image-recovery
 ```
 
+## Sv32 page walk read failures
+
+On the same dual-CU model and GLES image workload, the controller
+walks the captured PC using the submitted SATP. It verifies the owner,
+both PTEs and the code address, then selects the 64-byte AXI line
+containing either the root or leaf entry. Each table must have a
+distinct allocation outside the shader and original GLES storage.
+Other translations can share that line. The test identifies the
+physical table level but cannot attribute each request to a specific
+translation client.
+
+GLES 3.1 and 3.2 each produced the following results. Both reads that
+failed in each run matched the selected line. The failed dispatch
+issued no physical writes. The Linux driver drained GDF1 and the
+completion over live AXI and returned EIO. The same GL context
+retried with the original program and bindings after private mapping
+cleanup. Both image results and the SSBO matched the expected bytes.
+
+| Faulted line | Device acceptance cycle | Failure service cycles | Retry service cycles |
+| --- | ---: | ---: | ---: |
+| Root PTE | 993 | 863 | 3,398 |
+| Leaf PTE | 1,004 | 872 | 3,398 |
+
+Use the resource model built above and the same modeled kernel boundary.
+
+```sh
+python3 -B scripts/test_compute_indirect_owner.py
+for version in 31 32; do
+  for level in root leaf; do
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+      "--public-gles${version}-compute-image-${level}-recovery" || exit
+  done
+done
+```
+
 ## Public debug log
 
 The default Mesa GLES preflight checked synchronous callbacks, filtering
