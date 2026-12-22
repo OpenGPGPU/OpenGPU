@@ -138,6 +138,42 @@ python3 -B scripts/test_visibility_query_completion.py
 bash scripts/build_arti_guest_driver.sh "$OUT"
 ```
 
+## Live Linux reads of the RTL fault log
+
+On the dual-CU GSS7/GJP6 model, GLES 3.1 and 3.2 each ran the
+[same-context retry](#same-context-compute-recovery) with a physical
+read error on the first R32UI line. The Linux compute fixture probed
+GDF1 before dispatch. During the held failure, the production IRQ drain
+issued six log reads, one diagnostic POP and an empty-status check.
+All eleven accesses including discovery went synchronously to the same
+running AXI host. The controller checked the requests and responses,
+the held completion, the 64-bit byte count and the driver's private
+fault snapshot. Diagnostic POP preserved the live command and IRQ.
+The retry left the log empty.
+
+Both runs recorded acceptance at device cycle 1,720. Service intervals
+were 1,587 cycles for failure and 3,398 for retry, including the extra
+diagnostic checks. The device counter starts before the measured
+dispatch interval. The GLES 3.1 regression without diagnostic access
+passed in 1,564 and 3,396 cycles. The Mesa callback receives the fence
+error. The timestamp stays in the host fixture. This exercises Linux
+driver code with a modeled kernel boundary and live GDF1 registers.
+Ordinary completion accesses still use held receipts and retirement
+replay. A booted Linux guest remains unverified.
+
+```sh
+# Use the pinned tools from LOCAL_QUALIFICATION_ENVIRONMENT.md.
+python3 -B scripts/prepare_joint_geometry_verilator.py --resource-bounds \
+  --output "$DUT" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/test_compute_indirect_owner.py
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-gdf-recovery" || exit
+done
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-compute-image-recovery
+```
+
 ## Public debug log
 
 The default Mesa GLES preflight checked synchronous callbacks, filtering
