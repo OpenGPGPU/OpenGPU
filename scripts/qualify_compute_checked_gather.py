@@ -1184,6 +1184,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['gather'] = strict_json(session / 'gather-input.json')
                 suffix = mode.removeprefix('--gles31-compute-textures')
                 description['shortStorage'] = suffix == '-bounded-storage'
+                description['imageAtomics'] = suffix == '-image-atomics'
                 indirect = suffix in INDIRECT_COMPUTE_SUFFIXES
                 if indirect:
                     execution[1] = '--active-short-indirect'

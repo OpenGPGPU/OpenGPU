@@ -422,8 +422,39 @@ def check_indirect_counts(memory, context, args, writable, registers):
                 for offset in (4092, 4103)), 'indirect dispatch and kernarg must share the private counts')
 
 
+def public_image_atomics_ready(memory, description, registers, writable, words):
+    context = description['context']
+    satp = registers[0x14c]
+    root = registers[0x3e4]
+    require([registers[0x3e0 + 4 * i] for i in range(7)] ==
+            [257, root, root + 1024, 0, context, 0, 0] and not description['textureRoot'],
+            'wrong image command or unexpected sampler table')
+    images = (description['inputPhysical'], description['gather']['physical'])
+    output = description['outputPhysical']
+    arg = translate(memory, satp, registers[0xd0], 15)
+    require(len(set((*images, output, arg))) == 4 and
+            sorted(writable) == sorted([(base, base + 32) for base in images] +
+                                        [(output, output + 64), (arg, arg + 64)]),
+            'image atomic dispatch must retain two rows, the SSBO and the dispatch arguments')
+    for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
+        view = words(root + 256 * unit, 64)
+        require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
+                view[15:22] == (0,) * 7 and view[25] == view[22] and view[26:30] == (8, 1, 1, 1) and
+                translate(memory, satp, view[25], 15) == base and
+                translate(memory, satp, view[25] + 31, 15) == base + 31 and
+                memory.read(base, 32) == struct.pack('<8I', *range(seed, seed + 8)),
+                f'wrong image atomic descriptor, mapping or original pixels for unit {unit}')
+    storage = description['storageRoot']
+    descriptor = words(storage, 16)
+    require((registers[0x420], registers[0x424], registers[0x430]) == (257, storage, context) and
+            descriptor[:8] == (0x47534201, 64, 1, context, 0, 0, 0, 1) and descriptor[9] == 1 and
+            descriptor[11] - descriptor[10] == 64 and translate(memory, satp, descriptor[10], 15) == output and
+            memory.read(output, 64) == bytes(64), 'wrong original image atomic result buffer')
+
+
 def public_gles31_ready(memory, description, data, profile, *, flow=False, indirect=False):
     context = description['context']
+    image_atomics = description.get('imageAtomics', False)
     if indirect:
         command, args, writable, inactive, _, registers = compute_capture(data, 14, profile)
         output = description['outputPhysical']
@@ -448,7 +479,7 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     satp = registers[0x14c]
     require(satp == registers[0x150] and len(inactive) == 1 and context != inactive[0][0] and
             (satp >> 22) & 511 != (inactive[0][1] >> 22) & 511 and
-            [registers[i] for i in range(0xd4, 0xe9, 4)] == [1, 1, 1, 4, 1, 1],
+            [registers[i] for i in range(0xd4, 0xe9, 4)] == [2 if image_atomics else 1, 1, 1, 4, 1, 1],
             'default GLES compute changed its VM or dispatch geometry')
 
     def words(va, count):
@@ -458,6 +489,9 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
     require(0 < code_bytes <= 4096 and executable_physical(memory, satp, registers[0xcc]) == code,
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
+    if image_atomics:
+        public_image_atomics_ready(memory, description, registers, writable, words)
+        return command
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
     bounded = description['gather'].get('bounded')
     if bounded:
@@ -575,6 +609,18 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
 
 
 def verify_public_gles31(initial, returned, description, *, flow=False):
+    if description.get('imageAtomics'):
+        counter = description['inputPhysical']
+        value = description['gather']['physical']
+        old = struct.unpack('<8I', initial.read(counter, 32))
+        previous = struct.unpack('<8I', initial.read(value, 32))
+        results = b''.join(struct.pack('<II', x, y) for x, y in zip(old, previous))
+        verify_byte_changes(initial, returned, [
+            (counter, struct.pack('<8I', *(x + 1 for x in old))),
+            (value, initial.read(counter, 32)),
+            (description['outputPhysical'], results),
+        ])
+        return
     values = ((0x41300000, 0x42140000) * 2 if description['gather'].get('float') else (11, 37, 11, 37))
     if description['gather'].get('bounded'):
         values = (11, 37, 0, 0)
