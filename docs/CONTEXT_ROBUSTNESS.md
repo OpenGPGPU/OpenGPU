@@ -447,7 +447,9 @@ once, then GL_NO_ERROR. Both contexts raised GL_CONTEXT_LOST on ordinary
 integer queries without modifying the destination. The executor checked
 the idle VM's original empty page table, distinct ASID and acknowledged
 invalidation. The administrative and scheduler aborts share the same
-IRQ masking and completion poll sequence.
+IRQ masking and completion poll sequence. The watchdog and scheduler
+replays also passed on this model, with the guilty issuer polled first
+for the watchdog and the innocent peer first for the scheduler.
 
 The second fault case dispatched the original Linux
 `opengpu_timeout_work` callback while the same read was held. The fixture
@@ -493,12 +495,13 @@ These checks use opt-in GLES 3.2 and do not measure product throughput.
 
 ```sh
 # Combined resource-bounds model
-python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
-  --timeout 10800 --public-gles32-reset-draw
-for mode in timeout geometry scheduler-timeout vertex-fault; do
-  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
-    "--public-gles32-$mode-draw" || exit
+for mode in reset timeout scheduler-timeout vertex-fault; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 10800 "--public-gles32-$mode-draw" || exit
 done
+# Original GSS6/GJP6 control
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$GSS6_DUT" --timeout 10800 \
+  --public-gles32-geometry-draw
 python3 -B scripts/test_native_sample_owner_oracle.py
 python3 -B scripts/test_native_joint_geometry_live_oracle.py
 python3 -B scripts/test_unified_completion_race.py
