@@ -35,7 +35,7 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
-IMAGE_RECOVERY_MODES = ('-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
+IMAGE_RECOVERY_MODES = ('-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
 PUBLIC_IMAGE_MODES = (*IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
@@ -52,6 +52,7 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds': 'robust R32UI and R32F atomics at and outside both row edges',
     '-image-contention': 'two workgroups contending on R32UI add and R32F exchange',
     '-image-fetch-recovery': 'compute instruction fetch fault and same-context retry on retained GEMs',
+    '-image-gdf-recovery': 'Linux GDF1 reads and POP on live AXI during a failed image dispatch and retry',
     '-image-log-recovery': 'queued device error across log overflow and same-context retry',
     '-image-recovery': 'physical image fault and same-context retry on retained GEMs',
     '-image-read-fault': 'physical image read failure, failed fence and GLES debug callback',
@@ -1193,7 +1194,7 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
         list(pool.map(replay_one, layouts))
 
 
-def finish_image_recovery(session, bridge, running, timeout, observed, identities, *, fetch):
+def finish_image_recovery(session, bridge, running, timeout, observed, identities, *, fetch, history):
     from contextlib import ExitStack
     import struct
     from compute_image_source import source_read_fault_proof
@@ -1263,6 +1264,10 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
             wait_file(local / 'cleanup.json', bridge, running, timeout)
             cleanup = strict_json(local / 'cleanup.json')
             if not index:
+                if history:
+                    from compute_checked_gather_source import verify_fault_history
+                    cycles = verify_fault_history(local, held)
+                    print(f"GDF1 acceptance cycle {cycles}, Linux diagnostic POP verified.", flush=True)
                 ack = phase.phase_response(cleanup, command=command, context=recipe['context'], index=0)
                 require(cleanup['publications'] == 3, 'expected both images and SSBO to be published')
                 cleaned = stack.enter_context(SparseMemory(destination / 'cleanup.memory'))
@@ -1295,11 +1300,13 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             wait_file(session / 'READY', bridge, None, timeout)
             if public_bridge and mode.endswith(IMAGE_RECOVERY_MODES):
                 (session / 'retry').mkdir()
-                running = subprocess.Popen([executor, '--active-gles-image-recovery', session / 'results', session],
+                history = mode.endswith('-image-gdf-recovery')
+                replay = '--active-gles-image-gdf-recovery' if history else '--active-gles-image-recovery'
+                running = subprocess.Popen([executor, replay, session / 'results', session],
                     env=dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout)),
                     stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
                 finish_image_recovery(session, bridge, running, timeout, observed, identities,
-                                      fetch=mode.endswith('-image-fetch-recovery'))
+                                      fetch=mode.endswith('-image-fetch-recovery'), history=history)
                 return
             if prepare:
                 build = directory / 'build'
@@ -2520,6 +2527,7 @@ def main():
     args = parser.parse_args()
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-fetch-recovery', '--gles32-compute-textures-image-fetch-recovery',
+            '--gles31-compute-textures-image-gdf-recovery', '--gles32-compute-textures-image-gdf-recovery',
             '--gles31-compute-textures-image-log-recovery', '--gles32-compute-textures-image-log-recovery',
             '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
             '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',

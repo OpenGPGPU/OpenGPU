@@ -946,6 +946,30 @@ int compute_host_capture(struct compute_host_session *s,const char *path,uint64_
 int compute_host_capture_indirect(struct compute_host_session *s,const char *path,uint64_t budget,uint32_t hold)
 {return compute_host_capture_common(s,path,budget,hold,true);}
 
+int compute_host_history_start(struct compute_host_session *s,compute_history_access access)
+{
+ if(!s || !access || !s->captured || s->drained)return -EINVAL;
+ struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
+ if(m->history || !m->kernel_waiting || m->receipt_loaded)return -EBUSY;
+ m->history=access;
+ s->gpu.hw.fault_history=opengpu_fault_history_init(s->gpu.hw.capabilities,s->gpu.hw.regs_size,
+  &s->gpu,opengpu_mmio_read_callback,opengpu_mmio_write_callback);
+ if(!s->gpu.hw.fault_history){m->history=NULL;return -EIO;}
+ return 0;
+}
+
+int compute_host_history_finish(struct compute_host_session *s,uint64_t *cycles)
+{
+ if(!s || !cycles || !s->drained || s->completion_error!=-EIO)return -EINVAL;
+ struct compute_mmio_state *m=compute_mmio_state(&s->gpu);
+ const struct opengpu_fault_snapshot *fault=&s->gpu.hw.last_fault;
+ if(!m->history || !s->gpu.hw.fault_history || !fault->device_cycles_valid ||
+    fault->command_id!=s->held.command_id || fault->error!=-EIO)return -EIO;
+ *cycles=fault->device_cycles;
+ m->history=NULL;s->gpu.hw.fault_history=false;
+ return 0;
+}
+
 static u32 compute_host_completion(u32 opcode,u32 status,u32 command)
 {return ((opcode&7u)<<8)|((opcode>>3)<<16)|(status<<11)|command|(status?0:0x8000u);}
 static int compute_host_drain_receipt(struct compute_host_session *s,

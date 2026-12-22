@@ -10,6 +10,7 @@ struct compute_mmio_pte_shadow {struct compute_mmio_pte_shadow *next;u64 physica
 struct compute_mmio_query_scope { u32 root, context, cookie, pattern; };
 #endif
 struct compute_mmio_state {
+ compute_history_access history;
  u32 regs[1024];struct compute_mmio_action *actions;size_t count,capacity;
  bool kernel_waiting,receipt_loaded;unsigned kernel_submissions,invalidates,pops;
  u32 expected_kernel_opcode;
@@ -46,6 +47,9 @@ static void compute_mmio_action(struct compute_mmio_state *m,u32 kind,u32 addres
 static u32 opengpu_reg_read(struct opengpu_device *gpu,u32 address)
 {
  struct compute_mmio_state *m=compute_mmio_state(gpu);assert(!(address&3) && address<0x1000);
+ if(m->history && (address==GPU_REG_UCMD_COMPLETION_POP ||
+    (address>=GPU_REG_UCMD_FAULT_MAGIC && address<=GPU_REG_UCMD_FAULT_TIME_HI)))
+  return m->history(address,0,0);
  u32 value=m->regs[address/4],mask=~0u,kind=3;
  if(address==GPU_REG_UCMD_STATUS){kind=2;mask=GPU_UCMD_STATUS_COMPLETION|GPU_UCMD_STATUS_VM_BUSY|GPU_UCMD_STATUS_RESET_BUSY;
   if(!(value&GPU_UCMD_STATUS_COMPLETION))mask|=GPU_UCMD_STATUS_READY|GPU_UCMD_STATUS_OVERFLOW|GPU_UCMD_STATUS_RESET_REJECTED;}
@@ -53,7 +57,11 @@ static u32 opengpu_reg_read(struct opengpu_device *gpu,u32 address)
 }
 static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
 {
- struct compute_mmio_state *m=compute_mmio_state(gpu);compute_mmio_action(m,1,address,value,0);
+ struct compute_mmio_state *m=compute_mmio_state(gpu);
+ if(m->history && address==GPU_REG_UCMD_FAULT_POP){
+  m->history(address,1,value);return;
+ }
+ compute_mmio_action(m,1,address,value,0);
  if(address==GPU_REG_UCMD_RESET){
   assert(m->reset_active && !m->reset_issued && value==GPU_UCMD_RESET_REQUEST);
   m->reset_issued=true;m->reset_error=compute_mmio_reset_sync(gpu);return;

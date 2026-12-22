@@ -7,6 +7,10 @@
 #include <stdint.h>
 #include "../opengpu_drm.h"
 struct compute_host_session;
+/* The diagnostic channel is serviced synchronously by the executing AXI host. */
+typedef uint32_t (*compute_history_access)(uint32_t address, uint32_t write, uint32_t value);
+int compute_host_history_start(struct compute_host_session *, compute_history_access);
+int compute_host_history_finish(struct compute_host_session *, uint64_t *cycles);
 struct compute_host_profile_word { uint32_t address,value; };
 /* Strict OPENGPU_COMPUTE_HOST_TIMEOUT seconds, default300, maximum7days.
  * Zero reports invalid configuration; active launchers pass their CLI bound. */
