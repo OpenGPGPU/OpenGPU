@@ -15,6 +15,7 @@ from apply_mesa_gles_uniform_patch import (
     ES_GPU_SHADER5_PATCH, ES_GPU_SHADER5_POSTIMAGE, ES_CUBE_ARRAY_PATCH, ES_CUBE_ARRAY_POSTIMAGE,
     ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE, ES_TESSELLATION_SHADER_PATCH,
     ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_PATCH, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_PATCH,
+    OUTPUT_LINK_PATCH, STAGE_COMPONENTS_POSTIMAGE,
     ES32_OUTPUT_PATCH, JOINT_STAGE_POSTIMAGE, JOINT_STAGE_PATCH, ES32_COMBINED_STORAGE_POSTIMAGE, ES32_COMBINED_STORAGE_PATCH,
     CSO_JOINT_STAGE_PATCH, CSO_CALLBACK_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE,
     ES32_IMAGE_SIZE_PATCH, ES32_STAGE_LIMITS_POSTIMAGE,
@@ -100,7 +101,11 @@ def main():
         assert hashlib.sha256(extensions.read_bytes()).hexdigest() == JOINT_STAGE_POSTIMAGE
 
     restore_joint_stage()
+    run([*reverse, str(OUTPUT_LINK_PATCH)])
+    linked = mesa / STAGE_LINK_OBJECT
+    assert hashlib.sha256(linked.read_bytes()).hexdigest() == STAGE_COMPONENTS_POSTIMAGE
     run(stage)
+    assert hashlib.sha256(linked.read_bytes()).hexdigest() == STAGE_LINK_POSTIMAGE
     assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
 
     def restore_stage_limits():

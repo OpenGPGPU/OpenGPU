@@ -222,6 +222,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-joint-stage.patch',
     'scripts/patches/mesa-22.3.6-cso-joint-stage.patch',
     'scripts/patches/mesa-22.3.6-es32-combined-storage.patch',
+    'scripts/patches/mesa-22.3.6-combined-output-link.patch',
     'scripts/patches/mesa-22.3.6-stage-link-limits.patch',
     'scripts/patches/mesa-22.3.6-cso-geometry-tessellation.patch',
     'scripts/patches/mesa-22.3.6-cso-stage-callbacks.patch',
