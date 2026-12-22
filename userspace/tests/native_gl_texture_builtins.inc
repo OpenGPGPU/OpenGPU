@@ -3149,6 +3149,35 @@ static void check_es31_attachmentless_limits(void)
     assert(glGetError() == GL_NO_ERROR);
 }
 
+static void check_combined_outputs(unsigned version, unsigned limit)
+{
+    gl_require_integer(GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES, limit);
+    gl_require_integer(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, 4);
+    gl_require_integer(GL_MAX_FRAGMENT_IMAGE_UNIFORMS, 4);
+    gl_require_integer(GL_MAX_DRAW_BUFFERS, 4);
+    /* Hold both resource counts fixed and add a single color location.
+     * Every array element contributes to an observable color. */
+    const unsigned count = limit == 4 ? 1 : 4;
+    for (unsigned total = limit; total <= limit + 1 && total <= 12; ++total) {
+        const unsigned colors = total - 2 * count;
+        char vs[GL_BLOCK_SHADER_BYTES], fs[GL_BLOCK_SHADER_BYTES];
+        append_block_source(vs, 0, "#version %u es\nvoid main(){gl_Position=vec4(0,0,0,1);}", version);
+        size_t at = append_block_source(fs, 0,
+            "#version %u es\nprecision highp int;"
+            "layout(binding=0,r32ui) readonly uniform highp uimage2D images[%u];"
+            "layout(std430,binding=0) readonly buffer Data { uint value; } data[%u];"
+            "layout(location=0) out uvec4 colors[%u];"
+            "void main(){uvec4 sum=uvec4(0);", version, count, count, colors);
+        for (unsigned i = 0; i < count; ++i)
+            at = append_block_source(fs, at, "sum+=imageLoad(images[%u],ivec2(0))+data[%u].value;", i, i);
+        for (unsigned i = 0; i < colors; ++i)
+            at = append_block_source(fs, at, "colors[%u]=sum+%uu;", i, i);
+        append_block_source(fs, at, "}");
+        const GLuint pair[] = {compile_gl_shader(GL_VERTEX_SHADER, vs), compile_gl_shader(GL_FRAGMENT_SHADER, fs)};
+        check_stage_output_program(pair, ARRAY_SIZE(pair), total > limit ? "Too many combined image uniforms" : NULL);
+    }
+}
+
 /* The compute limits must not grant fragment programs access to the
  * compute-only storage, image and counter descriptors. */
 static void check_graphics_storage_limits(struct st_manager *manager, bool fragment_buffers)
@@ -3359,6 +3388,8 @@ static int public_es31_resource_limits(const char *graphics_profile, const char 
         printf("%s %d\n", limits[i].label, value);
     }
     check_graphics_storage_limits(&manager, fragment);
+    if (fragment)
+        check_combined_outputs(310, 12);
     check_stage_output_links(false);
     check_dual_stage_sampler_limits();
     check_renderbuffer_limits();
