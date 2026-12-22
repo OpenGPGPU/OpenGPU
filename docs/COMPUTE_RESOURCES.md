@@ -313,6 +313,8 @@ particular workgroup placement or measure simultaneous CU occupancy.
 
 The [physical read failure](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
 on the first image returned a failed fence and left both images unchanged.
+A separate [same-context retry](DEBUG_MESSAGE_LOG.md#same-context-compute-recovery)
+completed both image operations and SSBO readback on the original allocations.
 
 The [robust variant](CONTEXT_ROBUSTNESS.md#robust-compute-image-boundaries)
 covered both ends of the row in 3,568 service cycles per version.

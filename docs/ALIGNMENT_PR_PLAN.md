@@ -756,7 +756,10 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。原上下文重试通过。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
-均验证失败完成、Linux EIO 围栏、同步回调、原内存不变和作业清理。像素读回覆盖行长、跳行与跳像素，
+均验证失败完成、Linux EIO 围栏、同步回调、原内存不变和作业清理。
+GLES 3.1/3.2 的[原上下文重试](DEBUG_MESSAGE_LOG.md#same-context-compute-recovery)在回收失败作业的私有上下文后，
+保留设备内存、程序和绑定，验证新围栏成功、旧围栏保留错误及两幅图像和 SSBO 的结果。
+像素读回覆盖行长、跳行与跳像素，
 51 字节被拒绝，52 字节只写两个像素行。四分量 uniform 在 15 字节时被拒绝，
 16 字节时按实际类型读回。两类短缓冲区均保持原样。
 
