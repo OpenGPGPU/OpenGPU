@@ -525,3 +525,29 @@ OPENGPU_TEST_SANITIZERS=1 ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
   python3 -B scripts/test_native_mmio_capture.py --executor-root .
 ```
+
+## Indexed uniform blocks across patch stages
+
+The opt-in robust GLES 3.2 patch uses one std140 block at binding 7.
+TCS, TES and GS add the selected vector's x, y and z components respectively
+to the horizontal position. Both tests expect zero net translation on the
+first draw and a shift of +1 on the second. They exercise different state
+changes with the same linked program.
+
+* `joint-uniforms` changes the index from 1 to 0. The sums are
+  `4 + 8 - 12 = 0` and `16 + 32 - 47 = 1`.
+* `joint-uniform-range` keeps index 1 and byte offset 256. The original
+  buffer contains both vectors throughout. A 16-byte binding excludes the
+  second vector, so each stage must read zero. Clamping to vector 0 would
+  produce +4. Expanding the binding to 32 bytes exposes `4 + 8 - 11 = 1`.
+
+The oracle checks stage descriptors and selectors before execution and
+compares every attachment sample after each draw. These cases cover the
+combined resource-bounds model and do not establish default GLES 3.2 support.
+
+```sh
+for mode in joint-uniform-range joint-uniforms; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    --timeout 10800 "--public-gles32-$mode" || exit
+done
+```
