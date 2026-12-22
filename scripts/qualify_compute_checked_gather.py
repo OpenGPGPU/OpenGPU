@@ -34,7 +34,6 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
     observe_es32_capabilities, observe_graphics_capabilities, regular, require, verilator_qualification)
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_COMPUTE_TEXTURES = 'public-gles31-compute'
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 PUBLIC_COMPUTE_MODES = {
     '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
@@ -1019,8 +1018,9 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                            '--bridge-command', str(bridge), '--bridge-container-name', name, '--timeout', str(timeout)])
         elif compute:
             executor, observed = compute
-            argv = container + executable + profiles + [f'/replay/{PUBLIC_COMPUTE_TEXTURES}']
-            replay_case(gpu, source, directory, image, timeout, PUBLIC_COMPUTE_TEXTURES, None, None, executor,
+            case = 'public-' + mode.removeprefix('--').replace('-textures', '')
+            argv = container + executable + profiles + [f'/replay/{case}']
+            replay_case(gpu, source, directory, image, timeout, case, None, None, executor,
                         identities, prepare=False, public_bridge=(argv, name, observed, mode))
         else:
             if mode == '--gles31-uploads':
@@ -1308,7 +1308,7 @@ def main():
     cases.add_argument('--public-gles31-runtime-gather-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-runtime-gather',
                        help='submit runtime and independent gather offsets through default GLES 3.1')
-    for tail, dest in (('-preflight', 'gles_preflight'), ('', 'public_gles31_compute')):
+    for tail, dest in (('-preflight', 'gles_preflight'), ('', 'public_gles_compute')):
         cases.add_argument('--public-gles32-compute-image-atomics' + tail, dest=dest,
                            action='store_const', const='--gles32-compute-textures-image-atomics',
                            help='submit core ESSL 3.20 R32UI add and R32F exchange through GLES 3.2')
@@ -1318,7 +1318,7 @@ def main():
         dispatch = 'glDispatchComputeIndirect' if suffix in INDIRECT_COMPUTE_SUFFIXES else 'glDispatchCompute'
         cases.add_argument(option + '-preflight', dest='gles_preflight', action='store_const', const=mode,
                            help=f'check GLES 3.1 {description} submission through {dispatch}')
-        cases.add_argument(option, dest='public_gles31_compute', action='store_const', const=mode,
+        cases.add_argument(option, dest='public_gles_compute', action='store_const', const=mode,
                            help=f'replay GLES 3.1 {description} on the shared model')
     cases.add_argument('--public-gles31-textures', action='store_true',
                        help='replay public GLES 3.1 buffer, multisample and gather textures on the shared model')
@@ -2356,7 +2356,7 @@ def main():
     parser.add_argument('--resource-bounds', action='store_true',
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
     args = parser.parse_args()
-    if (args.gles_preflight or args.public_gles31_compute or args.gles_resource_draw) in (
+    if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
@@ -2369,7 +2369,7 @@ def main():
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
             args.gles_preflight in ('--gles32-robust-api', '--gles31-resource-limits') or
             (args.gles_preflight or args.gles_resource_draw) in ('--gles31-fragment-images', '--gles31-fragment-buffers') or
-            (args.public_gles31_compute and args.public_gles31_compute != '--gles31-compute-textures-flow')):
+            (args.public_gles_compute and args.public_gles_compute != '--gles31-compute-textures-flow')):
         parser.error('--resource-bounds requires --case, standalone GLES compute, GLES 3.2 geometry, or fragment resources, robustness or limits preflight')
     cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
                     args.public_gles_typed_mrt or args.gallium_typed_rgb) else
@@ -2384,7 +2384,7 @@ def main():
              [INTEGER_ABS_SIGN_CASE] if args.integer_abs_sign else
              args.case or ([] if (args.gallium_resolve or args.gallium_resolve_preflight or
                                   args.rendered_attachment or args.gpu_indirect_draw or args.gles_preflight or
-                                  args.public_gles31_textures or args.public_gles31_compute or
+                                  args.public_gles31_textures or args.public_gles_compute or
                                   args.public_gles31_multisample_texture_fetch or
                                   args.public_gles31_cube_texture_fetch or
                                   args.public_gles31_cube_array_texture_fetch or
@@ -2790,7 +2790,7 @@ def main():
                               args.public_gles31_ubo_alias_limit_draw or
                               args.gles_resource_draw is not None or
                               args.public_gles31_full_resource_combo_draw),
-                   gles_compute=args.public_gles31_compute,
+                   gles_compute=args.public_gles_compute,
                    gles_sampler_array=args.public_gles31_sampler_array,
                    gles_runtime_gather=args.public_gles31_runtime_gather,
                    gles_multisample_texture=args.public_gles31_multisample_texture_fetch,
