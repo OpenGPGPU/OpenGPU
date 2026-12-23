@@ -144,14 +144,18 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             const bool volume = public_compute.layered_target == GL_TEXTURE_3D;
             const bool cube = public_compute.layered_target == GL_TEXTURE_CUBE_MAP;
             const bool array = public_compute.layered_target == GL_TEXTURE_2D_ARRAY;
+            const bool one_texel_face = cube && !public_compute.image_mip;
+            const unsigned mip_offset = cube ? 1536 : volume ? 1024 : array ? 512 : 768;
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (!public_compute.single_plane && (volume || cube || array)) &&
-                   v->offset == (public_compute.image_mip ? (cube ? 1536 : volume ? 1024 : array ? 512 : 768) : 0) &&
-                   v->level == public_compute.image_mip && v->layer == public_compute.image_layer && v->row_pitch == (full ? 4 * image_group_items() : 64) &&
+                   v->offset == (public_compute.image_mip ? mip_offset : 0) &&
+                   v->level == public_compute.image_mip && v->layer == public_compute.image_layer &&
+                   v->row_pitch == (full ? 4 * image_group_items() : 64) &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
-                   v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube && !public_compute.image_mip ? 64 : cube || array ? 128 : 0) &&
-                   v->width == (full ? image_group_items() : cube && !public_compute.image_mip ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
-                   v->height == ((!cube || public_compute.image_mip) && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&
+                   v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (one_texel_face ? 64 : (cube || array) ? 128 : 0) &&
+                   v->width == (full ? image_group_items() : one_texel_face ? 1 :
+                                public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
+                   v->height == (!one_texel_face && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&
                    v->image_format == v->storage_format &&
                    v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
                    (v->flags & OPENGPU_COMPUTE_IMAGE_READ) && (v->flags & OPENGPU_COMPUTE_IMAGE_WRITE));
