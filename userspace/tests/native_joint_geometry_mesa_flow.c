@@ -24,6 +24,7 @@
 #include "opengpu_buffer_texture.h"
 #include "opengpu_typed_fragment_state_abi.h"
 #include "compiler/shader_enums.h"
+#include "compiler/glsl_types.h"
 #include "../../scripts/native_joint_geometry_live_bridge.h"
 
 enum { WIDTH = 4, HEIGHT = 4, IMAGE_PITCH = 192,

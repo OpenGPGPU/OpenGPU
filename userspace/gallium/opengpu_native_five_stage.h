@@ -4,15 +4,32 @@
 
 #include "opengpu_native_five_internal.h"
 #include "pipe/p_state.h"
+#include "util/macros.h"
+
+struct opengpu_stage_interface {
+    struct {
+        uint8_t type, components;
+    } slots[16];
+};
+
+static inline bool opengpu_stage_interface_matches(const struct opengpu_stage_interface *outputs,
+                                                  const struct opengpu_stage_interface *inputs)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(inputs->slots); ++i) {
+        if (inputs->slots[i].components &&
+            (inputs->slots[i].type != outputs->slots[i].type ||
+             inputs->slots[i].components != outputs->slots[i].components))
+            return false;
+    }
+    return true;
+}
 
 struct opengpu_native_five_stage {
     const struct tgsi_token *tokens;
     unsigned words;
     enum pipe_shader_type next;
     bool linked, separable, fragment_buffers;
-    struct {
-        uint8_t type, components;
-    } interface[16];
+    struct opengpu_stage_interface interface;
     struct opengpu_native_tess_input_map input, output;
     struct opengpu_native_fragment_reflection_v3 fragment;
     struct opengpu_native_five_feedback feedback;
