@@ -767,6 +767,35 @@ host fixture and a two-CU Verilator device. Workqueue scheduling and
 wall-clock expiry are modeled. The healthy control checks the cleared
 multisample attachments directly in device memory.
 
+### Patch program diagnostics
+
+On the dual-CU GSS7/GJP6 model, a cancelled GLES 3.2 patch and a
+GLThread watchdog timeout delivered the program number and literal
+label `patch %s draw` in the Mesa error callback. The callback ran
+between group push and pop. The GLThread case also polled the shared
+peer before the worker returned.
+
+For cancellation and scheduler timeout with the callback detached,
+the driver error occupied one Mesa log slot. Relabeling the program to
+`renamed` changed the object query. A one-byte-short read preserved the
+queued length and count. An exact read returned the original label and
+program number, then both counters returned to zero. Reset polling and
+cleanup passed. The tests use one linked graphics program. The Mesa
+patch omits attribution when active graphics stages reference different
+programs. That fallback has not been exercised by these draws.
+
+```sh
+run_patch_check() {
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    --resource-bounds --timeout 1200 "$@"
+}
+run_patch_check --public-gles32-reset-draw &&
+run_patch_check --public-gles32-timeout-draw --concurrent-reset-peer &&
+run_patch_check --public-gles32-reset-draw --queued-reset-peer &&
+run_patch_check --public-gles32-scheduler-timeout-draw --queued-reset-peer &&
+run_patch_check --public-gles32-compute-image-debug
+```
+
 ### Live share group resets
 
 All six combinations of administrative cancellation, watchdog timeout
