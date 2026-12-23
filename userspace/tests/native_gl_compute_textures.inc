@@ -355,7 +355,7 @@ static int public_compute_texture_wait(unsigned handle, int *result)
            (public_compute.image_atomics ? snapshot.image_root : snapshot.texture_root) &&
            !compute_host_sync_status(rendered_compute.host, handle, &status) && !status);
     puts(public_compute.image_atomics ? "GLES image atomics submitted with a pending fence." :
-         public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect submitted with a pending fence." :
+         public_compute.indirect ? "GLES glDispatchComputeIndirect submitted with a pending fence." :
          "Default GLES 3.1 glDispatchCompute submitted the original buffer and gather views with a pending fence.");
     fflush(stdout);
     _Exit(0);
@@ -835,8 +835,7 @@ static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
         "memoryBarrierBuffer();"
         "pixels[lane].x=acc; pixels[lane].w=trips+gathered.x;";
     const int source_length = snprintf(source_buffer, sizeof(source_buffer),
-        "%s"
-        "%s"
+        "%s%s"
         "precision highp int; precision highp float; layout(local_size_x=4) in;"
         "layout(binding=0) uniform highp %sBuffer bufferView;"
         "layout(binding=1) uniform highp %s gatherView;"
