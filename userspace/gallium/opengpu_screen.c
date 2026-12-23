@@ -494,8 +494,13 @@ static int screen_get_param(struct pipe_screen *screen, enum pipe_cap param)
     case PIPE_CAP_MAX_VARYINGS: {
 #ifdef OPENGPU_GALLIUM_JOINT_GEOMETRY
         const struct opengpu_native_sample_runtime *sample = opengpu_screen_sample_runtime(screen);
-        if (sample)
-            return opengpu_native_sample_varying_slots(sample);
+        if (sample) {
+            /* Shared varyings must fit both ends of a linked raster path. */
+            const int slots = opengpu_native_sample_varying_slots(sample);
+            const int outputs = screen->get_shader_param(screen, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_OUTPUTS);
+            const int inputs = screen->get_shader_param(screen, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_INPUTS);
+            return MAX2(0, MIN2(slots, MIN2(outputs, inputs)));
+        }
 #endif
         /* GLES 2.0 minimum. The passthrough triangle uses one color varying. */
         return 8;
