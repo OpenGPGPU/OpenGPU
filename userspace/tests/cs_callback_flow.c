@@ -36,7 +36,8 @@
 #endif
 static struct bo { unsigned handle, maps, binds, jobs, sparse, native_owned; uint64_t size; uint8_t *data; }
     bos[OPENGPU_CS_CALLBACK_BO_SLOTS];
-static unsigned model_reset, reset_status_by_id[N];
+static unsigned model_reset, reset_status_by_id[N], reset_queries[N];
+static int reset_error[N];
 static struct context { unsigned live, closing; struct drm_opengpu_resource b[OPENGPU_MAX_RESOURCE_BINDINGS + 1]; } contexts[N];
 static struct job {
     unsigned live, context, kind, uniform, refs[OPENGPU_CS_CALLBACK_BO_SLOTS];
@@ -353,6 +354,12 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
     if(model_reset && request==DRM_IOCTL_OPENGPU_CONTEXT_RESET){
         struct drm_opengpu_context_reset *p=arg;
         assert(p->context_id<N && contexts[p->context_id].live && !p->status);
+        reset_queries[p->context_id]++;
+        if(reset_error[p->context_id]){
+            errno=reset_error[p->context_id];
+            reset_error[p->context_id]=0;
+            return -1;
+        }
         p->status=reset_status_by_id[p->context_id];
         reset_status_by_id[p->context_id]=0;
         return 0;
@@ -1373,6 +1380,34 @@ int main(void)
  assert(held_checks>=5);
  unsigned private_id=last_compute_context;
  assert(private_id!=graphics_context && contexts[private_id].live);
+ /* An interrupted query consumes neither notification. Retry each VM
+  * separately and report the private owner's cause exactly once. */
+ unsigned primary_queries=reset_queries[graphics_context],private_queries=reset_queries[private_id];
+ reset_error[graphics_context]=reset_error[private_id]=EINTR;
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_GUILTY;
+ assert(p->get_device_reset_status(p)==PIPE_GUILTY_CONTEXT_RESET);
+ assert(reset_queries[graphics_context]==primary_queries+2 && reset_queries[private_id]==private_queries+2);
+ assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
+ /* A failed primary query must not consume the private notification. */
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_GUILTY;
+ reset_error[graphics_context]=EIO;
+ assert(p->get_device_reset_status(p)==PIPE_UNKNOWN_CONTEXT_RESET && errno==EIO);
+ assert(reset_queries[private_id]==private_queries+2);
+ assert(p->get_device_reset_status(p)==PIPE_GUILTY_CONTEXT_RESET);
+ assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
+ /* Missing or invalid attribution cannot establish innocence. */
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ reset_error[private_id]=EIO;
+ assert(p->get_device_reset_status(p)==PIPE_UNKNOWN_CONTEXT_RESET && errno==EIO);
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_UNKNOWN+1;
+ assert(p->get_device_reset_status(p)==PIPE_UNKNOWN_CONTEXT_RESET && errno==EPROTO);
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_UNKNOWN;
+ assert(p->get_device_reset_status(p)==PIPE_UNKNOWN_CONTEXT_RESET);
+ assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
  reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_GUILTY;
  assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
  reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;

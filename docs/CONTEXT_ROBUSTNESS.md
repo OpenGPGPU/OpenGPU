@@ -91,15 +91,21 @@ in `scripts/test_driver.py` (`context_robustness: PASS`).
 
 A Gallium context can submit through separate graphics and compute VMs.
 When the primary reports an innocent reset, Gallium checks whether its
-private compute VM was guilty. The VMs retain distinct fault owner cookies.
+private compute VM was guilty. A private unknown reply, malformed status
+or ioctl failure yields unknown. A private VM with no notification leaves
+the primary innocent result intact. The VMs retain distinct fault owner cookies.
 For reset notification contexts, Gallium caches the first pending cause
 before a new compute VM submits and after draining a retiring VM, while its
 ID is still live. The next status query consumes that cause once.
 
 Run `OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_compute.py`
-on Linux. The callback test models reset replies for live compute, shader
-unbind and delayed completion after a failed wait. It also checks innocent
-and unknown replies. This test does not inject a hardware watchdog reset.
+on Linux to compile and link the compute fixture with ASan and UBSan.
+Both sanitized and ordinary runs passed. The callback test models live
+compute, shader unbind and delayed completion after a failed wait.
+It checks separate EINTR retries on both VMs, a primary EIO that preserves
+the private notification, private EIO, invalid status (EPROTO), and mixed
+innocent and unknown replies. The mixed replies are injected independently
+in the ioctl fixture. They were not observed in a hardware watchdog run.
 
 ## Live compute watchdog
 
