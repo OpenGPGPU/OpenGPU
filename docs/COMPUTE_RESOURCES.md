@@ -323,7 +323,7 @@ of a four-level 2D image in 3,397 cycles per case and version. Each 16-byte row 
 Array and volume bounds took 3,523 cycles each and cube face bounds
 took 3,541 cycles on each API version. These also used two groups of four.
 
-At mip 1 of three levels the array and volume cases took 3,523 cycles
+At mip 1 of three levels the array, cube and volume cases took 3,523 cycles
 with layered bindings and 3,340 with a single plane bound as an image2D.
 Each version preserved the other mip levels and all unselected bytes.
 
@@ -338,6 +338,7 @@ python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/test_compute_atomic_order.py
 for version in 31 32; do
   for mode in atomics contention bounds bounds-y bounds-y-mip2 bounds-array bounds-3d bounds-cube \
+      bounds-cube-mip bounds-cube-mip-plane \
       bounds-array-mip bounds-3d-mip bounds-array-mip-plane bounds-3d-mip-plane; do
     python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
       "--public-gles${version}-compute-image-${mode}" || exit
