@@ -2188,7 +2188,7 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
-static bool concurrent_reset_peer;
+static bool concurrent_reset_peer, queued_reset_peer;
 static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
@@ -2203,6 +2203,40 @@ struct patch_diagnostic {
     unsigned phase;
 };
 
+static void check_patch_message(GLuint program, GLsizei length, const GLchar *message)
+{
+    assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
+    char suffix[80];
+    const int n = snprintf(suffix, sizeof(suffix), " [program %u: patch %%s draw]", program);
+    assert(n > 0 && (size_t)n < sizeof(suffix) && length >= n &&
+           !memcmp(message + length - n, suffix, n));
+}
+
+static void read_queued_patch_error(GLuint program)
+{
+    const PFNGLGETDEBUGMESSAGELOGPROC log =
+        (PFNGLGETDEBUGMESSAGELOGPROC)_glapi_get_proc_address("glGetDebugMessageLog");
+    const PFNGLOBJECTLABELPROC label = (PFNGLOBJECTLABELPROC)_glapi_get_proc_address("glObjectLabel");
+    assert(log && label);
+    label(GL_PROGRAM, program, -1, "renamed");
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 1);
+    GLint required = 0;
+    glGetIntegerv(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, &required);
+    GLchar message[256];
+    assert(required > 1 && (size_t)required <= sizeof(message));
+    assert(!log(1, required - 1, NULL, NULL, NULL, NULL, NULL, message));
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 1);
+    gl_require_integer(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, required);
+    GLenum source, type, severity;
+    GLsizei length;
+    assert(log(1, required, &source, &type, NULL, &severity, &length, message) == 1);
+    assert(source == GL_DEBUG_SOURCE_API && type == GL_DEBUG_TYPE_ERROR &&
+           severity == GL_DEBUG_SEVERITY_MEDIUM && length == required && !message[length - 1]);
+    check_patch_message(program, length - 1, message);
+    gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, 0);
+    gl_require_integer(GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH, 0);
+}
+
 static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *data)
 {
@@ -2211,11 +2245,7 @@ static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint 
     if (type == GL_DEBUG_TYPE_ERROR) {
         check_geometry_worker();
         assert(*phase == 1 && source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
-        assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
-        char suffix[80];
-        const int n = snprintf(suffix, sizeof(suffix), " [program %u: patch %%s draw]", diagnostic->program);
-        assert(n > 0 && (size_t)n < sizeof(suffix) && length >= n &&
-               !memcmp(message + length - n, suffix, n));
+        check_patch_message(diagnostic->program, length, message);
         assert(sample_expected.waits == 1 && public_geometry_reset_queries == 1);
         ++*phase;
     } else if (type == GL_DEBUG_TYPE_PUSH_GROUP || type == GL_DEBUG_TYPE_POP_GROUP) {
@@ -2248,16 +2278,25 @@ static void public_geometry_debug_scope(struct patch_diagnostic *diagnostic, boo
         label(GL_PROGRAM, program, -1, "patch %s draw");
         push(GL_DEBUG_SOURCE_APPLICATION, 41, -1, "patch");
         assert(glGetError() == GL_NO_ERROR && *phase == 1);
+        if (queued_reset_peer)
+            callback(NULL, NULL);
     } else {
         const PFNGLPOPDEBUGGROUPPROC pop =
             (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroup");
         const PFNGLGETOBJECTLABELPROC get_label =
             (PFNGLGETOBJECTLABELPROC)_glapi_get_proc_address("glGetObjectLabel");
-        assert(pop && get_label && *phase == 2);
+        assert(pop && get_label && *phase == (queued_reset_peer ? 1 : 2));
         char name[16];
         GLsizei length;
         get_label(GL_PROGRAM, program, sizeof(name), &length, name);
         assert(length == 13 && !strcmp(name, "patch %s draw"));
+        if (queued_reset_peer) {
+            read_queued_patch_error(program);
+            get_label(GL_PROGRAM, program, sizeof(name), &length, name);
+            assert(length == 7 && !strcmp(name, "renamed"));
+            ++*phase;
+            callback(public_geometry_debug, diagnostic);
+        }
         pop();
         assert(glGetError() == GL_NO_ERROR && *phase == 3);
         callback(NULL, NULL);
