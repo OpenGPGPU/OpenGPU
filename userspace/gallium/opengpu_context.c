@@ -9180,7 +9180,7 @@ reset: {
     /* The private compute context is released before invoking user code.
      * A missing diagnostic (including older kernels) never replaces EIO. */
     const int saved = errno;
-    if (saved == EIO && ctx->cs_gpu && pipe->debug.debug_message &&
+    if (saved == EIO && ctx->cs_gpu &&
         pipe_opengpu_compute_fault(ctx->cs_gpu, &fault))
         fault.status = 0;
     errno = saved;

@@ -479,6 +479,10 @@ static void check_queued_launch_error(PFNGLGETDEBUGMESSAGELOGPROC log, GLint req
     assert(bytes == required && !message[bytes - 1] && source == GL_DEBUG_SOURCE_API &&
            type == GL_DEBUG_TYPE_ERROR && severity == GL_DEBUG_SEVERITY_MEDIUM &&
            strstr(message, "opengpu: compute launch rejected") && strstr(message, strerror(EIO)));
+    if (public_compute.history)
+        assert(public_compute.diagnostic[0] && strstr(message, public_compute.diagnostic));
+    else
+        assert(!strstr(message, "device cycle"));
     check_launch_program(message, program, true);
 }
 
