@@ -64,9 +64,9 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
                fault->context_id == rendered_compute.context && !public_compute.diagnostic[0]);
         *error = compute_host_fault_ioctl(rendered_compute.host, fault);
         if (public_compute.history) {
-            assert(!*error && fault->device_cycles == public_compute.history_cycles && fault->status == 1);
+            assert(!*error && fault->device_cycles == public_compute.history_cycles && fault->status == (public_compute.indirect ? 13u : 1u));
             snprintf(public_compute.diagnostic, sizeof(public_compute.diagnostic),
-                     "command %u status 1 at device cycle %llu", fault->command_id,
+                     "command %u status %u at device cycle %llu", fault->command_id, fault->status,
                      (unsigned long long)public_compute.history_cycles);
         } else assert(*error == -ENOENT);
         return true;
@@ -333,7 +333,7 @@ static int public_compute_texture_wait(unsigned handle, int *result)
         if (public_compute.history)
             native_compute_history_start(rendered_compute.host);
         *result = public_compute.read_fault ?
-            native_compute_job_retire_failed(rendered_compute.host, public_compute.directory) :
+            native_compute_job_retire_failed(rendered_compute.host, public_compute.directory, public_compute.indirect) :
             native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
         if (public_compute.history)
             public_compute.history_cycles = native_compute_history_finish(rendered_compute.host);
@@ -526,7 +526,12 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
                        GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
             gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, capacity - 1);
         }
-        dispatch(2, 1, 1);
+        if (public_compute.indirect) {
+            const PFNGLDISPATCHCOMPUTEINDIRECTPROC indirect =
+                (PFNGLDISPATCHCOMPUTEINDIRECTPROC)_glapi_get_proc_address("glDispatchComputeIndirect");
+            assert(indirect && !public_compute.recovery);
+            indirect(4092);
+        } else dispatch(2, 1, 1);
         assert(glGetError() == GL_NO_ERROR && seen.count == callbacks);
         if (public_compute.log_recovery) {
             check_launch_failure_state();
@@ -830,7 +835,7 @@ static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
         "memoryBarrierBuffer();"
         "pixels[lane].x=acc; pixels[lane].w=trips+gathered.x;";
     const int source_length = snprintf(source_buffer, sizeof(source_buffer),
-        "#version 310 es\n #extension GL_OES_texture_buffer : require\n"
+        "%s"
         "%s"
         "precision highp int; precision highp float; layout(local_size_x=4) in;"
         "layout(binding=0) uniform highp %sBuffer bufferView;"
@@ -839,6 +844,7 @@ static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
         "void main(){uint lane=gl_LocalInvocationID.x; int count=textureSize(bufferView);"
         "%s value=texelFetch(bufferView,%s).r;"
         "uvec4 gathered; %s %s}",
+        public_compute.es32 ? "#version 320 es\n" : "#version 310 es\n #extension GL_OES_texture_buffer : require\n",
         public_compute.msaa ? "#extension GL_OES_texture_storage_multisample_2d_array : require\n" : "",
         public_compute.buffer_float ? "sampler" : public_compute.buffer_signed ? "isampler" : "usampler",
         public_compute.msaa ? "sampler2DMSArray" : "usampler2D",
@@ -962,7 +968,10 @@ static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
         const PFNGLDISPATCHCOMPUTEINDIRECTPROC dispatch_indirect =
             (PFNGLDISPATCHCOMPUTEINDIRECTPROC)_glapi_get_proc_address("glDispatchComputeIndirect");
         assert(dispatch_indirect && glGetError() == GL_NO_ERROR);
-        dispatch_indirect(4092);
+        if (public_compute.read_fault)
+            check_compute_launch_debug(NULL, program, NULL, data[0]);
+        else
+            dispatch_indirect(4092);
         assert(glGetError() == GL_NO_ERROR);
     } else {
         dispatch(1, 1, 1);
@@ -1035,10 +1044,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
                     dispatch_compute_textures(&counter, initial);
     if (public_compute.read_fault) {
         assert(directory && public_compute.publication_blocked && glGetError() == GL_NO_ERROR);
-        native_compute_job_finish_failed(rendered_compute.host, directory);
+        native_compute_job_finish_failed(rendered_compute.host, directory, public_compute.indirect);
         assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
         native_kernel_profile_destroy(profile);
-        puts("GLES physical compute image read fault delivered EIO and a synchronous debug error.");
+        puts("GLES physical compute read fault delivered EIO and a synchronous debug error.");
         return 0;
     }
     glFinish();

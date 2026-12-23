@@ -181,6 +181,13 @@ std::vector<Action> history_accesses(ReplayBus<Sim> &bus,const std::filesystem::
   return actions;
 }
 
+inline void check_live_retirement(const std::vector<Action> &live,const std::vector<Action> &recorded) {
+  require(std::equal(live.begin(),live.end(),recorded.begin(),recorded.end(),
+    [](const Action &a,const Action &b){
+      return a.kind==b.kind && a.address==b.address && a.value==b.value && a.mask==b.mask;
+    }),"Linux retirement trace differs from live IRQ");
+}
+
 template<class Sim,class CaptureType>
 void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const CaptureType &capture,
     const Mode &mode,const std::filesystem::path &session,const std::filesystem::path &output,
@@ -226,10 +233,7 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
     const auto retirement=ComputeRetirement::read((session/"record-0.retire").string());
     if(history){
       retirement.validate();
-      require(std::equal(live.begin(),live.end(),retirement.actions.begin(),retirement.actions.end(),
-        [](const Action &a,const Action &b){
-          return a.kind==b.kind && a.address==b.address && a.value==b.value && a.mask==b.mask;
-        }),"Linux retirement trace differs from live IRQ");
+      check_live_retirement(live,retirement.actions);
       result=observe_compute_retirement(sim,agent,bus,memory,held);
     }else result=retire_compute(sim,agent,bus,memory,held,retirement);
   }
@@ -284,7 +288,8 @@ int main(int argc,char **argv) {
       }
       sim.model->final();return 0;
     }
-    require(argc==5 && std::string(argv[1])=="--active-short-indirect","expected short indirect session");
+    const bool count_fault=argc==5 && std::string(argv[1])=="--active-short-indirect-fault";
+    require(count_fault || (argc==5 && std::string(argv[1])=="--active-short-indirect"),"expected short indirect session");
     const std::filesystem::path output=argv[3],session=argv[4];
     require(std::filesystem::is_directory(session) && !std::filesystem::is_symlink(session) &&
       !std::filesystem::exists(output),"invalid indirect session/output");
@@ -294,15 +299,27 @@ int main(int argc,char **argv) {
     PtePages pte;capture.observe_contexts(memory,pte);
     require(std::filesystem::create_directory(output),"cannot create indirect output");
     Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
-    const Mode mode{0,14,0,capture.arguments.context,1};
+    const Mode mode{0,14,count_fault?GPU_INDIRECT_RESULT_READ_FAILED:0u,capture.arguments.context,1};
     const auto id=capture.command_id;
-    auto held=hold_compute_record(sim,agent,bus,memory,capture,compute_indirect::completion(id),
-      ImageFailure::none,0,nullptr);
+    if(count_fault){
+      arm_fault(agent,capture,session,timeout);
+      history_accesses(bus,session,timeout,nullptr);
+    }
+    auto held=hold_compute_record(sim,agent,bus,memory,capture,compute_indirect::completion(id,mode.status),
+      count_fault?ImageFailure::source_read:ImageFailure::none,0,nullptr);
     atomic_json(session/"record-0.held.json",[&](auto &out){indirect_json(out,held.result,mode,id,false);});
+    std::vector<Action> live;
+    if(count_fault){
+      require(sim.model->io_m_irq && agent.drained(),"indirect fault lost its held IRQ");
+      live=history_accesses(bus,session,timeout,&held);
+      agent.disarm_read_faults();
+    }
     wait_input(session/"record-0.retire",session,timeout);
     const auto retirement=IndirectRetirement::read((session/"record-0.retire").string());
-    require(retirement.command_id==id && !retirement.status,"wrong short indirect retirement");
-    const auto result=retire_compute_record(sim,agent,bus,memory,held,retirement);
+    require(retirement.command_id==id && retirement.status==mode.status,"wrong short indirect retirement");
+    if(count_fault)check_live_retirement(live,retirement.actions);
+    const auto result=count_fault?observe_compute_retirement(sim,agent,bus,memory,held):
+      retire_compute_record(sim,agent,bus,memory,held,retirement);
     memory.write((output/"record-0.memory").string());
     atomic_json(session/"record-0.retired.json",[&](auto &out){indirect_json(out,result,mode,id,true);});
     cleanup_records(sim,agent,bus,memory,session,pte,1,timeout,held.completed.read_faults,held.completed.write_faults);

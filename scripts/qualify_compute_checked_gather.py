@@ -34,7 +34,8 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
     observe_es32_capabilities, observe_graphics_capabilities, regular, require, verilator_qualification)
 
 ROOT = Path(__file__).resolve().parents[1]
-INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
+INDIRECT_FAULT = '-bounded-indirect-fault'
+INDIRECT_COMPUTE_SUFFIXES = (INDIRECT_FAULT, '-bounded-indirect', '-bounded-counter')
 WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
 GDF_RECOVERY_MODES = ('-image-gdf-recovery', '-image-gdf-log-recovery')
 IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, *GDF_RECOVERY_MODES, '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
@@ -76,6 +77,7 @@ PUBLIC_COMPUTE_MODES = {
     '-bounded-storage': 'SSBO reads, writes and atomic adds across a partial last vector',
     '-bounded-counter': 'indirect dispatch with a one-word atomic counter binding',
     '': 'buffer lookup and gather',
+    INDIRECT_FAULT: 'indirect count read failure with live Linux GDF1 and labelled callback',
     '-bounded-indirect': 'robust short uniform and cross-page indirect dispatch counts',
     '-bounded': 'robust context RGB32UI fetch with two out-of-view lanes',
     '-i': 'signed RGB32I buffer lookup',
@@ -223,7 +225,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
     require(sample and generation.get('joint_sample_inputs') is True, 'compute gather requires shared GJP6')
     flags = ['-include', str(source / 'scripts/native_verilator_initial_time.hpp')]
     publication = gles_compute == '--gles31-compute-textures-flow'
-    short_indirect = (gles_compute or gles_preflight or '').removeprefix('--gles31-compute-textures') in INDIRECT_COMPUTE_SUFFIXES
+    short_indirect = (gles_compute or gles_preflight or '').endswith(INDIRECT_COMPUTE_SUFFIXES)
     phase_driver = short_indirect or (gles_compute or '').endswith(IMAGE_RECOVERY_MODES)
     if phase_driver:
         for dependency in ('compute_owner_driver.cpp', 'compute_owner_phase.hpp', 'compute_indirect_capture.hpp'):
@@ -1350,6 +1352,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             inputs = {file: input_digest(session / file) for file in ('union.memory', 'record-0.capture', 'oracle.json')}
             description = strict_json(session / 'oracle.json')
             verify_outputs = verify_compute
+            indirect_fault = False
             indirect_command = None
             public_fault_command = None
             execution = [executor, '--active-owner', session / 'union.memory']
@@ -1394,6 +1397,16 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                         execution[1] = '--active-gles-image-read-fault'
                     if indirect:
                         indirect_command = command
+                        indirect_fault = suffix == INDIRECT_FAULT
+                        if indirect_fault:
+                            from compute_indirect_oracle import capture
+                            _, args, *_ = capture((session / 'record-0.capture').read_bytes(), 14, observed)
+                            base, offset = args['snapshot'], args['snapshot_offset']
+                            plan = session / 'record-0.fault-plan'
+                            atomic(plan, struct.pack('<8sQQ', b'OGCIF001', base + (offset & ~63),
+                                                     base + ((offset + 12 + 63) & ~63)))
+                            inputs[plan.name] = input_digest(plan)
+                            execution[1] = '--active-short-indirect-fault'
                     if flow:
                         inputs['originals.bytes'] = input_digest(session / 'originals.bytes')
                         originals = Originals((session / 'originals.bytes').read_bytes())
@@ -1425,8 +1438,10 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
                                               public_fault_command=public_fault_command,
-                                              verify_outputs=verify_outputs, indirect_command=indirect_command)
+                                              verify_outputs=verify_outputs, indirect_command=indirect_command,
+                                              indirect_fault=indirect_fault)
         checks = ('physical image read failure, unchanged memory, EIO callback' if public_fault_command is not None
+                  else 'indirect count read failure, unchanged memory, GDF1 callback' if indirect_fault
                   else 'original output, guards')
         print(f"{case} passed {checks}, retirement and cleanup in "
               f"{returned['serviceCycles']} service cycles.", flush=True)
@@ -1506,7 +1521,7 @@ def main():
     cases.add_argument('--public-gles31-runtime-gather-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-runtime-gather',
                        help='submit runtime and independent gather offsets through default GLES 3.1')
-    for suffix in PUBLIC_IMAGE_MODES:
+    for suffix in (*PUBLIC_IMAGE_MODES, INDIRECT_FAULT):
         for tail, dest in (('-preflight', 'gles_preflight'), ('', 'public_gles_compute')):
             cases.add_argument('--public-gles32-compute' + suffix + tail, dest=dest, action='store_const',
                                const='--gles32-compute-textures' + suffix,
@@ -2583,6 +2598,7 @@ def main():
             '--gles31-compute-textures-image-bounds-y-mip2', '--gles32-compute-textures-image-bounds-y-mip2',
             '--gles31-compute-textures-image-bounds-y', '--gles32-compute-textures-image-bounds-y',
             '--gles31-compute-textures-image-bounds', '--gles32-compute-textures-image-bounds',
+            '--gles31-compute-textures-bounded-indirect-fault', '--gles32-compute-textures-bounded-indirect-fault',
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',

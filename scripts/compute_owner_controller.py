@@ -271,10 +271,11 @@ def unchanged_inputs(directory, inputs):
 
 def finish_compute_session(directory, bridge, running, timeout, description, inputs, check_qualification,
                            *, image_source_fault=False, public_fault_command=None, storage_view_fault=False,
-                           verify_outputs=verify, indirect_command=None):
+                           verify_outputs=verify, indirect_command=None, indirect_fault=False):
     """Verify execution, byte guards and producer cleanup before authorizing release."""
     wait_file(directory / 'record-0.held.json', bridge, running, timeout)
     held = strict_json(directory / 'record-0.held.json')
+    require(not indirect_fault or indirect_command is not None, "missing indirect fault command")
     if public_fault_command is not None:
         require(not image_source_fault and not storage_view_fault and indirect_command is None and
                 held.get('commandId') == public_fault_command, 'unexpected public image fault completion')
@@ -285,7 +286,7 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
         source_read_fault_proof(held)
     if indirect_command is not None:
         import compute_indirect_protocol as protocol
-        require(not failed and held['commandId'] == indirect_command and held['resultStatus'] == 0,
+        require(not failed and held['commandId'] == indirect_command and held['resultStatus'] == (13 if indirect_fault else 0),
                 'unexpected indirect completion')
         held_response = protocol.held_bytes(held)
     else:
@@ -294,8 +295,11 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
     wait_file(directory / 'record-0.retired.json', bridge, running, timeout)
     returned = strict_json(directory / 'record-0.retired.json')
     if indirect_command is not None:
+        faults = held['physicalReadFaults']
+        require(faults > 0 if indirect_fault else faults == 0, 'wrong indirect read fault count')
         for receipt in (held, returned):
-            require(all(receipt[k] == 0 for k in ('physicalReadFaults', 'injectedReadFaults', 'physicalWriteFaults')),
+            require(receipt['physicalReadFaults'] == receipt['injectedReadFaults'] == faults and
+                    not receipt['physicalWriteFaults'] and (not indirect_fault or not receipt['writeBusBytes']),
                     'unexpected indirect memory fault')
         response = protocol.retired_bytes(returned, held)
     else:
@@ -304,7 +308,7 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
         source_read_fault_proof(returned, held)
     unchanged_inputs(directory, inputs)
     with SparseMemory(directory / 'union.memory') as before, SparseMemory(directory / 'results/record-0.memory') as after:
-        if public_fault_command is not None:
+        if public_fault_command is not None or indirect_fault:
             from compute_owner_oracle import verify_byte_changes
             verify_byte_changes(before, after, [])
         elif image_source_fault:
@@ -314,6 +318,10 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
             verify_outputs(before, after, description)
     atomic(directory / 'record-0.retired.response', response)
     wait_file(directory / 'cleanup_wait', bridge, running, timeout)
+    if indirect_fault:
+        from compute_checked_gather_source import verify_fault_history
+        cycles = verify_fault_history(directory, held)
+        print(f'Indirect GDF1 acceptance cycle {cycles}, Linux diagnostic POP verified.', flush=True)
     require(bridge.poll() is None and running.poll() is None, 'owner did not remain live through all oracles')
     unchanged_inputs(directory, inputs)
     atomic(directory / 'BEGIN_CLEANUP', cleanup_authorization())

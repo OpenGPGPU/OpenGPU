@@ -850,7 +850,8 @@ int opengpu_compute_fault_ioctl(struct drm_device *drm, void *data, struct drm_f
         if (fault->device_cycles_valid && fault->owner_cookie &&
             fault->owner_cookie == context->vm.owner_cookie &&
             fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR) &&
-            fault->opcode == GPU_UCMD_OP_KERNEL && fault->status && fault->error == -EIO) {
+            (fault->opcode == GPU_UCMD_OP_KERNEL || fault->opcode == GPU_UCMD_OP_KERNEL_INDIRECT) &&
+            fault->status && fault->error == -EIO) {
             args->command_id = fault->command_id;
             args->status = fault->status;
             args->device_cycles = fault->device_cycles;
