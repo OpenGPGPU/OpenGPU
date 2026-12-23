@@ -8,6 +8,7 @@ static struct {
     bool shared_group;
     bool watchdog, debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
+    unsigned primary_id, primary_polls;
     bool recovery, log_recovery, history;
     uint64_t history_cycles;
     char diagnostic[96];
@@ -58,11 +59,14 @@ static int public_compute_refcount(unsigned handle)
 
 static bool public_compute_textures_request(unsigned long request, void *argument, int *error)
 {
-    if (public_compute.watchdog && request == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
+    if ((public_compute.watchdog || public_compute.recovery) && request == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
+        const struct drm_opengpu_context_reset *query = argument;
+        if (query->context_id == public_compute.primary_id)
+            ++public_compute.primary_polls;
         *error = compute_host_reset_ioctl(rendered_compute.host, argument);
         return true;
     }
-    if (public_compute.watchdog && request == DRM_IOCTL_OPENGPU_GET_PARAM) {
+    if ((public_compute.watchdog || public_compute.recovery) && request == DRM_IOCTL_OPENGPU_GET_PARAM) {
         struct drm_opengpu_param *param = argument;
         if (param->param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
             uint64_t value = 0;
@@ -457,6 +461,16 @@ static void GLAPIENTRY compute_launch_message(GLenum source, GLenum type, GLuint
     ++seen->count;
 }
 
+static void check_compute_no_reset(void)
+{
+    const PFNGLGETGRAPHICSRESETSTATUSARBPROC status =
+        (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address(
+            public_compute.es32 ? "glGetGraphicsResetStatus" : "glGetGraphicsResetStatusKHR");
+    const unsigned before = public_compute.primary_polls;
+    assert(status && status() == GL_NO_ERROR && glGetError() == GL_NO_ERROR);
+    assert(public_compute.primary_polls == before + 1);
+}
+
 static void check_recovery_bindings(GLuint program, const GLuint images[2], GLuint output)
 {
     const PFNGLGETINTEGERI_VPROC indexed = (PFNGLGETINTEGERI_VPROC)_glapi_get_proc_address("glGetIntegeri_v");
@@ -566,6 +580,7 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
         }
         if (public_compute.recovery) {
             const unsigned failed = rendered_compute.syncobj;
+            check_compute_no_reset();
             check_recovery_bindings(program, images, output);
             label(GL_PROGRAM, program, -1, "retry");
             native_compute_recovery_resume(rendered_compute.host);
@@ -577,6 +592,7 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
             public_compute.read_fault = false;
             if (indirect) indirect(4092);
             else dispatch(2, 1, 1);
+            check_compute_no_reset();
             check_recovery_bindings(program, images, output);
             assert(glGetError() == GL_NO_ERROR && seen.count == callbacks && rendered_compute.syncobj &&
                    rendered_compute.syncobj != failed && (int)sync_status[failed] == -EIO);
@@ -1012,7 +1028,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
-                                                                 false, false, public_compute.watchdog, public_compute.bounded);
+                                                                 false, false, public_compute.watchdog || public_compute.recovery,
+                                                                 public_compute.bounded);
     if (public_compute.bounded) {
         assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
         /* ES 3.1 exposes this query only with KHR_robustness. */
@@ -1051,6 +1068,11 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     unsigned reserved;
     assert(!compute_host_context_create(rendered_compute.host, &reserved) &&
            reserved == opengpu_gallium_context_id(context->pipe));
+    public_compute.primary_id = reserved;
+    if (public_compute.recovery) {
+        gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
+        check_compute_no_reset();
+    }
     public_compute.directory = directory;
     rendered_compute.dispatching = true;
     native_original_allocate = public_compute_allocate;
