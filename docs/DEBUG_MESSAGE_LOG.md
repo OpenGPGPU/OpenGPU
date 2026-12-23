@@ -240,6 +240,9 @@ fence succeeded without another diagnostic or physical fault. Both
 retries took 17,124 service cycles and passed the independent memory
 check, public readback of all 16 words, IRQ retirement and final cleanup.
 This case uses one workgroup and CPU-initialized counts.
+The GLES 3.2 retry also passed the three public reset polls described
+under [same-context compute recovery](#same-context-compute-recovery).
+The GLES 3.1 indirect case has not been rerun with those polls.
 
 ```sh
 python3 -B scripts/test_compute_indirect_owner.py
@@ -410,6 +413,14 @@ the retry. The first fence retained its error, the new fence succeeded
 and the callback fired once across both submissions. Checks covered
 the R32UI add, R32F exchange, guard bytes, Mesa SSBO readback and final
 cleanup.
+
+For the image read failure, both versions requested lose-context-on-reset
+and checked the notification strategy. The core GLES 3.2 and KHR GLES 3.1
+reset queries each returned GL_NO_ERROR before submission, after the
+failed private context retired and after retry. Each call issued one
+reset ioctl on the original primary Linux fixture context. This distinguishes
+a recoverable EIO from a watchdog reset. The extra polls have not been
+qualified for the instruction-fetch variant.
 
 The instruction-fetch variant uses the same application and changes
 only the AXI fault range. The controller translates the captured entry
