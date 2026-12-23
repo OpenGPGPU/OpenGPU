@@ -1200,8 +1200,21 @@ static void public_bounded_pixel_read(bool es)
     const PFNGLREADNPIXELSARBPROC read_pixels =
         (PFNGLREADNPIXELSARBPROC)_glapi_get_proc_address(es ? "glReadnPixels" : "glReadnPixelsARB");
     assert(read_pixels);
-    glClearColor(1, 0, 1, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
+    /* Distinguish both axes so swapped or repeated pixels cannot pass. */
+    GLint scissor[4];
+    glGetIntegerv(GL_SCISSOR_BOX, scissor);
+    assert(!glIsEnabled(GL_SCISSOR_TEST));
+    glEnable(GL_SCISSOR_TEST);
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            glScissor(x, y, 1, 1);
+            glClearColor(x, y, 1, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+    assert(glGetError() == GL_NO_ERROR);
     /* Independent byte offsets for two visible rows of two RGBA8 pixels. */
     const struct {
         GLint x, y, alignment, row_length, skip;
@@ -1212,7 +1225,10 @@ static void public_bounded_pixel_read(bool es)
         {-1, -1, 8, 0, 0, 20, 16},
     };
     enum { GUARD = 16, ROW_BYTES = 8 };
-    const GLubyte row[ROW_BYTES] = {255, 0, 255, 255, 255, 0, 255, 255};
+    const GLubyte rows[2][ROW_BYTES] = {
+        {0,   0, 255, 255, 255,   0, 255, 255},
+        {0, 255, 255, 255, 255, 255, 255, 255},
+    };
     GLubyte bytes[128], expected[sizeof(bytes)];
     GLuint pbo;
     glGenBuffers(1, &pbo);
@@ -1231,8 +1247,8 @@ static void public_bounded_pixel_read(bool es)
         assert(glGetError() == GL_INVALID_OPERATION && !memcmp(bytes, expected, sizeof(bytes)));
         read_pixels(x, y, 2 - x, 2 - y, GL_RGBA, GL_UNSIGNED_BYTE, end, bytes + GUARD);
         assert(glGetError() == GL_NO_ERROR);
-        memcpy(expected + first, row, ROW_BYTES);
-        memcpy(expected + second, row, ROW_BYTES);
+        memcpy(expected + first, rows[0], ROW_BYTES);
+        memcpy(expected + second, rows[1], ROW_BYTES);
         assert(!memcmp(bytes, expected, sizeof(bytes)));
 
         glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo);
