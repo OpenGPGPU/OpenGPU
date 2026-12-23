@@ -532,8 +532,9 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     level = int(description.get('imageMip', False))
     plane = int(description.get('imagePlane', False))
     require(not plane or level, 'unexpected single-plane mip')
-    require(not level or target in (1, 3), 'unexpected mip target')
-    mip_offset = (1024 if target == 3 else 512) if level else 0
+    require(not level or (level == 1 and target in (1, 3)) or
+            (level == 2 and not target and description.get('imageBoundsY')), 'unexpected mip target')
+    mip_offset = {0: 768, 1: 512, 3: 1024}[target] if level else 0
     # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
     layouts = {
         0: ((items, 1) if full else (4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
@@ -554,7 +555,15 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
             f'unexpected image atomic writable ranges {writable} for {images}, {output}, {arg}')
     for unit, (base, fmt, seed) in enumerate(zip(images, (14, 29), (0x3f800000, 0xbf800000))):
         view = words(root + 256 * unit, 64)
-        if level:
+        if level == 2:
+            # Each mip starts after all padded rows of the preceding levels.
+            for mip, start, width, height in ((0, 0, 16, 8), (1, 512, 8, 4), (3, 896, 2, 1)):
+                for row in range(height):
+                    first = (unit << 31) + 0x3f000000 + 256 * mip + row * width
+                    require(memory.read(base + start + row * 64, width * 4) ==
+                            struct.pack(f'<{width}I', *range(first, first + width)), 'wrong 2D guard mip')
+            base += mip_offset
+        elif level:
             sign = unit << 31
             for row in range(mip_offset // 64):
                 first = sign + 0x3f000000 + row * 4
@@ -776,8 +785,8 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         counter = description['inputPhysical']
         value = description['gather']['physical']
         if description.get('imageMip'):
-            # Mip 0 contains four rows for each of two array layers or four volume slices.
-            skip = 4 * 64 * (2 if description['imageTarget'] == 1 else 4)
+            # 2D skips eight and four rows. Layered mip 0 has four rows per plane.
+            skip = 64 * {0: 12, 1: 8, 3: 16}[description['imageTarget']]
             counter += skip
             value += skip
         if description.get('imagePlane'):
