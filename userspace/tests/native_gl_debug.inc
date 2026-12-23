@@ -702,6 +702,16 @@ static void check_uniform_block_limits(struct st_manager *manager, const struct 
             attrs.minor = minor;
             require_version_rejection(manager, &attrs);
         }
+        attrs.major = 2;
+        attrs.minor = 0;
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *fallback = st_api_create_context(manager, &attrs, &error, NULL);
+        assert(fallback && error == ST_CONTEXT_SUCCESS && st_api_make_current(fallback, NULL, NULL));
+        const char *version = (const char *)glGetString(GL_VERSION);
+        assert(version && !strncmp(version, "OpenGL ES 2.0", 13) && glGetError() == GL_NO_ERROR);
+        assert(st_api_make_current(original, NULL, NULL));
+        fallback->destroy(fallback);
+        gl_require_integer(GL_MINOR_VERSION, 2);
     }
     limited_es32_cap = PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT;
     limited_es32_value = 256;
