@@ -28,6 +28,8 @@ JOINT_STAGE_POSTIMAGE = "28bd99214f1e2aa2d7a17a9f69360383039a41801ac17de16b9ce6e
 ES32_OUTPUT_POSTIMAGE = "5f54beb05d999004cd4761e5b74923efee101724662c9402e4ccc45a88680f4c"
 JOINT_CAPACITY_POSTIMAGE = "8db2bbd36533d25d8fd78397bebbffdc7afc4942a0e8b50076073ad7d1e3b7f1"
 JOINT_TEXTURE_POSTIMAGE = "3b78287bbb45b055dd33446e3fa44c775d8d7ef81e523c4f8658d93cad36f98b"
+DEFAULT_ES32_POSTIMAGE = "c5c9326345ca8aba93e9d0f35019b36f95ec1999bdc11d82408d511cac977e40"
+ES_UBO_ALIGNMENT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-ubo-alignment.patch"
 DEFAULT_ES32_PATCH = ROOT / "scripts/patches/mesa-22.3.6-default-es32.patch"
 JOINT_TEXTURE_PATCH = ROOT / "scripts/patches/mesa-22.3.6-joint-texture-units.patch"
 JOINT_CAPACITY_PATCH = ROOT / "scripts/patches/mesa-22.3.6-joint-capacity.patch"
@@ -129,7 +131,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "c5c9326345ca8aba93e9d0f35019b36f95ec1999bdc11d82408d511cac977e40",
+        "e2538450f4c0a656ce8783a32f3f2070efe1287f56b8c5a0c1106ee6aaa119d1",
     ),
 }
 PRIOR_POSTIMAGES = {
@@ -144,7 +146,8 @@ PRIOR_POSTIMAGES = {
                         ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_POSTIMAGE,
                         ES32_DISCOVERY_POSTIMAGE, ES32_STAGE_LIMITS_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE,
                         ES32_COMBINED_STORAGE_POSTIMAGE, JOINT_STAGE_POSTIMAGE, ES32_OUTPUT_POSTIMAGE,
-                        JOINT_CAPACITY_POSTIMAGE, JOINT_TEXTURE_POSTIMAGE, *LEGACY_ROBUST_POSTIMAGES),
+                        JOINT_CAPACITY_POSTIMAGE, JOINT_TEXTURE_POSTIMAGE, DEFAULT_ES32_POSTIMAGE,
+                        *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
     NTT_OBJECT: (NTT_PREIMAGE, NTT_POSTIMAGE, NTT_PATCH),
@@ -258,6 +261,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, JOINT_TEXTURE_PATCH.read_text())
     if hashlib.sha256(extensions.read_bytes()).hexdigest() == JOINT_TEXTURE_POSTIMAGE:
         apply_patch(target, DEFAULT_ES32_PATCH.read_text())
+    if hashlib.sha256(extensions.read_bytes()).hexdigest() == DEFAULT_ES32_POSTIMAGE:
+        apply_patch(target, ES_UBO_ALIGNMENT_PATCH.read_text())
     context = target / STATE_TRACKER / "st_context.c"
     if hashlib.sha256(context.read_bytes()).hexdigest() == GLES_CONTEXT_POSTIMAGE:
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())

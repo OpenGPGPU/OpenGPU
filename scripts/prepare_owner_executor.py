@@ -226,6 +226,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-joint-capacity.patch',
     'scripts/patches/mesa-22.3.6-joint-texture-units.patch',
     'scripts/patches/mesa-22.3.6-default-es32.patch',
+    'scripts/patches/mesa-22.3.6-es-ubo-alignment.patch',
     'scripts/patches/mesa-22.3.6-joint-stage.patch',
     'scripts/patches/mesa-22.3.6-cso-joint-stage.patch',
     'scripts/patches/mesa-22.3.6-es32-combined-storage.patch',

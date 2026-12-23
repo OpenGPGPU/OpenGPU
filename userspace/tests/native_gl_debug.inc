@@ -689,6 +689,8 @@ static void check_uniform_block_limits(struct st_manager *manager, const struct 
         int value;
     } invalid[] = {
         {PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT, 0},
+        {PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT, 2},
+        {PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT, 96},
         {PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT, 512},
         {PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT, 16383},
     };
@@ -714,6 +716,19 @@ static void check_uniform_block_limits(struct st_manager *manager, const struct 
         gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 256);
         gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, 16384);
         gl_require_integer(GL_MAX_UNIFORM_BUFFER_BINDINGS, 72);
+        GLuint buffer;
+        glGenBuffers(1, &buffer);
+        glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+        glBufferData(GL_UNIFORM_BUFFER, 16384 + 256, NULL, GL_STATIC_DRAW);
+        glBindBufferRange(GL_UNIFORM_BUFFER, 71, buffer, 256, 16384);
+        assert(glGetError() == GL_NO_ERROR);
+        glBindBufferRange(GL_UNIFORM_BUFFER, 71, buffer, 64, 16);
+        assert(glGetError() == GL_INVALID_VALUE);
+        GLint start = 0, bytes = 0;
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_START, 71, &start);
+        glGetIntegeri_v(GL_UNIFORM_BUFFER_SIZE, 71, &bytes);
+        assert(glGetError() == GL_NO_ERROR && start == 256 && bytes == 16384);
+        glDeleteBuffers(1, &buffer);
         assert(st_api_make_current(original, NULL, NULL));
         ctx->destroy(ctx);
         gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 64);
