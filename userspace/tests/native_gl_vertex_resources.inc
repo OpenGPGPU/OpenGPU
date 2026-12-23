@@ -935,14 +935,16 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-geometry-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, JOINT_CONTINUE_NORMAL);
     if (argc == 5 || (argc == 6 && (!strcmp(argv[5], "--shared-reset-peer") ||
-                                    !strcmp(argv[5], "--pipeline-reset-peer") ||
+                                    !strcmp(argv[5], "--separate-fragment-program") ||
                                     !strcmp(argv[5], "--queued-reset-peer") ||
                                     !strcmp(argv[5], "--glthread-reset-peer") ||
                                     !strcmp(argv[5], "--concurrent-reset-peer")))) {
-        pipeline_reset_peer = argc == 6 && !strcmp(argv[5], "--pipeline-reset-peer");
+        separate_fragment_program = argc == 6 && !strcmp(argv[5], "--separate-fragment-program");
         queued_reset_peer = argc == 6 && !strcmp(argv[5], "--queued-reset-peer");
         concurrent_reset_peer = argc == 6 && !strcmp(argv[5], "--concurrent-reset-peer");
         public_geometry_threaded = concurrent_reset_peer || (argc == 6 && !strcmp(argv[5], "--glthread-reset-peer"));
+        if (separate_fragment_program && !strcmp(argv[1], "--gles32-vertex-fault-draw"))
+            return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_VERTEX_FAULT);
         public_geometry_shared_peer = argc == 6;
         if (!strcmp(argv[1], "--gles32-reset-draw"))
             return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_CANCEL);

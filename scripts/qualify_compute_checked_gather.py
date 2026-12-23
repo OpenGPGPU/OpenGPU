@@ -2651,7 +2651,7 @@ def main():
     peers = parser.add_mutually_exclusive_group()
     peers.add_argument('--shared-reset-peer', dest='reset_peer', action='store_const', const='--shared-reset-peer',
                        help='share the patch program with the idle context during a live reset')
-    peers.add_argument('--pipeline-reset-peer', dest='reset_peer', action='store_const', const='--pipeline-reset-peer',
+    peers.add_argument('--separate-fragment-program', dest='reset_peer', action='store_const', const='--separate-fragment-program',
                        help='split the fragment program from the other patch stages and check error attribution')
     peers.add_argument('--queued-reset-peer', dest='reset_peer', action='store_const', const='--queued-reset-peer',
                        help='share the program and read the queued patch error after relabeling')
@@ -2661,9 +2661,11 @@ def main():
                        const='--concurrent-reset-peer',
                        help='poll a shared peer on a second client thread before the patch worker returns')
     args = parser.parse_args()
-    if args.reset_peer and args.gles_resource_draw not in (
-            '--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw'):
-        parser.error(f'{args.reset_peer} requires a GLES 3.2 reset or timeout draw')
+    peer_modes = ['--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw']
+    if args.reset_peer == '--separate-fragment-program':
+        peer_modes.append('--gles32-vertex-fault-draw')
+    if args.reset_peer and args.gles_resource_draw not in peer_modes:
+        parser.error(f'{args.reset_peer} requires one of {peer_modes}')
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-root-recovery', '--gles32-compute-textures-image-root-recovery',
             '--gles31-compute-textures-image-leaf-recovery', '--gles32-compute-textures-image-leaf-recovery',

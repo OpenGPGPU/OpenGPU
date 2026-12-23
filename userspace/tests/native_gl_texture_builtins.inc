@@ -2188,7 +2188,7 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
-static bool concurrent_reset_peer, queued_reset_peer, pipeline_reset_peer;
+static bool concurrent_reset_peer, queued_reset_peer, separate_fragment_program;
 static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
@@ -2198,7 +2198,7 @@ static void check_geometry_worker(void)
         assert(geometry_worker && u_thread_is_self(geometry_worker->queue->threads[0]));
 }
 
-static void bind_patch_pipeline(GLuint program, GLuint fs)
+static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
 {
     const PFNGLGENPROGRAMPIPELINESPROC gen =
         (PFNGLGENPROGRAMPIPELINESPROC)_glapi_get_proc_address("glGenProgramPipelines");
@@ -2236,6 +2236,8 @@ static void bind_patch_pipeline(GLuint program, GLuint fs)
         assert((GLuint)active == (types[i] == GL_FRAGMENT_SHADER ? fragment : program));
     }
     assert(glGetError() == GL_NO_ERROR);
+    glDeleteProgram(fragment);
+    return pipeline;
 }
 
 struct patch_diagnostic {
@@ -2246,7 +2248,7 @@ struct patch_diagnostic {
 static void check_patch_message(GLuint program, GLsizei length, const GLchar *message)
 {
     assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
-    if (pipeline_reset_peer) {
+    if (separate_fragment_program) {
         assert(!strstr(message, "[program") && !strstr(message, "patch %s draw") &&
                !strstr(message, "fragment only"));
         return;
@@ -3039,7 +3041,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glAttachShader(program, tcs);
     glAttachShader(program, tes);
     glAttachShader(program, gs);
-    if (pipeline_reset_peer)
+    if (separate_fragment_program)
         glProgramParameteri(program, GL_PROGRAM_SEPARABLE, GL_TRUE);
     else
         glAttachShader(program, fs);
@@ -3053,8 +3055,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         fprintf(stderr, "%s\n", message);
     }
     assert(linked && glGetError() == GL_NO_ERROR);
-    if (pipeline_reset_peer)
-        bind_patch_pipeline(program, fs);
+    GLuint pipeline = 0;
+    if (separate_fragment_program)
+        pipeline = bind_patch_pipeline(program, fs);
     else
         glUseProgram(program);
     assert(glGetError() == GL_NO_ERROR);
@@ -3153,7 +3156,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         if (ubo_fault)
             check_patch_uniforms(program, pick, 1);
         assert(get_status() == GL_NO_ERROR && public_geometry_reset_queries == 2);
-        gl_require_integer(GL_CURRENT_PROGRAM, program);
+        gl_require_integer(GL_CURRENT_PROGRAM, pipeline ? 0 : program);
+        if (pipeline)
+            gl_require_integer(GL_PROGRAM_PIPELINE_BINDING, pipeline);
         /* The original attachments retain the failed writer. Keep them alive
          * and retry on fresh storage in the same context and address space. */
         const unsigned failed_syncobj = sample_expected.syncobj;
@@ -3165,7 +3170,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
         assert(sample_expected.syncobj != failed_syncobj && get_status() == GL_NO_ERROR &&
                public_geometry_reset_queries == 3);
-        gl_require_integer(GL_CURRENT_PROGRAM, program);
+        gl_require_integer(GL_CURRENT_PROGRAM, pipeline ? 0 : program);
+        if (pipeline)
+            gl_require_integer(GL_PROGRAM_PIPELINE_BINDING, pipeline);
         joint_geometry_live_finish(session, 2);
         glDeleteRenderbuffers(4, retry);
     }
@@ -3216,6 +3223,11 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     /* Multisample targets cannot be read back directly; the controller
      * verifies the retired targets against the clear pattern. */
     glUseProgram(0);
+    if (pipeline) {
+        glBindProgramPipeline(0);
+        glDeleteProgramPipelines(1, &pipeline);
+        assert(glGetError() == GL_NO_ERROR);
+    }
     glDeleteProgram(program);
     glDeleteShader(vs);
     glDeleteShader(tcs);
