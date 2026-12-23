@@ -234,6 +234,7 @@ static void finish_job(unsigned s,int execute)
 
 /* These are the only interposed primitives; compile/dispatch/resource helpers
  * themselves are production bodies, linked separately. */
+static unsigned unsupported_fault_queries;
 int cs_fixture_ioctl(int fd,unsigned long request,...)
 {
     va_list ap;void *arg;
@@ -258,7 +259,13 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         }
     }
 #endif
-    if(request==DRM_IOCTL_OPENGPU_COMPUTE_FAULT){errno=ENOTTY;return -1;}
+    if(request==DRM_IOCTL_OPENGPU_COMPUTE_FAULT){
+        const struct drm_opengpu_compute_fault *query=arg;
+        assert(query->context_id && !query->pad && !query->command_id && !query->status && !query->device_cycles);
+        unsupported_fault_queries++;
+        errno=ENOTTY;
+        return -1;
+    }
     if(resource_ioctl && (request==DRM_IOCTL_OPENGPU_COMPUTE_STORAGE || request==DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES ||
         request==DRM_IOCTL_OPENGPU_COMPUTE_IMAGE_RESOURCES ||
         request==DRM_IOCTL_OPENGPU_COMPUTE_UNIFORM_RESOURCES ||
@@ -859,6 +866,7 @@ static void failure_message(void *data,unsigned *id,enum util_debug_type type,co
  int length=vsnprintf(text,sizeof(text),fmt,args);
  assert(length>0 && (size_t)length<sizeof(text) && type==UTIL_DEBUG_TYPE_ERROR && id);
  if(strstr(text,"opengpu: compute launch rejected")){
+  assert(!strstr(text,"device cycle"));
   assert(!messages->launch_id || messages->launch_id==id);
   messages->launch_id=id;
   messages->launches++;
@@ -888,7 +896,7 @@ static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resourc
   initialize(r,offset);unsigned before=computes,prior_context=last_compute_context,old_canceled=canceled;
   fail_request=cases[k].request;fail_nth=cases[k].nth;fail_seen=0;
   map_error=k==11;wait_error=k==12;status_error=k==13;
-  unsigned prior_messages=messages.launches;
+  unsigned prior_messages=messages.launches, prior_queries=unsupported_fault_queries;
   p->launch_grid(p,g);assert(computes==before+cases[k].accepted);
   assert(messages.launches==prior_messages+1 && errno!=EDOM);
   if(wait_error){
@@ -900,6 +908,7 @@ static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resourc
    p->launch_grid(p,g); /* not even namespace deletion may replay an unsignaled job */
    assert(computes==before+1 && canceled==old_canceled && invalidates==old_invalidates && live_contexts()==2);
   }else if(status_error){
+   assert(errno==EIO && unsupported_fault_queries==prior_queries+1);
    /* The failed producer is signaled, but the separate publication fence
     * also reports failure. Keep the poisoned private namespace and BOs. */
    assert(canceled==old_canceled && live_contexts()==2);
@@ -909,6 +918,7 @@ static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resourc
    p->launch_grid(p,g); /* observe original fence, publish, retire namespace; no new dispatch */
    assert(computes==before+1 && canceled==old_canceled && live_contexts()==1);
   }
+  if(k==13)assert(unsupported_fault_queries==prior_queries+1);
   prior_messages=messages.launches;
   initialize(r,offset);before=computes;p->launch_grid(p,g);
   assert(messages.launches==prior_messages);
