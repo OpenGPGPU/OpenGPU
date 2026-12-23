@@ -827,6 +827,41 @@ int opengpu_compute_context_reset_ioctl(struct drm_device *drm, void *data, stru
     return ret;
 }
 
+int opengpu_compute_fault_ioctl(struct drm_device *drm, void *data, struct drm_file *file)
+{
+    struct drm_opengpu_compute_fault *args = data;
+    struct opengpu_file *render_file = file->driver_priv;
+    struct opengpu_device *gpu = render_file->gpu;
+    const struct opengpu_fault_snapshot *fault = &gpu->hw.last_fault;
+    struct opengpu_render_context *context;
+    unsigned long flags;
+    int ret = -ENOENT;
+
+    (void)drm;
+    if (!args->context_id || args->command_id || args->status || args->pad || args->device_cycles)
+        return -EINVAL;
+
+    /* IDs can repeat across files and after destroy. Resolve the private
+     * VM cookie while holding the file lock, then sample one IRQ snapshot. */
+    mutex_lock(&render_file->lock);
+    context = opengpu_context_lookup(render_file, args->context_id);
+    if (context) {
+        spin_lock_irqsave(&gpu->hw.fence_lock, flags);
+        if (fault->device_cycles_valid && fault->owner_cookie &&
+            fault->owner_cookie == context->vm.owner_cookie &&
+            fault->flags == (OPENGPU_FAULT_VALID | OPENGPU_FAULT_COMPLETION_ERROR) &&
+            fault->opcode == GPU_UCMD_OP_KERNEL && fault->status && fault->error == -EIO) {
+            args->command_id = fault->command_id;
+            args->status = fault->status;
+            args->device_cycles = fault->device_cycles;
+            ret = 0;
+        }
+        spin_unlock_irqrestore(&gpu->hw.fence_lock, flags);
+    }
+    mutex_unlock(&render_file->lock);
+    return ret;
+}
+
 static bool opengpu_is_power_of_two(u32 value)
 {
     return value && !(value & (value - 1));

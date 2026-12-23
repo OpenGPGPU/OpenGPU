@@ -9,6 +9,8 @@ static struct {
     bool debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
     bool recovery, log_recovery, history;
+    uint64_t history_cycles;
+    char diagnostic[96];
     char retry_directory[4096];
     GLuint image_mip, image_layer;
     bool image_atomics, single_plane, bounds_y, contended, es32;
@@ -56,6 +58,19 @@ static int public_compute_refcount(unsigned handle)
 
 static bool public_compute_textures_request(unsigned long request, void *argument, int *error)
 {
+    if (request == DRM_IOCTL_OPENGPU_COMPUTE_FAULT) {
+        struct drm_opengpu_compute_fault *fault = argument;
+        assert(public_compute.read_fault && rendered_compute.context &&
+               fault->context_id == rendered_compute.context && !public_compute.diagnostic[0]);
+        *error = compute_host_fault_ioctl(rendered_compute.host, fault);
+        if (public_compute.history) {
+            assert(!*error && fault->device_cycles == public_compute.history_cycles && fault->status == 1);
+            snprintf(public_compute.diagnostic, sizeof(public_compute.diagnostic),
+                     "command %u status 1 at device cycle %llu", fault->command_id,
+                     (unsigned long long)public_compute.history_cycles);
+        } else assert(*error == -ENOENT);
+        return true;
+    }
     if (public_compute.missing_cap && request == DRM_IOCTL_OPENGPU_GET_PARAM) {
         struct drm_opengpu_param *param = argument;
         if (param->param == public_compute.missing_cap) {
@@ -321,7 +336,7 @@ static int public_compute_texture_wait(unsigned handle, int *result)
             native_compute_job_retire_failed(rendered_compute.host, public_compute.directory) :
             native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
         if (public_compute.history)
-            native_compute_history_finish(rendered_compute.host);
+            public_compute.history_cycles = native_compute_history_finish(rendered_compute.host);
         if (public_compute.flow || public_compute.recovery) {
             const int count = snprintf(path, sizeof(path), "%s/returned.bytes", public_compute.directory);
             assert(count > 0 && (size_t)count < sizeof(path));
@@ -408,6 +423,10 @@ static void check_launch_message(GLenum source, GLenum severity, GLsizei length,
     assert(source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
     assert(length > 0 && strstr(message, "opengpu: compute launch rejected") &&
            strstr(message, strerror(public_compute.read_fault ? EIO : EINVAL)));
+    if (public_compute.history)
+        assert(public_compute.diagnostic[0] && strstr(message, public_compute.diagnostic));
+    else
+        assert(!strstr(message, "device cycle"));
     check_launch_failure_state();
 }
 

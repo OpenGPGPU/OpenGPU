@@ -8967,6 +8967,7 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
 {
     struct opengpu_context *ctx = octx(pipe);
     struct pipe_opengpu_screen *screen = opengpu_screen_gpu(pipe->screen);
+    struct drm_opengpu_compute_fault fault = {0};
     struct pipe_opengpu_storage_view views[4] = {{0}};
     struct pipe_opengpu_uniform_view uniforms[13] = {{0}};
     struct pipe_opengpu_buffer_texture textures[32] = {{0}};
@@ -9160,12 +9161,32 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     return;
 invalid:
     errno = EINVAL;
-fail:
-    GPU_CONTEXT_FAILED(pipe, "compute launch rejected");
+fail: {
+    const int saved = errno;
+    char detail[192];
+    const char *reason = strerror(saved);
+    if (fault.status) {
+        snprintf(detail, sizeof(detail), "%s, command %u status %u at device cycle %llu",
+                 reason, fault.command_id, fault.status, (unsigned long long)fault.device_cycles);
+        reason = detail;
+    }
+    gpu_failed("compute launch rejected");
+    /* Keep one filterable ID and the format Mesa uses for the program label. */
+    util_debug_message(&pipe->debug, ERROR, "opengpu: compute launch rejected (%s)", reason);
+    errno = saved;
     return;
-reset:
+}
+reset: {
+    /* The private compute context is released before invoking user code.
+     * A missing diagnostic (including older kernels) never replaces EIO. */
+    const int saved = errno;
+    if (saved == EIO && ctx->cs_gpu && pipe->debug.debug_message &&
+        pipe_opengpu_compute_fault(ctx->cs_gpu, &fault))
+        fault.status = 0;
+    errno = saved;
     compute_reset(ctx);
     goto fail;
+}
 }
 
 static void context_destroy(struct pipe_context *pipe)

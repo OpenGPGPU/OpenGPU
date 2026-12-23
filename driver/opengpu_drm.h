@@ -184,6 +184,18 @@ struct drm_opengpu_context_reset {
 #define OPENGPU_CONTEXT_RESET_INNOCENT  2u
 #define OPENGPU_CONTEXT_RESET_UNKNOWN   3u
 
+/* Optional GDF1 snapshot of the latest device fault, only if it was
+ * a matched kernel completion for this file's live context. Pass zero
+ * in every field except context_id. ENOENT includes superseded faults.
+ * Reading does not consume the fault or a reset notification. */
+struct drm_opengpu_compute_fault {
+    __u32 context_id;
+    __u32 command_id;
+    __u32 status;
+    __u32 pad;
+    __u64 device_cycles;
+};
+
 struct drm_opengpu_param {
     __u32 param;
     __u32 pad;
@@ -1193,6 +1205,7 @@ struct drm_opengpu_compute_indirect_resources {
 #define DRM_OPENGPU_JOINT_FEEDBACK 0x1c
 #define DRM_OPENGPU_VISIBILITY_QUERY 0x1d
 #define DRM_OPENGPU_CONTEXT_RESET 0x1e
+#define DRM_OPENGPU_COMPUTE_FAULT 0x1f
 #define DRM_IOCTL_OPENGPU_SUBMIT \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_SUBMIT, \
              struct drm_opengpu_submit)
@@ -1302,6 +1315,8 @@ struct drm_opengpu_visibility_query {
     __aligned_u64 result;
 };
 
+#define DRM_IOCTL_OPENGPU_COMPUTE_FAULT \
+    DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_COMPUTE_FAULT, struct drm_opengpu_compute_fault)
 #define DRM_IOCTL_OPENGPU_CONTEXT_RESET \
     DRM_IOWR(DRM_COMMAND_BASE + DRM_OPENGPU_CONTEXT_RESET, struct drm_opengpu_context_reset)
 #define DRM_IOCTL_OPENGPU_VISIBILITY_QUERY \

@@ -34,6 +34,8 @@ int compute_host_allocation_base(uint64_t physical);
 int compute_host_query(struct compute_host_session *,uint32_t param,uint64_t *value);
 int compute_host_original_close(struct compute_host_session *,uint32_t handle);
 int compute_host_context_destroy(struct compute_host_session *,uint32_t id);
+struct drm_opengpu_compute_fault;
+int compute_host_fault_ioctl(struct compute_host_session *, struct drm_opengpu_compute_fault *);
 struct drm_opengpu_context_reset;
 struct compute_host_session *compute_host_open_reset_preflight(void);
 int compute_host_reset_ioctl(struct compute_host_session *, struct drm_opengpu_context_reset *);

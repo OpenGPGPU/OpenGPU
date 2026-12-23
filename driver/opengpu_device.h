@@ -720,6 +720,7 @@ int opengpu_compute_query_ioctl(struct drm_device *drm, void *data,
                                 struct drm_file *file);
 int opengpu_compute_context_destroy_ioctl(struct drm_device *drm, void *data,
                                           struct drm_file *file);
+int opengpu_compute_fault_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
 int opengpu_compute_context_reset_ioctl(struct drm_device *drm, void *data, struct drm_file *file);
 int opengpu_compute_resource_bind_ioctl(struct drm_device *drm, void *data,
                                         struct drm_file *file);
