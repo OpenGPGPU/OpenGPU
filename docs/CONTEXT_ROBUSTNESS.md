@@ -268,8 +268,15 @@ ASan and UBSan run, set `OPENGPU_TEST_SANITIZERS=1`.
 ### Gallium reset delivery
 
 Gallium enables its device reset status callback when the hardware advertises
-safe unified reset and the Linux driver confirms context reset queries. The
-pinned Mesa desktop OpenGL preflight pairs each Mesa context with a Linux
+safe unified reset and the Linux driver confirms context reset queries.
+Desktop GL and GLES 3.2 preflights interrupted discovery twice with EINTR
+and still obtained the callback. With the older kernel fixture, a request
+for reset notification alone failed with `ST_CONTEXT_ERROR_BAD_FLAG`.
+An ordinary Gallium context still opened without the callback. Run the
+[combined resource preflight](#combined-resource-contexts) with
+`--public-gles32-robust-api-preflight` to check both APIs.
+
+The pinned Mesa desktop OpenGL preflight pairs each Mesa context with a Linux
 fixture context and forwards the query to the production DRM ioctl. The CPU
 fixture injects the reset at the Linux notification function. The original
 `glGetGraphicsResetStatusARB` entry point checks a healthy context, all three
