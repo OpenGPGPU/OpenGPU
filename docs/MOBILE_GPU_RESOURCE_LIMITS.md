@@ -738,6 +738,29 @@ for mode in resource-limits-preflight runtime-gather multisample-texture-fetch; 
 done
 ```
 
+### GLES default uniform admission
+
+The pinned Mesa overlay checks the effective vertex and fragment default
+uniform component counts in the common GLES version calculation. This
+applies to all GLES contexts built with that overlay. A vertex limit of
+1,023 or a fragment limit of 895 rejected each explicit ES 3.0, 3.1 and
+3.2 request. A minimum ES 2.0 request returned ES 2.0. Each test reduced
+only one Gallium stage and restored the original 3.2 context.
+
+At the exact minima of 1,024 vertex and 896 fragment components, ES 3.1
+and 3.2 reported 256 and 224 vectors. ESSL 3.10 and 3.20 each linked both
+arrays together. Their last vectors retained independent values after
+updates and the one-past locations returned -1. Adding one active scalar
+to either stage failed linking with the corresponding stage diagnostic.
+The normal OpenGPU profile still provides 1,024 components per stage.
+These are context, linker and API checks with injected limits. They do
+not execute the reduced-limit shaders on RTL.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 10800 --public-gles32-resource-bounds-preflight
+```
+
 ### GLES uniform block alignment
 
 The pinned Mesa state tracker checks OpenGPU GLES uniform buffer alignment
