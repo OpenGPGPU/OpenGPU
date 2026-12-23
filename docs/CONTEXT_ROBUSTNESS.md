@@ -362,8 +362,9 @@ The [Mesa overlay](../scripts/patches/mesa-22.3.6-lost-dispatch.patch)
 keeps the client dispatch on the lost table when GLThread is disabled.
 After switching back, `glGetString(GL_VERSION)` returned null with
 `GL_CONTEXT_LOST` even after the reset notification had been consumed.
-This covers modeled resets on a single calling thread. GLThread and
-hardware-triggered resets across a share group remain unverified.
+This covers modeled resets on a single calling thread. The
+[live patch tests](#live-share-group-resets) extend this to the dual-CU
+device model. GLThread remains unverified.
 
 ## Combined resource contexts
 
@@ -696,6 +697,36 @@ Both cases use opt-in GLES 3.2, the production Linux functions in a
 host fixture and a two-CU Verilator device. Workqueue scheduling and
 wall-clock expiry are modeled. The healthy control checks the cleared
 multisample attachments directly in device memory.
+
+### Live share group resets
+
+All six combinations of administrative cancellation, watchdog timeout
+and scheduler timeout with shared or independent contexts passed on the
+two-CU GSS7/GJP6 Verilator model. Before the patch draw, the idle context
+recognized the issuer's linked program through `glIsProgram` only in
+shared mode. The contexts retained separate Linux IDs and address spaces.
+
+Administrative cancellation delivered unknown to both contexts. Watchdog
+expiry delivered guilty to the issuer first and innocent to the peer.
+Scheduler expiry delivered innocent to the peer before the guilty issuer.
+After switching back to the first caller, two more reset polls returned
+`GL_NO_ERROR`. After destroying that caller, the survivor also polled
+twice without a repeat. Both ordinary draw-buffer queries still raised
+`GL_CONTEXT_LOST` and left the destination unchanged. All runs checked
+retirement and cleanup. The Linux fixture controls cancellation and
+timer expiry during a held device read. These are single-threaded GL
+calls on a simulated device.
+
+```sh
+for mode in reset timeout scheduler-timeout; do
+  for peer in independent shared; do
+    set --
+    if [ "$peer" = shared ]; then set -- --shared-reset-peer; fi
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+      --timeout 10800 "--public-gles32-$mode-draw" "$@" || exit
+  done
+done
+```
 
 ### Scheduler timeout and recoverable vertex fault
 
