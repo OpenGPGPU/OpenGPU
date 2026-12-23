@@ -518,6 +518,21 @@ def public_image_fault_plan(memory, description):
     return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
 
 
+def verify_watchdog_memory(before, after, description, channel):
+    """Only the first atomic of each four-lane group can reach the held source line."""
+    require(channel in ('read', 'write'), 'unknown public watchdog channel')
+    first = description['inputPhysical']
+    changes = []
+    for offset in (0, 16):
+        address = first + offset
+        old = before.read(address, 4)
+        if after.read(address, 4) != old:
+            changes.append((address, struct.pack('<I', struct.unpack('<I', old)[0] + 1)))
+    require(channel == 'read' or changes, 'held write response lacks an accepted atomic increment')
+    verify_byte_changes(before, after, changes)
+    return len(changes)
+
+
 def public_image_atomics_ready(memory, description, registers, writable, words):
     full = bool(description.get('imageGroup'))
     items = math.prod(description["imageGroup"]) if full else 8
