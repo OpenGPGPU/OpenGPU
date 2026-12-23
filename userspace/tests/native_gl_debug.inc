@@ -1286,7 +1286,7 @@ static int public_resource_bounds_preflight(const char *path)
 }
 #endif
 
-static void public_compute_reset_dispatch(void)
+static void public_compute_reset_dispatch(struct st_context_iface *context)
 {
     const GLuint shader = compile_gl_shader(GL_COMPUTE_SHADER,
         "#version 320 es\nlayout(local_size_x=1) in;"
@@ -1310,7 +1310,34 @@ static void public_compute_reset_dispatch(void)
         (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
     assert(dispatch && glGetError() == GL_NO_ERROR);
     dispatch(1, 1, 1);
+    context->thread_finish(context);
     assert(reset_private_id && !contexts[reset_private_id].live);
+}
+
+static void bind_reset_context(struct st_context_iface *ctx, bool threaded)
+{
+    assert(st_api_make_current(ctx, NULL, NULL));
+    if (!threaded)
+        return;
+    const struct _glapi_table *direct = _glapi_get_dispatch();
+    assert(st_api_make_current(NULL, NULL, NULL));
+    ctx->start_thread(ctx);
+    assert(st_api_make_current(ctx, NULL, NULL) && _glapi_get_dispatch() != direct);
+    glActiveTexture(GL_TEXTURE1);
+    glFlush();
+    ctx->thread_finish(ctx);
+    gl_require_integer(GL_ACTIVE_TEXTURE, GL_TEXTURE1);
+    glActiveTexture(GL_TEXTURE0);
+    ctx->thread_finish(ctx);
+}
+
+static void check_lost_reset_dispatch(void)
+{
+    /* GLThread can answer this from client state without a server call. */
+    GLint active = -1;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    assert(active == -1 && glGetError() == GL_CONTEXT_LOST);
+    assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
 }
 
 static int public_reset_status_preflight(const char *path, bool es)
@@ -1363,7 +1390,9 @@ static int public_reset_status_preflight(const char *path, bool es)
         {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_INNOCENT, GL_INNOCENT_CONTEXT_RESET_ARB, true},
         {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB, true},
     };
-    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+    for (unsigned pass = 0; pass < 2 * ARRAY_SIZE(cases); ++pass) {
+        const unsigned i = pass % ARRAY_SIZE(cases);
+        const bool threaded = pass >= ARRAY_SIZE(cases);
         const bool compute = cases[i].compute;
         if (compute && !es)
             continue;
@@ -1374,7 +1403,8 @@ static int public_reset_status_preflight(const char *path, bool es)
         };
         enum st_context_error error = ST_CONTEXT_SUCCESS;
         struct st_context_iface *context = st_api_create_context(&manager, &attributes, &error, NULL);
-        assert(context && error == ST_CONTEXT_SUCCESS && st_api_make_current(context, NULL, NULL));
+        assert(context && error == ST_CONTEXT_SUCCESS);
+        bind_reset_context(context, threaded);
         assert(strstr((const char *)glGetString(GL_EXTENSIONS), es ? "GL_KHR_robustness " : "GL_ARB_robustness "));
         gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY,
                            cases[i].flags ? GL_LOSE_CONTEXT_ON_RESET : GL_NO_RESET_NOTIFICATION);
@@ -1413,7 +1443,7 @@ static int public_reset_status_preflight(const char *path, bool es)
             assert(reset_peer_id && reset_peer_id != reset_target);
             reset_peer_host = other_context;
             reset_peer_queries = 0;
-            assert(st_api_make_current(shared, NULL, NULL));
+            bind_reset_context(shared, threaded);
             assert(glIsTexture(texture) && glGetError() == GL_NO_ERROR);
             assert(get_status() == GL_NO_ERROR && reset_peer_queries == 1);
             assert(st_api_make_current(context, NULL, NULL));
@@ -1433,7 +1463,7 @@ static int public_reset_status_preflight(const char *path, bool es)
             cases[i].status == OPENGPU_CONTEXT_RESET_INNOCENT ? other_context : 0;
         if (compute) {
             reset_dispatch_owner = owner;
-            public_compute_reset_dispatch();
+            public_compute_reset_dispatch(context);
             /* Primary at VM creation, then primary and private at retirement. */
             assert(reset_queries == (!cases[i].flags ? 0 : owner ? 4 : 3));
             struct drm_opengpu_context_reset child = {.context_id = reset_private_host};
@@ -1472,10 +1502,10 @@ static int public_reset_status_preflight(const char *path, bool es)
             assert(reset_peer_queries == 1 && st_api_make_current(shared, NULL, NULL));
             assert(get_status() == cause && reset_peer_queries == 2);
             assert(get_status() == GL_NO_ERROR && reset_peer_queries == 3);
-            assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
+            check_lost_reset_dispatch();
             assert(st_api_make_current(context, NULL, NULL));
             assert(get_status() == GL_NO_ERROR && reset_queries == expected_queries + 2);
-            assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
+            check_lost_reset_dispatch();
             shared->destroy(shared);
             reset_peer_id = reset_peer_host = 0;
         }
