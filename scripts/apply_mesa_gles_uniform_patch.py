@@ -171,6 +171,10 @@ PRIOR_POSTIMAGES = {
                         *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
+    Path("src/mesa/state_tracker/st_glsl_to_nir.cpp"): (
+        "beefbd84f8e3d62beb487639bc8a7d1d7d9f6cb43f609a115da6fe870a78dbfa",
+        "f843d4f86b11a7529549df2a8b11f2a27f16b8ffcff1a44f5393a539a89774bb",
+        ROOT / "scripts/patches/mesa-22.3.6-separable-patch-stages.patch"),
     VERSION_OBJECT: (VERSION_PREIMAGE, VERSION_POSTIMAGE, VERSION_PATCH),
     NTT_OBJECT: (NTT_PREIMAGE, NTT_POSTIMAGE, NTT_PATCH),
     READPIX_OBJECT: (READPIX_PREIMAGE, READPIX_POSTIMAGE, READPIX_PATCH),
