@@ -10,6 +10,9 @@ struct opengpu_native_five_stage {
     unsigned words;
     enum pipe_shader_type next;
     bool linked, separable, fragment_buffers;
+    struct {
+        uint8_t type, components;
+    } interface[16];
     struct opengpu_native_tess_input_map input, output;
     struct opengpu_native_fragment_reflection_v3 fragment;
     struct opengpu_native_five_feedback feedback;
