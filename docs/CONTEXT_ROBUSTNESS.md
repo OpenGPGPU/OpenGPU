@@ -780,9 +780,22 @@ the driver error occupied one Mesa log slot. Relabeling the program to
 `renamed` changed the object query. A one-byte-short read preserved the
 queued length and count. An exact read returned the original label and
 program number, then both counters returned to zero. Reset polling and
-cleanup passed. The tests use one linked graphics program. The Mesa
-patch omits attribution when active graphics stages reference different
-programs. That fallback has not been exercised by these draws.
+cleanup passed. These cases use one linked graphics program.
+
+The split-program cases linked VS, TCS, TES and GS together and bound a
+separate fragment program with no user varying inputs. Mesa preserves
+the VS and TES successor hints for this OpenGPU pre-raster chain. Gallium
+reflects the separable stages and retains the joint compiler checks.
+Mixed separable and nonseparable stages and separable fragment inputs
+requiring cross-program varying assignment remain unsupported.
+
+GLES 3.2 reported the expected program for each of the five pipeline
+stages with GL_CURRENT_PROGRAM zero. Both administrative cancellation
+and an in-range vertex read failure produced the draw error without a
+program number or either label. The vertex case retained the pipeline
+across EIO and successfully redrew on fresh targets without reset. The
+four multisample attachments and guards passed the same checks as the
+[vertex fault control](#scheduler-timeout-and-recoverable-vertex-fault).
 
 ```sh
 run_patch_check() {
@@ -793,6 +806,8 @@ run_patch_check --public-gles32-reset-draw &&
 run_patch_check --public-gles32-timeout-draw --concurrent-reset-peer &&
 run_patch_check --public-gles32-reset-draw --queued-reset-peer &&
 run_patch_check --public-gles32-scheduler-timeout-draw --queued-reset-peer &&
+run_patch_check --public-gles32-reset-draw --separate-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --separate-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
 

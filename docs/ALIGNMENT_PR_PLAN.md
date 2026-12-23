@@ -778,6 +778,8 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。同步派发错误附带计算程序名和当前标签，
 清除标签后只报告程序名，重命名和原上下文重试不改变已入队的错误。
+[PATCHES 绘制诊断](CONTEXT_ROBUSTNESS.md#patch-program-diagnostics)在单程序回调和日志中保留原程序名与标签。
+片元程序独立且无用户 varying 输入时，取消和顶点读取错误均未误报单一程序，原管线重绘通过。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
 均验证失败完成、Linux EIO 围栏、同步回调、原内存不变和作业清理。
 两版的[计算看门狗回放](CONTEXT_ROBUSTNESS.md#live-compute-watchdog)分别暂扣图像读、写响应。
