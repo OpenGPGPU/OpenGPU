@@ -17,7 +17,7 @@ struct compute_mmio_state {
  struct compute_mmio_pte_shadow *pte;char *cleanup_directory;size_t cleanup_start;
  unsigned cleanup_sequence;int cleanup_error;bool cleanup_active,cleanup_done,phase_cleanup;
  char *reset_directory;size_t reset_start,reset_tail_start;
- bool reset_active,reset_issued,reset_busy_observed;int reset_error;
+ bool watchdog,reset_active,reset_issued,reset_busy_observed;int reset_error;
 #ifdef OPENGPU_COMPUTE_HOST_TEST_MAIN
  struct compute_mmio_query_scope query_scopes[2];
  unsigned query_commands;
@@ -83,6 +83,7 @@ static void opengpu_reg_write(struct opengpu_device *gpu,u32 address,u32 value)
    m->regs[GPU_REG_UCMD_COMPLETION/4]=0x8000u|(opcode<<8)|m->regs[GPU_REG_UCMD_ID/4];
    m->regs[GPU_REG_UCMD_COMPLETION_BYTES_LO/4]=m->regs[GPU_REG_UCMD_BYTES/4];m->regs[GPU_REG_UCMD_COMPLETION_BYTES_HI/4]=0;
   }else{
+   assert(gpu->hw.timeout_work.delay==msecs_to_jiffies(OPENGPU_DRAW_WAIT_MS));
    assert(opcode==m->expected_kernel_opcode && !m->kernel_waiting);
    assert(opcode==GPU_UCMD_OP_KERNEL ||
     (opcode==GPU_UCMD_OP_KERNEL_INDIRECT && gpu->hw.compute_indirect_transport));
@@ -104,9 +105,9 @@ static void opengpu_mmio_write_callback(void *gpu,u32 address,u32 value){opengpu
 #define dma_fence_set_error(f,e) ((f)->error=(e))
 #define OPENGPU_HW_POLL_INTERVAL_MS 5
 #define system_dfl_wq 0
-#define mod_delayed_work(q,w,t) ((void)(q),(void)(w),(void)(t),0)
-#define cancel_delayed_work(w) ((void)(w),0)
-#define cancel_delayed_work_sync(w) ((void)(w),0)
+#define mod_delayed_work(q,w,t) ((void)(q),(w)->delay=(t),0)
+#define cancel_delayed_work(w) ((w)->delay=0,0)
+#define cancel_delayed_work_sync(w) ((w)->delay=0,0)
 #define dma_fence_signal_locked(f) dma_fence_signal(f)
 #define dev_info(...) ((void)0)
 #define cond_resched() (++jiffies)
@@ -127,6 +128,9 @@ typedef int irqreturn_t;
 #define opengpu_hw_abort compute_mmio_abort_actual
 #include "compute_host_hw_reset_notify_under_test.inc"
 #include "compute_host_hw_abort_under_test.inc"
+#define to_delayed_work(work) (work)
+#include "compute_host_hw_timeout_under_test.inc"
+#undef to_delayed_work
 #undef opengpu_hw_abort
 #undef opengpu_hw_complete
 #include "compute_host_hw_reset_pending_under_test.inc"

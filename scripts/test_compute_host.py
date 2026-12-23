@@ -67,6 +67,7 @@ def write_bodies(out, compute_stage=False, full_profile=None):
         'reset_request': 'static void opengpu_hw_unified_reset_request_locked(',
         'complete': 'static void opengpu_hw_complete(',
         'reset_notify': 'static void opengpu_hw_notify_context_reset_locked(',
+        'timeout': 'static void opengpu_timeout_work(',
         'abort': 'void opengpu_hw_abort(',
         'result_error': 'static int opengpu_hw_unified_result_error(',
         'drain': 'static bool opengpu_hw_unified_drain(',
@@ -170,6 +171,10 @@ def main():
             (cancelled/'images').mkdir();(cancelled/'counter').mkdir()
             subprocess.run([str(out/'test'),str(cancelled)],
                 env=dict(env,OPENGPU_COMPUTE_HOST_TEST_RESET_IMAGES='1'),check=True)
+            watchdog=out/'watchdog-image-receipts';watchdog.mkdir()
+            (watchdog/'images').mkdir();(watchdog/'counter').mkdir()
+            subprocess.run([str(out/'test'),str(watchdog)],
+                env=dict(env,OPENGPU_COMPUTE_HOST_TEST_RESET_IMAGES='watchdog'),check=True)
             # Each malformed/missing BUSY observation must quarantine its
             # original Linux job, GEM and PTEs in an isolated CPU process.
             for bad in range(1,20):
@@ -205,6 +210,7 @@ def main():
                 # clean IRQ histories, reach the native strict no-POP parser.
                 for case in ('000','002'):
                     subprocess.run([str(binary),'--reset-transport',str(cancelled/'images'/case)],env=env,check=True)
+                    subprocess.run([str(binary),'--watchdog-transport',str(watchdog/'images'/case)],env=env,check=True)
         for phase in range(1, 4):
             for kind in range(1, 3):
                 negative = out / ('negative-%s-%s' % (phase, kind))

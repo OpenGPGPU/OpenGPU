@@ -108,8 +108,9 @@ static int compute_mmio_disable_mmu(struct opengpu_device *);
     u32 companion_command_id;bool unified_pair, fault_history; \
     u32 unified_command_id,unified_opcode,unified_completion_delay_ms,active_completion_delay_ms,job_seqno; \
     u64 unified_expected_bytes,fence_context,fence_seqno,regs_size; \
-    int timeout_work,poll_work,completion_work,reset_work; \
+    struct work_struct timeout_work,poll_work,completion_work,reset_work; \
     struct opengpu_fault_snapshot last_fault;
+struct work_struct { unsigned long delay; };
 #define opengpu_buffer_alloc compute_mmu_buffer_alloc
 #define opengpu_buffer_free compute_mmu_buffer_free
 #define main compute_mmu_component_main
@@ -1110,7 +1111,7 @@ int compute_host_finish_failed_observed(struct compute_host_session *s)
 {if(s && s->head && opengpu_sched_job_from_base(s->head)->kernel.indirect_enabled)return -EOPNOTSUPP;
  return compute_host_finish_receipt(s,-EIO);}
 int compute_host_finish_cancelled_observed(struct compute_host_session *s)
-{return s && s->cancelled?compute_host_finish_receipt(s,-ECANCELED):-EINVAL;}
+{return s && s->cancelled?compute_host_finish_receipt(s,compute_reset_reason(s)):-EINVAL;}
 int compute_host_finish_indirect_observed(struct compute_host_session *s,uint32_t status)
 {
  if(!compute_host_indirect_receipt(s,status))return -EINVAL;
@@ -1250,6 +1251,7 @@ int main(int argc,char **argv)
  }
  test_failed_image_receipts=getenv("OPENGPU_COMPUTE_HOST_TEST_FAILED_IMAGES")!=NULL;
  test_cancelled_image_receipts=getenv("OPENGPU_COMPUTE_HOST_TEST_RESET_IMAGES")!=NULL;
+ test_watchdog=test_cancelled_image_receipts && !strcmp(getenv("OPENGPU_COMPUTE_HOST_TEST_RESET_IMAGES"),"watchdog");
  test_reset_bad=getenv("OPENGPU_COMPUTE_HOST_TEST_BAD_RESET")?atoi(getenv("OPENGPU_COMPUTE_HOST_TEST_BAD_RESET")):0;
  assert(test_reset_bad>=0 && test_reset_bad<=19 && !(test_failed_image_receipts && test_cancelled_image_receipts));
  if (!test_failed_image_receipts && !test_cancelled_image_receipts)

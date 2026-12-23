@@ -529,9 +529,15 @@ static void active_protocol(int argc,char **argv) {
   std::filesystem::remove_all(session);
 }
 int main(int argc,char **argv) {
-  if(argc==3 && std::string(argv[1])=="--reset-transport") {
+  if(argc==3 && (std::string(argv[1])=="--reset-transport" || std::string(argv[1])=="--watchdog-transport")) {
+    const bool watchdog=std::string(argv[1])=="--watchdog-transport";
     const std::filesystem::path directory=argv[2];const auto capture=ComputeCapture::read((directory/"record-0.capture").string());
-    ComputeResetTrace::read(directory/"record-0.reset.request",ResetPhase::request,capture.command_id);
+    const auto phase=watchdog?ResetPhase::compute_watchdog_request:ResetPhase::request;
+    auto request=ComputeResetTrace::read(directory/"record-0.reset.request",phase,capture.command_id);
+    const auto other=watchdog?ResetPhase::request:ResetPhase::compute_watchdog_request;
+    rejects([&]{request.validate(other,capture.command_id);});
+    request.actions.push_back({Kind::write,GPU_REG_UCMD_COMPLETION_POP,1,0});
+    rejects([&]{request.validate(phase,capture.command_id);});
     ComputeResetTrace::read(directory/"record-0.reset.tail",ResetPhase::tail,capture.command_id);
     ComputeResetTrace::read(directory/"record-0.reset.retire",ResetPhase::retire,capture.command_id);return 0;
   }

@@ -109,8 +109,19 @@ resources. The sample-stage CPU transport preflight passed 208 typed-image
 cancellation cases and checked 19 invalid or missing reset-BUSY replies. Those
 invalid replies retain the original job, GEM and page tables.
 
+The image-float CPU transport also passed 208 typed-image watchdog cases.
+The fixture checks that the driver arms the timer before submitting the
+kernel, models expiry and invokes the production `opengpu_timeout_work`.
+The owner received a single guilty notification. The hardware and scheduler
+fences returned `-ETIMEDOUT`. The native parser checked the reset write
+before BUSY and IRQ enable after BUSY for clean and pending IRQ histories.
+It rejected an abort sequence in place of the watchdog and an extra
+completion pop. BUSY and retirement replies here come from a CPU peer.
+Live compute RTL watchdog replay remains pending.
+
 ```sh
 python3 -B scripts/test_compute_host.py --sample-stage
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_compute_host.py --image-float-stage --canonical-root "$PWD"
 ```
 
 `DRM_IOCTL_OPENGPU_GET_FAULT` reads a device-wide diagnostic snapshot. It
