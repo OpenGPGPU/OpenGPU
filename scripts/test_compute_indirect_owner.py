@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import patch
-from compute_indirect_oracle import (Originals, RetainedMemory, consumer_result, equal_bytes,
+from compute_indirect_oracle import (Originals, RetainedMemory, consumer_result, count_fault_plan, equal_bytes,
                                      executable_physical, retained_callers)
 from compute_indirect_phase_protocol import execution, cleanup_authorization, phase_response, execution_result
 import prepare_owner_executor as owner
@@ -237,6 +237,16 @@ class TransportTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_private_count_fault_lines(self):
+        args = dict(snapshot=0x8000, snapshot_size=8192, snapshot_offset=4092)
+        self.assertEqual(count_fault_plan(args), struct.pack('<8sQQ', b'OGCIF001', 0x8fc0, 0x9040))
+        self.assertEqual(count_fault_plan(dict(args, snapshot_offset=4084)),
+                         struct.pack('<8sQQ', b'OGCIF001', 0x8fc0, 0x9000))
+        for offset in (-4, 4093, 8184):
+            with self.assertRaises(ValueError):
+                count_fault_plan(dict(args, snapshot_offset=offset))
+
+
     def test_typed_phase_receipt_cannot_close_whole_session_or_skip_publication(self):
         value = dict(schema='opengpu-compute-phase-cleanup-v1', phase='phase-cleanup',
             commandId=17, contextId=2, epoch=1, batches=4, pteClears=3, shootdowns=4,

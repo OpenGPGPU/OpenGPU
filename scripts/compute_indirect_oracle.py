@@ -15,6 +15,14 @@ def require(ok, message):
         raise ValueError('indirect bytes: ' + message)
 
 
+def count_fault_plan(args):
+    """Cover only the cache lines containing the three private count words."""
+    base, offset = args['snapshot'], args['snapshot_offset']
+    require(base % 64 == 0 and offset % 4 == 0 and 0 <= offset <= args['snapshot_size'] - 12,
+            'invalid private count extent')
+    return b'OGCIF001' + struct.pack('<QQ', base + (offset & ~63), base + ((offset + 12 + 63) & ~63))
+
+
 def consumer_result(grid):
     seed = 7
     for step in range(grid[0]):
@@ -312,8 +320,7 @@ class Chain:
 
     def fault_plan(self):
         require(self.index == 2 and self.args is not None, 'fault is only allowed on its dedicated phase')
-        base, offset = self.args['snapshot'], self.args['snapshot_offset']
-        return b'OGCIF001' + struct.pack('<QQ', base + (offset & ~63), base + ((offset + 12 + 63) & ~63))
+        return count_fault_plan(self.args)
 
     def returned(self, before, after, originals):
         equal_bytes(before, after, self.expected)
