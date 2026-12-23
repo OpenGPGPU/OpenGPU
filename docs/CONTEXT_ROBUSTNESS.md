@@ -248,6 +248,12 @@ checks delivery to the application's original context.
 "$OUT/producer/native-gl-vertex" --reset-status-preflight "$OUT/joint-samples.bin"
 ```
 
+Desktop GL and GLES 3.2 also read each location of a two-element
+`mat2x3` uniform array after a single upload. A 23-byte limit rejected
+each read without changing the destination. At 24 bytes each location
+returned its own six floats in column order without padding or changes
+to either guard. Run both commands under [clipped pixel pack destinations](#clipped-pixel-pack-destinations).
+
 Use the pinned Mesa producer and profile from the
 [public language preflight](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).
 
