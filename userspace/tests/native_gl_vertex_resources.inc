@@ -963,7 +963,11 @@ int main(int argc, char **argv)
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT);
     if (argc == 5 && !strcmp(argv[1], "--gles32-fragment-fetch-fault-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT);
-    if (argc == 6 && !strcmp(argv[1], "--gles32-vertex-fault-draw") && !strcmp(argv[5], "--varying-fragment-program")) {
+    if (argc == 6 && !strcmp(argv[1], "--gles32-vertex-fault-draw") &&
+        (!strcmp(argv[5], "--varying-fragment-program") || !strcmp(argv[5], "--array-fragment-program") ||
+         !strcmp(argv[5], "--matrix-fragment-program"))) {
+        patch_array = !strcmp(argv[5], "--array-fragment-program");
+        patch_matrix = !strcmp(argv[5], "--matrix-fragment-program");
         separate_fragment_program = varying_fragment_program = true;
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_VERTEX_FAULT);
     }
