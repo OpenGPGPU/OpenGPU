@@ -698,6 +698,68 @@ static void require_es2_fallback(struct st_manager *manager, const struct st_con
     gl_require_integer(GL_MINOR_VERSION, 2);
 }
 
+static void check_varying_limits(struct st_manager *manager, const struct st_context_attribs *request,
+                                 struct st_context_iface *original)
+{
+    struct pipe_screen *screen = manager->screen;
+    original_screen_param = screen->get_param;
+    original_shader_param = screen->get_shader_param;
+    limited_es32_cap = PIPE_CAP_MAX_VARYINGS;
+    screen->get_param = limit_es32_cap;
+    limited_es32_value = 14;
+    require_es2_fallback(manager, request, original);
+
+    /* A full shared limit cannot compensate for either short endpoint. */
+    limited_es32_value = 16;
+    screen->get_shader_param = reduce_base_limit;
+    limited_stage = PIPE_SHADER_VERTEX;
+    base_cap = PIPE_SHADER_CAP_MAX_OUTPUTS;
+    base_limit = 15;
+    require_es2_fallback(manager, request, original);
+    limited_stage = PIPE_SHADER_FRAGMENT;
+    base_cap = PIPE_SHADER_CAP_MAX_INPUTS;
+    base_limit = 14;
+    require_es2_fallback(manager, request, original);
+    screen->get_param = original_screen_param;
+    original_screen_param = NULL;
+
+    /* Leave all 16 vertex outputs available with only 15 fragment inputs. */
+    base_limit = 15;
+    for (unsigned minor = 1; minor <= 2; ++minor) {
+        native_parameter_query = minor == 1 ? omit_image_dimensions : sample_preflight_parameter;
+        struct st_context_attribs attrs = *request;
+        attrs.minor = minor;
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        gl_require_integer(GL_MINOR_VERSION, minor);
+        gl_require_integer(GL_MAX_VERTEX_OUTPUT_COMPONENTS, 64);
+        gl_require_integer(GL_MAX_FRAGMENT_INPUT_COMPONENTS, 60);
+        gl_require_integer(GL_MAX_VARYING_COMPONENTS, 60);
+        gl_require_integer(GL_MAX_VARYING_VECTORS, 15);
+        for (unsigned extra = 0; extra <= 1; ++extra) {
+            char vs[512], fs[512];
+            int n = snprintf(vs, sizeof(vs),
+                "#version 3%u0 es\n in vec4 a0;out highp vec4 p[%u];"
+                "void main(){gl_Position=a0;for(int i=0;i<%u;i++)p[i]=a0*float(i+1);}",
+                minor, 15 + extra, 15 + extra);
+            assert(n > 0 && (size_t)n < sizeof(vs));
+            n = snprintf(fs, sizeof(fs),
+                "#version 3%u0 es\n precision highp float;in highp vec4 p[%u];out vec4 color;"
+                "void main(){color=vec4(0);for(int i=0;i<%u;i++)color+=p[i];}",
+                minor, 15 + extra, 15 + extra);
+            assert(n > 0 && (size_t)n < sizeof(fs));
+            glDeleteProgram(link_gl_program(vs, fs, 1, extra ? "too many input vectors (16 > 15)" : NULL));
+        }
+        assert(st_api_make_current(original, NULL, NULL));
+        ctx->destroy(ctx);
+        gl_require_integer(GL_MAX_FRAGMENT_INPUT_COMPONENTS, 64);
+        gl_require_integer(GL_MAX_VARYING_VECTORS, 16);
+    }
+    screen->get_shader_param = original_shader_param;
+    original_shader_param = NULL;
+}
+
 static void check_default_uniform_link(unsigned minor)
 {
     const GLenum stages[] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
@@ -1119,6 +1181,7 @@ static int public_resource_bounds_preflight(const char *path)
         check_default_es32_version();
         if (!i) {
             check_shared_debug_state(&manager, &automatic, ctx);
+            check_varying_limits(&manager, &attrs, ctx);
             check_default_uniform_limits(&manager, &attrs, ctx);
             check_uniform_block_limits(&manager, &attrs, ctx);
             check_output_limits(&manager, &attrs, ctx);
