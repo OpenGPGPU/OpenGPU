@@ -1161,14 +1161,14 @@ static void test_compute_shared_admission(void)
         add(13,13,14),branch(0,8,0,8),OPENGPU_SHADER_CEASE,vse32(1,13),
         0x0000000bu,vle32(10,13),OPENGPU_SHADER_CEASE};
     assert(!SHARED(early,10));
-    /* The XOR proof is exact: initialized memory alone cannot bless another
-     * local size, a smaller physical lane profile or a permuted store. */
+    /* XOR64 swaps complete pairs of 16-lane warps. Initialization
+     * cannot authorize a dangling warp or a permuted store. */
     uint32_t perm[]={vsetivli(16),slli(13,8,2),OPG_SHARED_BASE|14u<<7|0x37u,
         add(13,13,14),vse32(1,13),0x0000000bu,slli(13,8,2),
         64u<<20|13u<<15|4u<<12|13u<<7|0x13u,add(13,13,14),
         vle32(10,13),OPENGPU_SHADER_CEASE};
-    assert(SHARED(perm,11));
-    assert(!shared_valid(perm,11,64,OPG_SHARED_BASE,16384,16));
+    for (unsigned n=16;n<=128;n+=16)
+        assert(shared_valid(perm,11,n,OPG_SHARED_BASE,16384,16)==(n%32==0));
     perm[9]=vse32(1,13);assert(!SHARED(perm,11));
 #undef SHARED
 }

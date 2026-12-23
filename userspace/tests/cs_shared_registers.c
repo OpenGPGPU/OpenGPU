@@ -47,27 +47,6 @@ static void output(struct build *b,unsigned plane,unsigned t,unsigned c)
     i.Src[0]=operand(TGSI_FILE_TEMPORARY,63,0);i.Src[1]=operand(TGSI_FILE_TEMPORARY,t,c);
     assert(!instruction(b,&i));
 }
-/* Submit identical native words to the validator, independently of the
- * expression proof. A final unpaired warp must never get peer access. */
-static void check_peer_capacity(const struct opengpu_cs_shared *shared)
-{
-    struct build b={0};
-    word(&b,0x01007557u);word(&b,0xc1007057u | shared->lanes<<15);
-    scalar(&b,shared->base);
-    word(&b,2u<<20 | 8u<<15 | 1u<<12 | 11u<<7 | 0x13u); /* x11 = local * 4 */
-    word(&b,10u<<20 | 11u<<15 | 12u<<7 | 0x33u);
-    word(&b,1u<<25 | 12u<<15 | 6u<<12 | 1u<<7 | 0x27u);
-    word(&b,0x0330000fu);word(&b,0x0000000bu);
-    word(&b,64u<<20 | 11u<<15 | 4u<<12 | 11u<<7 | 0x13u);
-    word(&b,10u<<20 | 11u<<15 | 12u<<7 | 0x33u);
-    word(&b,1u<<25 | 12u<<15 | 6u<<12 | 2u<<7 | 0x07u);
-    word(&b,0x0330000fu);word(&b,OPENGPU_SHADER_CEASE);
-    for (unsigned n=16;n<=128;n+=16)
-        assert(opengpu_compute_shader_validate_words_shared_resources(b.p.code,b.p.words,12,n,
-            false,false,false,true,false,false,false,false,false,shared->base,shared->bytes,shared->lanes)
-            == (n%32==0));
-}
-
 static void check_coordinates(const struct opengpu_cs_shared *shared, unsigned height)
 {
     const uint32_t grid[]={1,1,1}, group[]={0,0,0}, local[]={4,height,8};
@@ -137,7 +116,6 @@ static void check_coordinates(const struct opengpu_cs_shared *shared, unsigned h
 int main(void)
 {
     struct opengpu_cs_shared shared={0x10000000,16384,16,16384};
-    check_peer_capacity(&shared);
     check_coordinates(&shared,4);
     check_coordinates(&shared,3);
     struct build b={0};b.shared=&shared;b.next_reg=2;b.buffers=1;
