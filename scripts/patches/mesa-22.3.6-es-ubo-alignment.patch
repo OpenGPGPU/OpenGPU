@@ -1,0 +1,14 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -496,3 +496,11 @@
++   /* Mesa masks range offsets by alignment - 1. OpenGPU copies
++    * word-aligned source views into private uniform storage. */
++   if (api == API_OPENGLES2 && !strcmp(screen->get_name(screen), "opengpu")) {
++      const unsigned align = c->UniformBufferOffsetAlignment;
++      if (align < 4 || align > 256 || (align & (align - 1)))
++         can_ubo = false;
++   }
++
+    if (can_ubo) {
+       extensions->ARB_uniform_buffer_object = GL_TRUE;
+       c->MaxCombinedUniformBlocks =
