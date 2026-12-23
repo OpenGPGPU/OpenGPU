@@ -698,6 +698,43 @@ static void require_es2_fallback(struct st_manager *manager, const struct st_con
     gl_require_integer(GL_MINOR_VERSION, 2);
 }
 
+static void check_default_uniform_link(unsigned minor)
+{
+    const GLenum stages[] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
+    const char *errors[] = {"Too many vertex shader default uniform", "Too many fragment shader default uniform"};
+    /* Both arrays are active through their last vector. Add one scalar to
+     * exactly one stage for each negative link. */
+    for (unsigned extra = 0; extra <= ARRAY_SIZE(stages); ++extra) {
+        GLuint program = glCreateProgram();
+        for (unsigned i = 0; i < ARRAY_SIZE(stages); ++i) {
+            const bool overflow = extra == i + 1;
+            char source[512];
+            int n = snprintf(source, sizeof(source),
+                "#version 3%u0 es\nprecision highp float;%s%svoid main(){%s%s;}",
+                minor, i ? "out vec4 color;uniform vec4 f[224];" : "uniform vec4 v[256];",
+                overflow ? "uniform float excess;" : "",
+                i ? "color=f[223]" : "gl_Position=v[255]", overflow ? "+excess" : "");
+            assert(n > 0 && (size_t)n < sizeof(source));
+            GLuint shader = compile_gl_shader(stages[i], source);
+            glAttachShader(program, shader);
+            glDeleteShader(shader);
+        }
+        glLinkProgram(program);
+        GLint linked = 0;
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        if (extra) {
+            char log[1024];
+            glGetProgramInfoLog(program, sizeof(log), NULL, log);
+            assert(!linked && strstr(log, errors[extra - 1]));
+        } else {
+            assert(linked && glGetUniformLocation(program, "v[255]") >= 0 &&
+                   glGetUniformLocation(program, "f[223]") >= 0);
+        }
+        glDeleteProgram(program);
+        assert(glGetError() == GL_NO_ERROR);
+    }
+}
+
 static void check_default_uniform_limits(struct st_manager *manager, const struct st_context_attribs *request,
                                          struct st_context_iface *original)
 {
@@ -730,6 +767,7 @@ static void check_default_uniform_limits(struct st_manager *manager, const struc
         gl_require_integer(GL_MAX_VERTEX_UNIFORM_VECTORS, 256);
         gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_VECTORS, 224);
         gl_require_integer(GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, 896 + 12 * 4096);
+        check_default_uniform_link(minor);
         assert(st_api_make_current(original, NULL, NULL));
         ctx->destroy(ctx);
         gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, 1024);
