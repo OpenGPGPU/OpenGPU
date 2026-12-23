@@ -105,8 +105,9 @@ inline void verify_reset_readonly(const Memory &before,const Memory &after,const
 template<class Sim>
 void active_cancel_compute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,
     const ComputeCapture &capture,const std::filesystem::path &output,const std::filesystem::path &session,
-    ResponseChannel channel,std::chrono::milliseconds timeout) {
-  require(compute_owner_factory()==OwnerFactory::image_float_stage,"image cancellation requires the complete float owner");
+    ResponseChannel channel,std::chrono::milliseconds timeout,bool watchdog=false) {
+  require(compute_owner_factory()==(watchdog?OwnerFactory::sample_joint_geometry:OwnerFactory::image_float_stage),
+    "image reset owner factory mismatch");
   verify_compute_upload(sim,agent,bus,memory,capture);
   bool reset_capability=false;
   for(const auto &r:capture.discovery)if(r.address==GPU_REG_CAPABILITIES)reset_capability=r.value&GPU_CAP_UNIFIED_RESET;
@@ -144,11 +145,11 @@ void active_cancel_compute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &mem
     const auto trace=ComputeResetTrace::read(path,phase,capture.command_id);
     for(const auto &a:trace.actions)bus.action(a);
   };
-  replay("request",ResetPhase::request);
+  replay("request",watchdog?ResetPhase::compute_watchdog_request:ResetPhase::request);
   const auto busy=observe_compute_reset(sim,agent,bus,capture.command_id,start);
   // READY is queue capacity, independently of reset's admission rejection.
   if((busy.status&~GPU_UCMD_STATUS_READY)!=(GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_VM_BUSY) ||
-      busy.drained || busy.pin || (busy.irq&~GPU_IRQ_PENDING))
+      busy.drained || (watchdog ? (busy.irq!=held.irq || busy.pin!=held.pin) : (busy.pin || (busy.irq&~GPU_IRQ_PENDING))))
     throw std::runtime_error("original RESET did not remain busy with accepted responses held: status="+std::to_string(busy.status)+
       " irq="+std::to_string(busy.irq)+" pin="+std::to_string(busy.pin)+" drained="+std::to_string(busy.drained));
   publish(busy,"busy");

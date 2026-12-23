@@ -765,6 +765,38 @@ uint64_t native_compute_history_finish(struct compute_host_session *compute)
     return cycles;
 }
 
+static struct compute_host_reset_receipt compute_reset_response(const char *name, const char *magic)
+{
+    FILE *f = live_wait(name);
+    live_magic(f, magic);
+    struct compute_host_reset_receipt r;
+    r.command_id = live_u32(f);
+    r.legacy_status = live_u32(f);
+    r.status = live_u32(f);
+    r.irq = live_u32(f);
+    r.irq_asserted = live_u32(f);
+    r.external_drained = live_u32(f);
+    live_end(f);
+    return r;
+}
+
+int native_compute_watchdog(struct compute_host_session *compute, const char *directory)
+{
+    live_set_directory(directory);
+    struct compute_host_reset_receipt r = compute_reset_response("record-0.reset.held.response", "OGCRH001");
+    live_require(!compute_host_timeout_captured(compute, &r, directory), "compute watchdog timeout");
+    r = compute_reset_response("record-0.reset.ack.response", "OGCRA001");
+    char path[4096];
+    live_path(path, "record-0.reset.retire");
+    live_require(!compute_host_drain_reset(compute, &r, path), "compute watchdog reset drain");
+    r = compute_reset_response("record-0.reset.retired.response", "OGCRD001");
+    int32_t status;
+    live_require(!compute_host_observe_reset_retired(compute, &r) &&
+                 !compute_host_completion_status(compute, &status) && status == -ETIMEDOUT,
+                 "compute watchdog fence");
+    return status;
+}
+
 static int retire_compute_job(struct compute_host_session *compute, const char *directory, bool indirect, bool failed)
 {
     live_set_directory(directory);
@@ -812,9 +844,10 @@ static void native_begin_compute_cleanup(void)
     live_end(f);
 }
 
-static void end_compute_cleanup(struct compute_host_session *compute, bool indirect, bool failed)
+static void end_compute_cleanup(struct compute_host_session *compute, bool indirect, bool failed, bool watchdog)
 {
-    live_require(!(indirect ? compute_host_finish_indirect_observed(compute, failed ? GPU_INDIRECT_RESULT_READ_FAILED : 0) :
+    live_require(!(watchdog ? compute_host_finish_cancelled_observed(compute) :
+                   indirect ? compute_host_finish_indirect_observed(compute, failed ? GPU_INDIRECT_RESULT_READ_FAILED : 0) :
                    failed ? compute_host_finish_failed_observed(compute) : compute_host_finish_observed(compute)) &&
         !compute_host_end_cleanup(compute), "compute job cleanup");
     FILE *f = live_wait("FINAL_RESPONSE");
@@ -825,7 +858,7 @@ static void end_compute_cleanup(struct compute_host_session *compute, bool indir
 
 void native_compute_job_end_cleanup(struct compute_host_session *compute, bool indirect)
 {
-    end_compute_cleanup(compute, indirect, false);
+    end_compute_cleanup(compute, indirect, false, false);
 }
 
 void native_compute_recovery_begin(struct compute_host_session *compute, const char *directory)
@@ -862,7 +895,13 @@ void native_compute_recovery_resume(struct compute_host_session *compute)
 void native_compute_job_finish_failed(struct compute_host_session *compute, const char *directory, bool indirect)
 {
     native_compute_job_begin_cleanup(compute, directory);
-    end_compute_cleanup(compute, indirect, true);
+    end_compute_cleanup(compute, indirect, true, false);
+}
+
+void native_compute_finish_watchdog(struct compute_host_session *compute, const char *directory)
+{
+    native_compute_job_begin_cleanup(compute, directory);
+    end_compute_cleanup(compute, false, false, true);
 }
 
 void native_compute_job_begin_cleanup(struct compute_host_session *compute, const char *directory)

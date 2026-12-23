@@ -52,7 +52,7 @@ def reset_history(value, channel, previous=None):
     return counts
 
 
-def _observation(value, phase, channel):
+def _observation(value, phase, channel, watchdog=False):
     require(phase in ('held','busy','ack','retired') and channel in ('read','write'),
             'unknown reset phase or response channel')
     drained=phase in ('ack','retired')
@@ -73,8 +73,8 @@ def _observation(value, phase, channel):
         require(status in (32,33) and irq in (1,3) and pin==bool(irq&2),
                 'held response must retain VM authority without an owned completion')
     elif phase=='busy':
-        require(status in (40,41) and irq in (0,2) and not pin,
-                'original reset request lacks BUSY with IRQ delivery disabled')
+        require(status in (40,41) and (irq in (1,3) and pin==bool(irq&2) if watchdog else irq in (0,2) and not pin),
+                'reset BUSY or IRQ delivery differs from request path')
     else:
         require(status==1 and irq==(3 if phase=='ack' else 1) and pin==(phase=='ack'),
                 'reset ACK/IRQ retirement is not idle and drained')
@@ -83,12 +83,14 @@ def _observation(value, phase, channel):
     return command,counts
 
 
-def reset_receipt_bytes(value, phase, channel, previous=None):
-    command,counts=_observation(value,phase,channel)
+def reset_receipt_bytes(value, phase, channel, previous=None, *, watchdog=False):
+    command,counts=_observation(value,phase,channel,watchdog)
     require((phase=='held')==(previous is None),'reset phase lacks its preceding native observation')
     if previous is not None:
         old_phase={'busy':'held','ack':'busy','retired':'ack'}[phase]
-        old_command,old_counts=_observation(previous,old_phase,channel)
+        old_command,old_counts=_observation(previous,old_phase,channel,watchdog)
+        if watchdog and phase=='busy':
+            require(value['irq']==previous['irq'],'watchdog changed the held IRQ before BUSY')
         require(command==old_command and all(a>=b for a,b in zip(counts,old_counts)) and
                 value['serviceCycles']>=previous['serviceCycles'],
                 'reset changed command identity, hold history or execution clock')
