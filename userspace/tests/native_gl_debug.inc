@@ -1314,6 +1314,14 @@ static void public_compute_reset_dispatch(struct st_context_iface *context)
     assert(reset_private_id && !contexts[reset_private_id].live);
 }
 
+#include "util/u_queue.h"
+
+static void reset_background_context(struct st_context_iface *ctx, struct util_queue_monitoring *stats)
+{
+    assert(stats && !ctx->st_manager_private);
+    ctx->st_manager_private = stats;
+}
+
 static void bind_reset_context(struct st_context_iface *ctx, bool threaded)
 {
     assert(st_api_make_current(ctx, NULL, NULL));
@@ -1326,6 +1334,8 @@ static void bind_reset_context(struct st_context_iface *ctx, bool threaded)
     glActiveTexture(GL_TEXTURE1);
     glFlush();
     ctx->thread_finish(ctx);
+    const struct util_queue_monitoring *stats = ctx->st_manager_private;
+    assert(stats && stats->num_offloaded_items && stats->num_batches);
     gl_require_integer(GL_ACTIVE_TEXTURE, GL_TEXTURE1);
     glActiveTexture(GL_TEXTURE0);
     ctx->thread_finish(ctx);
@@ -1356,7 +1366,8 @@ static int public_reset_status_preflight(const char *path, bool es)
     assert(reset_host);
     screen = sample_preflight_screen();
     assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
-    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param};
+    struct st_manager manager = {.screen = screen, .get_param = gl_manager_param,
+                                 .set_background_context = reset_background_context};
     const bool capable = es && opengpu_has_vertex_attribute_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(screen)));
     omit_vertex_bounds = true;
     assert(!screen->get_param(screen, PIPE_CAP_ROBUST_BUFFER_ACCESS_BEHAVIOR));
