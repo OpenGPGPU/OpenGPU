@@ -206,15 +206,15 @@ static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_fi
         if (location < VARYING_SLOT_VAR0 || location >= VARYING_SLOT_PATCH0)
             continue;
         const unsigned slot = location - VARYING_SLOT_VAR0;
-        if (slot >= ARRAY_SIZE(stage->interface) || !var->data.explicit_location ||
-            var->data.location_frac || stage->interface[slot].components ||
-            (!glsl_type_is_scalar(var->type) && !glsl_type_is_vector(var->type)))
+        if (slot >= ARRAY_SIZE(stage->interface.slots) || !var->data.explicit_location ||
+            var->data.location_frac || stage->interface.slots[slot].components ||
+            !glsl_type_is_vector_or_scalar(var->type))
             return false;
         const enum glsl_base_type type = glsl_get_base_type(var->type);
         if (type != GLSL_TYPE_FLOAT && type != GLSL_TYPE_INT && type != GLSL_TYPE_UINT)
             return false;
-        stage->interface[slot].type = type;
-        stage->interface[slot].components = glsl_get_components(var->type);
+        stage->interface.slots[slot].type = type;
+        stage->interface.slots[slot].components = glsl_get_components(var->type);
     }
     return true;
 }

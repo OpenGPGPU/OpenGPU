@@ -2198,8 +2198,28 @@ static void check_geometry_worker(void)
         assert(geometry_worker && u_thread_is_self(geometry_worker->queue->threads[0]));
 }
 
+static void check_patch_interfaces(void)
+{
+    struct opengpu_stage_interface outputs = {.slots = {[2] = {GLSL_TYPE_UINT, 4}}};
+    struct opengpu_stage_interface inputs = outputs;
+    assert(opengpu_stage_interface_matches(&outputs, &inputs));
+    inputs.slots[2].components = 3;
+    assert(!opengpu_stage_interface_matches(&outputs, &inputs));
+    inputs = outputs;
+    inputs.slots[2].type = GLSL_TYPE_INT;
+    assert(!opengpu_stage_interface_matches(&outputs, &inputs));
+    inputs = outputs;
+    inputs.slots[15] = outputs.slots[2];
+    assert(!opengpu_stage_interface_matches(&outputs, &inputs));
+    outputs.slots[15] = inputs.slots[15];
+    assert(opengpu_stage_interface_matches(&outputs, &inputs));
+    inputs.slots[2].components = 0;
+    assert(opengpu_stage_interface_matches(&outputs, &inputs));
+}
+
 static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
 {
+    check_patch_interfaces();
     const PFNGLGENPROGRAMPIPELINESPROC gen =
         (PFNGLGENPROGRAMPIPELINESPROC)_glapi_get_proc_address("glGenProgramPipelines");
     const PFNGLBINDPROGRAMPIPELINEPROC bind =
@@ -2481,6 +2501,11 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         assert(source);
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
+        if (varying_fragment_program) {
+            assert(shader.fragment.metadata.varying_mask == UINT64_C(0xf00));
+            for (unsigned i = 4; i < ARRAY_SIZE(shader.fragment_components); ++i)
+                assert(shader.fragment_components[i].valid == (i >= 12 && i < 16));
+        }
         write_code(&shader, index, sample_live_directory);
         opengpu_native_five_source_destroy(source);
     }
