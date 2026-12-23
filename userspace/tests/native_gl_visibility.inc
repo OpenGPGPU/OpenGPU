@@ -1285,9 +1285,11 @@ static void public_bounded_uniform_read(bool es)
     const GLuint program = es ? link_gl_program(
         "#version 320 es\nvoid main() { gl_Position = vec4(0.0); }",
         "#version 320 es\nprecision highp float; uniform vec4 value; uniform highp uvec4 bits;"
-        "out vec4 color; void main() { color = value + vec4(bits); }", 0, NULL) : link_gl_program(
+        "uniform mat2x3 basis[2]; out vec4 color; void main() {"
+        "color = value + vec4(bits) + vec4((basis[0] + basis[1]) * value.xy, 0.0); }", 0, NULL) : link_gl_program(
         "#version 120\nvoid main() { gl_Position = gl_Vertex; }",
-        "#version 120\nuniform vec4 value; void main() { gl_FragColor = value; }", 0, NULL);
+        "#version 120\nuniform vec4 value; uniform mat2x3 basis[2]; void main() {"
+        "gl_FragColor = value + vec4((basis[0] + basis[1]) * value.xy, 0.0); }", 0, NULL);
     GLint previous;
     glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
     glUseProgram(program);
@@ -1312,6 +1314,26 @@ static void public_bounded_uniform_read(bool es)
     read_int(program, location, sizeof(expected_int), int_values + 1);
     assert(glGetError() == GL_NO_ERROR && !memcmp(int_values + 1, expected_int, sizeof(expected_int)));
     assert(float_values[0] == -123 && float_values[5] == -123 && int_values[0] == -123 && int_values[5] == -123);
+
+    /* Each location returns one packed matrix, without vec3 column padding. */
+    const GLint basis[] = {glGetUniformLocation(program, "basis[0]"),
+                           glGetUniformLocation(program, "basis[1]")};
+    assert(basis[0] >= 0 && basis[1] >= 0 && basis[0] != basis[1]);
+    const GLfloat matrices[] = {1, 2, 3, 4, 5, 6, -7, -8, -9, -10, -11, -12};
+    glUniformMatrix2x3fv(basis[0], 2, GL_FALSE, matrices);
+    assert(glGetError() == GL_NO_ERROR);
+    for (unsigned i = 0; i < ARRAY_SIZE(basis); ++i) {
+        GLfloat result[] = {-123, -123, -123, -123, -123, -123, -123, -123};
+        const GLsizei size = 6 * sizeof(GLfloat);
+        read_float(program, basis[i], size - 1, result + 1);
+        assert(glGetError() == GL_INVALID_OPERATION);
+        for (unsigned j = 0; j < ARRAY_SIZE(result); ++j)
+            assert(result[j] == -123);
+        read_float(program, basis[i], size, result + 1);
+        assert(glGetError() == GL_NO_ERROR && !memcmp(result + 1, matrices + 6 * i, size));
+        assert(result[0] == -123 && result[7] == -123);
+    }
+
     if (es) {
         const PFNGLGETNUNIFORMUIVPROC read_uint =
             (PFNGLGETNUNIFORMUIVPROC)_glapi_get_proc_address("glGetnUniformuiv");
