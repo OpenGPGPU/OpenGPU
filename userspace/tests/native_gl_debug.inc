@@ -727,8 +727,22 @@ static void check_default_uniform_link(unsigned minor)
             glGetProgramInfoLog(program, sizeof(log), NULL, log);
             assert(!linked && strstr(log, errors[extra - 1]));
         } else {
-            assert(linked && glGetUniformLocation(program, "v[255]") >= 0 &&
-                   glGetUniformLocation(program, "f[223]") >= 0);
+            assert(linked);
+            const GLint vertex = glGetUniformLocation(program, "v[255]");
+            const GLint fragment = glGetUniformLocation(program, "f[223]");
+            assert(vertex >= 0 && fragment >= 0 && vertex != fragment);
+            assert(glGetUniformLocation(program, "v[256]") == -1);
+            assert(glGetUniformLocation(program, "f[224]") == -1);
+            const GLfloat v[] = {1, 2, 3, 4}, f[] = {5, 6, 7, 8};
+            GLfloat result[4] = {0};
+            glUseProgram(program);
+            glUniform4fv(vertex, 1, v);
+            glUniform4fv(fragment, 1, f);
+            glGetUniformfv(program, vertex, result);
+            assert(!memcmp(result, v, sizeof(v)));
+            glGetUniformfv(program, fragment, result);
+            assert(!memcmp(result, f, sizeof(f)));
+            glUseProgram(0);
         }
         glDeleteProgram(program);
         assert(glGetError() == GL_NO_ERROR);
