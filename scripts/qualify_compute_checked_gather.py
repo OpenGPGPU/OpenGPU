@@ -2635,6 +2635,9 @@ def main():
                        help='share the patch program with the idle context during a live reset')
     peers.add_argument('--glthread-reset-peer', dest='reset_peer', action='store_const', const='--glthread-reset-peer',
                        help='submit the patch on the GLThread worker with a shared idle context')
+    peers.add_argument('--concurrent-reset-peer', dest='reset_peer', action='store_const',
+                       const='--concurrent-reset-peer',
+                       help='poll a shared peer on a second client thread before the patch worker returns')
     args = parser.parse_args()
     if args.reset_peer and args.gles_resource_draw not in (
             '--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw'):

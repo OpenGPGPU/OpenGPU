@@ -935,8 +935,10 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-geometry-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, JOINT_CONTINUE_NORMAL);
     if (argc == 5 || (argc == 6 && (!strcmp(argv[5], "--shared-reset-peer") ||
-                                    !strcmp(argv[5], "--glthread-reset-peer")))) {
-        public_geometry_threaded = argc == 6 && !strcmp(argv[5], "--glthread-reset-peer");
+                                    !strcmp(argv[5], "--glthread-reset-peer") ||
+                                    !strcmp(argv[5], "--concurrent-reset-peer")))) {
+        concurrent_reset_peer = argc == 6 && !strcmp(argv[5], "--concurrent-reset-peer");
+        public_geometry_threaded = concurrent_reset_peer || (argc == 6 && !strcmp(argv[5], "--glthread-reset-peer"));
         public_geometry_shared_peer = argc == 6;
         if (!strcmp(argv[1], "--gles32-reset-draw"))
             return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_CANCEL);
