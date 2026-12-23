@@ -338,6 +338,13 @@ pairs and updated only their own texels. The GIU1 pitch was 64 bytes.
 Only 16 bytes per row were writable, and all 48 bytes between rows
 were preserved in each image. Both replays took 3,397 service cycles.
 
+Both APIs repeated this Y boundary check at mip 2 of a four-level
+16×8 texture. The 4×2 view started at byte 768, after twelve padded
+rows. The invalid accesses would reach mip 1 or mip 3 if they used
+unchecked row arithmetic. Each version passed in 3,397 service cycles.
+The original uploads in levels 0, 1 and 3 and the selected level's
+padding remained unchanged in both images.
+
 The same two GLES versions also ran R32UI add and R32F exchange on
 2×2×2 arrays and volumes. Each dispatch used X = 1, both rows and
 layer or depth coordinates −1, 0, 1 and 2. The four valid invocations
