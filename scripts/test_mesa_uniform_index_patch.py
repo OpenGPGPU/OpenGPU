@@ -24,6 +24,7 @@ from apply_mesa_gles_uniform_patch import (
     ES32_STAGE_LIMITS_PATCH, ES32_DISCOVERY_POSTIMAGE, ES32_DISCOVERY_PATCH, TESS_LIMITS_POSTIMAGE,
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
+    FRAMEBUFFER_PATCH, VERSION_VARYING_POSTIMAGE,
     VERSION_OBJECT, VERSION_POSTIMAGE, VERSION_UNIFORM_POSTIMAGE, VARYING_PATCH,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
     STAGE_LINK_OBJECT, STAGE_LINK_POSTIMAGE, CSO_OBJECT, CSO_POSTIMAGE, VERTEX_ARRAY_OBJECT, VERTEX_ARRAY_POSTIMAGE,
@@ -100,6 +101,11 @@ def main():
     context = mesa / STATE_TRACKER / "st_context.c"
     reverse = ["patch", "-p1", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "--reverse",
                "--directory", str(mesa), "--input"]
+    run([*reverse, str(FRAMEBUFFER_PATCH)])
+    assert hashlib.sha256((mesa / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_VARYING_POSTIMAGE
+    run(stage)
+    assert hashlib.sha256((mesa / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_POSTIMAGE
+    run([*reverse, str(FRAMEBUFFER_PATCH)])
     run([*reverse, str(VARYING_PATCH)])
     assert hashlib.sha256((mesa / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_UNIFORM_POSTIMAGE
     run(stage)

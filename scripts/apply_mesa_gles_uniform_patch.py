@@ -66,7 +66,9 @@ LABEL_POSTIMAGE = "f4044f0028f0cecdd26eb2dc927ebc7991272ac22571fc90905419a092e6d
 LABEL_PATCH = ROOT / "scripts/patches/mesa-22.3.6-object-label.patch"
 VERSION_OBJECT = Path("src/mesa/main/version.c")
 VERSION_PREIMAGE = "d7f3a28878cd66409691f1b6cbfee21d2812500460c22df460da1182d402c59c"
-VERSION_POSTIMAGE = "e5ac84cc7301b2eea11d585ee24c103e4984f03414138c4f0e96ec29b3da246e"
+VERSION_POSTIMAGE = "4728184149a3921a14a3679c57c20b172fa26c32669a644627bf9abb73f388b2"
+FRAMEBUFFER_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-framebuffer-limits.patch"
+VERSION_VARYING_POSTIMAGE = "e5ac84cc7301b2eea11d585ee24c103e4984f03414138c4f0e96ec29b3da246e"
 VARYING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-varying-limits.patch"
 VERSION_UNIFORM_POSTIMAGE = "58177072dfc5a99139aea5396b351589d79571379bbd62a847a9cc5f7a38e3eb"
 VERSION_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-default-uniform-limits.patch"
@@ -141,7 +143,7 @@ SOURCES = {
     ),
 }
 PRIOR_POSTIMAGES = {
-    VERSION_OBJECT: (VERSION_UNIFORM_POSTIMAGE,),
+    VERSION_OBJECT: (VERSION_UNIFORM_POSTIMAGE, VERSION_VARYING_POSTIMAGE),
     STAGE_LINK_OBJECT: (STAGE_COMPONENTS_POSTIMAGE,),
     CSO_OBJECT: (CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_POSTIMAGE),
     "st_manager.c": (GLES_MANAGER_POSTIMAGE, LEGACY_MANAGER_POSTIMAGE),
@@ -278,6 +280,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, patch.read_text())
     if hashlib.sha256((target / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_UNIFORM_POSTIMAGE:
         apply_patch(target, VARYING_PATCH.read_text())
+    if hashlib.sha256((target / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_VARYING_POSTIMAGE:
+        apply_patch(target, FRAMEBUFFER_PATCH.read_text())
     if hashlib.sha256((target / STAGE_LINK_OBJECT).read_bytes()).hexdigest() == STAGE_COMPONENTS_POSTIMAGE:
         apply_patch(target, OUTPUT_LINK_PATCH.read_text())
     if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE:

@@ -1,0 +1,11 @@
+--- a/src/mesa/main/version.c
++++ b/src/mesa/main/version.c
+@@ -515,4 +515,8 @@
+                          consts->Program[MESA_SHADER_FRAGMENT].MaxInputComponents >= 60 &&
+                          consts->MaxVarying >= 15 &&
++                         consts->MaxRenderbufferSize >= 2048 &&
++                         consts->MaxViewportWidth >= consts->MaxRenderbufferSize &&
++                         consts->MaxViewportHeight >= consts->MaxRenderbufferSize &&
++                         consts->MaxSamples >= 4 &&
+                          consts->MaxColorAttachments >= 4);
+    const bool es31_compute_shader =
