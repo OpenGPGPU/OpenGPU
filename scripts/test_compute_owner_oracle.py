@@ -234,6 +234,30 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_shared_xyz_group_rejects_transposed_coordinates(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='shared-xyz-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            description = dict(imageAtomics=True, imageGroup=(4, 4, 8), sharedGroup=True,
+                               inputPhysical=0x2000, gather=dict(physical=0x2200), outputPhysical=0x2400)
+            memory(initial, bytes(2048))
+            for transposed in (False, True):
+                sums = []
+                for z in range(8):
+                    for y in range(4):
+                        for x in range(4):
+                            peer = ((z ^ 1) * 4 + y) * 4 + x
+                            tag = (z << 16) | ((x << 8) | y if transposed else (y << 8) | x)
+                            sums.append((32 * (0xa1000000 + peer + 64 * 31) + tag) & 0xffffffff)
+                memory(returned, struct.pack('<128I', *sums) + bytes(1536))
+                with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    if transposed:
+                        with self.assertRaises(ValueError):
+                            verify_public_gles31(before, after, description)
+                    else:
+                        verify_public_gles31(before, after, description)
+
     def test_compute_image_bounds_require_zero_returns_and_untouched_texels(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
