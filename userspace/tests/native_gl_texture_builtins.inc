@@ -2188,7 +2188,7 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
-static bool concurrent_reset_peer, queued_reset_peer, separate_fragment_program;
+static bool concurrent_reset_peer, queued_reset_peer, separate_fragment_program, varying_fragment_program;
 static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
@@ -3013,7 +3013,14 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
         "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
         "gl_Position.x+=gl_TessLevelOuter[0]-1.0;}");
-    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, uniforms ?
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, varying_fragment_program ?
+        "#version 320 es\n"
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        "layout(location=2) flat out highp uvec4 exported;"
+        "void main(){"
+        "gl_Position=gl_in[0].gl_Position;exported=uvec4(0u,255u,0u,255u);EmitVertex();"
+        "gl_Position=gl_in[1].gl_Position;exported=uvec4(0u,255u,0u,255u);EmitVertex();"
+        "gl_Position=gl_in[2].gl_Position;exported=uvec4(0u,255u,0u,255u);EmitVertex();EndPrimitive();}" : uniforms ?
         "#version 320 es\n"
         JOINT_OFFSETS
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
@@ -3032,7 +3039,9 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
 #define PATCH_OUTPUTS "#version 320 es\n precision highp float;" \
         "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;" \
         "layout(location=2) out highp uvec4 out2;layout(location=3) out highp uvec4 out3;"
-    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, fragment_ubo ?
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, varying_fragment_program ?
+        PATCH_OUTPUTS "layout(location=2) flat in highp uvec4 received;"
+        "void main(){out0=received.grba;out1=out0;out2=out0;out3=out0;}" : fragment_ubo ?
         PATCH_OUTPUTS "layout(std140,binding=7) uniform Color {highp uvec4 rgba;};"
         "void main(){out0=rgba;out1=out0;out2=out0;out3=out0;}" :
         PATCH_OUTPUTS "void main(){out0=uvec4(255u,0u,0u,255u);out1=out0;out2=out0;out3=out0;}");

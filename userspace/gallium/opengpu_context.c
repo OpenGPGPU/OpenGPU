@@ -2058,11 +2058,17 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
     if (!ctx->native_joint_geometry) { errno = ENOTSUP; return NULL; }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++)
         if (!stages[i] || (!stages[i]->linked && !stages[i]->separable)) { errno = EINVAL; return NULL; }
-    /* A separately linked fragment shader with no user inputs needs no
-     * cross-program varying assignment. Keep the pre-raster chain intact. */
-    if (stages[PIPE_SHADER_FRAGMENT]->separable && stages[PIPE_SHADER_FRAGMENT]->input.count) {
-        errno = ENOTSUP;
-        return NULL;
+    const struct opengpu_native_five_stage *fs = stages[PIPE_SHADER_FRAGMENT];
+    const struct opengpu_native_five_stage *gs = stages[PIPE_SHADER_GEOMETRY];
+    if (fs->separable) {
+        for (unsigned i = 0; i < ARRAY_SIZE(fs->interface); ++i) {
+            if (fs->interface[i].components &&
+                (fs->interface[i].type != gs->interface[i].type ||
+                 fs->interface[i].components != gs->interface[i].components)) {
+                errno = EINVAL;
+                return NULL;
+            }
+        }
     }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); ++i)
         if (stages[i]->separable != stages[PIPE_SHADER_FRAGMENT]->separable) { errno = EINVAL; return NULL; }

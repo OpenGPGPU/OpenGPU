@@ -2651,6 +2651,8 @@ def main():
     peers = parser.add_mutually_exclusive_group()
     peers.add_argument('--shared-reset-peer', dest='reset_peer', action='store_const', const='--shared-reset-peer',
                        help='share the patch program with the idle context during a live reset')
+    peers.add_argument('--varying-fragment-program', dest='reset_peer', action='store_const', const='--varying-fragment-program',
+                       help='link explicit geometry outputs to a separate fragment program on vertex fault and retry')
     peers.add_argument('--separate-fragment-program', dest='reset_peer', action='store_const', const='--separate-fragment-program',
                        help='split the fragment program from the other patch stages and check error attribution')
     peers.add_argument('--queued-reset-peer', dest='reset_peer', action='store_const', const='--queued-reset-peer',
@@ -2662,7 +2664,9 @@ def main():
                        help='poll a shared peer on a second client thread before the patch worker returns')
     args = parser.parse_args()
     peer_modes = ['--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw']
-    if args.reset_peer == '--separate-fragment-program':
+    if args.reset_peer == '--varying-fragment-program':
+        peer_modes = ['--gles32-vertex-fault-draw']
+    elif args.reset_peer == '--separate-fragment-program':
         peer_modes.append('--gles32-vertex-fault-draw')
     if args.reset_peer and args.gles_resource_draw not in peer_modes:
         parser.error(f'{args.reset_peer} requires one of {peer_modes}')
