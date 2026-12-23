@@ -1482,6 +1482,8 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-compute-textures-flow"))
         return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-bounded") ||
+            !strcmp(argv[1], "--gles31-compute-textures-bounded-indirect-recovery") ||
+            !strcmp(argv[1], "--gles32-compute-textures-bounded-indirect-recovery") ||
             !strcmp(argv[1], "--gles31-compute-textures-bounded-indirect-fault") ||
             !strcmp(argv[1], "--gles32-compute-textures-bounded-indirect-fault") ||
             !strcmp(argv[1], "--gles31-compute-textures-bounded-indirect") ||
@@ -1490,7 +1492,8 @@ int main(int argc, char **argv)
         public_compute.short_storage = !strcmp(argv[1], "--gles31-compute-textures-bounded-storage");
         public_compute.short_counter = !strcmp(argv[1], "--gles31-compute-textures-bounded-counter");
         public_compute.es32 = !strncmp(argv[1], "--gles32-", 9);
-        public_compute.history = public_compute.read_fault = strstr(argv[1], "-indirect-fault") != NULL;
+        public_compute.recovery = strstr(argv[1], "-indirect-recovery") != NULL;
+        public_compute.history = public_compute.read_fault = public_compute.recovery || strstr(argv[1], "-indirect-fault") != NULL;
         public_compute.indirect = public_compute.read_fault || public_compute.short_counter || !strcmp(argv[1], "--gles31-compute-textures-bounded-indirect");
         public_compute.bounded = true;
         return public_compute_textures(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);

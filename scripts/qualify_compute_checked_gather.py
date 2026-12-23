@@ -34,8 +34,9 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
     observe_es32_capabilities, observe_graphics_capabilities, regular, require, verilator_qualification)
 
 ROOT = Path(__file__).resolve().parents[1]
+INDIRECT_RECOVERY = '-bounded-indirect-recovery'
 INDIRECT_FAULT = '-bounded-indirect-fault'
-INDIRECT_COMPUTE_SUFFIXES = (INDIRECT_FAULT, '-bounded-indirect', '-bounded-counter')
+INDIRECT_COMPUTE_SUFFIXES = (INDIRECT_RECOVERY, INDIRECT_FAULT, '-bounded-indirect', '-bounded-counter')
 WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
 GDF_RECOVERY_MODES = ('-image-gdf-recovery', '-image-gdf-log-recovery')
 IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, *GDF_RECOVERY_MODES, '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
@@ -77,6 +78,7 @@ PUBLIC_COMPUTE_MODES = {
     '-bounded-storage': 'SSBO reads, writes and atomic adds across a partial last vector',
     '-bounded-counter': 'indirect dispatch with a one-word atomic counter binding',
     '': 'buffer lookup and gather',
+    INDIRECT_RECOVERY: 'indirect count failure and same-context retry on retained allocations',
     INDIRECT_FAULT: 'indirect count read failure with live Linux GDF1 and labelled callback',
     '-bounded-indirect': 'robust short uniform and cross-page indirect dispatch counts',
     '-bounded': 'robust context RGB32UI fetch with two out-of-view lanes',
@@ -1215,12 +1217,13 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
         list(pool.map(replay_one, layouts))
 
 
-def finish_image_recovery(session, bridge, running, timeout, observed, identities, *, fetch, history, walk):
+def finish_compute_recovery(session, bridge, running, timeout, observed, identities, *, fetch, history, walk, indirect):
     from contextlib import ExitStack
     import struct
     from compute_image_source import source_read_fault_proof
-    from compute_checked_gather_source import image_recovery_identity, public_fetch_fault_plan, public_walk_fault_plan
-    from compute_indirect_oracle import capture, retained_extents, RetainedMemory, equal_bytes
+    from compute_checked_gather_source import compute_recovery_identity, public_fetch_fault_plan, public_walk_fault_plan
+    from compute_indirect_oracle import capture, retained_extents, RetainedMemory, equal_bytes, count_fault_plan
+    import compute_indirect_protocol as protocol
     import compute_indirect_phase_protocol as phase
     from compute_owner_controller import unchanged_inputs
     from compute_owner_protocol import (held_bytes, failed_held_bytes, retired_bytes, failed_retired_bytes,
@@ -1228,6 +1231,7 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
 
     results = session / 'results'
     frozen = []
+    opcode = 14 if indirect else 0
     with ExitStack() as stack:
         for index in range(2):
             local = session / 'retry' if index else session
@@ -1239,17 +1243,22 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
             upload = stack.enter_context(SparseMemory(local / 'union.memory'))
             baseline = RetainedMemory(cleaned, upload, retained) if index else upload
             recipe = strict_json(local / 'oracle.json')
-            recipe.update(imageAtomics=True, gather=strict_json(local / 'gather-input.json'))
+            recipe.update(imageAtomics=not indirect, gather=strict_json(local / 'gather-input.json'))
             packet = (local / 'record-0.capture').read_bytes()
-            command = public_gles31_ready(baseline, recipe, packet, observed)
+            if indirect:
+                require(recipe['gather']['bounded'] == 1 and not recipe['gather']['counterPhysical'],
+                        'expected bounded indirect recovery bindings')
+            command = public_gles31_ready(baseline, recipe, packet, observed, indirect=indirect)
+            _, counts, _, inactive, actions, registers = capture(packet, opcode, observed)
             originals = Originals((local / 'originals.bytes').read_bytes())
-            originals.verify(baseline, index, 0, command)
-            current = image_recovery_identity(baseline, recipe, originals)
+            originals.verify(baseline, index, opcode, command)
+            current = compute_recovery_identity(baseline, recipe, originals, counts if indirect else None)
             if not index:
                 identity = current
-                _, _, _, inactive, actions, registers = capture(packet, 0, observed)
                 retained = retained_extents(upload, originals, inactive, actions)
-                if walk:
+                if indirect:
+                    plan = count_fault_plan(counts)
+                elif walk:
                     plan = public_walk_fault_plan(upload, recipe, originals, registers, walk)
                 elif fetch:
                     plan = public_fetch_fault_plan(recipe, originals)
@@ -1265,14 +1274,29 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
             wait_file(local / 'record-0.held.json', bridge, running, timeout)
             held = strict_json(local / 'record-0.held.json')
             require(held['commandId'] == command, 'wrong recovery completion')
-            if not index:
-                source_read_fault_proof(held)
-            atomic(local / 'record-0.held.response', (held_bytes if index else failed_held_bytes)(held))
+            if indirect:
+                if not index:
+                    faults = held['physicalReadFaults']
+                require(held['resultStatus'] == (0 if index else 13) and faults > 0 and
+                        held['physicalReadFaults'] == held['injectedReadFaults'] == faults and
+                        not held['physicalWriteFaults'] and (index or not held['writeBusBytes']),
+                        'wrong indirect recovery fault or traffic')
+                response = protocol.held_bytes(held)
+            else:
+                if not index:
+                    source_read_fault_proof(held)
+                response = (held_bytes if index else failed_held_bytes)(held)
+            atomic(local / 'record-0.held.response', response)
             wait_file(local / 'record-0.retired.json', bridge, running, timeout)
             result = strict_json(local / 'record-0.retired.json')
-            response = (retired_bytes if index else failed_retired_bytes)(result, held)
-            if not index:
-                source_read_fault_proof(result, held)
+            if indirect:
+                response = protocol.retired_bytes(result, held)
+                require(all(result[k] == held[k] for k in ('physicalReadFaults', 'injectedReadFaults',
+                        'physicalWriteFaults', 'writeBusBytes')), 'indirect traffic changed at retirement')
+            else:
+                response = (retired_bytes if index else failed_retired_bytes)(result, held)
+                if not index:
+                    source_read_fault_proof(result, held)
             after = stack.enter_context(SparseMemory(destination / 'record-0.memory'))
             if index:
                 verify_public_gles31(baseline, after, recipe)
@@ -1296,9 +1320,9 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
                     print(f"GDF1 acceptance cycle {cycles}, Linux diagnostic POP verified.", flush=True)
             if not index:
                 ack = phase.phase_response(cleanup, command=command, context=recipe['context'], index=0)
-                require(cleanup['publications'] == 3, 'expected both images and SSBO to be published')
+                require(cleanup['publications'] == (1 if indirect else 3), 'wrong recovery publication count')
                 cleaned = stack.enter_context(SparseMemory(destination / 'cleanup.memory'))
-                originals.verify(cleaned, 0, 0, command)
+                originals.verify(cleaned, 0, opcode, command)
                 atomic(local / 'PHASE_RESPONSE', ack)
             else:
                 checked_cleanup(cleanup)
@@ -1308,7 +1332,7 @@ def finish_image_recovery(session, bridge, running, timeout, observed, identitie
                     unchanged_inputs(path, digests)
                 atomic(local / 'FINAL_RESPONSE', b'OGCMOK01\x01\x00\x00\x00')
                 require(bridge.wait(timeout=timeout) == 0, 'source rejected recovered job')
-            print(f"Image recovery phase {index} passed in {result['serviceCycles']} service cycles.", flush=True)
+            print(f"Compute recovery phase {index} passed in {result['serviceCycles']} service cycles.", flush=True)
 
 
 def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire, executor, identities, *, prepare,
@@ -1325,16 +1349,18 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
         with (session / 'bridge.log').open('x') as bridge_log, (session / 'execution.log').open('x') as execution_log:
             bridge = subprocess.Popen(argv, stdout=bridge_log, stderr=subprocess.STDOUT, start_new_session=True)
             wait_file(session / 'READY', bridge, None, timeout)
-            if public_bridge and mode.endswith(IMAGE_RECOVERY_MODES):
+            if public_bridge and mode.endswith((*IMAGE_RECOVERY_MODES, INDIRECT_RECOVERY)):
                 (session / 'retry').mkdir()
                 walk = next((level for suffix, level in WALK_RECOVERY.items() if mode.endswith(suffix)), None)
-                history = bool(walk) or mode.endswith(GDF_RECOVERY_MODES)
-                replay = '--active-gles-image-gdf-recovery' if history else '--active-gles-image-recovery'
+                indirect = mode.endswith(INDIRECT_RECOVERY)
+                history = indirect or bool(walk) or mode.endswith(GDF_RECOVERY_MODES)
+                replay = ('--active-gles-indirect-recovery' if indirect else
+                          '--active-gles-image-gdf-recovery' if history else '--active-gles-image-recovery')
                 running = subprocess.Popen([executor, replay, session / 'results', session],
                     env=dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout)),
                     stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
-                finish_image_recovery(session, bridge, running, timeout, observed, identities,
-                                      fetch=mode.endswith('-image-fetch-recovery'), history=history, walk=walk)
+                finish_compute_recovery(session, bridge, running, timeout, observed, identities,
+                                      fetch=mode.endswith('-image-fetch-recovery'), history=history, walk=walk, indirect=indirect)
                 return
             if prepare:
                 build = directory / 'build'
@@ -1519,7 +1545,7 @@ def main():
     cases.add_argument('--public-gles31-runtime-gather-preflight', dest='gles_preflight', action='store_const',
                        const='--gles31-runtime-gather',
                        help='submit runtime and independent gather offsets through default GLES 3.1')
-    for suffix in (*PUBLIC_IMAGE_MODES, INDIRECT_FAULT):
+    for suffix in (*PUBLIC_IMAGE_MODES, INDIRECT_FAULT, INDIRECT_RECOVERY):
         for tail, dest in (('-preflight', 'gles_preflight'), ('', 'public_gles_compute')):
             cases.add_argument('--public-gles32-compute' + suffix + tail, dest=dest, action='store_const',
                                const='--gles32-compute-textures' + suffix,
@@ -2596,6 +2622,7 @@ def main():
             '--gles31-compute-textures-image-bounds-y-mip2', '--gles32-compute-textures-image-bounds-y-mip2',
             '--gles31-compute-textures-image-bounds-y', '--gles32-compute-textures-image-bounds-y',
             '--gles31-compute-textures-image-bounds', '--gles32-compute-textures-image-bounds',
+            '--gles31-compute-textures-bounded-indirect-recovery', '--gles32-compute-textures-bounded-indirect-recovery',
             '--gles31-compute-textures-bounded-indirect-fault', '--gles32-compute-textures-bounded-indirect-fault',
             '--gles31-compute-textures-bounded', '--gles31-compute-textures-bounded-indirect',
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',

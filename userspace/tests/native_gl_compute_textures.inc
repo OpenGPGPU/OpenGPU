@@ -12,7 +12,7 @@ static struct {
     uint64_t history_cycles;
     char diagnostic[96];
     char retry_directory[4096];
-    GLuint image_mip, image_layer;
+    GLuint image_mip, image_layer, counts_buffer, uniform_buffer;
     bool image_atomics, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
@@ -409,7 +409,7 @@ struct compute_launch_diagnostics {
 static void check_launch_failure_state(void)
 {
     if (public_compute.read_fault) {
-        assert((public_compute.recovery ? public_compute.publications == 7 && public_compute.released == 1 &&
+        assert((public_compute.recovery ? public_compute.publications == (public_compute.indirect ? 4u : 7u) && public_compute.released == 1 &&
                 !rendered_compute.context : public_compute.publication_blocked && rendered_compute.context));
         assert(rendered_compute.syncobj &&
                (int)sync_status[rendered_compute.syncobj] == -EIO);
@@ -449,7 +449,11 @@ static void check_recovery_bindings(GLuint program, const GLuint images[2], GLui
     assert(indexed);
     gl_require_integer(GL_CURRENT_PROGRAM, program);
     GLint name = 0;
-    for (unsigned unit = 0; unit < 2; ++unit) {
+    if (public_compute.indirect) {
+        gl_require_integer(GL_DISPATCH_INDIRECT_BUFFER_BINDING, public_compute.counts_buffer);
+        indexed(GL_UNIFORM_BUFFER_BINDING, 5, &name);
+        assert(glGetError() == GL_NO_ERROR && (GLuint)name == public_compute.uniform_buffer);
+    } else for (unsigned unit = 0; unit < 2; ++unit) {
         indexed(GL_IMAGE_BINDING_NAME, unit, &name);
         assert(glGetError() == GL_NO_ERROR && (GLuint)name == images[unit]);
     }
@@ -526,12 +530,11 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
                        GL_DEBUG_SEVERITY_NOTIFICATION, -1, "marker");
             gl_require_integer(GL_DEBUG_LOGGED_MESSAGES, capacity - 1);
         }
-        if (public_compute.indirect) {
-            const PFNGLDISPATCHCOMPUTEINDIRECTPROC indirect =
-                (PFNGLDISPATCHCOMPUTEINDIRECTPROC)_glapi_get_proc_address("glDispatchComputeIndirect");
-            assert(indirect && !public_compute.recovery);
-            indirect(4092);
-        } else dispatch(2, 1, 1);
+        const PFNGLDISPATCHCOMPUTEINDIRECTPROC indirect = public_compute.indirect ?
+            (PFNGLDISPATCHCOMPUTEINDIRECTPROC)_glapi_get_proc_address("glDispatchComputeIndirect") : NULL;
+        assert(indirect || dispatch);
+        if (indirect) indirect(4092);
+        else dispatch(2, 1, 1);
         assert(glGetError() == GL_NO_ERROR && seen.count == callbacks);
         if (public_compute.log_recovery) {
             check_launch_failure_state();
@@ -558,7 +561,8 @@ static void check_compute_launch_debug(PFNGLDISPATCHCOMPUTEPROC dispatch, GLuint
             public_compute.directory = public_compute.retry_directory;
             rendered_compute.syncobj = 0;
             public_compute.read_fault = false;
-            dispatch(2, 1, 1);
+            if (indirect) indirect(4092);
+            else dispatch(2, 1, 1);
             check_recovery_bindings(program, images, output);
             assert(glGetError() == GL_NO_ERROR && seen.count == callbacks && rendered_compute.syncobj &&
                    rendered_compute.syncobj != failed && (int)sync_status[failed] == -EIO);
@@ -889,6 +893,7 @@ static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
         glBufferData(GL_UNIFORM_BUFFER, 256 + sizeof(seed), NULL, GL_STATIC_DRAW);
         glBufferSubData(GL_UNIFORM_BUFFER, 256, sizeof(seed), seed);
         glBindBufferRange(GL_UNIFORM_BUFFER, 5, block, 256, 4);
+        public_compute.uniform_buffer = block;
         assert(glGetError() == GL_NO_ERROR);
     }
 
@@ -963,6 +968,7 @@ static GLuint dispatch_compute_textures(GLuint *counter, GLuint initial[16])
         counts[1023] = counts[1024] = counts[1025] = 1;
         glGenBuffers(1, &buffer);
         glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, buffer);
+        public_compute.counts_buffer = buffer;
         glBufferData(GL_DISPATCH_INDIRECT_BUFFER, sizeof(counts), counts, GL_STATIC_DRAW);
         const PFNGLDISPATCHCOMPUTEINDIRECTPROC dispatch_indirect =
             (PFNGLDISPATCHCOMPUTEINDIRECTPROC)_glapi_get_proc_address("glDispatchComputeIndirect");
@@ -1148,8 +1154,8 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         native_compute_job_finish(rendered_compute.host, directory, public_compute.indirect);
     assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
     native_kernel_profile_destroy(profile);
-    puts(public_compute.es32 ? "GLES 3.2 image atomics completed with observed context cleanup." :
-         public_compute.indirect ? "Default GLES 3.1 glDispatchComputeIndirect completed with observed context cleanup." :
+    puts(public_compute.indirect ? "GLES glDispatchComputeIndirect completed with observed context cleanup." :
+         public_compute.es32 ? "GLES 3.2 image atomics completed with observed context cleanup." :
          "Default GLES 3.1 glDispatchCompute completed with observed context cleanup.");
     return 0;
 }

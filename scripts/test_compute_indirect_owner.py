@@ -109,22 +109,22 @@ class TransportTests(unittest.TestCase):
                 public_fetch_fault_plan(dict(recipe, codeBytes=size), source)
 
     def test_image_retry_preserves_binding_order_handles_and_code(self):
-        from compute_checked_gather_source import image_recovery_identity
+        from compute_checked_gather_source import compute_recovery_identity
         blobs = tuple((n, n * 4096, bytes(4096)) for n in range(1, 4))
         source = Originals(originals(objects=blobs))
         recipe = dict(inputHandle=1, inputPhysical=4096, gather=dict(physical=8192),
                       outputPhysical=12288, codePhysical=16384, codeBytes=4)
         memory = Memory({16384: b'code', 20480: b'code', 24576: b'edit'})
-        expected = image_recovery_identity(memory, recipe, source)
-        self.assertEqual(expected, image_recovery_identity(memory, dict(recipe, codePhysical=20480), source))
-        self.assertNotEqual(expected, image_recovery_identity(memory, dict(recipe, codePhysical=24576), source))
+        expected = compute_recovery_identity(memory, recipe, source)
+        self.assertEqual(expected, compute_recovery_identity(memory, dict(recipe, codePhysical=20480), source))
+        self.assertNotEqual(expected, compute_recovery_identity(memory, dict(recipe, codePhysical=24576), source))
         swapped = dict(recipe, gather=dict(physical=12288), outputPhysical=8192)
-        self.assertNotEqual(expected, image_recovery_identity(memory, swapped, source))
+        self.assertNotEqual(expected, compute_recovery_identity(memory, swapped, source))
         rebound = Originals(originals(objects=blobs[:2] + ((4, 12288, bytes(4096)),)))
-        self.assertNotEqual(expected, image_recovery_identity(memory, recipe, rebound))
+        self.assertNotEqual(expected, compute_recovery_identity(memory, recipe, rebound))
         for change in (dict(inputHandle=2), dict(outputPhysical=8192), dict(outputPhysical=65536)):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                image_recovery_identity(memory, dict(recipe, **change), source)
+                compute_recovery_identity(memory, dict(recipe, **change), source)
 
     def test_publication_requires_exact_returned_objects_and_data(self):
         initial = Originals(originals(opcode=0, epoch=0, objects=((1, 0x1000, bytes(4096)),)))

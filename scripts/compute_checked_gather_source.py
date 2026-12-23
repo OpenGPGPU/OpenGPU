@@ -424,14 +424,18 @@ def check_indirect_counts(memory, context, args, writable, registers):
                 for offset in (4092, 4103)), 'indirect dispatch and kernarg must share the private counts')
 
 
-def image_recovery_identity(memory, recipe, originals):
-    """Match ordered public image and SSBO allocations, allowing fresh private shader storage."""
+def compute_recovery_identity(memory, recipe, originals, counts=None):
+    """Keep original public allocations and code, allowing fresh private storage."""
     addresses = (recipe['inputPhysical'], recipe['gather']['physical'], recipe['outputPhysical'])
+    if counts is not None:
+        addresses += (counts['source'],)
     by_address = {obj.physical: (handle, obj.extent) for handle, obj in originals.objects.items()}
-    require(len(set(addresses)) == 3 and all(address in by_address for address in addresses),
+    require(len(set(addresses)) == len(addresses) and all(address in by_address for address in addresses),
             'missing or aliased original recovery binding')
     bindings = tuple(by_address[address] for address in addresses)
-    require(bindings[0][0] == recipe['inputHandle'], 'first image handle differs from source')
+    require(bindings[0][0] == recipe['inputHandle'], 'first input handle differs from source')
+    if counts is not None:
+        require(bindings[-1][0] == counts['handle'], 'count buffer handle differs from source')
     return bindings, memory.read(recipe['codePhysical'], recipe['codeBytes'])
 
 
