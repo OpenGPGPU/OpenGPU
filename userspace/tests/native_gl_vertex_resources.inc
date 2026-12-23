@@ -898,12 +898,17 @@ int main(int argc, char **argv)
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-geometry-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, JOINT_CONTINUE_NORMAL);
-    if (argc == 5 && !strcmp(argv[1], "--gles32-reset-draw"))
-        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_CANCEL);
-    if (argc == 5 && !strcmp(argv[1], "--gles32-timeout-draw"))
-        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_TIMEOUT);
-    if (argc == 5 && !strcmp(argv[1], "--gles32-scheduler-timeout-draw"))
-        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_SCHEDULER);
+    if (argc == 5 || (argc == 6 && !strcmp(argv[5], "--shared-reset-peer"))) {
+        public_geometry_shared_peer = argc == 6;
+        if (!strcmp(argv[1], "--gles32-reset-draw"))
+            return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_CANCEL);
+        if (!strcmp(argv[1], "--gles32-timeout-draw"))
+            return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_TIMEOUT);
+        if (!strcmp(argv[1], "--gles32-scheduler-timeout-draw"))
+            return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_SCHEDULER);
+        if (public_geometry_shared_peer)
+            return 1;
+    }
     if (argc == 5 && !strcmp(argv[1], "--gles32-ubo-fault-draw")) {
         public_geometry_uniforms = JOINT_RANGE;
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_UBO_FAULT);
