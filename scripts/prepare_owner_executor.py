@@ -203,6 +203,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-shared-binding.patch',
     'scripts/patches/mesa-22.3.6-clipped-readback.patch',
     'scripts/patches/mesa-22.3.6-compute-diagnostic.patch',
+    'scripts/patches/mesa-22.3.6-patch-diagnostic.patch',
     'scripts/patches/mesa-22.3.6-object-label.patch',
     'scripts/patches/mesa-22.3.6-lost-dispatch.patch',
     'scripts/patches/mesa-22.3.6-glthread-reset.patch',

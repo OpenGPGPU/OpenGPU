@@ -1,0 +1,31 @@
+--- a/src/mesa/main/debug_output.c
++++ b/src/mesa/main/debug_output.c
+@@ -736,13 +736,22 @@
+       unreachable("invalid debug type");
+    }
+-   /* OpenGPU reports launch rejection inline. Only consult GL objects on
+-    * the submitting thread. Copy the label into the message before a
+-    * callback can change the binding or the log outlives the program.
++   /* The current context owns the inline diagnostic. Snapshot the label
++    * before a callback can rebind or rename the program.
+     */
+    if (ptype == UTIL_DEBUG_TYPE_ERROR &&
+-       !strcmp(fmt, "opengpu: compute launch rejected (%s)") &&
+        _mesa_get_current_context() == ctx && ctx->_Shader) {
+-      const struct gl_shader_program *program =
+-         ctx->_Shader->ReferencedPrograms[MESA_SHADER_COMPUTE];
++      const struct gl_shader_program *program = NULL;
++      if (!strcmp(fmt, "opengpu: compute launch rejected (%s)")) {
++         program = ctx->_Shader->ReferencedPrograms[MESA_SHADER_COMPUTE];
++      } else if (!strcmp(fmt, "opengpu: joint PATCHES submission or retirement failed (%s)")) {
++         /* A draw-wide error cannot identify one of several programs. */
++         program = ctx->_Shader->ReferencedPrograms[MESA_SHADER_VERTEX];
++         for (unsigned stage = MESA_SHADER_TESS_CTRL; program && stage <= MESA_SHADER_FRAGMENT; ++stage) {
++            const struct gl_shader_program *other =
++               ctx->_Shader->ReferencedPrograms[stage];
++            if (other && other != program)
++               program = NULL;
++         }
++      }
+       if (program) {
+          char reason[256];
