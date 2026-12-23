@@ -152,7 +152,11 @@ SOURCES = {
         "e2538450f4c0a656ce8783a32f3f2070efe1287f56b8c5a0c1106ee6aaa119d1",
     ),
 }
+ST_NIR_OBJECT = Path("src/mesa/state_tracker/st_glsl_to_nir.cpp")
+ST_NIR_LINKED_POSTIMAGE = "f843d4f86b11a7529549df2a8b11f2a27f16b8ffcff1a44f5393a539a89774bb"
+SEPARATE_OUTPUT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-separable-geometry-outputs.patch"
 PRIOR_POSTIMAGES = {
+    ST_NIR_OBJECT: (ST_NIR_LINKED_POSTIMAGE,),
     DEBUG_OBJECT: (COMPUTE_DEBUG_POSTIMAGE,),
     LOST_OBJECT: (DIRECT_LOST_POSTIMAGE,),
     VERSION_OBJECT: (VERSION_UNIFORM_POSTIMAGE, VERSION_VARYING_POSTIMAGE),
@@ -171,9 +175,9 @@ PRIOR_POSTIMAGES = {
                         *LEGACY_ROBUST_POSTIMAGES),
 }
 SINGLE_FILE_PATCHES = {
-    Path("src/mesa/state_tracker/st_glsl_to_nir.cpp"): (
+    ST_NIR_OBJECT: (
         "beefbd84f8e3d62beb487639bc8a7d1d7d9f6cb43f609a115da6fe870a78dbfa",
-        "f843d4f86b11a7529549df2a8b11f2a27f16b8ffcff1a44f5393a539a89774bb",
+        "a56bfb741f60c7a4aff9a63cd7de0a7397532c439ebdb5e4465a0a1e6a7f442e",
         ROOT / "scripts/patches/mesa-22.3.6-separable-patch-stages.patch"),
     VERSION_OBJECT: (VERSION_PREIMAGE, VERSION_POSTIMAGE, VERSION_PATCH),
     NTT_OBJECT: (NTT_PREIMAGE, NTT_POSTIMAGE, NTT_PATCH),
@@ -297,6 +301,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
     for patch in single_file_pending:
         apply_patch(target, patch.read_text())
+    if hashlib.sha256((target / ST_NIR_OBJECT).read_bytes()).hexdigest() == ST_NIR_LINKED_POSTIMAGE:
+        apply_patch(target, SEPARATE_OUTPUT_PATCH.read_text())
     if hashlib.sha256((target / DEBUG_OBJECT).read_bytes()).hexdigest() == COMPUTE_DEBUG_POSTIMAGE:
         apply_patch(target, DRAW_DEBUG_PATCH.read_text())
     if hashlib.sha256((target / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_UNIFORM_POSTIMAGE:

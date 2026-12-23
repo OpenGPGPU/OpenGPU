@@ -1,0 +1,16 @@
+--- a/src/mesa/state_tracker/st_glsl_to_nir.cpp
++++ b/src/mesa/state_tracker/st_glsl_to_nir.cpp
+@@ -581 +581,12 @@
+-   st_finalize_nir_before_variants(nir);
++   /* Keep explicit GS aggregates intact for the OpenGPU cross-program
++    * interface check. The separate FS still carries the declared type.
++    * GS has no vertex input locations to assign here.
++    */
++   if (nir->info.separate_shader && nir->info.stage == MESA_SHADER_GEOMETRY &&
++       !strcmp(screen->get_name(screen), "opengpu")) {
++      NIR_PASS_V(nir, nir_split_var_copies);
++      NIR_PASS_V(nir, nir_lower_var_copies);
++      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   } else {
++      st_finalize_nir_before_variants(nir);
++   }
