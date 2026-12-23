@@ -22,7 +22,7 @@
 #define CS_SYSTEMS 8u
 #define CS_TOKENS 4096u
 
-enum shared_expr_kind { EXPR_UNKNOWN, EXPR_CONSTANT, EXPR_LOCAL, EXPR_PEER, EXPR_BITS };
+enum shared_expr_kind { EXPR_UNKNOWN, EXPR_CONSTANT, EXPR_LOCAL, EXPR_PEER, EXPR_BITS, EXPR_DIGITS };
 struct shared_expr { unsigned kind, scale; uint32_t offset; };
 
 struct build {
@@ -368,6 +368,17 @@ static unsigned shared_items(const struct build *b)
     return total;
 }
 
+/* A contiguous interval of mixed-radix digits represents
+ * (id / low % (high / low)) * (low / scale). Both stride boundaries
+ * fit in eight bits because shared_items caps the product at 128. */
+static struct shared_expr digits(unsigned low, unsigned high, unsigned scale)
+{
+    return (struct shared_expr){EXPR_DIGITS, scale, low | (high << 8)};
+}
+
+static unsigned low_stride(struct shared_expr e) { return e.offset & 255; }
+static unsigned high_stride(struct shared_expr e) { return e.offset >> 8; }
+
 /* In power-of-two workgroups each coordinate occupies disjoint bits of
  * the linear invocation ID. EXPR_BITS denotes (id & offset) / scale.
  * Only complete, correctly aligned coverage gives an EXPR_LOCAL. */
@@ -377,9 +388,9 @@ static struct shared_expr local_coordinate(const struct build *b, unsigned axis)
     if (!items) return (struct shared_expr){0};
     if (n == 1) return (struct shared_expr){EXPR_CONSTANT, 0, 0};
     if (n == items) return (struct shared_expr){EXPR_LOCAL, 1, 0};
-    if (items & (items - 1)) return (struct shared_expr){0};
     unsigned stride = 1;
     for (unsigned i = 0; i < axis; ++i) stride *= b->p.fixed_block[i];
+    if (items & (items - 1)) return digits(stride, stride * n, stride);
     return (struct shared_expr){EXPR_BITS, stride, (n - 1) * stride};
 }
 
@@ -426,12 +437,22 @@ static struct shared_expr expression_op(unsigned op, struct shared_expr a,
     }
     if ((op == TGSI_OPCODE_UADD || op == TGSI_OPCODE_UMUL || op == TGSI_OPCODE_XOR) &&
         a.kind == EXPR_CONSTANT) { struct shared_expr tmp = a; a = z; z = tmp; }
-    if (a.kind == EXPR_BITS) {
+    if (a.kind == EXPR_BITS || a.kind == EXPR_DIGITS) {
+        if (op == TGSI_OPCODE_UADD && z.kind == EXPR_CONSTANT && !z.offset) return a;
         if (z.kind == EXPR_CONSTANT && (op == TGSI_OPCODE_SHL || op == TGSI_OPCODE_UMUL)) {
             const unsigned factor = op == TGSI_OPCODE_SHL ? 1u << (z.offset & 31) : z.offset;
             if (!factor || a.scale % factor) return unknown;
             a.scale /= factor;
             return a;
+        }
+        if (a.kind == EXPR_DIGITS) {
+            if (op != TGSI_OPCODE_UADD || z.kind != EXPR_DIGITS || a.scale != z.scale)
+                return unknown;
+            if (low_stride(a) > low_stride(z)) { struct shared_expr tmp = a; a = z; z = tmp; }
+            if (high_stride(a) != low_stride(z)) return unknown;
+            if (a.scale == 1 && low_stride(a) == 1 && high_stride(z) == items)
+                return (struct shared_expr){EXPR_LOCAL, 1, 0};
+            return digits(low_stride(a), high_stride(z), a.scale);
         }
         if (z.kind == EXPR_BITS && (op == TGSI_OPCODE_UADD || op == TGSI_OPCODE_OR) &&
             a.scale == z.scale && !(a.offset & z.offset)) {
@@ -458,7 +479,7 @@ static struct shared_expr expression_op(unsigned op, struct shared_expr a,
             a.scale = 4; a.offset *= 4; return a;
         }
     } else if (op == TGSI_OPCODE_XOR && a.kind == EXPR_LOCAL && !a.offset &&
-               lanes == 16 && items == 128 && z.offset == a.scale * lanes) {
+               lanes == 16 && items && !(items % (2 * lanes)) && z.offset == a.scale * lanes) {
         a.kind = EXPR_PEER; return a;
     }
     return unknown;
@@ -504,6 +525,22 @@ static struct opengpu_shared_range range_op(unsigned op,
 static void materialize(struct build *b, struct shared_expr e, unsigned to)
 {
     if (e.kind == EXPR_CONSTANT) { splat(b, to, e.offset); return; }
+    if (e.kind == EXPR_DIGITS) {
+        const unsigned low = low_stride(e), high = high_stride(e);
+        if (low > 1) {
+            scalar(b, low);
+            word(b, vec(0x20, 6, to, 10, 1));
+        } else copy(b, to, 1);
+        if (high < shared_items(b)) {
+            scalar(b, high / low);
+            word(b, vec(0x22, 6, to, 10, to));
+        }
+        if (low != e.scale) {
+            splat(b, 31, low / e.scale);
+            word(b, vec(0x25, 2, to, 31, to));
+        }
+        return;
+    }
     if (e.kind == EXPR_BITS) {
         splat(b, to, e.offset);
         word(b, vec(9, 0, to, to, 1));

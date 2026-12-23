@@ -1393,6 +1393,8 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
         return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-image-atomics") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-group-shared-mixed") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-group-shared-mixed") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-group-shared-xyz") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-group-shared-xyz") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-group-shared") ||
@@ -1442,10 +1444,11 @@ int main(int argc, char **argv)
             group += strlen("-image-group-");
             public_compute.shared_group = !strncmp(group, "shared", 6);
             if (public_compute.shared_group)
-                group = group[6] ? "xyz" : "x";
-            const bool mixed = !strcmp(group, "xyz");
+                group = group[6] ? group + 7 : "x";
+            const bool mixed = !strcmp(group, "mixed");
+            const bool xyz = mixed || !strcmp(group, "xyz");
             for (unsigned i = 0; i < 3; ++i)
-                public_compute.local[i] = mixed ? (i == 2 ? 8 : 4) : (*group == "xyz"[i] ? 128 : 1);
+                public_compute.local[i] = xyz ? (i == 2 ? 8 : mixed && i == 1 ? 3 : 4) : (*group == "xyz"[i] ? 128 : 1);
         }
         public_compute.log_recovery = strstr(argv[1], "-image-log-recovery") != NULL;
         public_compute.history = strstr(argv[1], "-image-gdf-recovery") != NULL;

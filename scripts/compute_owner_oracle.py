@@ -181,10 +181,10 @@ def union_retained_memory(previous, upload, retained):
     return b''.join(parts)
 
 
-def expected_shared(group, lane):
-    # ESSL: data[id+128*r]=0xa1000000+(group<<16)+id+128*r;
+def expected_shared(group, lane, items=128):
+    # ESSL: data[id+items*r]=0xa1000000+(group<<16)+id+items*r;
     # after converged barriers each warp reads the peer (id^16) stripe.
-    return sum(0xa1000000 + (group << 16) + (lane ^ 16) + 128 * r
+    return sum(0xa1000000 + (group << 16) + (lane ^ 16) + items * r
                for r in range(32)) & 0xffffffff
 
 

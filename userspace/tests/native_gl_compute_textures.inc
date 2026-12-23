@@ -25,6 +25,12 @@ static struct {
     bool owned[ARRAY_SIZE(bos)];
 } public_compute;
 
+static unsigned image_group_items(void)
+{
+    const GLuint *n = public_compute.local;
+    return n[0] * n[1] * n[2];
+}
+
 static void *public_compute_allocate(unsigned handle, uint64_t bytes)
 {
     void *storage = compute_host_original_allocate(rendered_compute.host, handle, bytes);
@@ -140,10 +146,10 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (!public_compute.single_plane && (volume || cube || array)) &&
                    v->offset == (public_compute.image_mip ? (volume ? 1024 : 512) : 0) &&
-                   v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == (full ? 512 : 64) &&
+                   v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == (full ? 4 * image_group_items() : 64) &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
                    v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
-                   v->width == (full ? 128 : cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
+                   v->width == (full ? image_group_items() : cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
                    v->height == (!cube && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&
                    v->image_format == v->storage_format &&
                    v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
@@ -590,7 +596,7 @@ static void full_shared_body(char *body, size_t capacity)
     size_t used = 0;
     for (unsigned pass = 0; pass < 2; ++pass) {
         for (unsigned stripe = 0; stripe < 32; ++stripe) {
-            const unsigned offset = stripe * 128;
+            const unsigned offset = stripe * image_group_items();
             const int n = pass ?
                 snprintf(body + used, capacity - used, "sum+=data[(i^16u)+%uu];\n", offset) :
                 snprintf(body + used, capacity - used, "data[i+%uu]=0xa1000000u+i+%uu;\n", offset, offset);
@@ -650,7 +656,9 @@ static GLuint dispatch_image_atomics(void)
         "float prior=imageAtomicExchange(valueImage,p,uintBitsToFloat(old));"
         "oldValues[i]=uvec2(old,floatBitsToUint(prior));}",
         version, public_compute.contended ? "true" : "false", local[0], local[1], local[2], type, type,
-        public_compute.shared_group ? "shared uint data[4096];" : "", index, body,
+        public_compute.shared_group ?
+            (image_group_items() == 96 ? "shared uint data[3072];" : "shared uint data[4096];") : "",
+        index, body,
         layered ? "ivec3" : "ivec2", coordinate,
         public_compute.shared_group ? "sum" : "contended ? (1u << i) : 1u");
     assert(length > 0 && (size_t)length < sizeof(source));
@@ -688,7 +696,7 @@ static GLuint dispatch_image_atomics(void)
     for (unsigned unit = 0; unit < 2; ++unit) {
         GLenum format = unit ? GL_R32F : GL_R32UI;
         GLuint bits[128];
-        for (unsigned i = 0; i < (full ? 128 : 8); ++i)
+        for (unsigned i = 0; i < (full ? image_group_items() : 8); ++i)
             bits[i] = image_atomic_seed(unit, i);
         glBindTexture(target, images[unit]);
         const GLenum red = unit ? GL_RED : GL_RED_INTEGER;
@@ -714,7 +722,7 @@ static GLuint dispatch_image_atomics(void)
             }
             glTexSubImage3D(target, public_compute.image_mip, 0, 0, 0, 2, 2, 2, red, data_type, bits);
         } else {
-            const GLsizei width = full ? 128 : public_compute.bounds_y ? 4 : 8;
+            const GLsizei width = full ? image_group_items() : public_compute.bounds_y ? 4 : 8;
             const GLsizei height = public_compute.bounds_y ? 2 : 1;
             storage(target, 1, format, width, height);
             glTexSubImage2D(target, 0, 0, 0, width, height, red, data_type, bits);
@@ -723,7 +731,7 @@ static GLuint dispatch_image_atomics(void)
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, full ? sizeof(initial) : 64, initial, GL_DYNAMIC_READ);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, full ? 8 * image_group_items() : 64, initial, GL_DYNAMIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
     assert(glGetError() == GL_NO_ERROR);
     if (public_compute.debug_retry || public_compute.read_fault)
@@ -995,10 +1003,10 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
         assert(map_buffer_range && unmap_buffer);
         GLuint words[16];
         const bool full = public_compute.local[0] != 0;
-        const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, full ? 1024 : sizeof(words), GL_MAP_READ_BIT);
+        const GLuint *mapped = map_buffer_range(GL_SHADER_STORAGE_BUFFER, 0, full ? 8 * image_group_items() : sizeof(words), GL_MAP_READ_BIT);
         assert(mapped && glGetError() == GL_NO_ERROR);
         if (full)
-            for (unsigned lane = 0; lane < 128; ++lane)
+            for (unsigned lane = 0; lane < image_group_items(); ++lane)
                 for (unsigned unit = 0; unit < 2; ++unit)
                     assert(mapped[2 * lane + unit] == image_atomic_seed(unit, lane));
         memcpy(words, mapped, sizeof(words));

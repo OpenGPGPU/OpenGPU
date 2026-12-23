@@ -38,6 +38,7 @@ INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
 IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, '-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
 IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1), '-image-group-shared-xyz': (4, 4, 8),
+                '-image-group-shared-mixed': (4, 3, 8),
                 '-image-group-x': (128, 1, 1), '-image-group-y': (1, 128, 1),
                 '-image-group-z': (1, 1, 128), '-image-group-xyz': (4, 4, 8)}
 PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
