@@ -787,10 +787,12 @@ separate fragment program. Mesa preserves
 the VS and TES successor hints for this OpenGPU pre-raster chain. Gallium
 reflects the separable stages and retains the joint compiler checks.
 For separately linked programs, Gallium checks explicit locations,
-base types and widths for 32-bit float, signed and unsigned scalar or
-vector interfaces. Implicit location assignment, arrays, matrices,
-component packing and mixed separable and nonseparable stages are
-outside this path.
+base types and vector widths for 32-bit float, signed and unsigned
+interfaces. Matrix columns and one-dimensional array elements occupy
+consecutive locations. Mesa preserves the geometry output shape so
+Gallium can compare column count, array length and offset at each
+location. Implicit locations, nested arrays, structures, component
+packing and mixed separable and nonseparable stages are outside this path.
 
 GLES 3.2 reported the expected program for each of the five pipeline
 stages with GL_CURRENT_PROGRAM zero. Both administrative cancellation
@@ -806,12 +808,19 @@ swapped red and green before writing all four targets. Both submissions
 used exactly the four components at slot 2. The dual-CU retry matched
 the expected red samples and guards. The interface helper rejected a
 missing slot, signedness mismatch and width mismatch in host checks.
-Only the flat unsigned vector was exercised across programs on RTL.
+The array and matrix cases passed flat `uvec2[2]` and `mat2` respectively.
+Both used only the first two components of locations 2 and 3 on both
+submissions. The fragment shader reversed each pair to produce the
+expected red samples across four targets after the vertex fault.
+Host checks rejected a `vec2[2]` versus `mat2` mismatch in both directions,
+overlap and slot overflow. A seven-element array of two-column matrices
+fit alongside a matrix at slots 14 and 15. This capacity case did not
+run on RTL.
 
 ```sh
 run_patch_check() {
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
-    --resource-bounds --timeout 1200 "$@"
+    --resource-bounds --timeout 1800 "$@"
 }
 run_patch_check --public-gles32-reset-draw &&
 run_patch_check --public-gles32-timeout-draw --concurrent-reset-peer &&
@@ -820,6 +829,8 @@ run_patch_check --public-gles32-scheduler-timeout-draw --queued-reset-peer &&
 run_patch_check --public-gles32-reset-draw --separate-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --separate-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --varying-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --array-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --matrix-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
 
