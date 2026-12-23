@@ -783,11 +783,14 @@ program number, then both counters returned to zero. Reset polling and
 cleanup passed. These cases use one linked graphics program.
 
 The split-program cases linked VS, TCS, TES and GS together and bound a
-separate fragment program with no user varying inputs. Mesa preserves
+separate fragment program. Mesa preserves
 the VS and TES successor hints for this OpenGPU pre-raster chain. Gallium
 reflects the separable stages and retains the joint compiler checks.
-Mixed separable and nonseparable stages and separable fragment inputs
-requiring cross-program varying assignment remain unsupported.
+For separately linked programs, Gallium checks explicit locations,
+base types and widths for 32-bit float, signed and unsigned scalar or
+vector interfaces. Implicit location assignment, arrays, matrices,
+component packing and mixed separable and nonseparable stages are
+outside this path.
 
 GLES 3.2 reported the expected program for each of the five pipeline
 stages with GL_CURRENT_PROGRAM zero. Both administrative cancellation
@@ -796,6 +799,14 @@ program number or either label. The vertex case retained the pipeline
 across EIO and successfully redrew on fresh targets without reset. The
 four multisample attachments and guards passed the same checks as the
 [vertex fault control](#scheduler-timeout-and-recoverable-vertex-fault).
+
+The varying case used different GS and FS variable names at location 2.
+The GS emitted a flat green unsigned vector at each vertex. The FS
+swapped red and green before writing all four targets. Both submissions
+used exactly the four components at slot 2. The dual-CU retry matched
+the expected red samples and guards. The interface helper rejected a
+missing slot, signedness mismatch and width mismatch in host checks.
+Only the flat unsigned vector was exercised across programs on RTL.
 
 ```sh
 run_patch_check() {
@@ -808,6 +819,7 @@ run_patch_check --public-gles32-reset-draw --queued-reset-peer &&
 run_patch_check --public-gles32-scheduler-timeout-draw --queued-reset-peer &&
 run_patch_check --public-gles32-reset-draw --separate-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --separate-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --varying-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
 
