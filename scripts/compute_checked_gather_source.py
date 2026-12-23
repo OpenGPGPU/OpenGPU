@@ -786,7 +786,10 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         value = description['gather']['physical']
         if description.get('imageMip'):
             # 2D skips eight and four rows. Layered mip 0 has four rows per plane.
-            skip = 64 * {0: 12, 1: 8, 3: 16}[description['imageTarget']]
+            rows = {(0, 2): 12, (1, 1): 8, (3, 1): 16}
+            key = description['imageTarget'], description['imageMip']
+            require(key in rows, 'unexpected image target and mip')
+            skip = 64 * rows[key]
             counter += skip
             value += skip
         if description.get('imagePlane'):
