@@ -496,12 +496,16 @@ def public_walk_fault_plan(memory, recipe, originals, registers, level):
 
 def public_fetch_fault_plan(recipe, originals):
     """Target one executable line after public_gles31_ready checks the captured PC translation."""
+    return fetch_line_plan(recipe, (obj.extent for obj in originals.objects.values()))
+
+
+def fetch_line_plan(recipe, excluded):
+    """Select the validated entry PC line and reject data aliases."""
     first = uint(recipe['codePhysical'])
     size = uint(recipe['codeBytes'])
     require(first and first % 64 == 0 and first + size <= 1 << 32 and
             64 <= size <= 4096 and size % 4 == 0, 'invalid compute instruction fault range')
-    for obj in originals.objects.values():
-        start, end = obj.extent
+    for start, end in excluded:
         require(first + size <= start or end <= first, 'executable overlaps original GLES storage')
     return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
 
@@ -658,6 +662,8 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
                 sum((w & 0xfff0707f) == 0x02006007 for w in program) == 32,
                 'expected full shared stripes and both converged barriers')
     if image_atomics:
+        if description.get('fetchWatchdog'):
+            fetch_line_plan(description, writable)
         public_image_atomics_ready(memory, description, registers, writable, words)
         return command
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}
