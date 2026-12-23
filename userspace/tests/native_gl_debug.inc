@@ -698,6 +698,58 @@ static void require_es2_fallback(struct st_manager *manager, const struct st_con
     gl_require_integer(GL_MINOR_VERSION, 2);
 }
 
+static bool (*original_format_support)(struct pipe_screen *, enum pipe_format,
+                                       enum pipe_texture_target, unsigned, unsigned, unsigned);
+
+static bool limit_framebuffer_samples(struct pipe_screen *screen, enum pipe_format format,
+                                      enum pipe_texture_target target, unsigned samples,
+                                      unsigned storage_samples, unsigned bindings)
+{
+    return samples < 4 && storage_samples < 4 &&
+           original_format_support(screen, format, target, samples, storage_samples, bindings);
+}
+
+static void check_framebuffer_limits(struct st_manager *manager, const struct st_context_attribs *request,
+                                     struct st_context_iface *original)
+{
+    struct pipe_screen *screen = manager->screen;
+    original_screen_param = screen->get_param;
+    limited_es32_cap = PIPE_CAP_MAX_TEXTURE_2D_SIZE;
+    limited_es32_value = 2047;
+    screen->get_param = limit_es32_cap;
+    require_es2_fallback(manager, request, original);
+    screen->get_param = original_screen_param;
+    original_screen_param = NULL;
+
+    original_format_support = screen->is_format_supported;
+    screen->is_format_supported = limit_framebuffer_samples;
+    require_es2_fallback(manager, request, original);
+    screen->is_format_supported = original_format_support;
+    original_format_support = NULL;
+
+    gl_require_integer(GL_MAX_RENDERBUFFER_SIZE, 2048);
+    gl_require_integer(GL_MAX_SAMPLES, 4);
+    GLint dims[2], viewport[4], scissor[4], actual[4];
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, dims);
+    assert(dims[0] == 2048 && dims[1] == 2048);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetIntegerv(GL_SCISSOR_BOX, scissor);
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        GLint box[] = {-1, -2, 1, 1};
+        box[2 + axis] = 2049;
+        glViewport(box[0], box[1], box[2], box[3]);
+        glScissor(box[0], box[1], box[2], box[3]);
+        glGetIntegerv(GL_SCISSOR_BOX, actual);
+        assert(!memcmp(actual, box, sizeof(box)));
+        box[2 + axis] = 2048;
+        glGetIntegerv(GL_VIEWPORT, actual);
+        assert(!memcmp(actual, box, sizeof(box)) && glGetError() == GL_NO_ERROR);
+    }
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+    assert(glGetError() == GL_NO_ERROR);
+}
+
 static void check_varying_limits(struct st_manager *manager, const struct st_context_attribs *request,
                                  struct st_context_iface *original)
 {
@@ -1181,6 +1233,7 @@ static int public_resource_bounds_preflight(const char *path)
         check_default_es32_version();
         if (!i) {
             check_shared_debug_state(&manager, &automatic, ctx);
+            check_framebuffer_limits(&manager, &attrs, ctx);
             check_varying_limits(&manager, &attrs, ctx);
             check_default_uniform_limits(&manager, &attrs, ctx);
             check_uniform_block_limits(&manager, &attrs, ctx);
