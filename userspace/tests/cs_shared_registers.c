@@ -96,7 +96,7 @@ static void check_coordinates(const struct opengpu_cs_shared *shared, unsigned h
         assert(values[256+i]==i/(4*height) && values[384+i]==i);
         assert(values[512+i]==4*i && values[640+i]==16*i);
     }
-    b.p.fixed_block[2]=9;assert(!shared_items(&b));
+    b.p.fixed_block[2]=128/(4*height)+1;assert(!shared_items(&b));
     b.p.fixed_block[2]=UINT32_MAX;assert(!shared_items(&b));
     b.p.fixed_block[2]=0;assert(!shared_items(&b));
     const struct shared_expr mask={EXPR_CONSTANT,0,16}, id={EXPR_LOCAL,1,0};
