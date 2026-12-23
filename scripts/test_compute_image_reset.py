@@ -125,6 +125,19 @@ class ResetContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_cancelled_memory(original, cancelled, description, 'write')
 
+    def test_watchdog_preserves_enabled_irq_until_busy(self):
+        for irq in (1, 3):
+            held = dict(observation('held', 'read'), irq=irq, irqAsserted=irq == 3)
+            busy = dict(observation('busy', 'read'), irq=irq, irqAsserted=irq == 3)
+            self.assertEqual(reset_receipt_bytes(busy, 'busy', 'read', held, watchdog=True),
+                             b'OGCRB001' + struct.pack('<6I', 4, 0, 40, irq, irq == 3, 0))
+            with self.assertRaises(ValueError):
+                reset_receipt_bytes(busy, 'busy', 'read', held)
+            for bad in (dict(irq=irq ^ 2, irqAsserted=irq != 3), dict(irqAsserted=irq != 3),
+                        dict(irq=irq & 2, irqAsserted=False), dict(externalDrained=True)):
+                with self.subTest(irq=irq, bad=bad), self.assertRaises(ValueError):
+                    reset_receipt_bytes(dict(busy, **bad), 'busy', 'read', held, watchdog=True)
+
     def test_busy_ready_reports_queue_capacity_and_never_authorizes_drain(self):
         held=observation('held','write')
         for status in (40,41):
