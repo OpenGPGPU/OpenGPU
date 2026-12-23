@@ -87,6 +87,20 @@ published robust-access flag to `GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT`. Unknown
 internal values map to the unknown-reset status. The kernel-free C test runs
 in `scripts/test_driver.py` (`context_robustness: PASS`).
 
+## Private compute reset attribution
+
+A Gallium context can submit through separate graphics and compute VMs.
+When the primary reports an innocent reset, Gallium checks whether its
+private compute VM was guilty. The VMs retain distinct fault owner cookies.
+For reset notification contexts, Gallium caches the first pending cause
+before a new compute VM submits and after draining a retiring VM, while its
+ID is still live. The next status query consumes that cause once.
+
+Run `OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_compute.py`
+on Linux. The callback test models reset replies for live compute, shader
+unbind and delayed completion after a failed wait. It also checks innocent
+and unknown replies. This test does not inject a hardware watchdog reset.
+
 ## Linux reset transport and context ownership
 
 The Linux unified-command watchdog and abort paths signal the failed fences,

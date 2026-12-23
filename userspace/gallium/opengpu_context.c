@@ -197,6 +197,8 @@ struct opengpu_context {
     struct pipe_opengpu_context *gpu;
     /* A separate kernel context avoids shader/texture slot aliasing with draws. */
     struct pipe_opengpu_context *cs_gpu;
+    bool notify_reset;
+    enum pipe_reset_status pending_reset;
     bool robust_access;
     bool cs_buffer_bounds;
     bool cs_texel_fetch_bounds;
@@ -343,12 +345,27 @@ static int64_t opengpu_fence_timeout_ms(void)
 
 static enum pipe_reset_status get_device_reset_status(struct pipe_context *pipe)
 {
-    switch (pipe_opengpu_context_reset_status(octx(pipe)->gpu)) {
+    struct opengpu_context *ctx = octx(pipe);
+    if (ctx->pending_reset != PIPE_NO_RESET) {
+        enum pipe_reset_status status = ctx->pending_reset;
+        ctx->pending_reset = PIPE_NO_RESET;
+        return status;
+    }
+    switch (pipe_opengpu_context_reset_status(ctx->gpu)) {
     case OPENGPU_CONTEXT_RESET_NONE:
         return PIPE_NO_RESET;
     case OPENGPU_CONTEXT_RESET_GUILTY:
         return PIPE_GUILTY_CONTEXT_RESET;
     case OPENGPU_CONTEXT_RESET_INNOCENT:
+        /* Both VMs receive the same reset. Only consume the private
+         * notification after the primary has observed that event. */
+        if (ctx->cs_gpu) {
+            int status = pipe_opengpu_context_reset_status(ctx->cs_gpu);
+            if (status == OPENGPU_CONTEXT_RESET_GUILTY)
+                return PIPE_GUILTY_CONTEXT_RESET;
+            if (status < 0)
+                return PIPE_UNKNOWN_CONTEXT_RESET;
+        }
         return PIPE_INNOCENT_CONTEXT_RESET;
     default:
         return PIPE_UNKNOWN_CONTEXT_RESET;
@@ -8644,9 +8661,27 @@ static void memory_barrier(struct pipe_context *pipe, unsigned flags)
     }
 }
 
+static void cache_reset_status(struct opengpu_context *ctx)
+{
+    if (ctx->notify_reset && ctx->pending_reset == PIPE_NO_RESET) {
+        int saved = errno;
+        ctx->pending_reset = get_device_reset_status(&ctx->base);
+        errno = saved;
+    }
+}
+
 static void compute_reset(struct opengpu_context *ctx)
 {
     int saved = errno;
+    if (ctx->cs_gpu && ctx->notify_reset && ctx->pending_reset == PIPE_NO_RESET) {
+        /* A timed-out wait can leave a live producer. Resolve attribution
+         * only after its fence signals and before losing the private ID. */
+        if (pipe_opengpu_context_drain_compute(ctx->cs_gpu)) {
+            errno = saved;
+            return;
+        }
+        cache_reset_status(ctx);
+    }
     if (!pipe_opengpu_context_destroy_checked(ctx->cs_gpu))
         ctx->cs_gpu = NULL;
     errno = saved;
@@ -9130,6 +9165,8 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
     if (!ctx->cs_gpu) {
         ctx->cs_gpu = pipe_opengpu_context_create(screen);
         if (!ctx->cs_gpu) goto fail;
+        /* Preserve an earlier primary reset before this new VM can fault. */
+        cache_reset_status(ctx);
         if (ctx->cs_texel_fetch_bounds && pipe_opengpu_set_compute_texel_fetch_bounds(ctx->cs_gpu, 1))
             goto reset;
         if (ctx->cs_buffer_bounds && pipe_opengpu_set_compute_buffer_bounds(ctx->cs_gpu, 1))
@@ -9263,6 +9300,8 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     if (!ctx)
         return NULL;
     ctx->base.screen = screen;
+    ctx->notify_reset = (flags & PIPE_CONTEXT_LOSE_CONTEXT_ON_RESET) &&
+                        pipe_opengpu_screen_reset_status(opengpu_screen_gpu(screen));
     if (flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) {
         if (opengpu_pipe_set_compute_buffer_bounds(&ctx->base, 1) ||
             opengpu_pipe_set_compute_texel_fetch_bounds(&ctx->base, 1) ||

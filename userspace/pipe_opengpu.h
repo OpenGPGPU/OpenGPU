@@ -96,6 +96,7 @@ void pipe_opengpu_context_destroy(struct pipe_opengpu_context *ctx);
 /* Failure retains the poisoned context, original failed-wait fence and BO refs.
  * Keep this pointer for explicit cleanup after safe signal/publication; a
  * successful namespace deletion alone never proves hardware retirement. */
+int pipe_opengpu_context_drain_compute(struct pipe_opengpu_context *ctx);
 int pipe_opengpu_context_destroy_checked(struct pipe_opengpu_context *ctx);
 
 struct pipe_opengpu_resource *pipe_opengpu_resource_create(
