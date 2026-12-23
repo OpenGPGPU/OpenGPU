@@ -10,7 +10,8 @@ static struct {
     unsigned rejected, released, publications;
     bool recovery, log_recovery, history;
     char retry_directory[4096];
-    bool image_atomics, image_mip, single_plane, bounds_y, contended, es32;
+    GLuint image_mip;
+    bool image_atomics, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
     bool border;
@@ -145,7 +146,7 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             const bool array = public_compute.layered_target == GL_TEXTURE_2D_ARRAY;
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (!public_compute.single_plane && (volume || cube || array)) &&
-                   v->offset == (public_compute.image_mip ? (volume ? 1024 : 512) : 0) &&
+                   v->offset == (public_compute.image_mip ? (volume ? 1024 : array ? 512 : 768) : 0) &&
                    v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == (full ? 4 * image_group_items() : 64) &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
                    v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
@@ -724,8 +725,21 @@ static GLuint dispatch_image_atomics(void)
         } else {
             const GLsizei width = full ? image_group_items() : public_compute.bounds_y ? 4 : 8;
             const GLsizei height = public_compute.bounds_y ? 2 : 1;
-            storage(target, 1, format, width, height);
-            glTexSubImage2D(target, 0, 0, 0, width, height, red, data_type, bits);
+            if (public_compute.image_mip) {
+                assert(public_compute.image_mip == 2 && width == 4 && height == 2);
+                storage(target, 4, format, 16, 8);
+                for (unsigned level = 0; level < 4; ++level) {
+                    if (level == public_compute.image_mip) continue;
+                    const unsigned w = 16u >> level, h = 8u >> level;
+                    GLuint guard[128];
+                    for (unsigned i = 0; i < w * h; ++i)
+                        guard[i] = (unit ? 0xbf000000u : 0x3f000000u) + 256 * level + i;
+                    glTexSubImage2D(target, level, 0, 0, w, h, red, data_type, guard);
+                }
+            } else {
+                storage(target, 1, format, width, height);
+            }
+            glTexSubImage2D(target, public_compute.image_mip, 0, 0, width, height, red, data_type, bits);
         }
         bind_image(unit, images[unit], public_compute.image_mip, layered, public_compute.single_plane, GL_READ_WRITE, format);
     }
