@@ -240,9 +240,8 @@ fence succeeded without another diagnostic or physical fault. Both
 retries took 17,124 service cycles and passed the independent memory
 check, public readback of all 16 words, IRQ retirement and final cleanup.
 This case uses one workgroup and CPU-initialized counts.
-The GLES 3.2 retry also passed the three public reset polls described
+Both versions also passed the three public reset polls described
 under [same-context compute recovery](#same-context-compute-recovery).
-The GLES 3.1 indirect case has not been rerun with those polls.
 
 ```sh
 python3 -B scripts/test_compute_indirect_owner.py
@@ -414,13 +413,16 @@ and the callback fired once across both submissions. Checks covered
 the R32UI add, R32F exchange, guard bytes, Mesa SSBO readback and final
 cleanup.
 
-For the image read failure, both versions requested lose-context-on-reset
-and checked the notification strategy. The core GLES 3.2 and KHR GLES 3.1
-reset queries each returned GL_NO_ERROR before submission, after the
-failed private context retired and after retry. Each call issued one
-reset ioctl on the original primary Linux fixture context. This distinguishes
-a recoverable EIO from a watchdog reset. The extra polls have not been
-qualified for the instruction-fetch variant.
+Both versions requested lose-context-on-reset and checked the notification
+strategy in eight recovery cases each. These covered image reads with
+synchronous and queued diagnostics, each with and without GDF1, instruction
+fetch, Sv32 root and leaf reads, and indirect counts. The core GLES 3.2
+and KHR GLES 3.1 reset queries returned GL_NO_ERROR before submission,
+after the failed private context retired and after retry. Each of the
+48 calls issued one reset ioctl on the original primary Linux fixture
+context. The failed fence retained EIO throughout the successful retry.
+The [watchdog cases](CONTEXT_ROBUSTNESS.md#live-compute-watchdog) check
+actual reset notification separately.
 
 The instruction-fetch variant uses the same application and changes
 only the AXI fault range. The controller translates the captured entry
@@ -434,10 +436,10 @@ reuse of the private context or RTL debug-message transport.
 ```sh
 python3 -B scripts/test_compute_indirect_owner.py
 for version in 31 32; do
-  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
-    "--public-gles${version}-compute-image-recovery" || exit
-  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
-    "--public-gles${version}-compute-image-fetch-recovery" || exit
+  for mode in image image-log image-gdf image-gdf-log image-fetch image-root image-leaf bounded-indirect; do
+    python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+      --timeout 1200 "--public-gles${version}-compute-${mode}-recovery" || exit
+  done
 done
 ```
 

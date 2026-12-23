@@ -785,6 +785,8 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 其余字节不变、超时围栏、同步调试回调和提交方单次 guilty 通知，各用 1,695 个服务周期。
 GLES 3.1/3.2 的[原上下文重试](DEBUG_MESSAGE_LOG.md#same-context-compute-recovery)覆盖首行图像数据读和着色器入口取指两种故障。回收失败作业的私有上下文后，
 保留设备内存、程序和绑定，验证新围栏成功、旧围栏保留错误及两幅图像和 SSBO 的结果。
+两个版本各八种计算恢复用例均在提交前、故障后和重试后查询复位状态。48 次公开查询
+均到达原 Linux 夹具主上下文并返回 GL_NO_ERROR，可恢复的 EIO 未触发复位通知。
 双 CU 在两个版本下均验证 [Sv32 根页表和叶页表读错误](DEBUG_MESSAGE_LOG.md#sv32-page-walk-read-failures)。
 失败派发无物理写入，Linux 通过实时 AXI 处理错误，原上下文重试通过。共享页表行的请求来源未细分。
 关闭回调时，[设备错误日志](DEBUG_MESSAGE_LOG.md#queued-device-error-across-retry)在最后一个空位接收 EIO，
