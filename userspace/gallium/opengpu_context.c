@@ -363,7 +363,8 @@ static enum pipe_reset_status get_device_reset_status(struct pipe_context *pipe)
             int status = pipe_opengpu_context_reset_status(ctx->cs_gpu);
             if (status == OPENGPU_CONTEXT_RESET_GUILTY)
                 return PIPE_GUILTY_CONTEXT_RESET;
-            if (status < 0)
+            /* An indeterminate private owner cannot establish innocence. */
+            if (status < 0 || status == OPENGPU_CONTEXT_RESET_UNKNOWN)
                 return PIPE_UNKNOWN_CONTEXT_RESET;
         }
         return PIPE_INNOCENT_CONTEXT_RESET;
