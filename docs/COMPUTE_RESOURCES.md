@@ -419,6 +419,40 @@ for version in 31 32; do
 done
 ```
 
+## Three-dimensional shared workgroups
+
+GLES 3.1 and 3.2 each dispatched one 4 × 4 × 8 workgroup using the
+same 16 KiB peer exchange. The shader indexed shared storage with
+`gl_LocalInvocationIndex`. After the second barrier it added
+`x + 256*y + 65536*z` from `gl_LocalInvocationID` to the peer sum.
+This makes swapping X and Y observable even when every linear slot
+is still written exactly once. Both runs passed in 40,384 service
+cycles on the dual-CU model. The 128 × 1 × 1 controls passed in
+39,304 cycles. The host oracle rejected transposed coordinates.
+
+Gallium now checks the product of the fixed dimensions before using
+it for shared bounds and initialization. For power-of-two dimensions
+it tracks disjoint bits of the local index through shifts and addition.
+Only a complete aligned index identifies a full stripe. Coordinates
+used separately as data remain available even when Mesa combines
+them with address calculations in one vector instruction. Linux
+sanitizer checks exercised overlapping source and destination registers,
+incomplete and overlapping bit ranges, and invalid local products.
+This qualification covers converged full warps. General multidimensional
+non-power-of-two indexing and divergent barriers remain outside it.
+
+```sh
+python3 -B scripts/test_compute_owner_oracle.py
+# In the pinned Linux environment
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_shared_own_stripe.py
+python3 -B scripts/test_gallium_compute_shared.py --build .artifacts/shared-cpu --sanitize
+# On the host using the resource model
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-group-shared-xyz" || exit
+done
+```
+
 ## Linux direct-compute workgroups
 
 The driver previously rejected local products above 32 even when GCR1 reported
