@@ -9301,8 +9301,12 @@ struct pipe_context *opengpu_pipe_context_create(struct pipe_screen *screen,
     if (!ctx)
         return NULL;
     ctx->base.screen = screen;
-    ctx->notify_reset = (flags & PIPE_CONTEXT_LOSE_CONTEXT_ON_RESET) &&
-                        pipe_opengpu_screen_reset_status(opengpu_screen_gpu(screen));
+    ctx->notify_reset = (flags & PIPE_CONTEXT_LOSE_CONTEXT_ON_RESET) != 0;
+    if (ctx->notify_reset && !pipe_opengpu_screen_reset_status(opengpu_screen_gpu(screen))) {
+        FREE(ctx);
+        errno = EOPNOTSUPP;
+        return NULL;
+    }
     if (flags & PIPE_CONTEXT_ROBUST_BUFFER_ACCESS) {
         if (opengpu_pipe_set_compute_buffer_bounds(&ctx->base, 1) ||
             opengpu_pipe_set_compute_texel_fetch_bounds(&ctx->base, 1) ||

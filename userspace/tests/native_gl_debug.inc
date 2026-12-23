@@ -171,12 +171,17 @@ static unsigned reset_queries, reset_peer_queries;
 static uint32_t reset_private_id, reset_private_host, reset_dispatch_owner;
 
 static bool omit_vertex_bounds;
+static unsigned reset_support_interrupts;
 
 static int public_reset_parameter(unsigned param, uint64_t *value)
 {
     if (omit_vertex_bounds && param == OPENGPU_PARAM_VERTEX_ATTRIBUTE_BOUNDS)
         return -EINVAL;
     if (param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
+        if (reset_support_interrupts) {
+            --reset_support_interrupts;
+            return -EINTR;
+        }
         return reset_host ? compute_host_query(reset_host, param, value) : -EINVAL;
     }
     const int result = sample_preflight_parameter(param, value);
@@ -1324,12 +1329,25 @@ static int public_reset_status_preflight(const char *path, bool es)
     native_parameter_query = public_reset_parameter;
     struct pipe_screen *screen = sample_preflight_screen();
     assert(!screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
+    struct st_manager legacy = {.screen = screen, .get_param = gl_manager_param};
+    const struct st_context_attribs notify_only = {
+        .profile = es ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT,
+        .major = es ? 2 : 1, .minor = 0,
+        .flags = ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED,
+    };
+    enum st_context_error unsupported = ST_CONTEXT_SUCCESS;
+    assert(!st_api_create_context(&legacy, &notify_only, &unsupported, NULL));
+    assert(unsupported == ST_CONTEXT_ERROR_BAD_FLAG);
+    struct pipe_context *ordinary = screen->context_create(screen, NULL, 0);
+    assert(ordinary && !ordinary->get_device_reset_status);
+    ordinary->destroy(ordinary);
     screen->destroy(screen);
 
     reset_host = compute_host_open_reset_preflight();
     assert(reset_host);
+    reset_support_interrupts = 2;
     screen = sample_preflight_screen();
-    assert(screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
+    assert(!reset_support_interrupts && screen->get_param(screen, PIPE_CAP_DEVICE_RESET_STATUS_QUERY));
     struct st_manager manager = {.screen = screen, .get_param = gl_manager_param,
                                  .set_background_context = reset_background_context};
     const bool capable = es && opengpu_has_vertex_attribute_bounds(pipe_opengpu_screen_fd(opengpu_screen_gpu(screen)));
