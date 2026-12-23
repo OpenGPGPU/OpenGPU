@@ -58,7 +58,9 @@ READPIX_POSTIMAGE = "2adbbe9b60b51a4cc55eef1c1b61f63444d43e7588bd905c75434ecf259
 READPIX_PATCH = ROOT / "scripts/patches/mesa-22.3.6-clipped-readback.patch"
 DEBUG_OBJECT = Path("src/mesa/main/debug_output.c")
 DEBUG_PREIMAGE = "a138a0a085a6971d297288ba5dfcc7eb8020256ba9105849a66f905ede3330a4"
-DEBUG_POSTIMAGE = "137ecb394b1f29323b8c048db723934ad7c85382c2e52ee90c73ee553196f291"
+DEBUG_POSTIMAGE = "f5e59adc29e0bfbfb11f3818685225f112dc4832f344880b95693e02faba6d94"
+DRAW_DEBUG_PATCH = ROOT / "scripts/patches/mesa-22.3.6-patch-diagnostic.patch"
+COMPUTE_DEBUG_POSTIMAGE = "137ecb394b1f29323b8c048db723934ad7c85382c2e52ee90c73ee553196f291"
 DEBUG_PATCH = ROOT / "scripts/patches/mesa-22.3.6-compute-diagnostic.patch"
 LABEL_OBJECT = Path("src/mesa/main/objectlabel.c")
 LABEL_PREIMAGE = "a95b46bc21b2dded1363a2f424dc71fdf5d0a1ac2b4cb52465b1dd20939522ed"
@@ -151,6 +153,7 @@ SOURCES = {
     ),
 }
 PRIOR_POSTIMAGES = {
+    DEBUG_OBJECT: (COMPUTE_DEBUG_POSTIMAGE,),
     LOST_OBJECT: (DIRECT_LOST_POSTIMAGE,),
     VERSION_OBJECT: (VERSION_UNIFORM_POSTIMAGE, VERSION_VARYING_POSTIMAGE),
     STAGE_LINK_OBJECT: (STAGE_COMPONENTS_POSTIMAGE,),
@@ -290,6 +293,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, CONTEXT_SAMPLE_SHADING_PATCH.read_text())
     for patch in single_file_pending:
         apply_patch(target, patch.read_text())
+    if hashlib.sha256((target / DEBUG_OBJECT).read_bytes()).hexdigest() == COMPUTE_DEBUG_POSTIMAGE:
+        apply_patch(target, DRAW_DEBUG_PATCH.read_text())
     if hashlib.sha256((target / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_UNIFORM_POSTIMAGE:
         apply_patch(target, VARYING_PATCH.read_text())
     if hashlib.sha256((target / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_VARYING_POSTIMAGE:

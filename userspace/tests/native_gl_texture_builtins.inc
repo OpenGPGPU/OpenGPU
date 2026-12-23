@@ -2198,14 +2198,24 @@ static void check_geometry_worker(void)
         assert(geometry_worker && u_thread_is_self(geometry_worker->queue->threads[0]));
 }
 
+struct patch_diagnostic {
+    GLuint program;
+    unsigned phase;
+};
+
 static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *data)
 {
-    unsigned *phase = (void *)data;
+    struct patch_diagnostic *diagnostic = (void *)data;
+    unsigned *phase = &diagnostic->phase;
     if (type == GL_DEBUG_TYPE_ERROR) {
         check_geometry_worker();
         assert(*phase == 1 && source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
         assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
+        char suffix[80];
+        const int n = snprintf(suffix, sizeof(suffix), " [program %u: patch %%s draw]", diagnostic->program);
+        assert(n > 0 && (size_t)n < sizeof(suffix) && length >= n &&
+               !memcmp(message + length - n, suffix, n));
         assert(sample_expected.waits == 1 && public_geometry_reset_queries == 1);
         ++*phase;
     } else if (type == GL_DEBUG_TYPE_PUSH_GROUP || type == GL_DEBUG_TYPE_POP_GROUP) {
@@ -2215,8 +2225,10 @@ static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint 
     }
 }
 
-static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool begin)
+static void public_geometry_debug_scope(struct patch_diagnostic *diagnostic, bool begin)
 {
+    const GLuint program = diagnostic->program;
+    unsigned *phase = &diagnostic->phase;
     const PFNGLDEBUGMESSAGECALLBACKPROC callback =
         (PFNGLDEBUGMESSAGECALLBACKPROC)_glapi_get_proc_address("glDebugMessageCallback");
     assert(callback);
@@ -2231,9 +2243,9 @@ static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool be
         /* Enabling synchronous debug output tears down Mesa's worker. */
         if (!public_geometry_threaded)
             glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-        callback(public_geometry_debug, phase);
+        callback(public_geometry_debug, diagnostic);
         control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
-        label(GL_PROGRAM, program, -1, "patch program");
+        label(GL_PROGRAM, program, -1, "patch %s draw");
         push(GL_DEBUG_SOURCE_APPLICATION, 41, -1, "patch");
         assert(glGetError() == GL_NO_ERROR && *phase == 1);
     } else {
@@ -2245,7 +2257,7 @@ static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool be
         char name[16];
         GLsizei length;
         get_label(GL_PROGRAM, program, sizeof(name), &length, name);
-        assert(length == 13 && !strcmp(name, "patch program"));
+        assert(length == 13 && !strcmp(name, "patch %s draw"));
         pop();
         assert(glGetError() == GL_NO_ERROR && *phase == 3);
         callback(NULL, NULL);
@@ -2992,7 +3004,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         check_patch_uniforms(program, pick, 1);
     }
     thrd_t peer_client;
-    unsigned phase = 0;
+    struct patch_diagnostic diagnostic = {.program = program};
     if (cancel || recovery) {
         GLboolean robust = !(scheduler || recovery);
         glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS_KHR, &robust);
@@ -3004,7 +3016,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
             assert(!!glIsProgram(program) == public_geometry_shared_peer && glGetError() == GL_NO_ERROR);
             assert(st_api_make_current(context, NULL, NULL));
         }
-        public_geometry_debug_scope(program, &phase, true);
+        public_geometry_debug_scope(&diagnostic, true);
         if (concurrent_reset_peer) {
             util_barrier_init(&peer_client_barrier, 2);
             util_barrier_init(&peer_worker_barrier, 2);
@@ -3028,7 +3040,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel || recovery)
-        public_geometry_debug_scope(program, &phase, false);
+        public_geometry_debug_scope(&diagnostic, false);
     if (uniforms && directory && !recovery) {
         const unsigned original_syncobj = sample_expected.syncobj;
         glDisable(GL_SCISSOR_TEST);
