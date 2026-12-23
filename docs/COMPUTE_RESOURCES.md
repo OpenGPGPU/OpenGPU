@@ -438,8 +438,16 @@ used separately as data remain available even when Mesa combines
 them with address calculations in one vector instruction. Linux
 sanitizer checks exercised overlapping source and destination registers,
 incomplete and overlapping bit ranges, and invalid local products.
-This qualification covers converged full warps. General multidimensional
-non-power-of-two indexing and divergent barriers remain outside it.
+The 4 × 3 × 8 case uses a Z stride of 12. Gallium combines adjacent
+mixed-radix digits only when they have matching scale and reconstructs
+each coordinate with integer division and remainder. The shader writes
+32 stripes of 96 words (12 KiB), then reads each stripe at index
+`id ^ 16` after a converged barrier. Each GLES version passed in 31,624
+service cycles, including both images, 192 SSBO words and guards.
+The native validator permits this exchange for complete pairs of
+16-lane warps up to 128 invocations. Direct tests rejected groups of
+16, 48, 80 and 112. Partial warps, arbitrary index permutations and
+divergent barriers remain outside this qualification.
 
 ```sh
 python3 -B scripts/test_compute_owner_oracle.py
@@ -450,6 +458,8 @@ python3 -B scripts/test_gallium_compute_shared.py --build .artifacts/shared-cpu 
 for version in 31 32; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles${version}-compute-image-group-shared-xyz" || exit
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-group-shared-mixed" || exit
 done
 ```
 
