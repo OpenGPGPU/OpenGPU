@@ -624,7 +624,7 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
     if description.get('sharedGroup'):
-        require(image_atomics and group == (128, 1, 1) and program.count(0x0000000b) == 2 and
+        require(image_atomics and group in ((128, 1, 1), (4, 4, 8)) and program.count(0x0000000b) == 2 and
                 sum((w & 0xfff0707f) == 0x02006027 for w in program) == 32 and
                 sum((w & 0xfff0707f) == 0x02006007 for w in program) == 32,
                 'expected full shared stripes and both converged barriers')

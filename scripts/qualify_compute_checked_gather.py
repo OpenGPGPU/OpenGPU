@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
 IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, '-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
-IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1),
+IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1), '-image-group-shared-xyz': (4, 4, 8),
                 '-image-group-x': (128, 1, 1), '-image-group-y': (1, 128, 1),
                 '-image-group-z': (1, 1, 128), '-image-group-xyz': (4, 4, 8)}
 PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y',
@@ -1353,7 +1353,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['shortStorage'] = suffix == '-bounded-storage'
                 description['imageAtomics'] = suffix in PUBLIC_IMAGE_MODES
                 description['imageGroup'] = IMAGE_GROUPS.get(suffix)
-                description['sharedGroup'] = suffix == '-image-group-shared'
+                description['sharedGroup'] = suffix.startswith('-image-group-shared')
                 description['imageBounds'] = suffix.startswith('-image-bounds')
                 image_mode = suffix.removesuffix('-plane')
                 description['imagePlane'] = suffix.endswith('-mip-plane')

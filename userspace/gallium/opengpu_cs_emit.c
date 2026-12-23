@@ -22,7 +22,7 @@
 #define CS_SYSTEMS 8u
 #define CS_TOKENS 4096u
 
-enum shared_expr_kind { EXPR_UNKNOWN, EXPR_CONSTANT, EXPR_LOCAL, EXPR_PEER };
+enum shared_expr_kind { EXPR_UNKNOWN, EXPR_CONSTANT, EXPR_LOCAL, EXPR_PEER, EXPR_BITS };
 struct shared_expr { unsigned kind, scale; uint32_t offset; };
 
 struct build {
@@ -357,6 +357,32 @@ static unsigned swizzle(const struct tgsi_src_register *s, unsigned c)
 /* Only affine local-ID stripes and the validator's exact adjacent-warp XOR
  * earn a scalar shared address. Unknown, masked or data-derived addresses
  * never acquire provenance merely because their numeric range looks small. */
+static unsigned shared_items(const struct build *b)
+{
+    unsigned total = 1;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const unsigned n = b->p.fixed_block[axis];
+        if (!n || n > 128 / total) return 0;
+        total *= n;
+    }
+    return total;
+}
+
+/* In power-of-two workgroups each coordinate occupies disjoint bits of
+ * the linear invocation ID. EXPR_BITS denotes (id & offset) / scale.
+ * Only complete, correctly aligned coverage gives an EXPR_LOCAL. */
+static struct shared_expr local_coordinate(const struct build *b, unsigned axis)
+{
+    const unsigned items = shared_items(b), n = b->p.fixed_block[axis];
+    if (!items) return (struct shared_expr){0};
+    if (n == 1) return (struct shared_expr){EXPR_CONSTANT, 0, 0};
+    if (n == items) return (struct shared_expr){EXPR_LOCAL, 1, 0};
+    if (items & (items - 1)) return (struct shared_expr){0};
+    unsigned stride = 1;
+    for (unsigned i = 0; i < axis; ++i) stride *= b->p.fixed_block[i];
+    return (struct shared_expr){EXPR_BITS, stride, (n - 1) * stride};
+}
+
 static struct shared_expr expression(const struct build *b,
     const struct tgsi_full_src_register *full, unsigned component)
 {
@@ -371,10 +397,8 @@ static struct shared_expr expression(const struct build *b,
         !(b->sys_mask[index] & (1u << c))) return unknown;
     if (b->sys_name[index] == TGSI_SEMANTIC_BLOCK_SIZE && b->p.fixed_block[c])
         return (struct shared_expr){EXPR_CONSTANT, 0, b->p.fixed_block[c]};
-    if (b->sys_name[index] == TGSI_SEMANTIC_THREAD_ID &&
-        b->p.fixed_block[0] && b->p.fixed_block[1] == 1 && b->p.fixed_block[2] == 1)
-        return c ? (struct shared_expr){EXPR_CONSTANT, 0, 0} :
-                   (struct shared_expr){EXPR_LOCAL, 1, 0};
+    if (b->sys_name[index] == TGSI_SEMANTIC_THREAD_ID)
+        return local_coordinate(b, c);
     return unknown;
 }
 
@@ -402,6 +426,22 @@ static struct shared_expr expression_op(unsigned op, struct shared_expr a,
     }
     if ((op == TGSI_OPCODE_UADD || op == TGSI_OPCODE_UMUL || op == TGSI_OPCODE_XOR) &&
         a.kind == EXPR_CONSTANT) { struct shared_expr tmp = a; a = z; z = tmp; }
+    if (a.kind == EXPR_BITS) {
+        if (z.kind == EXPR_CONSTANT && (op == TGSI_OPCODE_SHL || op == TGSI_OPCODE_UMUL)) {
+            const unsigned factor = op == TGSI_OPCODE_SHL ? 1u << (z.offset & 31) : z.offset;
+            if (!factor || a.scale % factor) return unknown;
+            a.scale /= factor;
+            return a;
+        }
+        if (z.kind == EXPR_BITS && (op == TGSI_OPCODE_UADD || op == TGSI_OPCODE_OR) &&
+            a.scale == z.scale && !(a.offset & z.offset)) {
+            a.offset |= z.offset;
+            if (a.scale == 1 && a.offset == items - 1)
+                return (struct shared_expr){EXPR_LOCAL, 1, 0};
+            return a;
+        }
+        return unknown;
+    }
     if ((a.kind != EXPR_LOCAL && a.kind != EXPR_PEER) || z.kind != EXPR_CONSTANT) return unknown;
     if (op == TGSI_OPCODE_UADD) {
         uint64_t sum = (uint64_t)a.offset + z.offset;
@@ -430,8 +470,8 @@ static struct opengpu_shared_range source_range(const struct build *b,
     struct shared_expr e = expression(b, src, component);
     if (e.kind == EXPR_CONSTANT) return opengpu_range_constant(e.offset);
     if (e.kind == EXPR_LOCAL || e.kind == EXPR_PEER) {
-        uint64_t end = (uint64_t)e.offset + (b->p.fixed_block[0] - 1ull) * e.scale;
-        if (end <= UINT32_MAX && b->p.fixed_block[0])
+        uint64_t end = (uint64_t)e.offset + (shared_items(b) - 1ull) * e.scale;
+        if (end <= UINT32_MAX && shared_items(b))
             return (struct opengpu_shared_range){e.offset, (uint32_t)end,
                 e.scale == 4 ? (~e.offset & 3u) : 0u, 1};
     }
@@ -463,6 +503,15 @@ static void materialize(struct build *b, struct shared_expr e, unsigned to)
 {
     if (e.kind == EXPR_CONSTANT) { splat(b, to, e.offset); return; }
     copy(b, to, 1);
+    if (e.kind == EXPR_BITS) {
+        scalar(b, e.offset);
+        word(b, vec(9, 4, to, 10, to));
+        if (e.scale > 1) {
+            scalar(b, e.scale);
+            word(b, vec(0x20, 6, to, 10, to));
+        }
+        return;
+    }
     if (e.kind == EXPR_PEER) {
         scalar(b, b->shared->lanes);
         word(b, vec(11, 4, to, 10, to));
@@ -705,7 +754,7 @@ static int shared_memory(struct build *b, const struct tgsi_full_instruction *in
     unsigned value_reg = 22, load_reg = 26, temp = (unsigned)d->Index;
     unsigned binding = (unsigned)(store ? d->Index : in->Src[0].Register.Index);
     struct shared_expr address = expression(b, &in->Src[store ? 0 : 1], 0);
-    uint64_t end = (uint64_t)address.offset + 4ull * b->p.fixed_block[0];
+    uint64_t end = (uint64_t)address.offset + 4ull * shared_items(b);
     if (!b->shared || !b->shared_declared || b->cf_depth || !i->Memory || i->Texture ||
         i->NumDstRegs != 1 || i->NumSrcRegs != 2 || binding != TGSI_MEMORY_TYPE_SHARED || d->WriteMask != 1 ||
         in->Memory.Qualifier || in->Memory.Format || in->Memory.Padding ||
@@ -715,7 +764,7 @@ static int shared_memory(struct build *b, const struct tgsi_full_instruction *in
         (store && address.kind != EXPR_LOCAL) ||
         (!store && end > b->shared_visible &&
          !(address.kind == EXPR_LOCAL &&
-           opengpu_shared_own_contains(&b->shared_own, address.offset, 4u * b->p.fixed_block[0])))) return -1;
+           opengpu_shared_own_contains(&b->shared_own, address.offset, 4u * shared_items(b))))) return -1;
     if (store && source_register(b, &in->Src[1], 0, 22, &value_reg)) return -1;
     /* A scalar load has no parallel components to preserve. Its address is
      * already captured above; an existing TEMP can receive the value directly
@@ -752,7 +801,7 @@ static int shared_memory(struct build *b, const struct tgsi_full_instruction *in
     }
     if (address.offset <= b->shared_written && end > b->shared_written) b->shared_written = (unsigned)end;
     if (!opengpu_shared_own_store(&b->shared_own, address.offset,
-            4u * b->p.fixed_block[0])) return -1;
+            4u * shared_items(b))) return -1;
     return 0;
 }
 
@@ -764,7 +813,7 @@ static int shared_symbolic(struct build *b, const struct tgsi_full_instruction *
         (unsigned)d->Index >= CS_TEMPS || (d->WriteMask & ~b->declared[d->Index])) return 0;
     for (unsigned c = 0; c < 4; c++) if (d->WriteMask & (1u << c)) {
         values[c] = expression_op(in->Instruction.Opcode, expression(b, &in->Src[0], c),
-            expression(b, &in->Src[1], c), b->p.fixed_block[0], b->shared->lanes);
+            expression(b, &in->Src[1], c), shared_items(b), b->shared->lanes);
         if (!values[c].kind) return 0;
     }
     for (unsigned c = 0; c < 4; c++) if (d->WriteMask & (1u << c)) {
@@ -1011,7 +1060,7 @@ static int shared_atomic(struct build *b, const struct tgsi_full_instruction *in
     const struct tgsi_src_register *resource = &in->Src[0].Register;
     struct shared_expr address = expression(b, &in->Src[1], 0);
     unsigned local = address.kind == EXPR_LOCAL && address.scale == 4;
-    uint64_t end = (uint64_t)address.offset + (local ? 4ull * b->p.fixed_block[0] : 4u);
+    uint64_t end = (uint64_t)address.offset + (local ? 4ull * shared_items(b) : 4u);
     struct opengpu_shared_range bound = source_range(b, &in->Src[1], 0);
     unsigned exact = local || address.kind == EXPR_CONSTANT;
     if (!exact) end = (uint64_t)bound.last + 4u;
@@ -1025,7 +1074,7 @@ static int shared_atomic(struct build *b, const struct tgsi_full_instruction *in
         (exact && (address.offset & 3)) ||
         end > b->shared->required_bytes ||
         (end > b->shared_visible && !(local && !b->cf_depth && opengpu_shared_own_contains(
-            &b->shared_own, address.offset, 4u * b->p.fixed_block[0])))) return -1;
+            &b->shared_own, address.offset, 4u * shared_items(b))))) return -1;
     /* Capture all TGSI operands before touching an aliased destination or the
      * scalar address register. CAS source order is compare, replacement. */
     if (source(b, &in->Src[operation == 9 ? 3 : 2], 0, 22)) return -1;
@@ -1644,9 +1693,8 @@ static int control_program(const void *tokens, const struct opengpu_cs_shared *s
     word(&b, 0x0330000fu); word(&b, 0x30500073u);
     if (!b.failed &&
         (!b.scoped_barrier || opengpu_shader_uniform_barriers(b.p.code, b.p.words - 1u)) &&
-        (!shared || (b.shared_used && (b.p.shared_atomics || b.scoped_barrier) && b.p.fixed_block[0] &&
-        b.p.fixed_block[0] <= 128 && b.p.fixed_block[1] == 1 && b.p.fixed_block[2] == 1 &&
-        !(b.p.fixed_block[0] % shared->lanes)))) {
+        (!shared || (b.shared_used && (b.p.shared_atomics || b.scoped_barrier) && shared_items(&b) &&
+        !(shared_items(&b) % shared->lanes)))) {
         image_info(&b, images);
         *out = b.p;
         texture_usage(&b, texture_info);
@@ -1790,9 +1838,8 @@ static int emit_program(const void *tokens, const struct opengpu_cs_shared *shar
     tgsi_parse_free(&p);
     word(&b, 0x0330000fu);
     word(&b, 0x30500073u);
-    if (!ended || b.failed || (shared && (!b.shared_used || !b.p.fixed_block[0] || b.p.fixed_block[0] > 128 ||
-        b.p.fixed_block[1] != 1 || b.p.fixed_block[2] != 1 ||
-        b.p.fixed_block[0] % shared->lanes))) return -1;
+    if (!ended || b.failed || (shared && (!b.shared_used || !shared_items(&b) ||
+        shared_items(&b) % shared->lanes))) return -1;
     image_info(&b, images);
     *out = b.p;
     texture_usage(&b, texture_info);
