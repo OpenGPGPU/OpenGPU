@@ -183,7 +183,7 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1080
 `DRM_IOCTL_OPENGPU_COMPUTE_FAULT` reads the latest device fault without
 consuming it. Pass a live context ID and zero all other fields. Linux
 resolves the private VM cookie under the file lock and checks the IRQ
-snapshot under the fence lock. Only a matching direct kernel completion
+snapshot under the fence lock. Only a matching direct or indirect kernel completion
 with EIO, a valid GDF1 timestamp and no mismatch flags returns a command
 ID, raw status and 64-bit device cycle. Zero is a valid cycle. A missing
 or superseded record or a different owner returns ENOENT. The ioctl
@@ -215,6 +215,30 @@ for version in 31 32; do
 done
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
   --public-gles32-compute-image-log-recovery
+```
+
+## Indirect count read diagnostics
+
+GLES 3.1 and 3.2 each issued `glDispatchComputeIndirect(4092)` with
+three counts crossing a page boundary. The physical read error covered
+only the two cache lines containing the private count snapshot. Both
+dual-CU runs returned opcode 14 and status 13. The Linux handler
+read the live GDF1 record and popped it separately from the command.
+The synchronous Mesa callback matched the held command ID, status,
+device cycle 6,508, EIO and original program label. Each run took
+6,378 service cycles, issued no physical writes and preserved all
+memory through retirement. The normal GLES 3.1 control took 17,135
+cycles. These checks cover the failed count fetch and final cleanup,
+not a retry in the same context. The kernel boundary is modeled.
+
+```sh
+python3 -B scripts/test_compute_indirect_owner.py
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-bounded-indirect-fault" || exit
+done
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles31-compute-bounded-indirect
 ```
 
 ## Sv32 page walk read failures

@@ -771,7 +771,8 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 内核环境由测试夹具提供。Linux 按文件和私有上下文核对归属后，
 [向 Mesa 交付 GDF1 故障详情](DEBUG_MESSAGE_LOG.md#compute-fault-details-in-mesa)。
 两版 GLES 的同步回调与排队日志均核对命令编号、状态和设备周期 1,720，
-记录缺失时保留围栏错误。GLES 3.1 和 3.2 的
+记录缺失时保留围栏错误。两版的[间接派发计数读取故障](DEBUG_MESSAGE_LOG.md#indirect-count-read-diagnostics)
+均通过原程序标签、状态 13 和设备周期 6,508 的回调核对，未发出物理写入。GLES 3.1 和 3.2 的
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。同步派发错误附带计算程序名和当前标签，
 清除标签后只报告程序名，重命名和原上下文重试不改变已入队的错误。
