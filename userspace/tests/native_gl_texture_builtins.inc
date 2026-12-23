@@ -2186,6 +2186,7 @@ static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
 static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
+static bool public_geometry_shared_peer;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
 static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint id, GLenum severity,
@@ -2792,7 +2793,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
             .flags = ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED,
         };
         enum st_context_error error = ST_CONTEXT_SUCCESS;
-        peer = st_api_create_context(&manager, &attribs, &error, NULL);
+        peer = st_api_create_context(&manager, &attribs, &error, public_geometry_shared_peer ? context : NULL);
         assert(peer && error == ST_CONTEXT_SUCCESS);
         public_geometry_peer_id = opengpu_gallium_context_id(peer->pipe);
         assert(public_geometry_peer_id != public_geometry_context_id &&
@@ -2946,6 +2947,11 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         assert(glGetError() == GL_NO_ERROR && robust == (scheduler || recovery));
         gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
         assert(get_status && get_status() == GL_NO_ERROR && public_geometry_reset_queries == 1);
+        if (cancel) {
+            assert(st_api_make_current(peer, NULL, NULL));
+            assert(!!glIsProgram(program) == public_geometry_shared_peer && glGetError() == GL_NO_ERROR);
+            assert(st_api_make_current(context, NULL, NULL));
+        }
         public_geometry_debug_scope(program, &phase, true);
     }
     /* Tessellation programs draw patches through the public API. */
@@ -3011,13 +3017,20 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
                 assert(public_geometry_peer_queries == 2);
             }
         }
+        /* Rebinding must not restore ordinary dispatch or replay the cause. */
+        struct st_context_iface *first = scheduler ? peer : context;
+        struct st_context_iface *last = scheduler ? context : peer;
+        assert(st_api_make_current(first, NULL, NULL));
+        check_lost_geometry_context(get_status, GL_NO_ERROR,
+                                    scheduler ? &public_geometry_peer_queries : &public_geometry_reset_queries,
+                                    scheduler ? 2 : 3);
+        assert(st_api_make_current(last, NULL, NULL));
+        first->destroy(first);
+        check_lost_geometry_context(get_status, GL_NO_ERROR,
+                                    scheduler ? &public_geometry_reset_queries : &public_geometry_peer_queries,
+                                    scheduler ? 3 : 2);
         joint_geometry_live_finish(session, 1);
-        /* Lost contexts release their object namespace at destruction. */
-        if (peer && scheduler)
-            peer->destroy(peer);
-        else if (peer)
-            context->destroy(context);
-        close_public_texture_context(&manager, peer && !scheduler ? peer : context);
+        close_public_texture_context(&manager, last);
         assert(!compute_host_destroy(rendered_compute.host));
         puts(scheduler ? "OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout." :
              timeout ? "OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout." :
