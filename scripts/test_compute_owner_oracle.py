@@ -407,6 +407,46 @@ class OracleTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_public_gles31(before, after, description)
 
+    def test_cube_mip_separates_faces_rows_and_neighboring_levels(self):
+        parent = ROOT / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='cube-mip-', dir=parent) as directory:
+            initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
+            span = 2688
+            for plane in (0, 5):
+                description = dict(imageAtomics=True, imageBounds=True, imageTarget=2,
+                                   imageMip=1, imagePlane=plane, inputPhysical=0x2000,
+                                   gather=dict(physical=0x2000 + span), outputPhysical=0x2000 + 2 * span)
+                data = bytearray([0xa5] * (2 * span + 64))
+                for unit in range(2):
+                    for row in range(12):
+                        first = 100 * (unit + 1) + 2 * row
+                        struct.pack_into('<2I', data, unit * span + 1536 + 64 * row, first, first + 1)
+                memory(initial, data)
+                indices = ([None, None, 20, 21, 22, 23, None, None] if plane else
+                           [None, 3, 7, 11, 15, 19, 23, None])
+                for lane, index in enumerate(indices):
+                    pair = (0, 0)
+                    if index is not None:
+                        pair = (100 + index, 200 + index)
+                        offset = 1536 + 64 * (index // 2) + 4 * (index % 2)
+                        struct.pack_into('<I', data, offset, pair[0] + 1)
+                        struct.pack_into('<I', data, span + offset, pair[0])
+                    struct.pack_into('<2I', data, 2 * span + 8 * lane, *pair)
+                memory(returned, data)
+                with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    verify_public_gles31(before, after, description)
+                    for wrong in (dict(imagePlane=5 - plane), dict(imagePlane=1), dict(imageMip=0)):
+                        with self.assertRaises(ValueError):
+                            verify_public_gles31(before, after, dict(description, **wrong))
+                # Check every face, neighboring mips, padding and all returned words.
+                for offset in (*range(0, 2 * span, 64), *range(4, 2 * span, 64),
+                               *range(8, 2 * span, 64), *range(2 * span, len(data), 4)):
+                    memory(returned, data, [(0x2000 + offset, 1)])
+                    with self.subTest(plane=plane, offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                        with self.assertRaises(ValueError):
+                            verify_public_gles31(before, after, description)
+
     def test_compute_image_contention_requires_two_legal_histories(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)

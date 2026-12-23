@@ -1361,7 +1361,8 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['sharedGroup'] = suffix.startswith('-image-group-shared')
                 description['imageBounds'] = suffix.startswith('-image-bounds')
                 image_mode = suffix.removesuffix('-plane')
-                description['imagePlane'] = (5 if image_mode == '-image-bounds-cube-mip' else 1) if suffix.endswith('-mip-plane') else 0
+                selected_plane = 5 if image_mode == '-image-bounds-cube-mip' else 1
+                description['imagePlane'] = selected_plane if suffix.endswith('-mip-plane') else 0
                 description['imageMip'] = 2 if image_mode == '-image-bounds-y-mip2' else int(
                     image_mode.endswith('-mip') and description['imageBounds'])
                 description['imageTarget'] = {
