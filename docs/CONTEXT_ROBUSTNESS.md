@@ -280,6 +280,9 @@ the destination skips. With default row length, the stride still uses
 the requested width before clipping.
 
 Both entry points read two visible RGBA8 pixels on each of two rows.
+Scissored clears set the bottom row to blue and magenta and the top row
+to cyan and white. Both client and PBO comparisons check all four colors
+in order so repeated pixels and swapped rows or columns fail.
 Offsets below are relative to the client pointer or PBO offset.
 
 | Source rectangle (x, y, w, h) | Pack row length | Alignment | Initial skips (rows, pixels) | Row starts | Required bytes |
