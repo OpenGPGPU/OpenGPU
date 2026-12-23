@@ -427,7 +427,8 @@ int main(int argc,char **argv) {
       const std::string channel=argv[4];require(channel=="read" || channel=="write","unknown image reset response channel");
       active_image_recovery(argc,argv,argv[2],argv[3],response_timeout,false,channel=="read"?1:2);return 0;
     }
-    const bool watchdog=argc==5 && std::string(argv[1])=="--active-gles-image-watchdog";
+    const bool watchdog_write=argc==5 && std::string(argv[1])=="--active-gles-image-write-watchdog";
+    const bool watchdog=watchdog_write || (argc==5 && std::string(argv[1])=="--active-gles-image-watchdog");
     const bool public_fault=argc==5 && std::string(argv[1])=="--active-gles-image-read-fault";
     const bool source_fault=public_fault || (argc==5 && std::string(argv[1])=="--active-image-source-fault");
     const bool storage_view_fault=argc==5 && std::string(argv[1])=="--active-storage-view-fault";
@@ -449,7 +450,8 @@ int main(int argc,char **argv) {
     require(std::filesystem::create_directory(output),"cannot create compute output directory");
     Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
     if(watchdog) {
-      active_cancel_compute(sim,agent,bus,memory,capture,output,session,ResponseChannel::read,response_timeout,true);
+      active_cancel_compute(sim,agent,bus,memory,capture,output,session,
+        watchdog_write?ResponseChannel::write:ResponseChannel::read,response_timeout,true);
       sim.model->final();return 0;
     }
     if(source_fault)arm_source_fault(agent,session,response_timeout);

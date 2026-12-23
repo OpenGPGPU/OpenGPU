@@ -157,6 +157,25 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_watchdog_guards_other_lanes_outputs_and_descriptors(self):
+        from compute_checked_gather_source import verify_watchdog_memory
+        with tempfile.TemporaryDirectory() as directory:
+            src, dst = Path(directory) / 'before', Path(directory) / 'after'
+            memory(src, bytes(32))
+            source = dict(inputPhysical=0x2000)
+            with SparseMemory(src) as before:
+                self.assertEqual(verify_watchdog_memory(before, before, source, 'read'), 0)
+                with self.assertRaises(ValueError):
+                    verify_watchdog_memory(before, before, source, 'write')
+                for extra in ([], [(0x2010, 1)], [(0x2004, 1)], [(0x2000, 2)], [(0x1000, 1)], [(0x3000, 1)]):
+                    memory(dst, bytes(32), [(0x2000, 1), *extra])
+                    with self.subTest(extra=extra), SparseMemory(dst) as after:
+                        if not extra or extra[0][0] == 0x2010:
+                            self.assertEqual(verify_watchdog_memory(before, after, source, 'write'), 1 + len(extra))
+                        else:
+                            with self.assertRaises(ValueError):
+                                verify_watchdog_memory(before, after, source, 'write')
+
     def test_public_image_fault_targets_only_original_r32ui_line(self):
         parent = ROOT / '.artifacts'
         parent.mkdir(exist_ok=True)
