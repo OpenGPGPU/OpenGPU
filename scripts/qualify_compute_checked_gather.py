@@ -1399,12 +1399,10 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                         indirect_command = command
                         indirect_fault = suffix == INDIRECT_FAULT
                         if indirect_fault:
-                            from compute_indirect_oracle import capture
+                            from compute_indirect_oracle import capture, count_fault_plan
                             _, args, *_ = capture((session / 'record-0.capture').read_bytes(), 14, observed)
-                            base, offset = args['snapshot'], args['snapshot_offset']
                             plan = session / 'record-0.fault-plan'
-                            atomic(plan, struct.pack('<8sQQ', b'OGCIF001', base + (offset & ~63),
-                                                     base + ((offset + 12 + 63) & ~63)))
+                            atomic(plan, count_fault_plan(args))
                             inputs[plan.name] = input_digest(plan)
                             execution[1] = '--active-short-indirect-fault'
                     if flow:
