@@ -1420,10 +1420,14 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles32-compute-textures-image-debug") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-contention") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-contention") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-bounds-cube-mip") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-bounds-cube-mip-plane") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-cube") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array-mip-plane") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array-mip") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-bounds-array") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-bounds-cube-mip") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-bounds-cube-mip-plane") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-cube") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-array-mip-plane") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-bounds-array-mip") ||
@@ -1462,6 +1466,8 @@ int main(int argc, char **argv)
                                         strstr(argv[1], "-bounds-array") ? GL_TEXTURE_2D_ARRAY :
                                         strstr(argv[1], "-bounds-3d") ? GL_TEXTURE_3D : 0;
         public_compute.single_plane = strstr(argv[1], "-mip-plane") != NULL;
+        public_compute.image_layer = public_compute.single_plane ?
+            (public_compute.layered_target == GL_TEXTURE_CUBE_MAP ? 5 : 1) : 0;
         public_compute.image_mip = strstr(argv[1], "-mip2") ? 2 : strstr(argv[1], "-mip") != NULL;
         public_compute.bounds_y = strstr(argv[1], "-image-bounds-y") != NULL;
         public_compute.contended = strstr(argv[1], "-image-contention") != NULL;

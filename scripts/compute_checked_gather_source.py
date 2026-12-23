@@ -531,23 +531,24 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     target = description.get('imageTarget', 0)
     level = int(description.get('imageMip', False))
     plane = int(description.get('imagePlane', False))
-    require(not plane or level, 'unexpected single-plane mip')
-    require(not level or (level == 1 and target in (1, 3)) or
+    require(not plane or (level == 1 and plane == (5 if target == 2 else 1)), 'unexpected single-plane mip')
+    require(not level or (level == 1 and target in (1, 2, 3)) or
             (level == 2 and not target and description.get('imageBoundsY')), 'unexpected mip target')
-    mip_offset = {0: 768, 1: 512, 3: 1024}[target] if level else 0
+    mip_offset = {0: 768, 1: 512, 2: 1536, 3: 1024}[target] if level else 0
     # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
     layouts = {
         0: ((items, 1) if full else (4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
         1: ((2, 2), 1, 2, 0, 128),
-        2: ((1, 1), 1, 1, 0, 64),
+        2: ((2, 2), 1, 1, 0, 128) if level else ((1, 1), 1, 1, 0, 64),
         3: ((2, 2), 2, 1, 128, 0),
     }
     require(target in layouts, 'unexpected image atomic target')
     shape, depth, layers, slice_pitch, layer_pitch = layouts[target]
-    row_count = 6 if target == 2 else shape[1] * depth * layers
+    planes = 6 if target == 2 else depth * layers
+    row_count = shape[1] * planes
     row_bytes = shape[0] * 4
     extent = pitch * (row_count - 1) + row_bytes
-    writable_rows = range(2, 4) if plane else range(row_count)
+    writable_rows = range(plane * shape[1], (plane + 1) * shape[1]) if plane else range(row_count)
     rows = [(start, start + row_bytes) for address in images
             for start in (address + mip_offset + pitch * y for y in writable_rows)]
     require(len(set((*images, output, arg))) == 4 and
@@ -569,14 +570,16 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
                 first = sign + 0x3f000000 + row * 4
                 require(memory.read(base + row * 64, 16) == struct.pack('<4I', *range(first, first + 4)),
                         'wrong mip 0 guard row')
-            for guard_plane in range(layers):
-                require(memory.read(base + mip_offset + 256 + guard_plane * 64, 4) ==
+            for guard_plane in range(6 if target == 2 else layers):
+                require(memory.read(base + mip_offset + pitch * row_count + guard_plane * 64, 4) ==
                         struct.pack('<I', sign + 0x40000000 + guard_plane), 'wrong mip 2 guard plane')
             base += mip_offset
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         if full:
             pixels += tuple(range(seed + 8, seed + items))
-        expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack(f'<{len(pixels)}I', *pixels)
+        if target == 2:
+            pixels = pixels + tuple(range(seed + 8, seed + 24)) if level else pixels[1:7]
+        expected_pixels = struct.pack(f'<{len(pixels)}I', *pixels)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
                 view[15:22] == (level, level, level, bool(target and not plane), plane, target, level) and
                 view[25] == view[22] + mip_offset and
@@ -786,13 +789,19 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         value = description['gather']['physical']
         if description.get('imageMip'):
             # 2D skips eight and four rows. Layered mip 0 has four rows per plane.
-            rows = {(0, 2): 12, (1, 1): 8, (3, 1): 16}
+            rows = {(0, 2): 12, (1, 1): 8, (2, 1): 24, (3, 1): 16}
             key = description['imageTarget'], description['imageMip']
             require(key in rows, 'unexpected image target and mip')
             skip = 64 * rows[key]
             counter += skip
             value += skip
-        if description.get('imagePlane'):
+        if description.get('imageTarget') == 2 and description.get('imageMip'):
+            if description.get('imagePlane'):
+                require(description['imagePlane'] == 5, 'expected last cube face')
+                offsets = (None, None, 640, 644, 704, 708, None, None)
+            else:
+                offsets = (None, 68, 196, 324, 452, 580, 708, None)
+        elif description.get('imagePlane'):
             offsets = (None, None, 128, 132, 192, 196, None, None)
         elif description.get('imageTarget') == 2:
             offsets = (None, 0, 64, 128, 192, 256, 320, None)
