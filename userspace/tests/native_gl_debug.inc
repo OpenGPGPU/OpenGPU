@@ -1314,42 +1314,6 @@ static void public_compute_reset_dispatch(struct st_context_iface *context)
     assert(reset_private_id && !contexts[reset_private_id].live);
 }
 
-#include "util/u_queue.h"
-
-static void reset_background_context(struct st_context_iface *ctx, struct util_queue_monitoring *stats)
-{
-    assert(stats && !ctx->st_manager_private);
-    ctx->st_manager_private = stats;
-}
-
-static void bind_reset_context(struct st_context_iface *ctx, bool threaded)
-{
-    assert(st_api_make_current(ctx, NULL, NULL));
-    if (!threaded)
-        return;
-    const struct _glapi_table *direct = _glapi_get_dispatch();
-    assert(st_api_make_current(NULL, NULL, NULL));
-    ctx->start_thread(ctx);
-    assert(st_api_make_current(ctx, NULL, NULL) && _glapi_get_dispatch() != direct);
-    glActiveTexture(GL_TEXTURE1);
-    glFlush();
-    ctx->thread_finish(ctx);
-    const struct util_queue_monitoring *stats = ctx->st_manager_private;
-    assert(stats && stats->num_offloaded_items && stats->num_batches);
-    gl_require_integer(GL_ACTIVE_TEXTURE, GL_TEXTURE1);
-    glActiveTexture(GL_TEXTURE0);
-    ctx->thread_finish(ctx);
-}
-
-static void check_lost_reset_dispatch(void)
-{
-    /* GLThread can answer this from client state without a server call. */
-    GLint active = -1;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    assert(active == -1 && glGetError() == GL_CONTEXT_LOST);
-    assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
-}
-
 static int public_reset_status_preflight(const char *path, bool es)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
