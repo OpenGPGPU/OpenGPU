@@ -47,9 +47,52 @@ static void output(struct build *b,unsigned plane,unsigned t,unsigned c)
     i.Src[0]=operand(TGSI_FILE_TEMPORARY,63,0);i.Src[1]=operand(TGSI_FILE_TEMPORARY,t,c);
     assert(!instruction(b,&i));
 }
+static void check_coordinates(const struct opengpu_cs_shared *shared)
+{
+    const uint32_t grid[]={1,1,1}, group[]={0,0,0}, local[]={4,4,8};
+    struct build b={0};
+    b.shared=shared;b.next_reg=2;b.buffers=1;
+    memcpy(b.p.fixed_block,local,sizeof(local));
+    b.sys_mask[0]=7;b.sys_name[0]=TGSI_SEMANTIC_THREAD_ID;
+    b.nimm=1;b.imm[0][0]=2;b.imm[0][1]=4;
+    word(&b,0x01007557u);
+    for(unsigned c=0;c<3;c++){
+        b.declared[c]=1;
+        alu(&b,TGSI_OPCODE_MOV,c,1,operand(TGSI_FILE_SYSTEM_VALUE,0,c),operand(0,0,0));
+        assert(b.expr[c][0].kind==EXPR_BITS);
+        output(&b,c,c,0);
+    }
+    const struct shared_expr x=b.expr[0][0], y=b.expr[1][0];
+    assert(!expression_op(TGSI_OPCODE_UADD,x,x,128,16).kind);
+    assert(!expression_op(TGSI_OPCODE_UADD,x,y,128,16).kind);
+    alu(&b,TGSI_OPCODE_SHL,1,1,operand(TGSI_FILE_TEMPORARY,1,0),operand(TGSI_FILE_IMMEDIATE,0,0));
+    alu(&b,TGSI_OPCODE_SHL,2,1,operand(TGSI_FILE_TEMPORARY,2,0),operand(TGSI_FILE_IMMEDIATE,0,1));
+    alu(&b,TGSI_OPCODE_UADD,1,1,operand(TGSI_FILE_TEMPORARY,1,0),operand(TGSI_FILE_TEMPORARY,2,0));
+    assert(b.expr[1][0].kind==EXPR_BITS);
+    alu(&b,TGSI_OPCODE_UADD,0,1,operand(TGSI_FILE_TEMPORARY,0,0),operand(TGSI_FILE_TEMPORARY,1,0));
+    assert(b.expr[0][0].kind==EXPR_LOCAL);
+    output(&b,3,0,0);
+    word(&b,0x0330000fu);word(&b,OPENGPU_SHADER_CEASE);
+    assert(!b.failed && opengpu_compute_shader_validate_words_shared_resources(b.p.code,b.p.words,12,128,
+        false,false,false,true,false,false,false,false,false,shared->base,shared->bytes,shared->lanes));
+    uint32_t values[512];
+    memset(values,0xff,sizeof(values));
+    struct cs_vm_view views[4]={{values,sizeof(values),3}};
+    cs_vm_group(b.p.code,b.p.words,grid,group,local,views);
+    for(unsigned i=0;i<128;i++){
+        assert(values[i]==i%4 && values[128+i]==i/4%4);
+        assert(values[256+i]==i/16 && values[384+i]==i);
+    }
+    b.p.fixed_block[2]=9;assert(!shared_items(&b));
+    b.p.fixed_block[2]=UINT32_MAX;assert(!shared_items(&b));
+    b.p.fixed_block[2]=0;assert(!shared_items(&b));
+    b.p.fixed_block[2]=3;assert(shared_items(&b)==48 && !local_coordinate(&b,0).kind);
+}
+
 int main(void)
 {
     struct opengpu_cs_shared shared={0x10000000,16384,16,16384};
+    check_coordinates(&shared);
     struct build b={0};b.shared=&shared;b.next_reg=2;b.buffers=1;
     b.p.fixed_block[0]=128;b.p.fixed_block[1]=b.p.fixed_block[2]=1;
     b.sys_mask[0]=b.sys_mask[1]=7;b.sys_name[0]=TGSI_SEMANTIC_THREAD_ID;b.sys_name[1]=TGSI_SEMANTIC_BLOCK_ID;

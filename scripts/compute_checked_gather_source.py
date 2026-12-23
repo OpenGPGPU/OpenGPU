@@ -799,6 +799,10 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
                 previous = initial.read(value + offset, 4)
                 results[8 * lane:8 * lane + 8] = old + previous
                 operand = expected_shared(0, lane) if description.get('sharedGroup') else 1
+                if description.get('sharedGroup') and description['imageGroup'] == (4, 4, 8):
+                    z, xy = divmod(lane, 16)
+                    y, x = divmod(xy, 4)
+                    operand += x + 256 * y + 65536 * z
                 incremented = (int.from_bytes(old, 'little') + operand) & 0xffffffff
                 changes.append((counter + offset, struct.pack('<I', incremented)))
                 changes.append((value + offset, old))

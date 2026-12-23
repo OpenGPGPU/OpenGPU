@@ -470,8 +470,10 @@ static struct opengpu_shared_range source_range(const struct build *b,
     struct shared_expr e = expression(b, src, component);
     if (e.kind == EXPR_CONSTANT) return opengpu_range_constant(e.offset);
     if (e.kind == EXPR_LOCAL || e.kind == EXPR_PEER) {
-        uint64_t end = (uint64_t)e.offset + (shared_items(b) - 1ull) * e.scale;
-        if (end <= UINT32_MAX && shared_items(b))
+        const unsigned items = shared_items(b);
+        if (!items) return (struct opengpu_shared_range){0};
+        uint64_t end = (uint64_t)e.offset + (items - 1ull) * e.scale;
+        if (end <= UINT32_MAX)
             return (struct opengpu_shared_range){e.offset, (uint32_t)end,
                 e.scale == 4 ? (~e.offset & 3u) : 0u, 1};
     }
@@ -502,16 +504,15 @@ static struct opengpu_shared_range range_op(unsigned op,
 static void materialize(struct build *b, struct shared_expr e, unsigned to)
 {
     if (e.kind == EXPR_CONSTANT) { splat(b, to, e.offset); return; }
-    copy(b, to, 1);
     if (e.kind == EXPR_BITS) {
-        scalar(b, e.offset);
-        word(b, vec(9, 4, to, 10, to));
-        if (e.scale > 1) {
-            scalar(b, e.scale);
-            word(b, vec(0x20, 6, to, 10, to));
-        }
+        splat(b, to, e.offset);
+        word(b, vec(9, 0, to, to, 1));
+        unsigned shift = 0;
+        for (unsigned n = e.scale; n > 1; n >>= 1) ++shift;
+        if (shift) word(b, vec(0x28, 3, to, shift, to));
         return;
     }
+    copy(b, to, 1);
     if (e.kind == EXPR_PEER) {
         scalar(b, b->shared->lanes);
         word(b, vec(11, 4, to, 10, to));
