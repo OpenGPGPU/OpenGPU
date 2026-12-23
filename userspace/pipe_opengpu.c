@@ -93,6 +93,7 @@ struct pipe_opengpu_context {
     int cs_buffer_bounds;
     int cs_texel_fetch_bounds;
     int cs_storage_failed;
+    bool cs_fault_checked;
     unsigned cs_storage_bound;
     uint32_t cs_textures_bound;
     unsigned cs_images_bound;
@@ -3204,6 +3205,14 @@ int pipe_opengpu_screen_reset_status(const struct pipe_opengpu_screen *screen)
 
 int pipe_opengpu_compute_fault(struct pipe_opengpu_context *ctx, struct drm_opengpu_compute_fault *fault)
 {
+    /* Only an accepted launch with a retained failed fence can have a
+     * device diagnostic. A failed teardown may leave this poisoned context
+     * alive, but later rejected launches must not reuse its old record. */
+    if (!ctx->cs_failure_fence || ctx->cs_fault_checked) {
+        errno = ENOENT;
+        return -1;
+    }
+    ctx->cs_fault_checked = true;
     *fault = (struct drm_opengpu_compute_fault){.context_id = ctx->context_id};
     return ioctl(ctx->screen->fd, DRM_IOCTL_OPENGPU_COMPUTE_FAULT, fault);
 }

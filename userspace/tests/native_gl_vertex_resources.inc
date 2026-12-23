@@ -1408,6 +1408,8 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles32-compute-textures-image-group-z") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-group-xyz") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-atomics") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-gdf-log-recovery") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-gdf-log-recovery") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-gdf-recovery") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-gdf-recovery") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-log-recovery") ||
@@ -1456,8 +1458,8 @@ int main(int argc, char **argv)
             for (unsigned i = 0; i < 3; ++i)
                 public_compute.local[i] = xyz ? (i == 2 ? 8 : mixed && i == 1 ? 3 : 4) : (*group == "xyz"[i] ? 128 : 1);
         }
-        public_compute.log_recovery = strstr(argv[1], "-image-log-recovery") != NULL;
-        public_compute.history = strstr(argv[1], "-image-gdf-recovery") != NULL;
+        public_compute.log_recovery = strstr(argv[1], "-log-recovery") != NULL;
+        public_compute.history = strstr(argv[1], "-image-gdf-") != NULL;
         public_compute.recovery = public_compute.history || public_compute.log_recovery || strstr(argv[1], "-image-recovery") != NULL;
         public_compute.read_fault = public_compute.recovery || strstr(argv[1], "-image-read-fault") != NULL;
         public_compute.debug_retry = strstr(argv[1], "-image-debug") != NULL;

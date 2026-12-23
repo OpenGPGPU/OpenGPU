@@ -36,7 +36,8 @@ from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, di
 ROOT = Path(__file__).resolve().parents[1]
 INDIRECT_COMPUTE_SUFFIXES = ('-bounded-indirect', '-bounded-counter')
 WALK_RECOVERY = {'-image-root-recovery': 'root', '-image-leaf-recovery': 'leaf'}
-IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, '-image-gdf-recovery', '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
+GDF_RECOVERY_MODES = ('-image-gdf-recovery', '-image-gdf-log-recovery')
+IMAGE_RECOVERY_MODES = (*WALK_RECOVERY, *GDF_RECOVERY_MODES, '-image-log-recovery', '-image-recovery', '-image-fetch-recovery')
 IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1), '-image-group-shared-xyz': (4, 4, 8),
                 '-image-group-shared-mixed': (4, 3, 8),
                 '-image-group-x': (128, 1, 1), '-image-group-y': (1, 128, 1),
@@ -65,6 +66,7 @@ PUBLIC_COMPUTE_MODES = {
     **{suffix: f'Sv32 {level} read failure, live Linux IRQ and same-context retry'
        for suffix, level in WALK_RECOVERY.items()},
     '-image-fetch-recovery': 'compute instruction fetch fault and same-context retry on retained GEMs',
+    '-image-gdf-log-recovery': 'queued GDF1 compute error preserved across overflow, short read and retry',
     '-image-gdf-recovery': 'Linux GDF1 reads and POP on live AXI during a failed image dispatch and retry',
     '-image-log-recovery': 'queued device error across log overflow and same-context retry',
     '-image-recovery': 'physical image fault and same-context retry on retained GEMs',
@@ -1324,7 +1326,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             if public_bridge and mode.endswith(IMAGE_RECOVERY_MODES):
                 (session / 'retry').mkdir()
                 walk = next((level for suffix, level in WALK_RECOVERY.items() if mode.endswith(suffix)), None)
-                history = bool(walk) or mode.endswith('-image-gdf-recovery')
+                history = bool(walk) or mode.endswith(GDF_RECOVERY_MODES)
                 replay = '--active-gles-image-gdf-recovery' if history else '--active-gles-image-recovery'
                 running = subprocess.Popen([executor, replay, session / 'results', session],
                     env=dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout)),
@@ -2560,6 +2562,7 @@ def main():
             '--gles31-compute-textures-image-root-recovery', '--gles32-compute-textures-image-root-recovery',
             '--gles31-compute-textures-image-leaf-recovery', '--gles32-compute-textures-image-leaf-recovery',
             '--gles31-compute-textures-image-fetch-recovery', '--gles32-compute-textures-image-fetch-recovery',
+            '--gles31-compute-textures-image-gdf-log-recovery', '--gles32-compute-textures-image-gdf-log-recovery',
             '--gles31-compute-textures-image-gdf-recovery', '--gles32-compute-textures-image-gdf-recovery',
             '--gles31-compute-textures-image-log-recovery', '--gles32-compute-textures-image-log-recovery',
             '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
