@@ -24,6 +24,7 @@ from apply_mesa_gles_uniform_patch import (
     ES32_STAGE_LIMITS_PATCH, ES32_DISCOVERY_POSTIMAGE, ES32_DISCOVERY_PATCH, TESS_LIMITS_POSTIMAGE,
     OCCLUSION_QUERY_PATCH, OCCLUSION_QUERY_POSTIMAGE,
     PUBLIC_BLOCKS_POSTIMAGE, PUBLIC_BLOCK_PATCH, SAMPLE_SHADING_PATCH, SAMPLE_SHADING_POSTIMAGE,
+    VERSION_OBJECT, VERSION_POSTIMAGE,
     OVERLAY_SOURCES, QUERY_OBJECT, QUERY_POSTIMAGE, SOURCES, STATE_TRACKER, TEXTURE_OBJECT, TEXTURE_POSTIMAGE,
     STAGE_LINK_OBJECT, STAGE_LINK_POSTIMAGE, CSO_OBJECT, CSO_POSTIMAGE, VERTEX_ARRAY_OBJECT, VERTEX_ARRAY_POSTIMAGE,
     CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_PATCH, RESET_OBJECT, RESET_POSTIMAGE,
@@ -77,6 +78,7 @@ def main():
     first = {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in mesa.rglob("*") if p.is_file()}
     assert first[str(SOURCE)] == AFTER
+    assert first[str(VERSION_OBJECT)] == VERSION_POSTIMAGE
     assert first[str(QUERY_OBJECT)] == QUERY_POSTIMAGE
     assert first[str(STAGE_QUERY_OBJECT)] == STAGE_QUERY_POSTIMAGE
     assert first[str(NTT_OBJECT)] == NTT_POSTIMAGE
@@ -243,7 +245,7 @@ def main():
     assert first == {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
                      for p in mesa.rglob("*") if p.is_file()}
     for path in (source, context, manager, extensions, mesa / QUERY_OBJECT, mesa / TEXTURE_OBJECT, mesa / CSO_OBJECT,
-                 mesa / VERTEX_ARRAY_OBJECT, mesa / STAGE_LINK_OBJECT, mesa / RESET_OBJECT, mesa / LABEL_OBJECT,
+                 mesa / VERSION_OBJECT, mesa / VERTEX_ARRAY_OBJECT, mesa / STAGE_LINK_OBJECT, mesa / RESET_OBJECT, mesa / LABEL_OBJECT,
                  mesa / NTT_OBJECT, mesa / READPIX_OBJECT, mesa / DEBUG_OBJECT, mesa / STAGE_QUERY_OBJECT):
         patched = path.read_bytes()
         edited = patched + b"\n/* local unknown change */\n"
