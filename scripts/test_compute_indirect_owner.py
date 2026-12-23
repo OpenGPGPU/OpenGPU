@@ -126,6 +126,26 @@ class TransportTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 compute_recovery_identity(memory, dict(recipe, **change), source)
 
+    def test_indirect_retry_requires_original_count_handle_and_extent(self):
+        from compute_checked_gather_source import compute_recovery_identity
+        blobs = tuple((n, n * 4096, bytes(4096)) for n in range(1, 4))
+        counts = dict(source=16384, handle=4)
+        recipe = dict(inputHandle=1, inputPhysical=4096, gather=dict(physical=8192),
+                      outputPhysical=12288, codePhysical=32768, codeBytes=4)
+        memory = Memory({32768: b'code'})
+
+        def identity(handle, address):
+            source = Originals(originals(objects=blobs + ((handle, address, bytes(8192)),)))
+            return compute_recovery_identity(memory, recipe, source, dict(source=address, handle=handle))
+
+        expected = identity(4, 16384)
+        self.assertNotEqual(expected, identity(5, 16384))
+        self.assertNotEqual(expected, identity(4, 24576))
+        source = Originals(originals(objects=blobs + ((4, 16384, bytes(8192)),)))
+        for change in (dict(source=4096, handle=1), dict(source=24576), dict(handle=5)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compute_recovery_identity(memory, recipe, source, dict(counts, **change))
+
     def test_publication_requires_exact_returned_objects_and_data(self):
         initial = Originals(originals(opcode=0, epoch=0, objects=((1, 0x1000, bytes(4096)),)))
         updated = b'\x37' + bytes(4095)
