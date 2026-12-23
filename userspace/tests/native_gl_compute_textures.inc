@@ -629,6 +629,13 @@ static GLuint dispatch_image_atomics(void)
     if (public_compute.shared_group) {
         gl_require_integer(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, 16384);
         full_shared_body(body, sizeof(body));
+        if (local[2] > 1) {
+            /* Keep each coordinate observable in addition to the linear ID. */
+            const char tag[] = "sum+=gl_LocalInvocationID.x+(gl_LocalInvocationID.y<<8u)"
+                               "+(gl_LocalInvocationID.z<<16u);";
+            assert(strlen(body) + sizeof(tag) <= sizeof(body));
+            strcat(body, tag);
+        }
     }
     char source[sizeof(body) + 1024];
     int length = snprintf(source, sizeof(source),

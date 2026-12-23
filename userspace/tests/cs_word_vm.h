@@ -136,7 +136,7 @@ static void cs_vm_group_resources_counters_checked(const uint32_t *code, unsigne
                     else if (fn == 10 && f == 0) result = left | right;
                     else if (fn == 11 && f == 0) result = left ^ right;
                     else if (fn == 0x25 && (f == 0 || f == 3 || f == 4)) result = left << (right & 31);
-                    else if (fn == 0x28 && f == 0) result = left >> (right & 31);
+                    else if (fn == 0x28 && (f == 0 || f == 3)) result = left >> (right & 31);
                     else { assert(!"unexpected emitted vector opcode"); result = 0; }
                     v[rd][lane] = result;
                 }
