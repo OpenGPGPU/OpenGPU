@@ -10,7 +10,7 @@ static struct {
     unsigned rejected, released, publications;
     bool recovery, log_recovery, history;
     char retry_directory[4096];
-    GLuint image_mip;
+    GLuint image_mip, image_layer;
     bool image_atomics, single_plane, bounds_y, contended, es32;
     bool buffer_signed;
     bool buffer_float;
@@ -146,12 +146,12 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
             const bool array = public_compute.layered_target == GL_TEXTURE_2D_ARRAY;
             assert(v->slot == 39 + i && v->target == (volume ? 3u : cube ? 2u : array ? 1u : 0u) &&
                    !!(v->flags & OPENGPU_COMPUTE_IMAGE_LAYERED) == (!public_compute.single_plane && (volume || cube || array)) &&
-                   v->offset == (public_compute.image_mip ? (volume ? 1024 : array ? 512 : 768) : 0) &&
-                   v->level == public_compute.image_mip && v->layer == public_compute.single_plane && v->row_pitch == (full ? 4 * image_group_items() : 64) &&
+                   v->offset == (public_compute.image_mip ? (cube ? 1536 : volume ? 1024 : array ? 512 : 768) : 0) &&
+                   v->level == public_compute.image_mip && v->layer == public_compute.image_layer && v->row_pitch == (full ? 4 * image_group_items() : 64) &&
                    v->depth == (volume ? 2 : 1) && v->layers == (array ? 2 : 1) &&
-                   v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube ? 64 : array ? 128 : 0) &&
-                   v->width == (full ? image_group_items() : cube ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
-                   v->height == (!cube && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&
+                   v->slice_pitch == (volume ? 128 : 0) && v->layer_pitch == (cube && !public_compute.image_mip ? 64 : cube || array ? 128 : 0) &&
+                   v->width == (full ? image_group_items() : cube && !public_compute.image_mip ? 1 : public_compute.layered_target ? 2 : public_compute.bounds_y ? 4 : 8) &&
+                   v->height == ((!cube || public_compute.image_mip) && (public_compute.layered_target || public_compute.bounds_y) ? 2 : 1) &&
                    v->image_format == v->storage_format &&
                    v->image_format == (i ? OPENGPU_TEXTURE_FORMAT_R32F : OPENGPU_TEXTURE_FORMAT_R32UI) &&
                    (v->flags & OPENGPU_COMPUTE_IMAGE_READ) && (v->flags & OPENGPU_COMPUTE_IMAGE_WRITE));
@@ -621,6 +621,7 @@ static GLuint dispatch_image_atomics(void)
     const char *type = public_compute.single_plane ? "image2D" : cube ? "imageCube" : target == GL_TEXTURE_3D ? "image3D" :
                        target == GL_TEXTURE_2D_ARRAY ? "image2DArray" : "image2D";
     const char *coordinate = public_compute.single_plane ? "ivec2(int(i&1u),int(i>>1u)-1)" :
+                             cube && public_compute.image_mip ? "ivec3(1,1,int(i)-1)" :
                              cube ? "ivec3(0,0,int(i)-1)" :
                              public_compute.layered_target ? "ivec3(1,int(i&1u),int(i>>1u)-1)" :
                              public_compute.bounds_y ? "ivec2(1+int(i&1u),int(i>>1u)-1)" :
@@ -702,7 +703,20 @@ static GLuint dispatch_image_atomics(void)
         glBindTexture(target, images[unit]);
         const GLenum red = unit ? GL_RED : GL_RED_INTEGER;
         const GLenum data_type = unit ? GL_FLOAT : GL_UNSIGNED_INT;
-        if (cube) {
+        if (cube && public_compute.image_mip) {
+            storage(target, 3, format, 4, 4);
+            for (unsigned face = 0; face < 6; ++face) {
+                const GLenum side = GL_TEXTURE_CUBE_MAP_POSITIVE_X + face;
+                GLuint lower[16], middle[4], upper = (unit ? 0xc0000000u : 0x40000000u) + face;
+                for (unsigned i = 0; i < ARRAY_SIZE(lower); ++i)
+                    lower[i] = (unit ? 0xbf000000u : 0x3f000000u) + 16 * face + i;
+                for (unsigned i = 0; i < ARRAY_SIZE(middle); ++i)
+                    middle[i] = image_atomic_seed(unit, 4 * face + i);
+                glTexSubImage2D(side, 0, 0, 0, 4, 4, red, data_type, lower);
+                glTexSubImage2D(side, 1, 0, 0, 2, 2, red, data_type, middle);
+                glTexSubImage2D(side, 2, 0, 0, 1, 1, red, data_type, &upper);
+            }
+        } else if (cube) {
             storage(target, 1, format, 1, 1);
             for (unsigned face = 0; face < 6; ++face)
                 glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, 1, 1, red, data_type, bits + face + 1);
@@ -741,7 +755,7 @@ static GLuint dispatch_image_atomics(void)
             }
             glTexSubImage2D(target, public_compute.image_mip, 0, 0, width, height, red, data_type, bits);
         }
-        bind_image(unit, images[unit], public_compute.image_mip, layered, public_compute.single_plane, GL_READ_WRITE, format);
+        bind_image(unit, images[unit], public_compute.image_mip, layered, public_compute.image_layer, GL_READ_WRITE, format);
     }
     glGenBuffers(1, &output);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
@@ -1044,13 +1058,16 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
                 static const int y_indices[] = {-1, -1, 1, 2, 5, 6, -1, -1};
                 static const int z_indices[] = {-1, -1, 1, 3, 5, 7, -1, -1};
                 static const int plane_indices[] = {-1, -1, 4, 5, 6, 7, -1, -1};
-                const int x = public_compute.single_plane ? plane_indices[i] :
+                const bool cube_mip = public_compute.layered_target == GL_TEXTURE_CUBE_MAP && public_compute.image_mip;
+                const int x = cube_mip && public_compute.single_plane ? (i >= 2 && i < 6 ? (int)i + 18 : -1) :
+                              cube_mip ? (i && i < 7 ? (int)i * 4 - 1 : -1) :
+                              public_compute.single_plane ? plane_indices[i] :
                               public_compute.layered_target == GL_TEXTURE_CUBE_MAP ? (i && i < 7 ? (int)i : -1) :
                               public_compute.layered_target ? z_indices[i] :
                               public_compute.bounds_y ? y_indices[i] :
                               public_compute.bounded ? (int)i + (i < 4 ? -1 : 1) : (int)i;
                 for (unsigned unit = 0; unit < 2; ++unit)
-                    plain_expected[2 * i + unit] = x < 0 || x >= 8 ? 0 : image_atomic_seed(unit, x);
+                    plain_expected[2 * i + unit] = x < 0 || x >= (cube_mip ? 24 : 8) ? 0 : image_atomic_seed(unit, x);
             }
         } else if (public_compute.bounded) {
             plain_expected[8] = plain_expected[12] = 0;

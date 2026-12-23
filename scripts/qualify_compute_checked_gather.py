@@ -43,6 +43,7 @@ IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1), '-image-group-shared-xyz': (
                 '-image-group-z': (1, 1, 128), '-image-group-xyz': (4, 4, 8)}
 PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y', '-image-bounds-y-mip2',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
+                      '-image-bounds-cube-mip', '-image-bounds-cube-mip-plane',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
                       '-image-bounds-array-mip-plane', '-image-bounds-3d-mip-plane')
 PUBLIC_COMPUTE_MODES = {
@@ -52,6 +53,8 @@ PUBLIC_COMPUTE_MODES = {
     '-image-bounds-3d-mip-plane': 'robust 2D atomics on slice 1 of volume mip 1',
     '-image-bounds-array-mip': 'robust array layer atomics at mip 1 between guarded levels',
     '-image-bounds-3d-mip': 'robust volume depth atomics at mip 1 between guarded levels',
+    '-image-bounds-cube-mip': 'robust six-face cube atomics at mip 1',
+    '-image-bounds-cube-mip-plane': 'robust 2D atomics on the last cube face at mip 1',
     '-image-bounds-cube': 'robust image atomics on all six cube faces and invalid faces',
     '-image-bounds-array': 'robust image atomics across both array layer boundaries',
     '-image-bounds-3d': 'robust image atomics across both volume depth boundaries',
@@ -1358,7 +1361,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['sharedGroup'] = suffix.startswith('-image-group-shared')
                 description['imageBounds'] = suffix.startswith('-image-bounds')
                 image_mode = suffix.removesuffix('-plane')
-                description['imagePlane'] = suffix.endswith('-mip-plane')
+                description['imagePlane'] = (5 if image_mode == '-image-bounds-cube-mip' else 1) if suffix.endswith('-mip-plane') else 0
                 description['imageMip'] = 2 if image_mode == '-image-bounds-y-mip2' else int(
                     image_mode.endswith('-mip') and description['imageBounds'])
                 description['imageTarget'] = {
@@ -2564,6 +2567,8 @@ def main():
             *(f'--gles{version}-compute-textures{suffix}' for version in (31, 32) for suffix in IMAGE_GROUPS),
             '--gles31-compute-textures-image-atomics', '--gles32-compute-textures-image-atomics',
             '--gles31-compute-textures-image-contention', '--gles32-compute-textures-image-contention',
+            '--gles31-compute-textures-image-bounds-cube-mip', '--gles32-compute-textures-image-bounds-cube-mip',
+            '--gles31-compute-textures-image-bounds-cube-mip-plane', '--gles32-compute-textures-image-bounds-cube-mip-plane',
             '--gles31-compute-textures-image-bounds-cube', '--gles32-compute-textures-image-bounds-cube',
             '--gles31-compute-textures-image-bounds-array-mip-plane', '--gles32-compute-textures-image-bounds-array-mip-plane',
             '--gles31-compute-textures-image-bounds-array-mip', '--gles32-compute-textures-image-bounds-array-mip',
