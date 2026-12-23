@@ -166,7 +166,8 @@ static int public_debug_object_preflight(const char *path)
 
 static struct compute_host_session *reset_host;
 static uint32_t reset_target, reset_host_context;
-static unsigned reset_queries;
+static uint32_t reset_peer_id, reset_peer_host;
+static unsigned reset_queries, reset_peer_queries;
 static uint32_t reset_private_id, reset_private_host, reset_dispatch_owner;
 
 static bool omit_vertex_bounds;
@@ -196,11 +197,12 @@ static int public_reset_ioctl(unsigned long request, void *argument)
         return -1;
     }
     struct drm_opengpu_context_reset *reset = argument;
+    const bool peer = reset_peer_id && reset->context_id == reset_peer_id;
     assert(request == DRM_IOCTL_OPENGPU_CONTEXT_RESET && reset_host &&
-           (reset->context_id == reset_target || (reset_private_id && reset->context_id == reset_private_id)) &&
+           (peer || reset->context_id == reset_target || (reset_private_id && reset->context_id == reset_private_id)) &&
            !reset->status);
     struct drm_opengpu_context_reset host_request = {
-        .context_id = reset->context_id == reset_target ? reset_host_context : reset_private_host,
+        .context_id = peer ? reset_peer_host : reset->context_id == reset_target ? reset_host_context : reset_private_host,
     };
     const int error = compute_host_reset_ioctl(reset_host, &host_request);
     if (error) {
@@ -208,7 +210,10 @@ static int public_reset_ioctl(unsigned long request, void *argument)
         return -1;
     }
     reset->status = host_request.status;
-    ++reset_queries;
+    if (peer)
+        ++reset_peer_queries;
+    else
+        ++reset_queries;
     return 0;
 }
 
@@ -1396,6 +1401,23 @@ static int public_reset_status_preflight(const char *path, bool es)
         uint32_t other_context;
         assert(!compute_host_context_create(reset_host, &other_context));
         assert(!compute_host_context_create(reset_host, &reset_host_context));
+        struct st_context_iface *shared = NULL;
+        if (cases[i].flags) {
+            GLuint texture;
+            glGenTextures(1, &texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            assert(texture && glGetError() == GL_NO_ERROR);
+            shared = st_api_create_context(&manager, &attributes, &error, context);
+            assert(shared && error == ST_CONTEXT_SUCCESS);
+            reset_peer_id = opengpu_gallium_context_id(shared->pipe);
+            assert(reset_peer_id && reset_peer_id != reset_target);
+            reset_peer_host = other_context;
+            reset_peer_queries = 0;
+            assert(st_api_make_current(shared, NULL, NULL));
+            assert(glIsTexture(texture) && glGetError() == GL_NO_ERROR);
+            assert(get_status() == GL_NO_ERROR && reset_peer_queries == 1);
+            assert(st_api_make_current(context, NULL, NULL));
+        }
         reset_queries = 0;
         assert(get_status() == GL_NO_ERROR);
         assert(reset_queries == !!cases[i].flags);
@@ -1443,9 +1465,24 @@ static int public_reset_status_preflight(const char *path, bool es)
         assert(!compute_host_reset_ioctl(reset_host, &remaining));
         assert(remaining.status == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE :
                                     compute ? OPENGPU_CONTEXT_RESET_INNOCENT : cases[i].status));
+        if (shared) {
+            /* The share-group fallback must not hide a guilty or unknown peer. */
+            const GLenum cause = owner == other_context ? GL_GUILTY_CONTEXT_RESET_ARB :
+                                 owner ? GL_INNOCENT_CONTEXT_RESET_ARB : GL_UNKNOWN_CONTEXT_RESET_ARB;
+            assert(reset_peer_queries == 1 && st_api_make_current(shared, NULL, NULL));
+            assert(get_status() == cause && reset_peer_queries == 2);
+            assert(get_status() == GL_NO_ERROR && reset_peer_queries == 3);
+            assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
+            assert(st_api_make_current(context, NULL, NULL));
+            assert(get_status() == GL_NO_ERROR && reset_queries == expected_queries + 2);
+            assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
+            shared->destroy(shared);
+            reset_peer_id = reset_peer_host = 0;
+        }
         struct drm_opengpu_context_reset peer = {.context_id = other_context};
         assert(!compute_host_reset_ioctl(reset_host, &peer));
-        assert(peer.status == (owner == other_context ? OPENGPU_CONTEXT_RESET_GUILTY :
+        assert(peer.status == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE :
+                              owner == other_context ? OPENGPU_CONTEXT_RESET_GUILTY :
                               owner ? OPENGPU_CONTEXT_RESET_INNOCENT : OPENGPU_CONTEXT_RESET_UNKNOWN));
         assert(!compute_host_context_destroy(reset_host, reset_host_context));
         assert(!compute_host_context_destroy(reset_host, other_context));
