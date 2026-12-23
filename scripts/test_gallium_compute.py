@@ -48,8 +48,10 @@ def main():
         incs += ["-I" + str(ROOT / "userspace/tests/host_sync_file")]
     else:
         common += ["-DHAVE_ENDIAN_H"]
-    if args.fixture == "framebuffer-blit":
-        common += ["-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+    sanitize = []
+    if args.fixture == "framebuffer-blit" or os.environ.get("OPENGPU_TEST_SANITIZERS") == "1":
+        sanitize = ["-fsanitize=address,undefined"]
+        common += ["-O1", *sanitize, "-fno-omit-frame-pointer"]
     primitives = ["-Dioctl=cs_fixture_ioctl", "-Dmmap=cs_fixture_mmap", "-Dmunmap=cs_fixture_munmap",
                   "-Ddup=cs_fixture_dup", "-Dclose=cs_fixture_close"]
     units = [
@@ -108,7 +110,6 @@ def main():
             objects.append(str(obj))
         binary = build / "cs_callback_flow"
         link = ["-Wl,-dead_strip"] if sys.platform == "darwin" else ["-Wl,--gc-sections"]
-        sanitize = ["-fsanitize=address,undefined"] if args.fixture == "framebuffer-blit" else []
         link_command = compiler + sanitize + link + objects + ["-lm", "-o", str(binary)]
         subprocess.run(link_command, check=True, env=env)
         # A fresh directory prevents failed/repeated preparation from silently
