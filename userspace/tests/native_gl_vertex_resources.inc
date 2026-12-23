@@ -577,6 +577,42 @@ static void draw_gl_vertex_capacity(struct pipe_context *pipe)
 #include "native_gl_indexed_blend.inc"
 #include "native_gl_advanced_blend.inc"
 #include "native_gl_visibility.inc"
+#include "util/u_queue.h"
+
+static void reset_background_context(struct st_context_iface *ctx, struct util_queue_monitoring *stats)
+{
+    assert(stats && !ctx->st_manager_private);
+    ctx->st_manager_private = stats;
+}
+
+static void bind_reset_context(struct st_context_iface *ctx, bool threaded)
+{
+    assert(st_api_make_current(ctx, NULL, NULL));
+    if (!threaded)
+        return;
+    const struct _glapi_table *direct = _glapi_get_dispatch();
+    assert(st_api_make_current(NULL, NULL, NULL));
+    ctx->start_thread(ctx);
+    assert(st_api_make_current(ctx, NULL, NULL) && _glapi_get_dispatch() != direct);
+    glActiveTexture(GL_TEXTURE1);
+    glFlush();
+    ctx->thread_finish(ctx);
+    const struct util_queue_monitoring *stats = ctx->st_manager_private;
+    assert(stats && stats->num_offloaded_items && stats->num_batches);
+    gl_require_integer(GL_ACTIVE_TEXTURE, GL_TEXTURE1);
+    glActiveTexture(GL_TEXTURE0);
+    ctx->thread_finish(ctx);
+}
+
+static void check_lost_reset_dispatch(void)
+{
+    /* GLThread can answer this from client state without a server call. */
+    GLint active = -1;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    assert(active == -1 && glGetError() == GL_CONTEXT_LOST);
+    assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
+}
+
 #include "native_gl_texture_builtins.inc"
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "native_gl_compute_textures.inc"
@@ -898,7 +934,9 @@ int main(int argc, char **argv)
     }
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-geometry-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, JOINT_CONTINUE_NORMAL);
-    if (argc == 5 || (argc == 6 && !strcmp(argv[5], "--shared-reset-peer"))) {
+    if (argc == 5 || (argc == 6 && (!strcmp(argv[5], "--shared-reset-peer") ||
+                                    !strcmp(argv[5], "--glthread-reset-peer")))) {
+        public_geometry_threaded = argc == 6 && !strcmp(argv[5], "--glthread-reset-peer");
         public_geometry_shared_peer = argc == 6;
         if (!strcmp(argv[1], "--gles32-reset-draw"))
             return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_CANCEL);

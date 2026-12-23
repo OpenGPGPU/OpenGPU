@@ -2186,14 +2186,22 @@ static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
 static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
-static bool public_geometry_shared_peer;
+static bool public_geometry_shared_peer, public_geometry_threaded;
+static const struct util_queue_monitoring *geometry_worker;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
+
+static void check_geometry_worker(void)
+{
+    if (public_geometry_threaded)
+        assert(geometry_worker && u_thread_is_self(geometry_worker->queue->threads[0]));
+}
 
 static void GLAPIENTRY public_geometry_debug(GLenum source, GLenum type, GLuint id, GLenum severity,
     GLsizei length, const GLchar *message, const void *data)
 {
     unsigned *phase = (void *)data;
     if (type == GL_DEBUG_TYPE_ERROR) {
+        check_geometry_worker();
         assert(*phase == 1 && source == GL_DEBUG_SOURCE_API && severity == GL_DEBUG_SEVERITY_MEDIUM);
         assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
         assert(sample_expected.waits == 1 && public_geometry_reset_queries == 1);
@@ -2218,12 +2226,14 @@ static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool be
             (PFNGLDEBUGMESSAGECONTROLPROC)_glapi_get_proc_address("glDebugMessageControl");
         assert(label && push && control);
         glEnable(GL_DEBUG_OUTPUT);
-        glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        /* Enabling synchronous debug output tears down Mesa's worker. */
+        if (!public_geometry_threaded)
+            glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         callback(public_geometry_debug, phase);
         control(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
         label(GL_PROGRAM, program, -1, "patch program");
         push(GL_DEBUG_SOURCE_APPLICATION, 41, -1, "patch");
-        assert(*phase == 1);
+        assert(glGetError() == GL_NO_ERROR && *phase == 1);
     } else {
         const PFNGLPOPDEBUGGROUPPROC pop =
             (PFNGLPOPDEBUGGROUPPROC)_glapi_get_proc_address("glPopDebugGroup");
@@ -2235,7 +2245,7 @@ static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool be
         get_label(GL_PROGRAM, program, sizeof(name), &length, name);
         assert(length == 13 && !strcmp(name, "patch program"));
         pop();
-        assert(*phase == 3);
+        assert(glGetError() == GL_NO_ERROR && *phase == 3);
         callback(NULL, NULL);
     }
     assert(glGetError() == GL_NO_ERROR);
@@ -2243,6 +2253,7 @@ static void public_geometry_debug_scope(GLuint program, unsigned *phase, bool be
 
 static int wait_public_geometry(unsigned handle, int *status)
 {
+    check_geometry_worker();
     assert(handle == sample_expected.syncobj);
     if (!sample_live_directory)
         return sample_fixture_wait(handle, status);
@@ -2298,6 +2309,7 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
     }
     const unsigned index = sample_expected.submits;
     const bool recovery = joint_gl_recovery(public_geometry_mode);
+    check_geometry_worker();
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_TESSELLATION_JOINT_GEOMETRY &&
            (!index || ((recovery || public_geometry_uniforms) && index == 1 && sample_expected.waits == 1)));
     struct drm_opengpu_submit_tessellation_joint_geometry *request = argument;
@@ -2795,6 +2807,12 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         enum st_context_error error = ST_CONTEXT_SUCCESS;
         peer = st_api_create_context(&manager, &attribs, &error, public_geometry_shared_peer ? context : NULL);
         assert(peer && error == ST_CONTEXT_SUCCESS);
+        if (public_geometry_threaded) {
+            manager.set_background_context = reset_background_context;
+            bind_reset_context(peer, true);
+            bind_reset_context(context, true);
+            geometry_worker = context->st_manager_private;
+        }
         public_geometry_peer_id = opengpu_gallium_context_id(peer->pipe);
         assert(public_geometry_peer_id != public_geometry_context_id &&
                !native_kernel_session_add_context(session, public_geometry_peer_id));
@@ -2956,6 +2974,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     }
     /* Tessellation programs draw patches through the public API. */
     glDrawArrays(GL_PATCHES, 0, 3);
+    if (public_geometry_threaded) {
+        glFlush();
+        context->thread_finish(context);
+    }
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
     if (cancel || recovery)
@@ -3024,11 +3046,13 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         check_lost_geometry_context(get_status, GL_NO_ERROR,
                                     scheduler ? &public_geometry_peer_queries : &public_geometry_reset_queries,
                                     scheduler ? 2 : 3);
+        check_lost_reset_dispatch();
         assert(st_api_make_current(last, NULL, NULL));
         first->destroy(first);
         check_lost_geometry_context(get_status, GL_NO_ERROR,
                                     scheduler ? &public_geometry_reset_queries : &public_geometry_peer_queries,
                                     scheduler ? 3 : 2);
+        check_lost_reset_dispatch();
         joint_geometry_live_finish(session, 1);
         close_public_texture_context(&manager, last);
         assert(!compute_host_destroy(rendered_compute.host));

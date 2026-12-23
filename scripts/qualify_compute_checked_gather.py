@@ -208,7 +208,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, resource_bounds=False, shared_reset_peer=False, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
+           public_gl_indirect=False, *, resource_bounds=False, reset_peer=None, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
            gles_sampler_array=False, gles_runtime_gather=False, gles_multisample_texture=False,
            gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False, gles_scissor_clamp_draw=False, gles_scissor_empty_draw=False, gles_scissor_outside_draw=False, gles_scissor_negative_origin_draw=False,
            gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False, gles_viewport_negative_draw=False, gles_viewport_boundary_draw=False, gles_viewport_min_origin_draw=False, gles_viewport_clamp_draw=False,
@@ -503,7 +503,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles31-scissor-negative-origin-draw' if gles_scissor_negative_origin_draw else
                                   '--gles31-combined-textures')
         replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
-                           (executor, observed) if gles_compute else None, shared_reset_peer=shared_reset_peer)
+                           (executor, observed) if gles_compute else None, reset_peer=reset_peer)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -616,7 +616,7 @@ def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, case
         remove_container(name)
 
 
-def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute, *, mrt_groups=(), shared_reset_peer=False):
+def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute, *, mrt_groups=(), reset_peer=None):
     name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
     try:
@@ -677,8 +677,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             session = '{ipc}/joint/session' if mode in (
                 '--gles31-geometry-draw', '--gles32-geometry-draw', *GLES32_JOINT_DRAWS) else '{ipc}'
             bridge_args = ['{ipc}/profile.bin', *profiles[1:], session]
-            if shared_reset_peer:
-                bridge_args.append('--shared-reset-peer')
+            if reset_peer:
+                bridge_args.append(reset_peer)
             atomic(bridge, json.dumps(container + executable + bridge_args).encode() + b'\n')
             build = dut / 'verilator'
             controller_mode = ('--public-gles31-sampler-array' if mode == '--gles31-sampler-array' else
@@ -2630,12 +2630,15 @@ def main():
     parser.add_argument('--timeout', type=int, default=1080)
     parser.add_argument('--resource-bounds', action='store_true',
                         help='use the combined GSS7/GJP6 resource model for gather, standalone GLES compute, GLES 3.2 geometry or fragment resources, robustness and limits preflight')
-    parser.add_argument('--shared-reset-peer', action='store_true',
-                        help='share the patch program with the idle context during a live reset')
+    peers = parser.add_mutually_exclusive_group()
+    peers.add_argument('--shared-reset-peer', dest='reset_peer', action='store_const', const='--shared-reset-peer',
+                       help='share the patch program with the idle context during a live reset')
+    peers.add_argument('--glthread-reset-peer', dest='reset_peer', action='store_const', const='--glthread-reset-peer',
+                       help='submit the patch on the GLThread worker with a shared idle context')
     args = parser.parse_args()
-    if args.shared_reset_peer and args.gles_resource_draw not in (
+    if args.reset_peer and args.gles_resource_draw not in (
             '--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw'):
-        parser.error('--shared-reset-peer requires a GLES 3.2 reset or timeout draw')
+        parser.error(f'{args.reset_peer} requires a GLES 3.2 reset or timeout draw')
     if (args.gles_preflight or args.public_gles_compute or args.gles_resource_draw) in (
             '--gles31-compute-textures-image-root-recovery', '--gles32-compute-textures-image-root-recovery',
             '--gles31-compute-textures-image-leaf-recovery', '--gles32-compute-textures-image-leaf-recovery',
@@ -2911,7 +2914,7 @@ def main():
                                           '--multisample-dither-gles', dut, None)
             replay(gpu, source, directory, dut, image, args.timeout, cases, resource_bounds=args.resource_bounds,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
-                   shared_reset_peer=args.shared_reset_peer, gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
+                   reset_peer=args.reset_peer, gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
                    gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array or
                               args.public_gles31_runtime_gather or args.public_gles31_multisample_texture_fetch or
                               args.public_gles31_cube_texture_fetch or
