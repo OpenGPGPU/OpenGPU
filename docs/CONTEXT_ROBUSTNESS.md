@@ -138,6 +138,27 @@ python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds \
   --dut "$DUT" --timeout 10800 --public-gles32-compute-image-read-fault
 ```
 
+### Watchdog during compute entry fetch
+
+On the same dual-CU model, GLES 3.1 and 3.2 each retired in 1,376
+service cycles when the AXI agent held the read response for the first
+64 bytes of the compute executable. The captured entry PC translated
+to the selected RX address and the executable excluded every writable
+range. Both runs checked the Linux watchdog reset, BUSY state, drain,
+IRQ retirement, a single guilty notification and context loss. Every
+physical allocation matched its initial bytes after drain, including
+the two texels incremented in the later image-response cases above.
+The fixture simulates timer expiry and checks final memory contents.
+
+```sh
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds \
+    --dut "$DUT" --timeout 900 "--public-gles${version}-compute-image-fetch-watchdog" || exit
+done
+python3 -B scripts/test_compute_owner_oracle.py
+python3 -B scripts/test_compute_indirect_owner.py
+```
+
 ## Linux reset transport and context ownership
 
 The Linux unified-command watchdog and abort paths signal the failed fences,
