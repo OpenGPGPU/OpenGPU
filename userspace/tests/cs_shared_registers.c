@@ -72,16 +72,26 @@ static void check_coordinates(const struct opengpu_cs_shared *shared)
     alu(&b,TGSI_OPCODE_UADD,0,1,operand(TGSI_FILE_TEMPORARY,0,0),operand(TGSI_FILE_TEMPORARY,1,0));
     assert(b.expr[0][0].kind==EXPR_LOCAL);
     output(&b,3,0,0);
+    /* Both channels read the old X. The address stays symbolic while
+     * Y must be computed before X is replaced. */
+    b.declared[0]=3;
+    struct tgsi_full_src_register shifts=operand(TGSI_FILE_IMMEDIATE,0,0);
+    shifts.Register.SwizzleY=1;
+    alu(&b,TGSI_OPCODE_SHL,0,3,operand(TGSI_FILE_TEMPORARY,0,0),shifts);
+    assert(b.expr[0][0].kind==EXPR_LOCAL && b.expr[0][0].scale==4);
+    assert(!b.expr[0][1].kind && b.reg[0][1]);
+    output(&b,4,0,0);output(&b,5,0,1);
     word(&b,0x0330000fu);word(&b,OPENGPU_SHADER_CEASE);
     assert(!b.failed && opengpu_compute_shader_validate_words_shared_resources(b.p.code,b.p.words,12,128,
         false,false,false,true,false,false,false,false,false,shared->base,shared->bytes,shared->lanes));
-    uint32_t values[512];
+    uint32_t values[768];
     memset(values,0xff,sizeof(values));
     struct cs_vm_view views[4]={{values,sizeof(values),3}};
     cs_vm_group(b.p.code,b.p.words,grid,group,local,views);
     for(unsigned i=0;i<128;i++){
         assert(values[i]==i%4 && values[128+i]==i/4%4);
         assert(values[256+i]==i/16 && values[384+i]==i);
+        assert(values[512+i]==4*i && values[640+i]==16*i);
     }
     b.p.fixed_block[2]=9;assert(!shared_items(&b));
     b.p.fixed_block[2]=UINT32_MAX;assert(!shared_items(&b));
