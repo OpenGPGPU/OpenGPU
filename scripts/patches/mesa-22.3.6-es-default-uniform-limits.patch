@@ -1,8 +1,9 @@
 --- a/src/mesa/main/version.c
 +++ b/src/mesa/main/version.c
-@@ -510,3 +510,5 @@
+@@ -510,4 +510,6 @@
                           extensions->OES_depth_texture_cube_map &&
                           extensions->EXT_texture_type_2_10_10_10_REV &&
 +                         consts->Program[MESA_SHADER_VERTEX].MaxUniformComponents >= 1024 &&
 +                         consts->Program[MESA_SHADER_FRAGMENT].MaxUniformComponents >= 896 &&
                           consts->MaxColorAttachments >= 4);
+    const bool es31_compute_shader =
