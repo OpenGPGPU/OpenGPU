@@ -477,6 +477,10 @@ def verify_fault_history(directory, held):
 
 def public_walk_fault_plan(memory, recipe, originals, registers, level):
     """Target only the AXI line containing the active PC's root or leaf PTE."""
+    return walk_line_plan(memory, recipe, [obj.extent for obj in originals.objects.values()], registers, level)
+
+
+def walk_line_plan(memory, recipe, excluded, registers, level):
     satp = registers[0x14c]
     require(level in ('root', 'leaf') and satp == registers[0x150], 'invalid walk target or owner')
     root, leaf, code = executable_walk(memory, satp, registers[0xcc])
@@ -487,8 +491,7 @@ def public_walk_fault_plan(memory, recipe, originals, registers, level):
         require(0 < page < 1 << 32 and any((a, b) == (page, page + 4096) for a, b, _ in memory.ranges),
                 'walk lacks a complete physical table')
         require(page + 4096 <= code or code + uint(recipe['codeBytes']) <= page, 'page table aliases code')
-        for obj in originals.objects.values():
-            start, end = obj.extent
+        for start, end in excluded:
             require(page + 4096 <= start or end <= page, 'page table aliases original storage')
     first = (root if level == 'root' else leaf) & ~63
     return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
@@ -508,6 +511,14 @@ def fetch_line_plan(recipe, excluded):
     for start, end in excluded:
         require(first + size <= start or end <= first, 'executable overlaps original GLES storage')
     return struct.pack('<8sQQ', b'OGCFS001', first, first + 64)
+
+
+def entry_watchdog_plan(memory, recipe, packet, profile, target):
+    """Called after public_gles31_ready validates the program and writable views."""
+    _, _, writable, _, _, registers = compute_capture(packet, 0, profile)
+    if target == 'fetch':
+        return fetch_line_plan(recipe, writable)
+    return walk_line_plan(memory, recipe, writable, registers, target)
 
 
 def public_image_fault_plan(memory, description):
@@ -662,8 +673,6 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
                 sum((w & 0xfff0707f) == 0x02006007 for w in program) == 32,
                 'expected full shared stripes and both converged barriers')
     if image_atomics:
-        if description.get('fetchWatchdog'):
-            fetch_line_plan(description, writable)
         public_image_atomics_ready(memory, description, registers, writable, words)
         return command
     vector_texture_ops = {word >> 26 for word in program if word & 0x0200007f == 0x0200002b}

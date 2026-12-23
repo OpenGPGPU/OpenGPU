@@ -45,7 +45,8 @@ IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1), '-image-group-shared-xyz': (
                 '-image-group-shared-mixed': (4, 3, 8),
                 '-image-group-x': (128, 1, 1), '-image-group-y': (1, 128, 1),
                 '-image-group-z': (1, 1, 128), '-image-group-xyz': (4, 4, 8)}
-PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-watchdog', '-image-fetch-watchdog', '-image-write-watchdog', '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y', '-image-bounds-y-mip2',
+ENTRY_WATCHDOGS = {f'-image-{target}-watchdog': target for target in ('root', 'leaf', 'fetch')}
+PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-watchdog', *ENTRY_WATCHDOGS, '-image-write-watchdog', '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y', '-image-bounds-y-mip2',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-cube-mip', '-image-bounds-cube-mip-plane',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
@@ -73,6 +74,8 @@ PUBLIC_COMPUTE_MODES = {
     '-image-gdf-recovery': 'Linux GDF1 reads and POP on live AXI during a failed image dispatch and retry',
     '-image-log-recovery': 'queued device error across log overflow and same-context retry',
     '-image-recovery': 'physical image fault and same-context retry on retained GEMs',
+    '-image-root-watchdog': 'Linux watchdog during a held Sv32 root table read',
+    '-image-leaf-watchdog': 'Linux watchdog during a held Sv32 leaf table read',
     '-image-fetch-watchdog': 'Linux watchdog during the first compute instruction read',
     '-image-write-watchdog': 'Linux watchdog during a held image write response and public reset attribution',
     '-image-watchdog': 'Linux watchdog during a held image read and public reset attribution',
@@ -633,7 +636,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
         producer_mode = '--gles32-ubo-fault-draw' if mode in GLES32_SELECTOR_FAULTS else mode
         # Only the AXI fault target changes. Keep the GLES workload identical.
         producer_mode = producer_mode.replace('-image-fetch-recovery', '-image-recovery')
-        producer_mode = producer_mode.replace('-image-fetch-watchdog', '-image-watchdog')
+        for suffix in ENTRY_WATCHDOGS:
+            producer_mode = producer_mode.replace(suffix, '-image-watchdog')
         producer_mode = producer_mode.replace('-image-write-watchdog', '-image-watchdog')
         for suffix in WALK_RECOVERY:
             producer_mode = producer_mode.replace(suffix, '-image-gdf-recovery')
@@ -1397,7 +1401,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 description['gather'] = strict_json(session / 'gather-input.json')
                 suffix = mode.removeprefix('--gles31-compute-textures').removeprefix('--gles32-compute-textures')
                 description['shortStorage'] = suffix == '-bounded-storage'
-                description['fetchWatchdog'] = suffix == '-image-fetch-watchdog'
+                entry_target = ENTRY_WATCHDOGS.get(suffix)
                 description['imageAtomics'] = suffix in PUBLIC_IMAGE_MODES
                 description['imageGroup'] = IMAGE_GROUPS.get(suffix)
                 description['sharedGroup'] = suffix.startswith('-image-group-shared')
@@ -1424,20 +1428,21 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                     'compute inputs disagree with the requested GLES case')
                 flow = suffix == '-flow'
                 with SparseMemory(session / 'union.memory') as initial:
-                    command = public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
-                                                  observed, flow=flow, indirect=indirect)
-                    if suffix in ('-image-watchdog', '-image-fetch-watchdog', '-image-write-watchdog'):
+                    packet = (session / 'record-0.capture').read_bytes()
+                    command = public_gles31_ready(initial, description, packet, observed, flow=flow, indirect=indirect)
+                    if suffix in ('-image-watchdog', *ENTRY_WATCHDOGS, '-image-write-watchdog'):
                         channel = 'write' if suffix == '-image-write-watchdog' else 'read'
                         watchdog_command = command
-                        if description['fetchWatchdog']:
-                            first = description['codePhysical']
-                            end = first + 64
+                        if entry_target:
+                            from compute_checked_gather_source import entry_watchdog_plan
+                            target_plan = entry_watchdog_plan(initial, description, packet, observed, entry_target)
                         else:
-                            _, first, end = struct.unpack('<8sQQ', public_image_fault_plan(initial, description))
+                            target_plan = public_image_fault_plan(initial, description)
+                        _, first, end = struct.unpack('<8sQQ', target_plan)
                         plan = session / 'record-0.reset.plan'
                         atomic(plan, struct.pack('<8sIQQ', b'OGCRP001', 2 if channel == 'write' else 1, first, end))
                         inputs[plan.name] = input_digest(plan)
-                        execution[1] = '--active-gles' + suffix.replace('-fetch-watchdog', '-watchdog')
+                        execution[1] = '--active-gles-image-watchdog' if entry_target else '--active-gles' + suffix
                     if suffix == '-image-read-fault':
                         public_fault_command = command
                         plan = session / 'record-0.fault-plan'
@@ -1494,7 +1499,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                     require(observed_reset['commandId'] == watchdog_command, 'wrong watchdog owner')
                     if phase == 'ack':
                         with SparseMemory(session / 'union.memory') as before, SparseMemory(results / 'record-0.memory') as after:
-                            if description['fetchWatchdog']:
+                            if entry_target:
                                 from compute_owner_oracle import verify_byte_changes
                                 verify_byte_changes(before, after, [])
                             else:
@@ -1508,8 +1513,8 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                     session, bridge, running, timeout, description, inputs, partial(check_inputs, identities),
                     public_fault_command=public_fault_command, verify_outputs=verify_outputs,
                     indirect_command=indirect_command, indirect_fault=indirect_fault)
-        checks = ('entry fetch watchdog, unchanged memory, guilty reset and lost context'
-                  if watchdog_command is not None and description['fetchWatchdog']
+        checks = (f'entry {entry_target} watchdog, unchanged memory, guilty reset and lost context'
+                  if watchdog_command is not None and entry_target
                   else f'{channel} watchdog, two accepted increments, guilty reset and lost context' if watchdog_command is not None
                   else 'physical image read failure, unchanged memory, EIO callback' if public_fault_command is not None
                   else 'indirect count read failure, unchanged memory, GDF1 callback' if indirect_fault
@@ -2663,7 +2668,7 @@ def main():
             '--gles31-compute-textures-image-gdf-recovery', '--gles32-compute-textures-image-gdf-recovery',
             '--gles31-compute-textures-image-log-recovery', '--gles32-compute-textures-image-log-recovery',
             '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
-            '--gles31-compute-textures-image-fetch-watchdog', '--gles32-compute-textures-image-fetch-watchdog',
+            *(f'--gles{version}-compute-textures{suffix}' for version in (31, 32) for suffix in ENTRY_WATCHDOGS),
             '--gles31-compute-textures-image-write-watchdog', '--gles32-compute-textures-image-write-watchdog',
             '--gles31-compute-textures-image-watchdog', '--gles32-compute-textures-image-watchdog',
             '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',
