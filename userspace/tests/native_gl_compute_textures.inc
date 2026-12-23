@@ -6,7 +6,7 @@ static struct {
     GLenum layered_target;
     GLuint local[3];
     bool shared_group;
-    bool debug_retry, reject_launch, read_fault, publication_blocked;
+    bool watchdog, debug_retry, reject_launch, read_fault, publication_blocked;
     unsigned rejected, released, publications;
     bool recovery, log_recovery, history;
     uint64_t history_cycles;
@@ -58,6 +58,19 @@ static int public_compute_refcount(unsigned handle)
 
 static bool public_compute_textures_request(unsigned long request, void *argument, int *error)
 {
+    if (public_compute.watchdog && request == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
+        *error = compute_host_reset_ioctl(rendered_compute.host, argument);
+        return true;
+    }
+    if (public_compute.watchdog && request == DRM_IOCTL_OPENGPU_GET_PARAM) {
+        struct drm_opengpu_param *param = argument;
+        if (param->param == OPENGPU_PARAM_CONTEXT_RESET_SUPPORT) {
+            uint64_t value = 0;
+            *error = compute_host_query(rendered_compute.host, param->param, &value);
+            param->value = value;
+            return true;
+        }
+    }
     if (request == DRM_IOCTL_OPENGPU_COMPUTE_FAULT) {
         struct drm_opengpu_compute_fault *fault = argument;
         assert(public_compute.read_fault && rendered_compute.context &&
@@ -83,7 +96,7 @@ static bool public_compute_textures_request(unsigned long request, void *argumen
         const struct drm_opengpu_invalidate *publish = argument;
         if (publish->context_id != rendered_compute.context)
             return false;
-        assert(rendered_compute.syncobj && (int)sync_status[rendered_compute.syncobj] == -EIO);
+        assert(rendered_compute.syncobj && (int)sync_status[rendered_compute.syncobj] == (public_compute.watchdog ? -ETIMEDOUT : -EIO));
         if (public_compute.recovery) {
             assert(!publish->offset && publish->bytes == 64 && publish->out_syncobj < ARRAY_SIZE(live_sync) &&
                    live_sync[publish->out_syncobj]);
@@ -332,7 +345,8 @@ static int public_compute_texture_wait(unsigned handle, int *result)
                                         public_compute.buffer, public_compute.output, 1, public_compute.flow || public_compute.recovery, public_compute.indirect);
         if (public_compute.history)
             native_compute_history_start(rendered_compute.host);
-        *result = public_compute.read_fault ?
+        *result = public_compute.watchdog ? native_compute_watchdog(rendered_compute.host, public_compute.directory) :
+            public_compute.read_fault ?
             native_compute_job_retire_failed(rendered_compute.host, public_compute.directory, public_compute.indirect) :
             native_compute_job_retire(rendered_compute.host, public_compute.directory, public_compute.indirect);
         if (public_compute.history)
@@ -412,7 +426,7 @@ static void check_launch_failure_state(void)
         assert((public_compute.recovery ? public_compute.publications == (public_compute.indirect ? 4u : 7u) && public_compute.released == 1 &&
                 !rendered_compute.context : public_compute.publication_blocked && rendered_compute.context));
         assert(rendered_compute.syncobj &&
-               (int)sync_status[rendered_compute.syncobj] == -EIO);
+               (int)sync_status[rendered_compute.syncobj] == (public_compute.watchdog ? -ETIMEDOUT : -EIO));
     } else {
         assert(public_compute.released == public_compute.rejected && !rendered_compute.context);
     }
@@ -998,7 +1012,7 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
     native_compute_ioctl = public_compute_textures_request;
     struct st_manager manager;
     struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, NULL, NULL,
-                                                                 false, false, false, public_compute.bounded);
+                                                                 false, false, public_compute.watchdog, public_compute.bounded);
     if (public_compute.bounded) {
         assert(!strstr((const char *)glGetString(GL_EXTENSIONS), "GL_KHR_robust_buffer_access_behavior"));
         /* ES 3.1 exposes this query only with KHR_robustness. */
@@ -1049,10 +1063,22 @@ static int public_compute_textures_impl(const char *graphics_profile, const char
                     dispatch_compute_textures(&counter, initial);
     if (public_compute.read_fault) {
         assert(directory && public_compute.publication_blocked && glGetError() == GL_NO_ERROR);
-        native_compute_job_finish_failed(rendered_compute.host, directory, public_compute.indirect);
+        if (public_compute.watchdog) {
+            const PFNGLGETGRAPHICSRESETSTATUSARBPROC status =
+                (PFNGLGETGRAPHICSRESETSTATUSARBPROC)_glapi_get_proc_address(
+                    public_compute.es32 ? "glGetGraphicsResetStatus" : "glGetGraphicsResetStatusKHR");
+            assert(status && status() == GL_GUILTY_CONTEXT_RESET_ARB && status() == GL_NO_ERROR);
+            GLint untouched = -1;
+            glGetIntegerv(GL_MAJOR_VERSION, &untouched);
+            assert(glGetError() == GL_CONTEXT_LOST && untouched == -1);
+            native_compute_finish_watchdog(rendered_compute.host, directory);
+        } else {
+            native_compute_job_finish_failed(rendered_compute.host, directory, public_compute.indirect);
+        }
         assert(!compute_host_destroy(rendered_compute.host) && !native_kernel_session_destroy(session));
         native_kernel_profile_destroy(profile);
-        puts("GLES physical compute read fault delivered EIO and a synchronous debug error.");
+        puts(public_compute.watchdog ? "GLES compute watchdog delivered a guilty reset once." :
+             "GLES physical compute read fault delivered EIO and a synchronous debug error.");
         return 0;
     }
     glFinish();

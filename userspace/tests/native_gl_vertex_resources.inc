@@ -1416,6 +1416,8 @@ int main(int argc, char **argv)
             !strcmp(argv[1], "--gles32-compute-textures-image-log-recovery") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-recovery") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-recovery") ||
+            !strcmp(argv[1], "--gles31-compute-textures-image-watchdog") ||
+            !strcmp(argv[1], "--gles32-compute-textures-image-watchdog") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-read-fault") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-read-fault") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-debug") ||
@@ -1461,7 +1463,8 @@ int main(int argc, char **argv)
         public_compute.log_recovery = strstr(argv[1], "-log-recovery") != NULL;
         public_compute.history = strstr(argv[1], "-image-gdf-") != NULL;
         public_compute.recovery = public_compute.history || public_compute.log_recovery || strstr(argv[1], "-image-recovery") != NULL;
-        public_compute.read_fault = public_compute.recovery || strstr(argv[1], "-image-read-fault") != NULL;
+        public_compute.watchdog = strstr(argv[1], "-image-watchdog") != NULL;
+        public_compute.read_fault = public_compute.watchdog || public_compute.recovery || strstr(argv[1], "-image-read-fault") != NULL;
         public_compute.debug_retry = strstr(argv[1], "-image-debug") != NULL;
         public_compute.bounded = strstr(argv[1], "-image-bounds") != NULL;
         public_compute.layered_target = strstr(argv[1], "-bounds-cube") ? GL_TEXTURE_CUBE_MAP :

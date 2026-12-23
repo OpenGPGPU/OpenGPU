@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ from compute_owner_cases import (GRAPHICS_ARITHMETIC_CASES, BITFIELD_CASES, BITF
                                  HALF_PACKING_CASE, HALF_PACKING_SCHEMA,
                                  INTEGER_ABS_SIGN_CASE, INTEGER_ABS_SIGN_SCHEMA, INTEGER_MINMAX_CASE, INTEGER_MINMAX_SCHEMA,
                                  NORMALIZED_PACKING_FORMATS, NORMALIZED_PACKING_SCHEMA, checked_gather_shader)
-from compute_owner_controller import atomic, finish_compute_session, input_digest, wait_file
+from compute_owner_controller import atomic, finish_compute_session, finish_owner_cleanup, input_digest, wait_file
 from compute_owner_oracle import SparseMemory, verify as verify_compute
 from compute_owner_protocol import profile_bytes, strict_json
 from native_sample_owner_protocol import bridge_profile_bytes, profile_bytes as sample_profile_bytes
@@ -44,7 +45,7 @@ IMAGE_GROUPS = {'-image-group-shared': (128, 1, 1), '-image-group-shared-xyz': (
                 '-image-group-shared-mixed': (4, 3, 8),
                 '-image-group-x': (128, 1, 1), '-image-group-y': (1, 128, 1),
                 '-image-group-z': (1, 1, 128), '-image-group-xyz': (4, 4, 8)}
-PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y', '-image-bounds-y-mip2',
+PUBLIC_IMAGE_MODES = (*IMAGE_GROUPS, *IMAGE_RECOVERY_MODES, '-image-watchdog', '-image-read-fault', '-image-debug', '-image-atomics', '-image-contention', '-image-bounds', '-image-bounds-y', '-image-bounds-y-mip2',
                       '-image-bounds-array', '-image-bounds-cube', '-image-bounds-3d',
                       '-image-bounds-cube-mip', '-image-bounds-cube-mip-plane',
                       '-image-bounds-array-mip', '-image-bounds-3d-mip',
@@ -72,6 +73,7 @@ PUBLIC_COMPUTE_MODES = {
     '-image-gdf-recovery': 'Linux GDF1 reads and POP on live AXI during a failed image dispatch and retry',
     '-image-log-recovery': 'queued device error across log overflow and same-context retry',
     '-image-recovery': 'physical image fault and same-context retry on retained GEMs',
+    '-image-watchdog': 'Linux watchdog during a held image read and public reset attribution',
     '-image-read-fault': 'physical image read failure, failed fence and GLES debug callback',
     '-image-debug': 'rejected compute submissions, scoped driver diagnostics and successful retry',
     '-image-atomics': 'R32UI image add feeding R32F exchange with SSBO readback',
@@ -1380,7 +1382,7 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             verify_outputs = verify_compute
             indirect_fault = False
             indirect_command = None
-            public_fault_command = None
+            watchdog_command = public_fault_command = None
             execution = [executor, '--active-owner', session / 'union.memory']
             if public_bridge:
                 inputs['gather-input.json'] = input_digest(session / 'gather-input.json')
@@ -1415,6 +1417,13 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                 with SparseMemory(session / 'union.memory') as initial:
                     command = public_gles31_ready(initial, description, (session / 'record-0.capture').read_bytes(),
                                                   observed, flow=flow, indirect=indirect)
+                    if suffix == '-image-watchdog':
+                        watchdog_command = command
+                        _, first, end = struct.unpack('<8sQQ', public_image_fault_plan(initial, description))
+                        plan = session / 'record-0.reset.plan'
+                        atomic(plan, struct.pack('<8sIQQ', b'OGCRP001', 1, first, end))
+                        inputs[plan.name] = input_digest(plan)
+                        execution[1] = '--active-gles-image-watchdog'
                     if suffix == '-image-read-fault':
                         public_fault_command = command
                         plan = session / 'record-0.fault-plan'
@@ -1459,12 +1468,31 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
             env = dict(os.environ, OPENGPU_COMPUTE_HOST_TIMEOUT=str(timeout))
             running = subprocess.Popen([*execution, results, session],
                                        env=env, stdout=execution_log, stderr=subprocess.STDOUT, start_new_session=True)
-            returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
+            if watchdog_command is not None:
+                from compute_image_reset import reset_receipt_bytes
+                from compute_owner_oracle import verify_byte_changes
+                returned = None
+                for phase in ('held', 'busy', 'ack', 'retired'):
+                    path = session / f'record-0.reset.{phase}.json'
+                    wait_file(path, bridge, running, timeout)
+                    observed_reset = strict_json(path)
+                    response = reset_receipt_bytes(observed_reset, phase, 'read', returned, watchdog=True)
+                    require(observed_reset['commandId'] == watchdog_command, 'wrong watchdog owner')
+                    if phase == 'ack':
+                        with SparseMemory(session / 'union.memory') as before, SparseMemory(results / 'record-0.memory') as after:
+                            verify_byte_changes(before, after, [])
+                    atomic(path.with_suffix('.response'), response)
+                    returned = observed_reset
+                wait_file(session / 'cleanup_wait', bridge, running, timeout)
+                finish_owner_cleanup(session, bridge, running, timeout, inputs, partial(check_inputs, identities), returned)
+            else:
+                returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
                                               partial(check_inputs, identities),
                                               public_fault_command=public_fault_command,
                                               verify_outputs=verify_outputs, indirect_command=indirect_command,
                                               indirect_fault=indirect_fault)
-        checks = ('physical image read failure, unchanged memory, EIO callback' if public_fault_command is not None
+        checks = ('watchdog, unchanged memory, guilty reset and lost context' if watchdog_command is not None
+                  else 'physical image read failure, unchanged memory, EIO callback' if public_fault_command is not None
                   else 'indirect count read failure, unchanged memory, GDF1 callback' if indirect_fault
                   else 'original output, guards')
         print(f"{case} passed {checks}, retirement and cleanup in "
@@ -2605,6 +2633,7 @@ def main():
             '--gles31-compute-textures-image-gdf-recovery', '--gles32-compute-textures-image-gdf-recovery',
             '--gles31-compute-textures-image-log-recovery', '--gles32-compute-textures-image-log-recovery',
             '--gles31-compute-textures-image-recovery', '--gles32-compute-textures-image-recovery',
+            '--gles31-compute-textures-image-watchdog', '--gles32-compute-textures-image-watchdog',
             '--gles31-compute-textures-image-read-fault', '--gles32-compute-textures-image-read-fault',
             '--gles31-compute-textures-image-debug', '--gles32-compute-textures-image-debug',
             *(f'--gles{version}-compute-textures{suffix}' for version in (31, 32) for suffix in IMAGE_GROUPS),

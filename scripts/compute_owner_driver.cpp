@@ -427,13 +427,14 @@ int main(int argc,char **argv) {
       const std::string channel=argv[4];require(channel=="read" || channel=="write","unknown image reset response channel");
       active_image_recovery(argc,argv,argv[2],argv[3],response_timeout,false,channel=="read"?1:2);return 0;
     }
+    const bool watchdog=argc==5 && std::string(argv[1])=="--active-gles-image-watchdog";
     const bool public_fault=argc==5 && std::string(argv[1])=="--active-gles-image-read-fault";
     const bool source_fault=public_fault || (argc==5 && std::string(argv[1])=="--active-image-source-fault");
     const bool storage_view_fault=argc==5 && std::string(argv[1])=="--active-storage-view-fault";
     const bool storage_ack_delay=argc==5 && std::string(argv[1])=="--active-storage-delayed-ack";
     const bool global_ack_delay=argc==5 && std::string(argv[1])=="--active-global-delayed-ack";
     const bool atomic_ack_delay=storage_ack_delay || global_ack_delay;
-    require(argc==5 && (std::string(argv[1])=="--active-owner" || source_fault || storage_view_fault || atomic_ack_delay),
+    require(argc==5 && (std::string(argv[1])=="--active-owner" || watchdog || source_fault || storage_view_fault || atomic_ack_delay),
       "usage: compute_owner_driver --probe-profile NEW.json | --active-owner INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-storage-view-fault INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-storage-delayed-ack INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-global-delayed-ack INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-image-source-fault INPUT.memory NEW_OUTPUT_DIR SESSION_DIR | --active-image-source-recovery NEW_OUTPUT_DIR SESSION_DIR | --active-image-permission-recovery NEW_OUTPUT_DIR SESSION_DIR");
     require(!public_fault || compute_owner_factory()==OwnerFactory::sample_joint_geometry,
       "public image read fault requires the shared joint graphics factory");
@@ -447,6 +448,10 @@ int main(int argc,char **argv) {
     Memory memory=Memory::read(argv[2]);verify_readonly(memory,memory,capture.writable);
     require(std::filesystem::create_directory(output),"cannot create compute output directory");
     Simulation sim(argc,argv);sim.reset(sram);Agent agent(memory);ReplayBus<Simulation> bus(sim,agent,100000);
+    if(watchdog) {
+      active_cancel_compute(sim,agent,bus,memory,capture,output,session,ResponseChannel::read,response_timeout,true);
+      sim.model->final();return 0;
+    }
     if(source_fault)arm_source_fault(agent,session,response_timeout);
     StorageAckDelay delay;
     if(atomic_ack_delay) {

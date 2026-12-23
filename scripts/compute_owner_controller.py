@@ -322,6 +322,10 @@ def finish_compute_session(directory, bridge, running, timeout, description, inp
         from compute_checked_gather_source import verify_fault_history
         cycles = verify_fault_history(directory, held)
         print(f'Indirect GDF1 acceptance cycle {cycles}, Linux diagnostic POP verified.', flush=True)
+    return finish_owner_cleanup(directory, bridge, running, timeout, inputs, check_qualification, returned)
+
+
+def finish_owner_cleanup(directory, bridge, running, timeout, inputs, check_qualification, returned):
     require(bridge.poll() is None and running.poll() is None, 'owner did not remain live through all oracles')
     unchanged_inputs(directory, inputs)
     atomic(directory / 'BEGIN_CLEANUP', cleanup_authorization())
