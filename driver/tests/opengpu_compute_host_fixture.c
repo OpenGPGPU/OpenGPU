@@ -1173,6 +1173,13 @@ struct compute_host_session *compute_host_open_reset_preflight(void)
  return compute_host_open(profile,ARRAY_SIZE(profile));
 }
 
+int compute_host_fault_ioctl(struct compute_host_session *s, struct drm_opengpu_compute_fault *request)
+{
+ int ret=opengpu_compute_fault_ioctl(&s->drm,request,&s->file);
+ if(!ret)assert(request->command_id==s->held.command_id && request->status==GPU_UCMD_KERNEL_EXECUTION_FAILED);
+ return ret;
+}
+
 int compute_host_reset_ioctl(struct compute_host_session *s,struct drm_opengpu_context_reset *request)
 {
  return opengpu_compute_context_reset_ioctl(&s->drm,request,&s->file);
@@ -1381,6 +1388,26 @@ int main(int argc,char **argv)
  struct opengpu_render_context *peer=opengpu_context_lookup(&peer_render,peer_context.id);
  assert(peer && peer->vm.owner_cookie && peer->vm.owner_cookie!=owner_cookie);
  mutex_unlock(&peer_render.lock);
+ /* Identical public IDs in different files must not share diagnostics. */
+ struct drm_opengpu_compute_fault diag={.context_id=1};
+ struct opengpu_fault_snapshot *snapshot=&session->gpu.hw.last_fault;
+ assert(sizeof(diag)==24 && opengpu_compute_fault_ioctl(NULL,&diag,&session->file)==-ENOENT);
+ *snapshot=(struct opengpu_fault_snapshot){.owner_cookie=owner_cookie,.command_id=17,
+   .opcode=GPU_UCMD_OP_KERNEL,.status=1,.error=-EIO,.device_cycles=0x100000002ull,
+   .flags=OPENGPU_FAULT_VALID|OPENGPU_FAULT_COMPLETION_ERROR};
+ assert(opengpu_compute_fault_ioctl(NULL,&diag,&session->file)==-ENOENT);
+ snapshot->device_cycles_valid=true;
+ assert(opengpu_compute_fault_ioctl(NULL,&diag,&peer_file)==-ENOENT);
+ diag.context_id=extra_context;
+ assert(opengpu_compute_fault_ioctl(NULL,&diag,&session->file)==-ENOENT);
+ diag.context_id=1;
+ assert(!opengpu_compute_fault_ioctl(NULL,&diag,&session->file) && diag.command_id==17 &&
+        diag.status==1 && diag.device_cycles==0x100000002ull && !diag.pad);
+ assert(opengpu_compute_fault_ioctl(NULL,&diag,&session->file)==-EINVAL);
+ diag=(struct drm_opengpu_compute_fault){.context_id=1};
+ snapshot->flags|=OPENGPU_FAULT_COMMAND_ID_MISMATCH;
+ assert(opengpu_compute_fault_ioctl(NULL,&diag,&session->file)==-ENOENT);
+ *snapshot=(struct opengpu_fault_snapshot){0};
  unsigned long irq_flags;
  spin_lock_irqsave(&session->gpu.hw.fence_lock,irq_flags);
  opengpu_hw_notify_context_reset_locked(&session->gpu,owner_cookie);

@@ -3202,6 +3202,12 @@ int pipe_opengpu_screen_reset_status(const struct pipe_opengpu_screen *screen)
     return screen && screen->reset_status_query;
 }
 
+int pipe_opengpu_compute_fault(struct pipe_opengpu_context *ctx, struct drm_opengpu_compute_fault *fault)
+{
+    *fault = (struct drm_opengpu_compute_fault){.context_id = ctx->context_id};
+    return ioctl(ctx->screen->fd, DRM_IOCTL_OPENGPU_COMPUTE_FAULT, fault);
+}
+
 int pipe_opengpu_context_reset_status(struct pipe_opengpu_context *ctx)
 {
     return opengpu_context_reset_status(ctx->screen->fd, ctx->context_id);

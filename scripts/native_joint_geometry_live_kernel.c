@@ -751,17 +751,18 @@ void native_compute_history_start(struct compute_host_session *compute)
                  "Linux GDF1 discovery");
 }
 
-void native_compute_history_finish(struct compute_host_session *compute)
+uint64_t native_compute_history_finish(struct compute_host_session *compute)
 {
     uint64_t cycles;
     live_require(!compute_host_history_finish(compute, &cycles) && history_sequence == (cycles ? 20u : 12u) &&
                  cycles == history_cycles, "Linux fault snapshot differs from GDF1");
     char path[4096], *temporary;
-    if (!cycles) return;
+    if (!cycles) return 0;
     live_path(path, "history.snapshot");
     FILE *f = native_mmio_file(path, &temporary);
     live_require(f && fwrite("OGGDFS01", 1, 8, f) == 8 && !native_mmio_le(f, cycles, 8) &&
                  !native_mmio_close(f, path, temporary), "publish Linux GDF1 snapshot");
+    return cycles;
 }
 
 static int retire_compute_job(struct compute_host_session *compute, const char *directory, bool indirect, bool failed)

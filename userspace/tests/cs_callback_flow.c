@@ -258,6 +258,7 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         }
     }
 #endif
+    if(request==DRM_IOCTL_OPENGPU_COMPUTE_FAULT){errno=ENOTTY;return -1;}
     if(resource_ioctl && (request==DRM_IOCTL_OPENGPU_COMPUTE_STORAGE || request==DRM_IOCTL_OPENGPU_COMPUTE_RESOURCES ||
         request==DRM_IOCTL_OPENGPU_COMPUTE_IMAGE_RESOURCES ||
         request==DRM_IOCTL_OPENGPU_COMPUTE_UNIFORM_RESOURCES ||
