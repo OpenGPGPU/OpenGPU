@@ -700,12 +700,12 @@ void native_rendered_compute_capture(struct compute_host_session *compute, const
 #if defined(OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE) || defined(OPENGPU_TEST_GPU_INDIRECT_DRAW)
 #include "opengpu_compute_host_fixture.h"
 
-static struct compute_host_held_receipt rendered_compute_receipt(FILE *f, bool indirect)
+static struct compute_host_held_receipt rendered_compute_receipt(FILE *f, bool indirect, uint32_t status)
 {
     struct compute_host_held_receipt receipt;
     receipt.command_id = live_u32(f);
     if (indirect)
-        live_require(live_u32(f) == 14 && !live_u32(f), "indirect opcode and status");
+        live_require(live_u32(f) == 14 && live_u32(f) == status, "indirect opcode and status");
     receipt.completion = live_u32(f);
     receipt.processed_bytes = live_u32(f);
     receipt.processed_bytes |= (uint64_t)live_u32(f) << 32;
@@ -769,25 +769,26 @@ static int retire_compute_job(struct compute_host_session *compute, const char *
 {
     live_set_directory(directory);
     FILE *f = live_wait("record-0.held.response");
-    live_magic(f, failed ? "OGCFH001" : indirect ? "OGCIH001" : "OGCMH001");
-    const struct compute_host_held_receipt held = rendered_compute_receipt(f, indirect);
+    const uint32_t result = indirect && failed ? GPU_INDIRECT_RESULT_READ_FAILED : 0;
+    live_magic(f, indirect ? "OGCIH001" : failed ? "OGCFH001" : "OGCMH001");
+    const struct compute_host_held_receipt held = rendered_compute_receipt(f, indirect, result);
     live_end(f);
     char path[4096];
     live_path(path, "record-0.retire");
-    live_require(!(failed ? compute_host_drain_failed(compute, &held, path) :
-                   indirect ? compute_host_drain_indirect(compute, &held, path, 0) :
+    live_require(!(indirect ? compute_host_drain_indirect(compute, &held, path, result) :
+                   failed ? compute_host_drain_failed(compute, &held, path) :
                              compute_host_drain_held(compute, &held, path)), "compute attachment IRQ drain");
     f = live_wait("record-0.retired.response");
-    live_magic(f, failed ? "OGCFR001" : indirect ? "OGCIR001" : "OGCMR001");
-    struct compute_host_retired_receipt retired = {.held = rendered_compute_receipt(f, indirect)};
+    live_magic(f, indirect ? "OGCIR001" : failed ? "OGCFR001" : "OGCMR001");
+    struct compute_host_retired_receipt retired = {.held = rendered_compute_receipt(f, indirect, result)};
     retired.status = live_u32(f);
     retired.irq = live_u32(f);
     retired.irq_asserted = live_u32(f);
     retired.external_drained = live_u32(f);
     live_end(f);
     int32_t status;
-    live_require(!(failed ? compute_host_observe_failed_retired(compute, &retired) :
-                   indirect ? compute_host_observe_indirect_retired(compute, &retired, 0) :
+    live_require(!(indirect ? compute_host_observe_indirect_retired(compute, &retired, result) :
+                   failed ? compute_host_observe_failed_retired(compute, &retired) :
                              compute_host_observe_retired(compute, &retired)) &&
         !compute_host_completion_status(compute, &status) && status == (failed ? -EIO : 1), "compute attachment retirement");
     return status;
@@ -798,9 +799,9 @@ int native_compute_job_retire(struct compute_host_session *compute, const char *
     return retire_compute_job(compute, directory, indirect, false);
 }
 
-int native_compute_job_retire_failed(struct compute_host_session *compute, const char *directory)
+int native_compute_job_retire_failed(struct compute_host_session *compute, const char *directory, bool indirect)
 {
-    return retire_compute_job(compute, directory, false, true);
+    return retire_compute_job(compute, directory, indirect, true);
 }
 
 static void native_begin_compute_cleanup(void)
@@ -813,8 +814,8 @@ static void native_begin_compute_cleanup(void)
 
 static void end_compute_cleanup(struct compute_host_session *compute, bool indirect, bool failed)
 {
-    live_require(!(failed ? compute_host_finish_failed_observed(compute) :
-                   indirect ? compute_host_finish_indirect_observed(compute, 0) : compute_host_finish_observed(compute)) &&
+    live_require(!(indirect ? compute_host_finish_indirect_observed(compute, failed ? GPU_INDIRECT_RESULT_READ_FAILED : 0) :
+                   failed ? compute_host_finish_failed_observed(compute) : compute_host_finish_observed(compute)) &&
         !compute_host_end_cleanup(compute), "compute job cleanup");
     FILE *f = live_wait("FINAL_RESPONSE");
     live_magic(f, "OGCMOK01");
@@ -858,10 +859,10 @@ void native_compute_recovery_resume(struct compute_host_session *compute)
     live_require(!compute_host_resume_phase(compute, &ack), "resume after compute fault");
 }
 
-void native_compute_job_finish_failed(struct compute_host_session *compute, const char *directory)
+void native_compute_job_finish_failed(struct compute_host_session *compute, const char *directory, bool indirect)
 {
     native_compute_job_begin_cleanup(compute, directory);
-    end_compute_cleanup(compute, false, true);
+    end_compute_cleanup(compute, indirect, true);
 }
 
 void native_compute_job_begin_cleanup(struct compute_host_session *compute, const char *directory)
