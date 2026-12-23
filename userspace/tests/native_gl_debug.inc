@@ -678,6 +678,66 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     restored->destroy(restored);
 }
 
+static void require_es2_fallback(struct st_manager *manager, const struct st_context_attribs *request,
+                                 struct st_context_iface *original)
+{
+    struct st_context_attribs attrs = *request;
+    for (unsigned minor = 0; minor <= 2; ++minor) {
+        attrs.minor = minor;
+        require_version_rejection(manager, &attrs);
+    }
+    attrs.major = 2;
+    attrs.minor = 0;
+    enum st_context_error error = ST_CONTEXT_SUCCESS;
+    struct st_context_iface *fallback = st_api_create_context(manager, &attrs, &error, NULL);
+    assert(fallback && error == ST_CONTEXT_SUCCESS && st_api_make_current(fallback, NULL, NULL));
+    const char *version = (const char *)glGetString(GL_VERSION);
+    assert(version && !strncmp(version, "OpenGL ES 2.0", 13) && glGetError() == GL_NO_ERROR);
+    assert(st_api_make_current(original, NULL, NULL));
+    fallback->destroy(fallback);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+}
+
+static void check_default_uniform_limits(struct st_manager *manager, const struct st_context_attribs *request,
+                                         struct st_context_iface *original)
+{
+    struct pipe_screen *screen = manager->screen;
+    const struct {
+        enum pipe_shader_type stage;
+        unsigned components;
+    } limits[] = {{PIPE_SHADER_VERTEX, 1024}, {PIPE_SHADER_FRAGMENT, 896}};
+    original_shader_param = screen->get_shader_param;
+    screen->get_shader_param = reduce_base_limit;
+    base_cap = PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE;
+    for (unsigned i = 0; i < ARRAY_SIZE(limits); ++i) {
+        limited_stage = limits[i].stage;
+        base_limit = 4 * (limits[i].components - 1);
+        require_es2_fallback(manager, request, original);
+    }
+    /* Vertex is already at its minimum. Reduce fragment to the exact floor. */
+    limited_stage = PIPE_SHADER_FRAGMENT;
+    base_limit = 4 * 896;
+    for (unsigned minor = 1; minor <= 2; ++minor) {
+        native_parameter_query = minor == 1 ? omit_image_dimensions : sample_preflight_parameter;
+        struct st_context_attribs attrs = *request;
+        attrs.minor = minor;
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        gl_require_integer(GL_MINOR_VERSION, minor);
+        gl_require_integer(GL_MAX_VERTEX_UNIFORM_COMPONENTS, 1024);
+        gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, 896);
+        gl_require_integer(GL_MAX_VERTEX_UNIFORM_VECTORS, 256);
+        gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_VECTORS, 224);
+        gl_require_integer(GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, 896 + 12 * 4096);
+        assert(st_api_make_current(original, NULL, NULL));
+        ctx->destroy(ctx);
+        gl_require_integer(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, 1024);
+    }
+    screen->get_shader_param = original_shader_param;
+    original_shader_param = NULL;
+}
+
 static void check_uniform_block_limits(struct st_manager *manager, const struct st_context_attribs *request,
                                        struct st_context_iface *original)
 {
@@ -697,21 +757,7 @@ static void check_uniform_block_limits(struct st_manager *manager, const struct 
     for (unsigned i = 0; i < ARRAY_SIZE(invalid); ++i) {
         limited_es32_cap = invalid[i].cap;
         limited_es32_value = invalid[i].value;
-        struct st_context_attribs attrs = *request;
-        for (unsigned minor = 0; minor <= 2; ++minor) {
-            attrs.minor = minor;
-            require_version_rejection(manager, &attrs);
-        }
-        attrs.major = 2;
-        attrs.minor = 0;
-        enum st_context_error error = ST_CONTEXT_SUCCESS;
-        struct st_context_iface *fallback = st_api_create_context(manager, &attrs, &error, NULL);
-        assert(fallback && error == ST_CONTEXT_SUCCESS && st_api_make_current(fallback, NULL, NULL));
-        const char *version = (const char *)glGetString(GL_VERSION);
-        assert(version && !strncmp(version, "OpenGL ES 2.0", 13) && glGetError() == GL_NO_ERROR);
-        assert(st_api_make_current(original, NULL, NULL));
-        fallback->destroy(fallback);
-        gl_require_integer(GL_MINOR_VERSION, 2);
+        require_es2_fallback(manager, request, original);
     }
     limited_es32_cap = PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT;
     limited_es32_value = 256;
@@ -1021,6 +1067,7 @@ static int public_resource_bounds_preflight(const char *path)
         check_default_es32_version();
         if (!i) {
             check_shared_debug_state(&manager, &automatic, ctx);
+            check_default_uniform_limits(&manager, &attrs, ctx);
             check_uniform_block_limits(&manager, &attrs, ctx);
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
