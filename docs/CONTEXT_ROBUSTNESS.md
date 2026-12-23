@@ -271,6 +271,14 @@ reached the Linux ioctl and returned `GL_NO_ERROR`. Query availability
 and sync status then returned ready and signalled with `GL_CONTEXT_LOST`.
 The no-notification context skipped the ioctl and remained usable.
 
+The GLES 3.2 preflight also dispatches a one-invocation SSBO shader.
+At the storage submit ioctl the fixture injects a Linux reset notification
+and cancels the submit. With both private IDs retired before the public
+poll, a private owner reports guilty, a peer owner reports innocent and
+an unattributed reset reports unknown. The no-notification case leaves
+both Linux causes unread. This checks dispatch and teardown without
+executing the shader on RTL or triggering a hardware watchdog.
+
 The screen supports reset queries independently of robust buffer
 access. The GSS6 profile rejects a robust pipe context with `EOPNOTSUPP`. The pinned
 state tracker rejects the corresponding flag with
