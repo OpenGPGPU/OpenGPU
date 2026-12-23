@@ -379,9 +379,9 @@ rebinding a lost context could restore the client cache and let
 `glGetIntegerv(GL_ACTIVE_TEXTURE)` write a value. A synchronous reset
 poll now preserves lost dispatch on the client. Both direct and threaded
 runs returned `GL_CONTEXT_LOST` without touching the integer destination
-and rejected the version string query. The threaded cases use Linux
-fixture notifications. They do not exercise live RTL resets with GLThread
-or asynchronous notification during an outstanding batch.
+and rejected the version string query. These preflight cases use Linux
+fixture notifications. The [worker replays](#live-glthread-resets) cover
+a patch in flight on the RTL model.
 
 ## Combined resource contexts
 
@@ -742,6 +742,31 @@ for mode in reset timeout scheduler-timeout; do
     python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
       --timeout 10800 "--public-gles32-$mode-draw" "$@" || exit
   done
+done
+```
+
+### Live GLThread resets
+
+With GLThread enabled on both GLES 3.2 contexts, the shared program passed
+administrative cancellation, watchdog expiry and scheduler expiry on the
+two-CU GSS7/GJP6 Verilator model. The tests leave synchronous debug output
+off because Mesa disables GLThread when that option is enabled. Each run
+checked the submitting context's worker identity at the joint draw ioctl,
+fence wait and driver error callback. The error arrived between the debug
+group push and pop. The program label survived the failed draw.
+
+After the batch finished, both contexts reported the same causes and
+poll order as the [direct replays](#live-share-group-resets). After
+rebinding and peer destruction, the active texture query preserved its
+destination and returned `GL_CONTEXT_LOST`. The Linux fixture initiates
+the abort while a device read is held. Client reset polling follows worker
+synchronization. Concurrent client notification during the batch remains
+untested.
+
+```sh
+for mode in reset timeout scheduler-timeout; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 10800 "--public-gles32-$mode-draw" --glthread-reset-peer || exit
 done
 ```
 
