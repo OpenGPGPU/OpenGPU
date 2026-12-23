@@ -1,0 +1,10 @@
+--- a/src/mesa/main/version.c
++++ b/src/mesa/main/version.c
+@@ -512,4 +512,7 @@
+                          consts->Program[MESA_SHADER_VERTEX].MaxUniformComponents >= 1024 &&
+                          consts->Program[MESA_SHADER_FRAGMENT].MaxUniformComponents >= 896 &&
++                         consts->Program[MESA_SHADER_VERTEX].MaxOutputComponents >= 64 &&
++                         consts->Program[MESA_SHADER_FRAGMENT].MaxInputComponents >= 60 &&
++                         consts->MaxVarying >= 15 &&
+                          consts->MaxColorAttachments >= 4);
+    const bool es31_compute_shader =

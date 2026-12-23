@@ -63,6 +63,10 @@ int pipe_opengpu_screen_compute_checked_texture_resources(const struct pipe_open
 int pipe_opengpu_screen_compute_counter_source(const struct pipe_opengpu_screen *s)
 { (void)s; return 0; }
 int pipe_opengpu_screen_compute_gather(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_shared_atomics(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_storage_atomics(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_image_float_exchange(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
+int pipe_opengpu_screen_compute_indirect(const struct pipe_opengpu_screen *s) { (void)s; return 0; }
 int pipe_opengpu_screen_compute_multisample_textures(const struct pipe_opengpu_screen *s)
 { (void)s; return compute_multisample; }
 
@@ -215,6 +219,7 @@ static void check_graphics_resource_limits(void)
         16u << OPENGPU_NATIVE_BINNED_HOST_VARYINGS_SHIFT;
     assert(screen_get_param(&legacy.base, PIPE_CAP_MAX_VARYINGS) == 8);
     assert(screen_get_param(&joint.base, PIPE_CAP_MAX_VARYINGS) == 8);
+    sample.base.get_shader_param = screen_get_shader_param;
     assert(screen_get_param(&sample.base, PIPE_CAP_MAX_VARYINGS) == 16);
     assert(screen_get_shader_param(&sample.base, PIPE_SHADER_VERTEX, PIPE_SHADER_CAP_MAX_OUTPUTS) == 16);
     assert(screen_get_shader_param(&sample.base, PIPE_SHADER_FRAGMENT, PIPE_SHADER_CAP_MAX_INPUTS) == 16);
