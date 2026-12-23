@@ -1223,7 +1223,6 @@ def replay_indirect(gpu, source, directory, image, timeout, executor, identities
 
 def finish_compute_recovery(session, bridge, running, timeout, observed, identities, *, fetch, history, walk, indirect):
     from contextlib import ExitStack
-    import struct
     from compute_image_source import source_read_fault_proof
     from compute_checked_gather_source import compute_recovery_identity, public_fetch_fault_plan, public_walk_fault_plan
     from compute_indirect_oracle import capture, retained_extents, RetainedMemory, equal_bytes, count_fault_plan
@@ -1483,18 +1482,17 @@ def replay_case(gpu, source, directory, image, timeout, case, profile_wire, wire
                     require(observed_reset['commandId'] == watchdog_command, 'wrong watchdog owner')
                     if phase == 'ack':
                         with SparseMemory(session / 'union.memory') as before, SparseMemory(results / 'record-0.memory') as after:
-                            increments = verify_watchdog_memory(before, after, description, channel)
+                            verify_watchdog_memory(before, after, description)
                     atomic(path.with_suffix('.response'), response)
                     returned = observed_reset
                 wait_file(session / 'cleanup_wait', bridge, running, timeout)
                 finish_owner_cleanup(session, bridge, running, timeout, inputs, partial(check_inputs, identities), returned)
             else:
-                returned = finish_compute_session(session, bridge, running, timeout, description, inputs,
-                                              partial(check_inputs, identities),
-                                              public_fault_command=public_fault_command,
-                                              verify_outputs=verify_outputs, indirect_command=indirect_command,
-                                              indirect_fault=indirect_fault)
-        checks = (f'{channel} watchdog, {increments} accepted increments, guilty reset and lost context' if watchdog_command is not None
+                returned = finish_compute_session(
+                    session, bridge, running, timeout, description, inputs, partial(check_inputs, identities),
+                    public_fault_command=public_fault_command, verify_outputs=verify_outputs,
+                    indirect_command=indirect_command, indirect_fault=indirect_fault)
+        checks = (f'{channel} watchdog, two accepted increments, guilty reset and lost context' if watchdog_command is not None
                   else 'physical image read failure, unchanged memory, EIO callback' if public_fault_command is not None
                   else 'indirect count read failure, unchanged memory, GDF1 callback' if indirect_fault
                   else 'original output, guards')

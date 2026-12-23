@@ -164,17 +164,15 @@ class OracleTests(unittest.TestCase):
             memory(src, bytes(32))
             source = dict(inputPhysical=0x2000)
             with SparseMemory(src) as before:
-                self.assertEqual(verify_watchdog_memory(before, before, source, 'read'), 0)
-                with self.assertRaises(ValueError):
-                    verify_watchdog_memory(before, before, source, 'write')
-                for extra in ([], [(0x2010, 1)], [(0x2004, 1)], [(0x2000, 2)], [(0x1000, 1)], [(0x3000, 1)]):
-                    memory(dst, bytes(32), [(0x2000, 1), *extra])
-                    with self.subTest(extra=extra), SparseMemory(dst) as after:
-                        if not extra or extra[0][0] == 0x2010:
-                            self.assertEqual(verify_watchdog_memory(before, after, source, 'write'), 1 + len(extra))
-                        else:
-                            with self.assertRaises(ValueError):
-                                verify_watchdog_memory(before, after, source, 'write')
+                valid = [(0x2000, 1), (0x2010, 1)]
+                memory(dst, bytes(32), valid)
+                with SparseMemory(dst) as after:
+                    verify_watchdog_memory(before, after, source)
+                for changes in ([], valid[:1], valid[1:], *([*valid, (addr, 2)]
+                                for addr in (0x2004, 0x2000, 0x1000, 0x3000))):
+                    memory(dst, bytes(32), changes)
+                    with self.subTest(changes=changes), SparseMemory(dst) as after, self.assertRaises(ValueError):
+                        verify_watchdog_memory(before, after, source)
 
     def test_public_image_fault_targets_only_original_r32ui_line(self):
         parent = ROOT / '.artifacts'
