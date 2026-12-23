@@ -167,7 +167,7 @@ static int public_debug_object_preflight(const char *path)
 static struct compute_host_session *reset_host;
 static uint32_t reset_target, reset_host_context;
 static unsigned reset_queries;
-static uint32_t reset_private_id, reset_private_host, reset_peer_owner;
+static uint32_t reset_private_id, reset_private_host, reset_dispatch_owner;
 
 static bool omit_vertex_bounds;
 
@@ -191,7 +191,7 @@ static int public_reset_ioctl(unsigned long request, void *argument)
         assert(reset_private_host && !reset_private_id);
         reset_private_id = command->launch.context_id;
         assert(reset_private_id && reset_private_id != reset_target && contexts[reset_private_id].live);
-        compute_host_notify_reset(reset_host, reset_peer_owner ? reset_peer_owner : reset_private_host);
+        compute_host_notify_reset(reset_host, reset_dispatch_owner);
         errno = ECANCELED;
         return -1;
     }
@@ -1062,16 +1062,22 @@ static int public_reset_status_preflight(const char *path, bool es)
         unsigned flags;
         uint32_t status;
         GLenum expected;
+        bool compute;
     } cases[] = {
-        {0, OPENGPU_CONTEXT_RESET_GUILTY, GL_NO_ERROR},
-        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_GUILTY, GL_GUILTY_CONTEXT_RESET_ARB},
-        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_INNOCENT, GL_INNOCENT_CONTEXT_RESET_ARB},
-        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB},
+        {0, OPENGPU_CONTEXT_RESET_GUILTY, GL_NO_ERROR, false},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_GUILTY, GL_GUILTY_CONTEXT_RESET_ARB, false},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_INNOCENT, GL_INNOCENT_CONTEXT_RESET_ARB, false},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB, false},
+        {0, OPENGPU_CONTEXT_RESET_GUILTY, GL_NO_ERROR, true},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_GUILTY, GL_GUILTY_CONTEXT_RESET_ARB, true},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_INNOCENT, GL_INNOCENT_CONTEXT_RESET_ARB, true},
+        {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB, true},
     };
-    for (unsigned n = 0; n < ARRAY_SIZE(cases) + (es ? 2 : 0); ++n) {
-        const bool compute = n >= ARRAY_SIZE(cases);
-        const unsigned i = compute ? n - ARRAY_SIZE(cases) + 1 : n;
-        const bool protected_access = capable && i >= 2;
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+        const bool compute = cases[i].compute;
+        if (compute && !es)
+            continue;
+        const bool protected_access = capable && cases[i].status != OPENGPU_CONTEXT_RESET_GUILTY;
         const struct st_context_attribs attributes = {
             .profile = es ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT,
             .major = es ? 3 : 1, .minor = es ? 2 : 0, .flags = cases[i].flags | (protected_access ? ST_CONTEXT_FLAG_ROBUST_ACCESS : 0),
@@ -1094,7 +1100,7 @@ static int public_reset_status_preflight(const char *path, bool es)
             assert(glGetError() == GL_NO_ERROR && robust_access == protected_access);
         }
         reset_target = opengpu_gallium_context_id(context->pipe);
-        if (es && !cases[i].flags) {
+        if (es && !compute && !cases[i].flags) {
             session = sample_preflight_open_session(reset_target);
             assert(session);
             native_original_allocate = allocate;
@@ -1113,21 +1119,27 @@ static int public_reset_status_preflight(const char *path, bool es)
         GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         assert(sync && query && glGetError() == GL_NO_ERROR);
 
-        const uint32_t owner = cases[i].status == OPENGPU_CONTEXT_RESET_GUILTY ? reset_host_context :
+        if (compute)
+            assert(!compute_host_context_create(reset_host, &reset_private_host));
+        const uint32_t issuer = compute ? reset_private_host : reset_host_context;
+        const uint32_t owner = cases[i].status == OPENGPU_CONTEXT_RESET_GUILTY ? issuer :
             cases[i].status == OPENGPU_CONTEXT_RESET_INNOCENT ? other_context : 0;
         if (compute) {
-            assert(!compute_host_context_create(reset_host, &reset_private_host));
-            reset_peer_owner = owner == other_context ? other_context : 0;
+            reset_dispatch_owner = owner;
             public_compute_reset_dispatch();
             /* Primary at VM creation, then primary and private at retirement. */
-            assert(reset_queries == 4);
+            assert(reset_queries == (!cases[i].flags ? 0 : owner ? 4 : 3));
+            struct drm_opengpu_context_reset child = {.context_id = reset_private_host};
+            assert(!compute_host_reset_ioctl(reset_host, &child));
+            assert(child.status == (!cases[i].flags ? OPENGPU_CONTEXT_RESET_GUILTY :
+                                    owner ? OPENGPU_CONTEXT_RESET_NONE : OPENGPU_CONTEXT_RESET_UNKNOWN));
             assert(!compute_host_context_destroy(reset_host, reset_private_host));
-            reset_private_id = reset_private_host = reset_peer_owner = 0;
+            reset_private_id = reset_private_host = reset_dispatch_owner = 0;
         } else {
             compute_host_notify_reset(reset_host, owner);
         }
         assert(get_status() == cases[i].expected);
-        const unsigned expected_queries = compute ? 4 : cases[i].flags ? 2 : 0;
+        const unsigned expected_queries = !cases[i].flags ? 0 : !compute ? 2 : owner ? 4 : 3;
         assert(reset_queries == expected_queries);
         assert(get_status() == GL_NO_ERROR && reset_queries == expected_queries + !!cases[i].flags);
         if (cases[i].flags) {
@@ -1144,7 +1156,8 @@ static int public_reset_status_preflight(const char *path, bool es)
         }
         struct drm_opengpu_context_reset remaining = {.context_id = reset_host_context};
         assert(!compute_host_reset_ioctl(reset_host, &remaining));
-        assert(remaining.status == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE : cases[i].status));
+        assert(remaining.status == (cases[i].flags ? OPENGPU_CONTEXT_RESET_NONE :
+                                    compute ? OPENGPU_CONTEXT_RESET_INNOCENT : cases[i].status));
         struct drm_opengpu_context_reset peer = {.context_id = other_context};
         assert(!compute_host_reset_ioctl(reset_host, &peer));
         assert(peer.status == (owner == other_context ? OPENGPU_CONTEXT_RESET_GUILTY :
@@ -1153,7 +1166,7 @@ static int public_reset_status_preflight(const char *path, bool es)
         assert(!compute_host_context_destroy(reset_host, other_context));
         assert(st_api_make_current(NULL, NULL, NULL));
         context->destroy(context);
-        if (es && !cases[i].flags) {
+        if (es && !compute && !cases[i].flags) {
             close_sample_preflight_session();
             native_original_allocate = NULL;
             native_original_close = NULL;
