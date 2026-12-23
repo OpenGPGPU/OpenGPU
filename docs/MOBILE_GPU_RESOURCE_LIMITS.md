@@ -738,6 +738,27 @@ for mode in resource-limits-preflight runtime-gather multisample-texture-fetch; 
 done
 ```
 
+### GLES framebuffer admission
+
+The pinned Mesa overlay requires a renderbuffer edge of at least 2048,
+both viewport dimensions at least as large as that edge and at least four
+samples for GLES 3. The state tracker derives all three dimensions from
+the same 2D texture limit. Reducing that limit to 2047 or independently
+removing format support for sample counts of four and above rejected
+explicit ES 3.0, 3.1 and 3.2 requests. Each minimum ES 2.0 request
+returned ES 2.0.
+
+The restored ES 3.2 context reported a 2048 renderbuffer limit, 2048 on
+both viewport axes and four samples. For 2049×1 and 1×2049 at (-1, -2),
+the viewport clamped the long axis to 2048 while the scissor box retained
+2049. Both retained their origin. This checks API state only. Native
+rasterization, backing storage and resolve at the maximum remain open.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 10800 --public-gles32-resource-bounds-preflight
+```
+
 ### GLES varying admission
 
 OpenGPU bounds shared varying slots by both vertex outputs and fragment
