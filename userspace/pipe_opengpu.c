@@ -416,7 +416,7 @@ static void release_context_storage(struct pipe_opengpu_context *ctx)
     free(ctx);
 }
 
-static int finish_context_destroy(struct pipe_opengpu_context *ctx)
+int pipe_opengpu_context_drain_compute(struct pipe_opengpu_context *ctx)
 {
     if (!ctx)
         return 0;
@@ -429,6 +429,15 @@ static int finish_context_destroy(struct pipe_opengpu_context *ctx)
         pipe_opengpu_fence_reference(&ctx->cs_failure_fence, NULL);
     }
     if (ctx->cs_pending_count && publish_compute_writes(ctx, ctx->cs_timeout_ms ? ctx->cs_timeout_ms : 30000))
+        return -1;
+    return 0;
+}
+
+static int finish_context_destroy(struct pipe_opengpu_context *ctx)
+{
+    if (!ctx)
+        return 0;
+    if (pipe_opengpu_context_drain_compute(ctx))
         return -1;
     /* The kernel retains queued-job VM/GEM references beyond this successful
      * namespace deletion if its asynchronous free-job callback is pending. */

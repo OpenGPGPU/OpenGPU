@@ -36,6 +36,7 @@
 #endif
 static struct bo { unsigned handle, maps, binds, jobs, sparse, native_owned; uint64_t size; uint8_t *data; }
     bos[OPENGPU_CS_CALLBACK_BO_SLOTS];
+static unsigned model_reset, reset_status_by_id[N];
 static struct context { unsigned live, closing; struct drm_opengpu_resource b[OPENGPU_MAX_RESOURCE_BINDINGS + 1]; } contexts[N];
 static struct job {
     unsigned live, context, kind, uniform, refs[OPENGPU_CS_CALLBACK_BO_SLOTS];
@@ -313,9 +314,9 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         }
 #endif
         switch(p->param){
-        case OPENGPU_PARAM_CAPABILITIES:p->value=OPENGPU_CAP_NATIVE_PIXEL_FORMATS|OPENGPU_CAP_FRAGMENT_CORE;break;
+        case OPENGPU_PARAM_CAPABILITIES:p->value=OPENGPU_CAP_NATIVE_PIXEL_FORMATS|OPENGPU_CAP_FRAGMENT_CORE|(model_reset?OPENGPU_CAP_UNIFIED_RESET:0);break;
         case OPENGPU_PARAM_DRIVER_FEATURES:p->value=features;break;
-        case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:p->value=0;break;
+        case OPENGPU_PARAM_CONTEXT_RESET_SUPPORT:p->value=model_reset;break;
         case OPENGPU_PARAM_NATIVE_VERTEX_TEXTURES:errno=EINVAL;return -1;
         case OPENGPU_PARAM_NATIVE_RASTER_LINE_WIDTH:p->value=native_raster_line_width;break;
 #ifdef OPENGPU_CS_NATIVE_LAYOUT
@@ -349,6 +350,13 @@ int cs_fixture_ioctl(int fd,unsigned long request,...)
         }return 0;
     }
     if(request==DRM_IOCTL_MODE_GETRESOURCES){errno=ENODEV;return -1;}
+    if(model_reset && request==DRM_IOCTL_OPENGPU_CONTEXT_RESET){
+        struct drm_opengpu_context_reset *p=arg;
+        assert(p->context_id<N && contexts[p->context_id].live && !p->status);
+        p->status=reset_status_by_id[p->context_id];
+        reset_status_by_id[p->context_id]=0;
+        return 0;
+    }
     if(request==DRM_IOCTL_OPENGPU_CONTEXT_CREATE){
         struct drm_opengpu_context *p=arg;assert(!p->id && next_context<N);p->id=next_context++;contexts[p->id].live=1;return 0;
     }
@@ -914,9 +922,17 @@ static void failure_recovery(struct pipe_context *p,void *cs,struct pipe_resourc
    assert(canceled==old_canceled && live_contexts()==2);
   }else assert(live_contexts()==1);
   fail_request=fail_nth=fail_seen=map_error=wait_error=status_error=0;
+  if(k==12){
+   for(unsigned id=1;id<next_context;id++)if(contexts[id].live)
+    reset_status_by_id[id]=id==last_compute_context?OPENGPU_CONTEXT_RESET_GUILTY:OPENGPU_CONTEXT_RESET_INNOCENT;
+  }
   if(k==12 || k==13){
    p->launch_grid(p,g); /* observe original fence, publish, retire namespace; no new dispatch */
    assert(computes==before+1 && canceled==old_canceled && live_contexts()==1);
+  }
+  if(k==12){
+   assert(p->get_device_reset_status(p)==PIPE_GUILTY_CONTEXT_RESET);
+   assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
   }
   if(k==13)assert(unsupported_fault_queries==prior_queries+1);
   prior_messages=messages.launches;
@@ -1044,7 +1060,7 @@ static void byte_view_tests(void)
  features=OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE|OPENGPU_DRIVER_FEATURE_COMPUTE_STORAGE_BYTE_VIEWS;
  struct pipe_screen *s=opengpu_drm_screen_create(7,NULL);assert(s);
  assert(s->get_param(s,PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT)==256 && !s->get_param(s,PIPE_CAP_COMPUTE));
- struct pipe_context *p=s->context_create(s,NULL,0);assert(p);
+ struct pipe_context *p=s->context_create(s,NULL,PIPE_CONTEXT_LOSE_CONTEXT_ON_RESET);assert(p);
  struct builder b;program(&b,0x12345u);struct pipe_compute_state state={.ir_type=PIPE_SHADER_IR_TGSI,.prog=b.t};
  void *cs=p->create_compute_state(p,&state);assert(cs);p->bind_compute_state(p,cs);
  struct pipe_resource *r[4];for(unsigned i=0;i<4;i++){r[i]=buffer(s,8192);assert(r[i]);held_resources[i]=r[i];}
@@ -1329,6 +1345,7 @@ static void check_raster_line_width(void)
 
 int main(void)
 {
+    model_reset=1;
     check_raster_line_width();
  struct pipe_screen *s=opengpu_drm_screen_create(7,NULL);assert(s);
  assert(s->get_param(s,PIPE_CAP_SHADER_BUFFER_OFFSET_ALIGNMENT)==4096);
@@ -1337,7 +1354,7 @@ int main(void)
  assert(!s->get_compute_param(s,PIPE_SHADER_IR_NATIVE,PIPE_COMPUTE_CAP_MAX_BLOCK_SIZE,limits));
  assert(!s->get_compute_param(s,PIPE_SHADER_IR_TGSI,PIPE_COMPUTE_CAP_MAX_COMPUTE_UNITS,limits));
  assert(s->get_shader_param(s,PIPE_SHADER_COMPUTE,PIPE_SHADER_CAP_MAX_SHADER_BUFFERS)==4);
- struct pipe_context *p=s->context_create(s,NULL,0);assert(p && p->launch_grid && p->create_compute_state && p->set_shader_buffers);
+ struct pipe_context *p=s->context_create(s,NULL,PIPE_CONTEXT_LOSE_CONTEXT_ON_RESET);assert(p && p->get_device_reset_status && p->launch_grid && p->create_compute_state && p->set_shader_buffers);
  compiler_negatives(p);
  predicate_tests(p);
  struct pipe_resource *color;struct pipe_surface *surface;void *fs;
@@ -1354,6 +1371,24 @@ int main(void)
  const unsigned shapes[][3]={{128,1,1},{8,4,4},{33,1,1},{1,128,1},{5,3,7}};
  for(unsigned k=0;k<5;k++){memcpy(g.block,shapes[k],sizeof(g.block));initialize(r,0);unsigned before=computes;p->launch_grid(p,&g);assert(computes==before+1);check(r,0,&g,0x12345u);}
  assert(held_checks>=5);
+ unsigned private_id=last_compute_context;
+ assert(private_id!=graphics_context && contexts[private_id].live);
+ reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_GUILTY;
+ assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ assert(p->get_device_reset_status(p)==PIPE_GUILTY_CONTEXT_RESET);
+ assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
+ reset_status_by_id[graphics_context]=reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ assert(p->get_device_reset_status(p)==PIPE_INNOCENT_CONTEXT_RESET);
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_UNKNOWN;
+ assert(p->get_device_reset_status(p)==PIPE_UNKNOWN_CONTEXT_RESET);
+ reset_status_by_id[graphics_context]=OPENGPU_CONTEXT_RESET_INNOCENT;
+ reset_status_by_id[private_id]=OPENGPU_CONTEXT_RESET_GUILTY;
+ p->bind_compute_state(p,NULL);
+ assert(!contexts[private_id].live);
+ assert(p->get_device_reset_status(p)==PIPE_GUILTY_CONTEXT_RESET);
+ assert(p->get_device_reset_status(p)==PIPE_NO_RESET);
+ p->bind_compute_state(p,cs);
  assert(last_compute_context!=graphics_context && !memcmp(&contexts[graphics_context],&graphics_saved,sizeof(graphics_saved)));
  graphics_clear(p,color,0,1,0xff00ff00u);
  /* No rounding: old kernel page offset and64-byte exact length. */
