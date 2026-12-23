@@ -148,12 +148,21 @@ range. Both runs checked the Linux watchdog reset, BUSY state, drain,
 IRQ retirement, a single guilty notification and context loss. Every
 physical allocation matched its initial bytes after drain, including
 the two texels incremented in the later image-response cases above.
+Two additional holds selected the 64-byte lines containing the Sv32
+root and leaf entries for the captured PC. Both API versions retired
+in 1,374 cycles for the root and 1,376 for the leaf, with the same
+reset attribution, context loss and unchanged memory. The checker
+verified both tables against the active address space and excluded
+code and writable ranges. A shared table line can serve other requests,
+so the hold identifies a physical line without identifying the requester.
 The fixture simulates timer expiry and checks final memory contents.
 
 ```sh
 for version in 31 32; do
-  python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds \
-    --dut "$DUT" --timeout 900 "--public-gles${version}-compute-image-fetch-watchdog" || exit
+  for target in root leaf fetch; do
+    python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds \
+      --dut "$DUT" --timeout 900 "--public-gles${version}-compute-image-${target}-watchdog" || exit
+  done
 done
 python3 -B scripts/test_compute_owner_oracle.py
 python3 -B scripts/test_compute_indirect_owner.py
