@@ -288,26 +288,31 @@ class OracleTests(unittest.TestCase):
         parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='image-y-', dir=parent) as directory:
             initial, returned = (Path(directory) / name for name in ('initial', 'returned'))
-            description = dict(imageAtomics=True, imageBounds=True, imageBoundsY=True,
-                               inputPhysical=0x2000, gather=dict(physical=0x2080), outputPhysical=0x2100)
-            data = bytearray([0xa5] * 320)
-            for row, start in enumerate((10, 14, 20, 24)):
-                struct.pack_into('<4I', data, row * 64, *range(start, start + 4))
-            memory(initial, data)
-            struct.pack_into('<2I', data, 4, 12, 13)
-            struct.pack_into('<2I', data, 68, 16, 17)
-            struct.pack_into('<2I', data, 132, 11, 12)
-            struct.pack_into('<2I', data, 196, 15, 16)
-            struct.pack_into('<16I', data, 256, 0, 0, 0, 0, 11, 21, 12, 22,
-                             15, 25, 16, 26, 0, 0, 0, 0)
-            memory(returned, data)
-            with SparseMemory(initial) as before, SparseMemory(returned) as after:
-                verify_public_gles31(before, after, description)
-            for offset in range(0, len(data), 4):
-                memory(returned, data, [(0x2000 + offset, 1)])
-                with self.subTest(offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+            for mip, start, span in ((0, 0, 128), (2, 768, 960)):
+                description = dict(imageAtomics=True, imageBounds=True, imageBoundsY=True,
+                                   imageMip=mip, imageTarget=0, inputPhysical=0x2000,
+                                   gather=dict(physical=0x2000 + span), outputPhysical=0x2000 + 2 * span)
+                data = bytearray([0xa5] * (2 * span + 64))
+                for base, seed in ((start, 10), (start + span, 20)):
+                    struct.pack_into('<4I', data, base, *range(seed, seed + 4))
+                    struct.pack_into('<4I', data, base + 64, *range(seed + 4, seed + 8))
+                memory(initial, data)
+                struct.pack_into('<2I', data, start + 4, 12, 13)
+                struct.pack_into('<2I', data, start + 68, 16, 17)
+                struct.pack_into('<2I', data, start + span + 4, 11, 12)
+                struct.pack_into('<2I', data, start + span + 68, 15, 16)
+                struct.pack_into('<16I', data, 2 * span, 0, 0, 0, 0, 11, 21, 12, 22,
+                                 15, 25, 16, 26, 0, 0, 0, 0)
+                memory(returned, data)
+                with SparseMemory(initial) as before, SparseMemory(returned) as after:
+                    verify_public_gles31(before, after, description)
                     with self.assertRaises(ValueError):
-                        verify_public_gles31(before, after, description)
+                        verify_public_gles31(before, after, dict(description, imageMip=2 - mip))
+                for offset in range(0, len(data), 4):
+                    memory(returned, data, [(0x2000 + offset, 1)])
+                    with self.subTest(mip=mip, offset=offset), SparseMemory(initial) as before, SparseMemory(returned) as after:
+                        with self.assertRaises(ValueError):
+                            verify_public_gles31(before, after, description)
 
     def test_compute_image_layer_bounds_require_distinct_slices_and_zero_returns(self):
         parent = ROOT / '.artifacts'
