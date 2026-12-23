@@ -2188,6 +2188,7 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
+static bool patch_array, patch_matrix;
 static bool concurrent_reset_peer, queued_reset_peer, separate_fragment_program, varying_fragment_program;
 static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
@@ -2200,7 +2201,8 @@ static void check_geometry_worker(void)
 
 static void check_patch_interfaces(void)
 {
-    struct opengpu_stage_interface outputs = {.slots = {[2] = {GLSL_TYPE_UINT, 4}}};
+    struct opengpu_stage_interface outputs = {0};
+    assert(opengpu_stage_interface_add(&outputs, 2, GLSL_TYPE_UINT, 4, 1, 0));
     struct opengpu_stage_interface inputs = outputs;
     assert(opengpu_stage_interface_matches(&outputs, &inputs));
     inputs.slots[2].components = 3;
@@ -2215,6 +2217,18 @@ static void check_patch_interfaces(void)
     assert(opengpu_stage_interface_matches(&outputs, &inputs));
     inputs.slots[2].components = 0;
     assert(opengpu_stage_interface_matches(&outputs, &inputs));
+
+    struct opengpu_stage_interface matrix = {0}, array = {0};
+    assert(opengpu_stage_interface_add(&matrix, 14, GLSL_TYPE_FLOAT, 2, 2, 0));
+    assert(opengpu_stage_interface_add(&array, 14, GLSL_TYPE_FLOAT, 2, 1, 2));
+    assert(!opengpu_stage_interface_matches(&matrix, &array));
+    assert(!opengpu_stage_interface_matches(&array, &matrix));
+    assert(!opengpu_stage_interface_add(&array, 13, GLSL_TYPE_FLOAT, 2, 1, 2));
+    assert(!array.slots[13].components);
+    assert(!opengpu_stage_interface_add(&outputs, 14, GLSL_TYPE_FLOAT, 2, 3, 0));
+    assert(!opengpu_stage_interface_add(&outputs, 0, GLSL_TYPE_FLOAT, 2, 4, UINT_MAX));
+    assert(opengpu_stage_interface_add(&matrix, 0, GLSL_TYPE_FLOAT, 3, 2, 7));
+    assert(matrix.slots[13].offset == 13 && matrix.slots[13].components == 3);
 }
 
 static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
@@ -2502,9 +2516,10 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
         if (varying_fragment_program) {
-            assert(shader.fragment.metadata.varying_mask == UINT64_C(0xf00));
+            const uint64_t expected_mask = patch_array || patch_matrix ? UINT64_C(0x3300) : UINT64_C(0xf00);
+            assert(shader.fragment.metadata.varying_mask == expected_mask);
             for (unsigned i = 4; i < ARRAY_SIZE(shader.fragment_components); ++i)
-                assert(shader.fragment_components[i].valid == (i >= 12 && i < 16));
+                assert(shader.fragment_components[i].valid == ((expected_mask >> (i - 4)) & 1));
         }
         write_code(&shader, index, sample_live_directory);
         opengpu_native_five_source_destroy(source);
@@ -3038,7 +3053,15 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "void main(){gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+"
         "gl_in[1].gl_Position*gl_TessCoord.y+gl_in[2].gl_Position*gl_TessCoord.z;"
         "gl_Position.x+=gl_TessLevelOuter[0]-1.0;}");
-    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, varying_fragment_program ?
+#define PATCH_PAIR_GS(decl, assign) "#version 320 es\n" \
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;" \
+        "layout(location=2) flat out highp " decl ";" \
+        "void main(){gl_Position=gl_in[0].gl_Position;" assign "EmitVertex();" \
+        "gl_Position=gl_in[1].gl_Position;" assign "EmitVertex();" \
+        "gl_Position=gl_in[2].gl_Position;" assign "EmitVertex();EndPrimitive();}"
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, patch_array ?
+        PATCH_PAIR_GS("uvec2 exported[2]", "exported[0]=uvec2(0u,255u);exported[1]=uvec2(255u,0u);") : patch_matrix ?
+        PATCH_PAIR_GS("mat2 exported", "exported=mat2(0.0,255.0,255.0,0.0);") : varying_fragment_program ?
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "layout(location=2) flat out highp uvec4 exported;"
@@ -3061,10 +3084,15 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex(); EndPrimitive();}");
+#undef PATCH_PAIR_GS
 #define PATCH_OUTPUTS "#version 320 es\n precision highp float;" \
         "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;" \
         "layout(location=2) out highp uvec4 out2;layout(location=3) out highp uvec4 out3;"
-    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, varying_fragment_program ?
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, patch_array ?
+        PATCH_OUTPUTS "layout(location=2) flat in highp uvec2 received[2];"
+        "void main(){out0=uvec4(received[0].yx,received[1].yx);out1=out0;out2=out0;out3=out0;}" : patch_matrix ?
+        PATCH_OUTPUTS "layout(location=2) flat in highp mat2 received;"
+        "void main(){out0=uvec4(received[0].yx,received[1].yx);out1=out0;out2=out0;out3=out0;}" : varying_fragment_program ?
         PATCH_OUTPUTS "layout(location=2) flat in highp uvec4 received;"
         "void main(){out0=received.grba;out1=out0;out2=out0;out3=out0;}" : fragment_ubo ?
         PATCH_OUTPUTS "layout(std140,binding=7) uniform Color {highp uvec4 rgba;};"

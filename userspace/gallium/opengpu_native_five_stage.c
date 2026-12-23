@@ -194,7 +194,7 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_tess_t
 }
 
 /* Independently linked stages cannot rely on the linker's automatic
- * location assignment. Retain explicit scalar and vector interfaces. */
+ * location assignment. Retain the shape as well as the occupied locations. */
 static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_five_stage *stage)
 {
     if (nir->info.stage != MESA_SHADER_GEOMETRY && nir->info.stage != MESA_SHADER_FRAGMENT)
@@ -206,15 +206,24 @@ static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_fi
         if (location < VARYING_SLOT_VAR0 || location >= VARYING_SLOT_PATCH0)
             continue;
         const unsigned slot = location - VARYING_SLOT_VAR0;
-        if (slot >= ARRAY_SIZE(stage->interface.slots) || !var->data.explicit_location ||
-            var->data.location_frac || stage->interface.slots[slot].components ||
-            !glsl_type_is_vector_or_scalar(var->type))
+        if (!var->data.explicit_location || var->data.location_frac)
             return false;
-        const enum glsl_base_type type = glsl_get_base_type(var->type);
+        const struct glsl_type *element = var->type;
+        unsigned length = 0;
+        if (glsl_type_is_array(element)) {
+            length = glsl_get_length(element);
+            if (!length)
+                return false;
+            element = glsl_get_array_element(element);
+        }
+        if (!glsl_type_is_vector_or_scalar(element) && !glsl_type_is_matrix(element))
+            return false;
+        const enum glsl_base_type type = glsl_get_base_type(element);
         if (type != GLSL_TYPE_FLOAT && type != GLSL_TYPE_INT && type != GLSL_TYPE_UINT)
             return false;
-        stage->interface.slots[slot].type = type;
-        stage->interface.slots[slot].components = glsl_get_components(var->type);
+        if (!opengpu_stage_interface_add(&stage->interface, slot, type,
+                glsl_get_vector_elements(element), glsl_get_matrix_columns(element), length))
+            return false;
     }
     return true;
 }
