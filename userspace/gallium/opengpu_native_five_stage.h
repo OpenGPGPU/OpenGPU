@@ -9,7 +9,7 @@ struct opengpu_native_five_stage {
     const struct tgsi_token *tokens;
     unsigned words;
     enum pipe_shader_type next;
-    bool linked, fragment_buffers;
+    bool linked, separable, fragment_buffers;
     struct opengpu_native_tess_input_map input, output;
     struct opengpu_native_fragment_reflection_v3 fragment;
     struct opengpu_native_five_feedback feedback;
