@@ -1722,12 +1722,13 @@ static inline bool opengpu_shader_validate_words_profile_runtime_features_buffer
                        lhs.kind == OPENGPU_SHADER_VALUE_LOCAL_INDEX &&
                        ((insn >> 20) & 0x1f) == 2) {
                 values[rd].kind = OPENGPU_SHADER_VALUE_LOCAL_BYTES;
-            } else if (shared_bytes && shared_lanes == 16u && batch_capacity == 128u &&
+            } else if (shared_bytes && shared_lanes == 16u && batch_capacity &&
+                       batch_capacity <= 128u && !(batch_capacity % 32u) &&
                        funct3 == 4u && imm == 64 &&
                        lhs.kind == OPENGPU_SHADER_VALUE_LOCAL_BYTES && !lhs.offset) {
-                /* Eight warp bases are multiples of 64 bytes. XOR64 swaps
+                /* Warp bases are multiples of 64 bytes. XOR64 swaps
                  * adjacent warps, preserving every lane and the whole range.
-                 * This exact 128-item proof earns no initialization credit. */
+                 * This complete-pair proof earns no initialization credit. */
                 values[rd].kind = OPENGPU_SHADER_VALUE_LOCAL_BYTES_PERMUTED;
             }
             if (rd == 0) {

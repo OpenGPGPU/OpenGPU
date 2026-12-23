@@ -1,4 +1,5 @@
 """Original checked compute gather bindings and independent returned bytes."""
+import math
 import struct
 
 from compute_atomic_order import linearization
@@ -515,8 +516,9 @@ def public_image_fault_plan(memory, description):
 
 def public_image_atomics_ready(memory, description, registers, writable, words):
     full = bool(description.get('imageGroup'))
-    result_bytes = 1024 if full else 64
-    pitch = 512 if full else 64
+    items = math.prod(description["imageGroup"]) if full else 8
+    result_bytes = items * 8
+    pitch = items * 4 if full else 64
     context = description['context']
     satp = registers[0x14c]
     root = registers[0x3e4]
@@ -534,7 +536,7 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
     mip_offset = (1024 if target == 3 else 512) if level else 0
     # Width/height, depth, layers, slice and layer pitches in GIU1 target order.
     layouts = {
-        0: ((128, 1) if full else (4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
+        0: ((items, 1) if full else (4, 2) if description.get('imageBoundsY') else (8, 1), 1, 1, 0, 0),
         1: ((2, 2), 1, 2, 0, 128),
         2: ((1, 1), 1, 1, 0, 64),
         3: ((2, 2), 2, 1, 128, 0),
@@ -564,7 +566,7 @@ def public_image_atomics_ready(memory, description, registers, writable, words):
             base += mip_offset
         pixels = (unit << 31, *range(seed + 1, seed + 7), (1 - unit) << 31)
         if full:
-            pixels += tuple(range(seed + 8, seed + 128))
+            pixels += tuple(range(seed + 8, seed + items))
         expected_pixels = struct.pack('<6I', *pixels[1:7]) if target == 2 else struct.pack(f'<{len(pixels)}I', *pixels)
         require(view[:14] == (0x47495501, 256, 1, context, 0, 0, unit, 1, 1, 4, 1, 1, fmt, fmt) and
                 view[15:22] == (level, level, level, bool(target and not plane), plane, target, level) and
@@ -624,7 +626,7 @@ def public_gles31_ready(memory, description, data, profile, *, flow=False, indir
             'default GLES compute lost its executable program')
     program = [word for word, in struct.iter_unpack('<I', memory.read(code, code_bytes))]
     if description.get('sharedGroup'):
-        require(image_atomics and group in ((128, 1, 1), (4, 4, 8)) and program.count(0x0000000b) == 2 and
+        require(image_atomics and group in ((128, 1, 1), (4, 4, 8), (4, 3, 8)) and program.count(0x0000000b) == 2 and
                 sum((w & 0xfff0707f) == 0x02006027 for w in program) == 32 and
                 sum((w & 0xfff0707f) == 0x02006007 for w in program) == 32,
                 'expected full shared stripes and both converged barriers')
@@ -790,7 +792,7 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
         elif description.get('imageBounds'):
             offsets = (None, 0, 4, 8, 20, 24, 28, None)
         else:
-            offsets = range(0, 512 if description.get('imageGroup') else 32, 4)
+            offsets = range(0, 4 * math.prod(description['imageGroup']) if description.get('imageGroup') else 32, 4)
         results = bytearray(8 * len(offsets))
         changes = []
         for lane, offset in enumerate(offsets):
@@ -798,10 +800,11 @@ def verify_public_gles31(initial, returned, description, *, flow=False):
                 old = initial.read(counter + offset, 4)
                 previous = initial.read(value + offset, 4)
                 results[8 * lane:8 * lane + 8] = old + previous
-                operand = expected_shared(0, lane) if description.get('sharedGroup') else 1
-                if description.get('sharedGroup') and description['imageGroup'] == (4, 4, 8):
-                    z, xy = divmod(lane, 16)
-                    y, x = divmod(xy, 4)
+                operand = expected_shared(0, lane, len(offsets)) if description.get('sharedGroup') else 1
+                if description.get('sharedGroup') and description['imageGroup'][2] > 1:
+                    width, height, _ = description["imageGroup"]
+                    z, xy = divmod(lane, width * height)
+                    y, x = divmod(xy, width)
                     operand += x + 256 * y + 65536 * z
                 incremented = (int.from_bytes(old, 'little') + operand) & 0xffffffff
                 changes.append((counter + offset, struct.pack('<I', incremented)))
