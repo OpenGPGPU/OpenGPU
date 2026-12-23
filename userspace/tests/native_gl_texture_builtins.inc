@@ -2188,6 +2188,8 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
+static bool concurrent_reset_peer;
+static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
 static void check_geometry_worker(void)
@@ -2270,6 +2272,13 @@ static int wait_public_geometry(unsigned handle, int *status)
     assert(*status == (joint_gl_timeout(public_geometry_mode) ? -ETIMEDOUT :
                        public_geometry_mode == JOINT_CONTINUE_GL_CANCEL ? -ECANCELED :
                        joint_gl_recovery(public_geometry_mode) && !sample_expected.waits ? -EIO : 1));
+    if (concurrent_reset_peer) {
+        /* Publish the completed Linux reset while the GL batch is still active. */
+        assert(public_geometry_peer_queries == 1 && !sample_expected.waits);
+        util_barrier_wait(&peer_worker_barrier);
+        util_barrier_wait(&peer_worker_barrier);
+        assert(public_geometry_peer_queries == 3 && public_geometry_reset_queries == 1);
+    }
     ++sample_expected.waits;
     return 0;
 }
@@ -2704,6 +2713,30 @@ static void check_lost_geometry_context(PFNGLGETGRAPHICSRESETSTATUSPROC get_stat
     assert(count == -1 && glGetError() == GL_CONTEXT_LOST);
 }
 
+static int poll_geometry_peer(void *arg)
+{
+    struct st_context_iface *peer = arg;
+    assert(st_api_make_current(peer, NULL, NULL));
+    const PFNGLGETGRAPHICSRESETSTATUSPROC get_status =
+        (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
+    gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
+    assert(get_status && get_status() == GL_NO_ERROR && public_geometry_peer_queries == 1);
+    util_barrier_wait(&peer_client_barrier);
+
+    util_barrier_wait(&peer_worker_barrier);
+    assert(!sample_expected.waits && public_geometry_reset_queries == 1);
+    const GLenum cause = joint_gl_timeout(public_geometry_mode) ? GL_INNOCENT_CONTEXT_RESET :
+                                                                  GL_UNKNOWN_CONTEXT_RESET;
+    check_lost_geometry_context(get_status, cause, &public_geometry_peer_queries, 1);
+    check_lost_reset_dispatch();
+    util_barrier_wait(&peer_worker_barrier);
+
+    /* Release the peer only after the worker drops the shared object locks. */
+    util_barrier_wait(&peer_client_barrier);
+    assert(st_api_make_current(NULL, NULL, NULL));
+    return 0;
+}
+
 static void public_patch_targets(GLuint textures[4])
 {
     /* Joint ordinary captures use four 4x multisampled integer targets
@@ -2958,6 +2991,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         glUniform1i(pick, 1);
         check_patch_uniforms(program, pick, 1);
     }
+    thrd_t peer_client;
     unsigned phase = 0;
     if (cancel || recovery) {
         GLboolean robust = !(scheduler || recovery);
@@ -2971,12 +3005,25 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
             assert(st_api_make_current(context, NULL, NULL));
         }
         public_geometry_debug_scope(program, &phase, true);
+        if (concurrent_reset_peer) {
+            util_barrier_init(&peer_client_barrier, 2);
+            util_barrier_init(&peer_worker_barrier, 2);
+            assert(u_thread_create(&peer_client, poll_geometry_peer, peer) == thrd_success);
+            util_barrier_wait(&peer_client_barrier);
+        }
     }
     /* Tessellation programs draw patches through the public API. */
     glDrawArrays(GL_PATCHES, 0, 3);
     if (public_geometry_threaded) {
         glFlush();
         context->thread_finish(context);
+        if (concurrent_reset_peer) {
+            util_barrier_wait(&peer_client_barrier);
+            int result;
+            assert(thrd_join(peer_client, &result) == thrd_success && !result);
+            util_barrier_destroy(&peer_worker_barrier);
+            util_barrier_destroy(&peer_client_barrier);
+        }
     }
     glFinish();
     assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
@@ -3024,34 +3071,37 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         glDeleteBuffers(1, &offsets);
     if (cancel) {
         /* Poll in both orders. Consuming one cause must leave the other pending. */
-        if (!scheduler)
-            check_lost_geometry_context(get_status, timeout ? GL_GUILTY_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET,
-                                        &public_geometry_reset_queries, 1);
-        if (peer) {
+        const bool peer_first = scheduler || concurrent_reset_peer;
+        const GLenum issuer_cause = timeout ? GL_GUILTY_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET;
+        if (!peer_first)
+            check_lost_geometry_context(get_status, issuer_cause, &public_geometry_reset_queries, 1);
+        if (!concurrent_reset_peer) {
             assert(st_api_make_current(peer, NULL, NULL));
             gl_require_integer(GL_RESET_NOTIFICATION_STRATEGY, GL_LOSE_CONTEXT_ON_RESET);
             check_lost_geometry_context(get_status, timeout ? GL_INNOCENT_CONTEXT_RESET : GL_UNKNOWN_CONTEXT_RESET,
                                         &public_geometry_peer_queries, 0);
-            assert(public_geometry_reset_queries == (scheduler ? 1u : 3u));
-            if (scheduler) {
+        }
+        const unsigned peer_polls = concurrent_reset_peer ? 3 : 2;
+        assert(public_geometry_reset_queries == (peer_first ? 1u : 3u));
+        if (peer_first) {
+            if (!concurrent_reset_peer)
                 assert(st_api_make_current(context, NULL, NULL));
-                check_lost_geometry_context(get_status, GL_GUILTY_CONTEXT_RESET, &public_geometry_reset_queries, 1);
-                assert(public_geometry_peer_queries == 2);
-            }
+            check_lost_geometry_context(get_status, issuer_cause, &public_geometry_reset_queries, 1);
+            assert(public_geometry_peer_queries == peer_polls);
         }
         /* Rebinding must not restore ordinary dispatch or replay the cause. */
-        struct st_context_iface *first = scheduler ? peer : context;
-        struct st_context_iface *last = scheduler ? context : peer;
+        struct st_context_iface *first = peer_first ? peer : context;
+        struct st_context_iface *last = peer_first ? context : peer;
         assert(st_api_make_current(first, NULL, NULL));
         check_lost_geometry_context(get_status, GL_NO_ERROR,
-                                    scheduler ? &public_geometry_peer_queries : &public_geometry_reset_queries,
-                                    scheduler ? 2 : 3);
+                                    peer_first ? &public_geometry_peer_queries : &public_geometry_reset_queries,
+                                    peer_first ? peer_polls : 3);
         check_lost_reset_dispatch();
         assert(st_api_make_current(last, NULL, NULL));
         first->destroy(first);
         check_lost_geometry_context(get_status, GL_NO_ERROR,
-                                    scheduler ? &public_geometry_reset_queries : &public_geometry_peer_queries,
-                                    scheduler ? 3 : 2);
+                                    peer_first ? &public_geometry_reset_queries : &public_geometry_peer_queries,
+                                    peer_first ? 3 : peer_polls);
         check_lost_reset_dispatch();
         joint_geometry_live_finish(session, 1);
         close_public_texture_context(&manager, last);
