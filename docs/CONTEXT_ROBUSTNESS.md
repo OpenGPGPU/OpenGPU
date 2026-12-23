@@ -356,7 +356,14 @@ A single cube with six 1×1 faces used a 64-byte face pitch. Indices
 0 through 5 returned distinct uploaded pairs and updated the corresponding
 faces. Indices −1 and 6 returned zeros. Both versions took 3,541 cycles.
 All three targets preserved padding and excluded out-of-range writes.
-The cube checks cover one mip level.
+A three-level 4×4 cube selected mip 1 at byte 1,536. Each 2×2 face
+occupied two 64-byte rows. Layered access updated (1, 1) on every
+face and returned zeros for faces −1 and 6 in 3,523 cycles per API.
+Binding face 5 alone as image2D restricted writes to the two eight-byte
+rows at offsets 640 and 704 within that mip. Y = −1 and 2 returned
+zeros, and the other five faces stayed unchanged. Both versions took
+3,340 cycles. Both bindings preserved all six faces of levels 0 and 2
+and all row padding.
 
 For both APIs, three-level 4×4×2 arrays and 4×4×4 volumes selected the
 2×2×2 mip at byte offset 512 or 1,024 respectively. R32UI and R32F
