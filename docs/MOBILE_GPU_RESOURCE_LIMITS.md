@@ -738,6 +738,27 @@ for mode in resource-limits-preflight runtime-gather multisample-texture-fetch; 
 done
 ```
 
+### GLES uniform block alignment
+
+The pinned Mesa state tracker checks OpenGPU GLES uniform buffer alignment
+before enabling uniform blocks. Mesa tests range offsets with a bit mask,
+so alignment must be a power of two. The original source offset must also
+be word aligned. The ES limit permits at most 256 bytes. The normal device
+reports 64 bytes. The copied private block has its own 256-byte alignment.
+
+The public resource preflight replaced one Gallium limit per context.
+Alignments of 0, 2, 96 and 512 bytes and a 16,383-byte maximum block each
+rejected explicit ES 3.0, 3.1 and 3.2 requests. Automatic negotiation
+returned ES 2.0 in all five cases. At 256-byte alignment, ES 3.1 and 3.2
+both accepted a 16 KiB range starting at byte 256 on binding 71. Rebinding
+at byte 64 raised `GL_INVALID_VALUE` and preserved the original start and
+size. Restoring the first context restored its 64-byte alignment.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 10800 --public-gles32-resource-bounds-preflight
+```
+
 ### GLES 3.2 capability checks
 
 The OpenGPU GLES 3.1 and 3.2 profiles require compute shared
