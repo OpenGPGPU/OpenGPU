@@ -1176,8 +1176,8 @@ struct compute_host_session *compute_host_open_reset_preflight(void)
 int compute_host_fault_ioctl(struct compute_host_session *s, struct drm_opengpu_compute_fault *request)
 {
  int ret=opengpu_compute_fault_ioctl(&s->drm,request,&s->file);
- if(!ret)assert(request->command_id==s->held.command_id && request->status==
-   (s->indirect_declared?GPU_INDIRECT_RESULT_READ_FAILED:GPU_UCMD_KERNEL_EXECUTION_FAILED));
+ if(!ret)assert(request->command_id==s->held.command_id &&
+                request->status==GPU_UCMD_COMPLETION_STATUS(s->held.completion));
  return ret;
 }
 
