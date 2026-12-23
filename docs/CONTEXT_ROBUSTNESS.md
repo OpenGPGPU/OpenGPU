@@ -346,6 +346,25 @@ python3 -B scripts/test_mesa_uniform_index_patch.py --mesa "$OPENGPU_MESA_DIR" \
   --out .artifacts/mesa-patch-test
 ```
 
+### Shared context reset delivery
+
+The [robust API preflight](#gles-bounded-getters-and-reset-polling)
+runs desktop GL and GLES 3.2 in separate processes. In each notification
+case, two contexts shared a texture and polled distinct Linux context IDs.
+The first poll consumed only the caller's cause. The peer still reported
+its own guilty, innocent or unknown cause, including when the first caller
+was innocent. Both subsequent polls returned `GL_NO_ERROR` and the Linux
+fixture had no remaining cause. GLES also passed after cancellation of
+the first context's private compute submit.
+
+Switching back to a lost context previously restored ordinary GL dispatch.
+The [Mesa overlay](../scripts/patches/mesa-22.3.6-lost-dispatch.patch)
+keeps the client dispatch on the lost table when GLThread is disabled.
+After switching back, `glGetString(GL_VERSION)` returned null with
+`GL_CONTEXT_LOST` even after the reset notification had been consumed.
+This covers modeled resets on a single calling thread. GLThread and
+hardware-triggered resets across a share group remain unverified.
+
 ## Combined resource contexts
 
 Mesa forwards robust requests to Gallium independently of the stronger
