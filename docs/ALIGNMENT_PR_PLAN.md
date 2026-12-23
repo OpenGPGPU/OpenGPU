@@ -780,6 +780,9 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 清除标签后只报告程序名，重命名和原上下文重试不改变已入队的错误。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
 均验证失败完成、Linux EIO 围栏、同步回调、原内存不变和作业清理。
+两版的[计算看门狗回放](CONTEXT_ROBUSTNESS.md#live-compute-watchdog)分别暂扣图像读、写响应。
+夹具模拟计时器到期，原 Linux 回调发起双 CU RTL 复位。四组均验证排空、两次已接受的原子加一、
+其余字节不变、超时围栏、同步调试回调和提交方单次 guilty 通知，各用 1,695 个服务周期。
 GLES 3.1/3.2 的[原上下文重试](DEBUG_MESSAGE_LOG.md#same-context-compute-recovery)覆盖首行图像数据读和着色器入口取指两种故障。回收失败作业的私有上下文后，
 保留设备内存、程序和绑定，验证新围栏成功、旧围栏保留错误及两幅图像和 SSBO 的结果。
 双 CU 在两个版本下均验证 [Sv32 根页表和叶页表读错误](DEBUG_MESSAGE_LOG.md#sv32-page-walk-read-failures)。

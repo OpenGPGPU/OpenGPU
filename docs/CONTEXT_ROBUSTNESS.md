@@ -101,6 +101,43 @@ on Linux. The callback test models reset replies for live compute, shader
 unbind and delayed completion after a failed wait. It also checks innocent
 and unknown replies. This test does not inject a hardware watchdog reset.
 
+## Live compute watchdog
+
+On the dual-CU GSS7/GJP6 Verilator model, GLES 3.1 and 3.2 each dispatched
+two four-invocation groups. The AXI agent withheld either the R or B response
+for the original R32UI image line. The Linux fixture modeled expiry of the
+armed timer and ran the production timeout worker. The executor replayed
+its reset write, checked BUSY with the original IRQ state, replayed IRQ
+enable and verified that a second submit was rejected during drain.
+
+All four cases took 1,695 service cycles each. After releasing the response,
+the two admitted atomic adds incremented texels 0 and 4 exactly once.
+Every other byte, including the float image and SSBO, remained unchanged.
+The executor checked 32 quiet cycles and replayed IRQ retirement without
+a kernel completion. Both fences carried `-ETIMEDOUT`. The userspace wait
+reported EIO through the synchronous debug callback. Gallium combined the
+primary and private Linux reset notifications. The public reset query
+returned guilty once and then no error. A version query returned
+`GL_CONTEXT_LOST` and preserved its destination. The GLES 3.2 physical
+read failure control kept all bytes unchanged and took 1,564 service cycles.
+
+Reproduce with an assertion-enabled model built using
+`prepare_joint_geometry_verilator.py --resource-bounds` and the tool paths
+in [Local qualification environment](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+These runs cover the selected image line and simulated timer expiry.
+They do not measure wall-clock watchdog latency.
+
+```sh
+for version in 31 32; do
+  for case in watchdog write-watchdog; do
+    python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds \
+      --dut "$DUT" --timeout 10800 "--public-gles${version}-compute-image-${case}" || exit
+  done
+done
+python3 -B scripts/qualify_compute_checked_gather.py --resource-bounds \
+  --dut "$DUT" --timeout 10800 --public-gles32-compute-image-read-fault
+```
+
 ## Linux reset transport and context ownership
 
 The Linux unified-command watchdog and abort paths signal the failed fences,
@@ -117,7 +154,7 @@ fences returned `-ETIMEDOUT`. The native parser checked the reset write
 before BUSY and IRQ enable after BUSY for clean and pending IRQ histories.
 It rejected an abort sequence in place of the watchdog and an extra
 completion pop. BUSY and retirement replies here come from a CPU peer.
-Live compute RTL watchdog replay remains pending.
+See [Live compute watchdog](#live-compute-watchdog) for the separate RTL runs.
 
 ```sh
 python3 -B scripts/test_compute_host.py --sample-stage
