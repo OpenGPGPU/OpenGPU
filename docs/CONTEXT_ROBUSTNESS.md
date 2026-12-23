@@ -362,9 +362,26 @@ The [Mesa overlay](../scripts/patches/mesa-22.3.6-lost-dispatch.patch)
 keeps the client dispatch on the lost table when GLThread is disabled.
 After switching back, `glGetString(GL_VERSION)` returned null with
 `GL_CONTEXT_LOST` even after the reset notification had been consumed.
-This covers modeled resets on a single calling thread. The
-[live patch tests](#live-share-group-resets) extend this to the dual-CU
-device model. GLThread remains unverified.
+The [live patch tests](#live-share-group-resets) exercise direct dispatch
+on the dual-CU device model.
+
+### GLThread reset delivery
+
+The [robust API preflight](#gles-bounded-getters-and-reset-polling)
+repeats the desktop GL and GLES 3.2 cases with GLThread enabled. Each
+threaded context switches dispatch tables and submits a texture unit
+change. After a flush and worker synchronization, queue counters confirm
+offloaded work and a completed batch. The compute cancellation cases
+also synchronize before inspecting the retired private context.
+
+Before the [polling fix](../scripts/patches/mesa-22.3.6-glthread-reset.patch),
+rebinding a lost context could restore the client cache and let
+`glGetIntegerv(GL_ACTIVE_TEXTURE)` write a value. A synchronous reset
+poll now preserves lost dispatch on the client. Both direct and threaded
+runs returned `GL_CONTEXT_LOST` without touching the integer destination
+and rejected the version string query. The threaded cases use Linux
+fixture notifications. They do not exercise live RTL resets with GLThread
+or asynchronous notification during an outstanding batch.
 
 ## Combined resource contexts
 
