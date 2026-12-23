@@ -738,6 +738,26 @@ for mode in resource-limits-preflight runtime-gather multisample-texture-fetch; 
 done
 ```
 
+### GLES varying admission
+
+OpenGPU bounds shared varying slots by both vertex outputs and fragment
+inputs. The pinned Mesa overlay also checks each effective limit for all
+GLES contexts. Reducing just the shared capacity to 14 vectors, vertex
+outputs to 60 components or fragment inputs to 56 components rejected
+explicit ES 3.0, 3.1 and 3.2 requests. A minimum ES 2.0 request returned
+ES 2.0 in each case.
+
+With 64 vertex output components and 60 fragment input components, ES 3.1
+and 3.2 reported 15 shared vectors. ESSL 3.10 and 3.20 linked 15 active
+vec4 varyings and rejected 16 at the fragment input limit. The original
+ES 3.2 context retained 16 vectors. These checks inject Gallium limits
+and cover context creation, queries and linking without rendering on RTL.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 10800 --public-gles32-resource-bounds-preflight
+```
+
 ### GLES default uniform admission
 
 The pinned Mesa overlay checks the effective vertex and fragment default
