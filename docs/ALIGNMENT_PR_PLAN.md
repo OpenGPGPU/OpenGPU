@@ -781,7 +781,9 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 [PATCHES 绘制诊断](CONTEXT_ROBUSTNESS.md#patch-program-diagnostics)在单程序回调和日志中保留原程序名与标签。
 片元程序独立且无用户 varying 输入时，取消和顶点读取错误均未误报单一程序，原管线重绘通过。
 P32 独立片元程序还通过显式位置 2 的跨程序 flat uvec4 传递。双 CU 顶点故障后原管线重绘，
-四个附件的交换通道结果和保护区均正确。独立片元程序的 flat uvec2[2] 与 mat2 也通过位置 2、3 的分量映射和故障重绘。隐式位置、嵌套数组和结构体仍待验收。
+四个附件的交换通道结果和保护区均正确。独立片元程序的 flat uvec2[2] 与 mat2 也通过位置 2、3 的分量映射和故障重绘。
+两个隐式位置的 flat uvec2 在 GS 和 FS 中反序声明，按名称和槽位匹配，双 CU 无复位重绘通过。
+跨槽重映射、嵌套数组和结构体仍待验收。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
 均验证失败完成、Linux EIO 围栏、同步回调、原内存不变和作业清理。
 两版的[计算看门狗回放](CONTEXT_ROBUSTNESS.md#live-compute-watchdog)分别暂扣图像读、写响应。

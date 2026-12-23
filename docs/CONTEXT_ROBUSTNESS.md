@@ -791,7 +791,10 @@ base types and vector widths for 32-bit float, signed and unsigned
 interfaces. Matrix columns and one-dimensional array elements occupy
 consecutive locations. Mesa preserves the geometry output shape so
 Gallium can compare column count, array length and offset at each
-location. Implicit locations, nested arrays, structures, component
+location. For implicit locations, Gallium retains NIR names and requires
+matching names and slots after Mesa sorts the declarations. It rejects
+mixed explicit and implicit pairs and does not remap slots.
+Nested arrays, structures, component
 packing and mixed separable and nonseparable stages are outside this path.
 
 GLES 3.2 reported the expected program for each of the five pipeline
@@ -817,6 +820,13 @@ overlap and slot overflow. A seven-element array of two-column matrices
 fit alongside a matrix at slots 14 and 15. This capacity case did not
 run on RTL.
 
+The implicit case declared two flat `uvec2` variables in opposite orders
+in GS and FS. Both submissions used only the first two components of
+slots 0 and 1. The vertex fault retired in 7,743 service cycles. The
+same-context retry without reset retired in 44,925 cycles and passed
+the four red sample targets and guard checks. Host checks rejected a
+different name at the same slot and a mixed explicit and implicit pair.
+
 ```sh
 run_patch_check() {
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
@@ -831,6 +841,7 @@ run_patch_check --public-gles32-vertex-fault-draw --separate-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --varying-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --array-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --matrix-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --implicit-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
 
