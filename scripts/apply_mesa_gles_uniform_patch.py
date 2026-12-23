@@ -76,7 +76,9 @@ RESET_POLL_PATCH = ROOT / "scripts/patches/mesa-22.3.6-reset-status-poll.patch"
 ROBUST_CONTEXT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-robust-context.patch"
 LOST_OBJECT = Path("src/mesa/main/robustness.c")
 LOST_PREIMAGE = "70acbc5879b5eafc94061a291e523c5392c642a7905796ad34d2e49bf332b147"
-LOST_POSTIMAGE = "2d3f2609967655bbe05608c4e8b6e40a338b967054023185b49b75fee59437be"
+LOST_POSTIMAGE = "ba3a65a21860d79ed2927568d9ade919f8f6c83d39067538aa58e50072a93a0e"
+DIRECT_LOST_POSTIMAGE = "2d3f2609967655bbe05608c4e8b6e40a338b967054023185b49b75fee59437be"
+GLTHREAD_RESET_PATCH = ROOT / "scripts/patches/mesa-22.3.6-glthread-reset.patch"
 LOST_PATCH = ROOT / "scripts/patches/mesa-22.3.6-lost-dispatch.patch"
 RESET_OBJECT = STATE_TRACKER / "st_cb_flush.c"
 RESET_PREIMAGE = "02d3e46eff890ae0414a02bae992d1df4b57d5c741f9eaae76ce5b893bafdab4"
@@ -147,6 +149,7 @@ SOURCES = {
     ),
 }
 PRIOR_POSTIMAGES = {
+    LOST_OBJECT: (DIRECT_LOST_POSTIMAGE,),
     VERSION_OBJECT: (VERSION_UNIFORM_POSTIMAGE, VERSION_VARYING_POSTIMAGE),
     STAGE_LINK_OBJECT: (STAGE_COMPONENTS_POSTIMAGE,),
     CSO_OBJECT: (CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_POSTIMAGE),
@@ -287,6 +290,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
         apply_patch(target, VARYING_PATCH.read_text())
     if hashlib.sha256((target / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_VARYING_POSTIMAGE:
         apply_patch(target, FRAMEBUFFER_PATCH.read_text())
+    if hashlib.sha256((target / LOST_OBJECT).read_bytes()).hexdigest() == DIRECT_LOST_POSTIMAGE:
+        apply_patch(target, GLTHREAD_RESET_PATCH.read_text())
     if hashlib.sha256((target / STAGE_LINK_OBJECT).read_bytes()).hexdigest() == STAGE_COMPONENTS_POSTIMAGE:
         apply_patch(target, OUTPUT_LINK_PATCH.read_text())
     if hashlib.sha256((target / CSO_OBJECT).read_bytes()).hexdigest() == CSO_GEOMETRY_POSTIMAGE:

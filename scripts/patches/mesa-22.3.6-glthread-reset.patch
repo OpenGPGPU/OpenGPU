@@ -1,0 +1,10 @@
+--- a/src/mesa/main/robustness.c
++++ b/src/mesa/main/robustness.c
+@@ -161,2 +161,6 @@
+-   if (status != GL_NO_ERROR)
++   if (status != GL_NO_ERROR) {
+       _mesa_set_context_lost_dispatch(ctx);
++      /* This synchronous poll runs on the client. Do not restore GLThread's
++       * cached getters when this context is made current again. */
++      ctx->CurrentClientDispatch = ctx->ContextLost;
++   }
