@@ -34,18 +34,20 @@ class TransportTests(unittest.TestCase):
         from compute_checked_gather_source import verify_fault_history
         root = Path(__file__).resolve().parents[1] / '.artifacts'
         root.mkdir(exist_ok=True)
-        for failed in (True, False):
+        # Direct failure, direct success, opcode 14 count read failure (status 13).
+        for completion in (0x811, 0x8011, 0x16e11):
             with tempfile.TemporaryDirectory(prefix='gdf-', dir=root) as tmp:
-                self.check_live_irq(Path(tmp), failed, verify_fault_history)
+                self.check_live_irq(Path(tmp), completion, verify_fault_history)
 
-    def check_live_irq(self, directory, failed, verify_fault_history):
-        held = dict(completion=0x811 if failed else 0x8011, processedBytes=0,
+    def check_live_irq(self, directory, completion, verify_fault_history):
+        failed = not completion & 0x8000
+        held = dict(completion=completion, processedBytes=0,
                     heldLegacyStatus=0, heldIrq=3, heldStatus=2)
         values = [0x640, 0x47444601, 0, 0, 3, 0, 0, 2, held['completion'], 0, 0]
         addresses = [0x130, 0x640, 0x644, 8, 12, 12, 12, 0x120, 0x124, 0x128, 0x12c]
         writes = {5: 3, 6: 1}
         if failed:
-            values.extend([1, 0x811, 0, 0, 43, 1, 0, 0])
+            values.extend([1, completion, 0, 0, 43, 1, 0, 0])
             addresses.extend([*range(0x644, 0x660, 4), 0x644])
             writes[17] = 1
         writes[len(values)] = 1
