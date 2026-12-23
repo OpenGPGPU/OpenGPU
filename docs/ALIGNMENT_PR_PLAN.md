@@ -768,7 +768,10 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 模拟寄存器验证命令 ID 复用和并发消费。GLES 3.1/3.2 的[双 CU 联合回放](DEBUG_MESSAGE_LOG.md#live-linux-reads-of-the-rtl-fault-log)
 将 Linux 驱动的 IRQ 确认、完成寄存器和 GDF1 读写接到实时 AXI。失败和原上下文重试
 分别核对 20 和 12 次访问，验证故障快照周期及诊断记录和命令的独立出队。
-内核环境由测试夹具提供，Mesa 仍通过 Linux 围栏接收错误。GLES 3.1 和 3.2 的
+内核环境由测试夹具提供。Linux 按文件和私有上下文核对归属后，
+[向 Mesa 交付 GDF1 故障详情](DEBUG_MESSAGE_LOG.md#compute-fault-details-in-mesa)。
+两版 GLES 的同步回调与排队日志均核对命令编号、状态和设备周期 1,720，
+记录缺失时保留围栏错误。GLES 3.1 和 3.2 的
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。同步派发错误附带计算程序名和当前标签，
 清除标签后只报告程序名，重命名和原上下文重试不改变已入队的错误。
