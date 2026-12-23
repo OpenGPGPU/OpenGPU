@@ -678,6 +678,50 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     restored->destroy(restored);
 }
 
+static void check_uniform_block_limits(struct st_manager *manager, const struct st_context_attribs *request,
+                                       struct st_context_iface *original)
+{
+    struct pipe_screen *screen = manager->screen;
+    original_screen_param = screen->get_param;
+    screen->get_param = limit_es32_cap;
+    static const struct {
+        enum pipe_cap cap;
+        int value;
+    } invalid[] = {
+        {PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT, 0},
+        {PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT, 512},
+        {PIPE_CAP_MAX_CONSTANT_BUFFER_SIZE_UINT, 16383},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(invalid); ++i) {
+        limited_es32_cap = invalid[i].cap;
+        limited_es32_value = invalid[i].value;
+        struct st_context_attribs attrs = *request;
+        for (unsigned minor = 0; minor <= 2; ++minor) {
+            attrs.minor = minor;
+            require_version_rejection(manager, &attrs);
+        }
+    }
+    limited_es32_cap = PIPE_CAP_CONSTANT_BUFFER_OFFSET_ALIGNMENT;
+    limited_es32_value = 256;
+    for (unsigned minor = 1; minor <= 2; ++minor) {
+        native_parameter_query = minor == 1 ? omit_image_dimensions : sample_preflight_parameter;
+        struct st_context_attribs attrs = *request;
+        attrs.minor = minor;
+        enum st_context_error error = ST_CONTEXT_SUCCESS;
+        struct st_context_iface *ctx = st_api_create_context(manager, &attrs, &error, NULL);
+        assert(ctx && error == ST_CONTEXT_SUCCESS && st_api_make_current(ctx, NULL, NULL));
+        gl_require_integer(GL_MINOR_VERSION, minor);
+        gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 256);
+        gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, 16384);
+        gl_require_integer(GL_MAX_UNIFORM_BUFFER_BINDINGS, 72);
+        assert(st_api_make_current(original, NULL, NULL));
+        ctx->destroy(ctx);
+        gl_require_integer(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, 64);
+    }
+    screen->get_param = original_screen_param;
+    original_screen_param = NULL;
+}
+
 static void check_output_limits(struct st_manager *manager, const struct st_context_attribs *attrs,
                                 struct st_context_iface *original)
 {
@@ -952,6 +996,7 @@ static int public_resource_bounds_preflight(const char *path)
         check_default_es32_version();
         if (!i) {
             check_shared_debug_state(&manager, &automatic, ctx);
+            check_uniform_block_limits(&manager, &attrs, ctx);
             check_output_limits(&manager, &attrs, ctx);
             check_base_texture_limits(&manager, &attrs, ctx);
             check_compute_limits(&manager, &attrs, ctx);
