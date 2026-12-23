@@ -157,6 +157,26 @@ class OracleTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify_public_gles31(before, after, description)
 
+    def test_fetch_watchdog_excludes_data_and_rejects_even_admitted_image_updates(self):
+        from compute_checked_gather_source import fetch_line_plan
+        from compute_owner_oracle import verify_byte_changes
+        recipe = dict(codePhysical=0x1000, codeBytes=128)
+        self.assertEqual(fetch_line_plan(recipe, [(0x1080, 0x1100)]),
+                         struct.pack('<8sQQ', b'OGCFS001', 0x1000, 0x1040))
+        for addr in (0x1000, 0x1040, 0x107c):
+            with self.subTest(addr=addr), self.assertRaises(ValueError):
+                fetch_line_plan(recipe, [(addr, addr + 4)])
+        with self.assertRaises(ValueError):
+            fetch_line_plan(dict(recipe, codePhysical=0x1004), [])
+        with tempfile.TemporaryDirectory() as directory:
+            src, dst = Path(directory) / 'before', Path(directory) / 'after'
+            memory(src, bytes(32))
+            with SparseMemory(src) as before:
+                for changes in ([(0x2000, 1), (0x2010, 1)], [(0x1000, 1)], [(0x3fff, 1)]):
+                    memory(dst, bytes(32), changes)
+                    with self.subTest(changes=changes), SparseMemory(dst) as after, self.assertRaises(ValueError):
+                        verify_byte_changes(before, after, [])
+
     def test_watchdog_guards_other_lanes_outputs_and_descriptors(self):
         from compute_checked_gather_source import verify_watchdog_memory
         with tempfile.TemporaryDirectory() as directory:
