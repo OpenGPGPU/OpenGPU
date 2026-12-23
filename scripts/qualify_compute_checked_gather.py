@@ -2651,6 +2651,8 @@ def main():
     peers = parser.add_mutually_exclusive_group()
     peers.add_argument('--shared-reset-peer', dest='reset_peer', action='store_const', const='--shared-reset-peer',
                        help='share the patch program with the idle context during a live reset')
+    peers.add_argument('--pipeline-reset-peer', dest='reset_peer', action='store_const', const='--pipeline-reset-peer',
+                       help='split the fragment program from the other patch stages and check error attribution')
     peers.add_argument('--queued-reset-peer', dest='reset_peer', action='store_const', const='--queued-reset-peer',
                        help='share the program and read the queued patch error after relabeling')
     peers.add_argument('--glthread-reset-peer', dest='reset_peer', action='store_const', const='--glthread-reset-peer',

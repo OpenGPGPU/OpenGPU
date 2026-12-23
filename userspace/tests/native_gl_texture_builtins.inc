@@ -2188,7 +2188,7 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
-static bool concurrent_reset_peer, queued_reset_peer;
+static bool concurrent_reset_peer, queued_reset_peer, pipeline_reset_peer;
 static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
 
@@ -2196,6 +2196,46 @@ static void check_geometry_worker(void)
 {
     if (public_geometry_threaded)
         assert(geometry_worker && u_thread_is_self(geometry_worker->queue->threads[0]));
+}
+
+static void bind_patch_pipeline(GLuint program, GLuint fs)
+{
+    const PFNGLGENPROGRAMPIPELINESPROC gen =
+        (PFNGLGENPROGRAMPIPELINESPROC)_glapi_get_proc_address("glGenProgramPipelines");
+    const PFNGLBINDPROGRAMPIPELINEPROC bind =
+        (PFNGLBINDPROGRAMPIPELINEPROC)_glapi_get_proc_address("glBindProgramPipeline");
+    const PFNGLUSEPROGRAMSTAGESPROC stages =
+        (PFNGLUSEPROGRAMSTAGESPROC)_glapi_get_proc_address("glUseProgramStages");
+    const PFNGLGETPROGRAMPIPELINEIVPROC get =
+        (PFNGLGETPROGRAMPIPELINEIVPROC)_glapi_get_proc_address("glGetProgramPipelineiv");
+    const PFNGLOBJECTLABELPROC label = (PFNGLOBJECTLABELPROC)_glapi_get_proc_address("glObjectLabel");
+    assert(gen && bind && stages && get && label);
+    const GLuint fragment = glCreateProgram();
+    glProgramParameteri(fragment, GL_PROGRAM_SEPARABLE, GL_TRUE);
+    glAttachShader(fragment, fs);
+    glLinkProgram(fragment);
+    GLint linked;
+    glGetProgramiv(fragment, GL_LINK_STATUS, &linked);
+    assert(linked && fragment != program);
+    label(GL_PROGRAM, fragment, -1, "fragment only");
+
+    GLuint pipeline;
+    gen(1, &pipeline);
+    glUseProgram(0);
+    bind(pipeline);
+    stages(pipeline, GL_VERTEX_SHADER_BIT | GL_TESS_CONTROL_SHADER_BIT |
+           GL_TESS_EVALUATION_SHADER_BIT | GL_GEOMETRY_SHADER_BIT, program);
+    stages(pipeline, GL_FRAGMENT_SHADER_BIT, fragment);
+    gl_require_integer(GL_CURRENT_PROGRAM, 0);
+    gl_require_integer(GL_PROGRAM_PIPELINE_BINDING, pipeline);
+    const GLenum types[] = {GL_VERTEX_SHADER, GL_TESS_CONTROL_SHADER, GL_TESS_EVALUATION_SHADER,
+                            GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER};
+    for (unsigned i = 0; i < ARRAY_SIZE(types); ++i) {
+        GLint active = 0;
+        get(pipeline, types[i], &active);
+        assert((GLuint)active == (types[i] == GL_FRAGMENT_SHADER ? fragment : program));
+    }
+    assert(glGetError() == GL_NO_ERROR);
 }
 
 struct patch_diagnostic {
@@ -2206,6 +2246,11 @@ struct patch_diagnostic {
 static void check_patch_message(GLuint program, GLsizei length, const GLchar *message)
 {
     assert(strstr(message, "opengpu: joint PATCHES submission or retirement failed"));
+    if (pipeline_reset_peer) {
+        assert(!strstr(message, "[program") && !strstr(message, "patch %s draw") &&
+               !strstr(message, "fragment only"));
+        return;
+    }
     char suffix[80];
     const int n = snprintf(suffix, sizeof(suffix), " [program %u: patch %%s draw]", program);
     assert(n > 0 && (size_t)n < sizeof(suffix) && length >= n &&
@@ -2994,7 +3039,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     glAttachShader(program, tcs);
     glAttachShader(program, tes);
     glAttachShader(program, gs);
-    glAttachShader(program, fs);
+    if (pipeline_reset_peer)
+        glProgramParameteri(program, GL_PROGRAM_SEPARABLE, GL_TRUE);
+    else
+        glAttachShader(program, fs);
     glBindAttribLocation(program, 0, "a0");
     glLinkProgram(program);
     GLint linked;
@@ -3005,7 +3053,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         fprintf(stderr, "%s\n", message);
     }
     assert(linked && glGetError() == GL_NO_ERROR);
-    glUseProgram(program);
+    if (pipeline_reset_peer)
+        bind_patch_pipeline(program, fs);
+    else
+        glUseProgram(program);
     assert(glGetError() == GL_NO_ERROR);
     const PFNGLGETGRAPHICSRESETSTATUSPROC get_status =
         (PFNGLGETGRAPHICSRESETSTATUSPROC)_glapi_get_proc_address("glGetGraphicsResetStatus");
