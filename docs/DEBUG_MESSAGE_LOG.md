@@ -160,9 +160,8 @@ Both runs recorded acceptance at device cycle 1,720. Service intervals
 were 1,589 cycles for failure and 3,398 for retry, including the extra
 diagnostic checks. The device counter starts before the measured
 dispatch interval. The GLES 3.1 regression without diagnostic access
-passed in 1,564 and 3,396 cycles. The Mesa callback receives the fence
-error. The timestamp stays in the host fixture. This exercises Linux
-driver code with a modeled kernel boundary. The fixture invokes the IRQ
+passed in 1,564 and 3,396 cycles. This exercises Linux driver code
+with a modeled kernel boundary. The fixture invokes the IRQ
 handler after observing the held receipt. Interrupt delivery in a booted
 Linux guest remains unverified.
 
@@ -177,6 +176,45 @@ for version in 31 32; do
 done
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
   --public-gles31-compute-image-recovery
+```
+
+## Compute fault details in Mesa
+
+`DRM_IOCTL_OPENGPU_COMPUTE_FAULT` reads the latest device fault without
+consuming it. Pass a live context ID and zero all other fields. Linux
+resolves the private VM cookie under the file lock and checks the IRQ
+snapshot under the fence lock. Only a matching direct kernel completion
+with EIO, a valid GDF1 timestamp and no mismatch flags returns a command
+ID, raw status and 64-bit device cycle. Zero is a valid cycle. A missing
+or superseded record or a different owner returns ENOENT. The ioctl
+does not expose the cookie, change the global fault ABI or consume reset
+notifications. It provides no per-context history queue.
+
+Gallium queries once on EIO with a retained failed fence, before
+attempting private context teardown. Missing diagnostics and legacy
+ENOTTY preserve the original error. The existing Mesa message ID,
+program name and label remain filterable as before. Both GLES versions
+delivered command status 1 and device cycle 1,720 for the image read
+failure through both synchronous callbacks and the queued log. A short
+read and overflow preserved the queued text across program relabeling
+and a successful retry. The queued runs used the same 1,589 and 3,398
+service cycles. GLES 3.1 root and GLES 3.2 leaf walk failures delivered
+cycles 993 and 1,004 respectively. The general RTL debug message FIFO
+and label store remain independent of Mesa.
+
+Use the resource model above. The Linux host tests cover ownership
+across files with equal context IDs, invalid snapshots, high timestamp
+bits and legacy fallback.
+
+```sh
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_compute_host.py --image-float-stage
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_gallium_compute.py
+for version in 31 32; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-image-gdf-log-recovery" || exit
+done
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+  --public-gles32-compute-image-log-recovery
 ```
 
 ## Sv32 page walk read failures
