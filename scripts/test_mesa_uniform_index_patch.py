@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 from apply_mesa_gles_uniform_patch import (
+    RESET_NOTIFICATION_PATCH, ROBUST_MANAGER_POSTIMAGE, DRAW_DEBUG_PATCH, COMPUTE_DEBUG_POSTIMAGE,
     ROBUST_CONTEXT_PATCH, LEGACY_CONTEXT_PATCH, GLES_MANAGER_POSTIMAGE, LEGACY_ROBUST_POSTIMAGES,
     CONTEXT_SAMPLE_SHADING_PATCH, ES_SAMPLE_PATCH, ES_SAMPLE_POSTIMAGE, GLES_CONTEXT_POSTIMAGE, GLES_EXTENSIONS_POSTIMAGE,
     DEPTH_CUBE_PATCH, DEPTH_CUBE_POSTIMAGE, ES_TEXTURE_FORMATS_PATCH, ES_TEXTURE_FORMATS_POSTIMAGE,
@@ -117,6 +118,14 @@ def main():
     run(stage)
     assert hashlib.sha256((mesa / VERSION_OBJECT).read_bytes()).hexdigest() == VERSION_POSTIMAGE
     manager = mesa / STATE_TRACKER / "st_manager.c"
+    run([*reverse, str(DRAW_DEBUG_PATCH)])
+    assert hashlib.sha256((mesa / DEBUG_OBJECT).read_bytes()).hexdigest() == COMPUTE_DEBUG_POSTIMAGE
+    run([*reverse, str(RESET_NOTIFICATION_PATCH)])
+    assert hashlib.sha256(manager.read_bytes()).hexdigest() == ROBUST_MANAGER_POSTIMAGE
+    run(stage)
+    assert hashlib.sha256((mesa / DEBUG_OBJECT).read_bytes()).hexdigest() == DEBUG_POSTIMAGE
+    assert hashlib.sha256(manager.read_bytes()).hexdigest() == SOURCES["st_manager.c"][1]
+    run([*reverse, str(RESET_NOTIFICATION_PATCH)])
     run([*reverse, str(ROBUST_CONTEXT_PATCH)])
     assert hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE
     run(["patch", "-p1", "--batch", "--fuzz=0", "--directory", str(mesa), "--input", str(LEGACY_CONTEXT_PATCH)])
