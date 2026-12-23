@@ -228,7 +228,10 @@ void execute(Sim &sim,Agent &agent,ReplayBus<Sim> &bus,Memory &memory,const Capt
     const auto retirement=IndirectRetirement::read((session/"record-0.retire").string());
     require(retirement.command_id==capture.command_id && retirement.status==mode.status,
       "indirect retirement changed the actual held identity/result");
-    result=retire_compute_record(sim,agent,bus,memory,held,retirement);
+    if(history){
+      check_live_retirement(live,retirement.actions);
+      result=observe_compute_retirement(sim,agent,bus,memory,held);
+    }else result=retire_compute_record(sim,agent,bus,memory,held,retirement);
   }else{
     const auto retirement=ComputeRetirement::read((session/"record-0.retire").string());
     if(history){
@@ -264,7 +267,8 @@ int main(int argc,char **argv) {
       probe_compute_owner(argc,argv,sram);return 0;
     }
 #ifdef OPENGPU_OWNER_RESOURCE_BOUNDS_STAGE
-    const bool history=argc==4 && std::string(argv[1])=="--active-gles-image-gdf-recovery";
+    const bool indirect=argc==4 && std::string(argv[1])=="--active-gles-indirect-recovery";
+    const bool history=indirect || (argc==4 && std::string(argv[1])=="--active-gles-image-gdf-recovery");
     if(history || (argc==4 && std::string(argv[1])=="--active-gles-image-recovery")) {
       const std::filesystem::path output=argv[2],session=argv[3];
       Memory memory=Memory::read((session/"union.memory").string());
@@ -278,13 +282,15 @@ int main(int argc,char **argv) {
           require(agent.drained() && !sim.model->io_m_irq && state.faults,"retry before fault drain");
           append_retained(memory,Memory::read((local/"union.memory").string()),state.retained);
         }
-        const auto capture=ComputeCapture::read((local/"record-0.capture").string());
+        const auto path=(local/"record-0.capture").string();
         std::ifstream input(local/"context",std::ios::binary);
         const auto context=uint32_t(read_le(input,4));
         require(context && context<512 && input.peek()==EOF,"invalid public compute context");
-        const Mode mode{index,0,index?0u:GPU_UCMD_KERNEL_EXECUTION_FAILED,context,index};
+        const unsigned failure=indirect?GPU_INDIRECT_RESULT_READ_FAILED:GPU_UCMD_KERNEL_EXECUTION_FAILED;
+        const Mode mode{index,indirect?14u:0u,index?0u:failure,context,index};
         require(std::filesystem::create_directory(destination),"existing recovery destination");
-        execute(sim,agent,bus,memory,capture,mode,local,destination,state,timeout,history);
+        if(indirect)execute(sim,agent,bus,memory,IndirectCapture::read(path),mode,local,destination,state,timeout,history);
+        else execute(sim,agent,bus,memory,ComputeCapture::read(path),mode,local,destination,state,timeout,history);
       }
       sim.model->final();return 0;
     }
