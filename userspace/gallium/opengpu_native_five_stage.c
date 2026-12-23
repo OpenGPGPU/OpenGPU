@@ -193,8 +193,14 @@ static bool capture_samplers(const nir_shader *nir, struct opengpu_native_tess_t
     return true;
 }
 
-/* Independently linked stages cannot rely on the linker's automatic
- * location assignment. Retain the shape as well as the occupied locations. */
+static void free_interface_names(struct opengpu_native_five_stage *stage)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(stage->interface.names); ++i)
+        free(stage->interface.names[i]);
+}
+
+/* Mesa sorts implicit interfaces by name before assigning slots. Keep
+ * the original name beyond NIR consumption to verify that pairing. */
 static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_five_stage *stage)
 {
     if (nir->info.stage != MESA_SHADER_GEOMETRY && nir->info.stage != MESA_SHADER_FRAGMENT)
@@ -206,7 +212,7 @@ static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_fi
         if (location < VARYING_SLOT_VAR0 || location >= VARYING_SLOT_PATCH0)
             continue;
         const unsigned slot = location - VARYING_SLOT_VAR0;
-        if (!var->data.explicit_location || var->data.location_frac)
+        if (var->data.location_frac)
             return false;
         const struct glsl_type *element = var->type;
         unsigned length = 0;
@@ -224,6 +230,13 @@ static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_fi
         if (!opengpu_stage_interface_add(&stage->interface, slot, type,
                 glsl_get_vector_elements(element), glsl_get_matrix_columns(element), length))
             return false;
+        if (!var->data.explicit_location) {
+            if (!var->name || !var->name[0])
+                return false;
+            stage->interface.names[slot] = strdup(var->name);
+            if (!stage->interface.names[slot])
+                return false;
+        }
     }
     return true;
 }
@@ -265,6 +278,7 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
     opengpu_native_linked_geometry_exports(nir);
     result->tokens = opengpu_native_nir_to_tgsi(nir, screen);
     if (!result->tokens) {
+        free_interface_names(result);
         free(result);
         errno = ENOTSUP;
         return NULL;
@@ -300,5 +314,6 @@ void opengpu_native_five_stage_destroy(struct opengpu_native_five_stage *stage)
     if (!stage)
         return;
     tgsi_free_tokens(stage->tokens);
+    free_interface_names(stage);
     free(stage);
 }

@@ -5,11 +5,14 @@
 #include "opengpu_native_five_internal.h"
 #include "pipe/p_state.h"
 #include "util/macros.h"
+#include <string.h>
 
 struct opengpu_stage_interface {
     struct {
         uint8_t type, components, columns, array_length, offset;
     } slots[16];
+    /* Only the first slot of an implicitly located declaration owns a name. */
+    char *names[16];
 };
 
 /* One location per vector or matrix column. Zero array length denotes a
@@ -42,7 +45,9 @@ static inline bool opengpu_stage_interface_matches(const struct opengpu_stage_in
 {
     for (unsigned i = 0; i < ARRAY_SIZE(inputs->slots); ++i) {
         if (inputs->slots[i].components &&
-            (inputs->slots[i].type != outputs->slots[i].type ||
+            (!!inputs->names[i] != !!outputs->names[i] ||
+             (inputs->names[i] && strcmp(inputs->names[i], outputs->names[i])) ||
+             inputs->slots[i].type != outputs->slots[i].type ||
              inputs->slots[i].components != outputs->slots[i].components ||
              inputs->slots[i].columns != outputs->slots[i].columns ||
              inputs->slots[i].array_length != outputs->slots[i].array_length ||
