@@ -2057,7 +2057,15 @@ struct opengpu_native_five_source *opengpu_native_five_context_source(struct pip
     struct opengpu_native_five_stage *const *stages = ctx->joint_stages;
     if (!ctx->native_joint_geometry) { errno = ENOTSUP; return NULL; }
     for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); i++)
-        if (!stages[i] || !stages[i]->linked) { errno = EINVAL; return NULL; }
+        if (!stages[i] || (!stages[i]->linked && !stages[i]->separable)) { errno = EINVAL; return NULL; }
+    /* A separately linked fragment shader with no user inputs needs no
+     * cross-program varying assignment. Keep the pre-raster chain intact. */
+    if (stages[PIPE_SHADER_FRAGMENT]->separable && stages[PIPE_SHADER_FRAGMENT]->input.count) {
+        errno = ENOTSUP;
+        return NULL;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(ctx->joint_stages); ++i)
+        if (stages[i]->separable != stages[PIPE_SHADER_FRAGMENT]->separable) { errno = EINVAL; return NULL; }
     if (stages[PIPE_SHADER_VERTEX]->next != PIPE_SHADER_TESS_CTRL ||
         stages[PIPE_SHADER_TESS_EVAL]->next != PIPE_SHADER_GEOMETRY) { errno = EINVAL; return NULL; }
     const enum opengpu_native_fragment_sample_rate rate =

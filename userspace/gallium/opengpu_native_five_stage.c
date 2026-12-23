@@ -217,13 +217,15 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
     /* Choose the checked path from the shader, independently of any
      * unused buffers left bound on the context. */
     result->fragment_buffers = stage == PIPE_SHADER_FRAGMENT && (nir->info.num_ssbos || nir->info.num_abos || nir->info.num_images);
-    result->linked = !nir->info.separate_shader &&
+    const bool reflected =
         capture_feedback(nir, &state->stream_output, &result->feedback) &&
         capture_samplers(nir, &result->textures, result->texture_targets, &result->shadow_samplers) &&
         (stage == PIPE_SHADER_VERTEX || opengpu_native_linked_nir_map(nir, false, &result->input)) &&
         (stage == PIPE_SHADER_FRAGMENT ? fragment_reflection(nir, &result->fragment) :
             opengpu_native_linked_nir_map(nir, true, &result->output));
-    if (result->linked)
+    result->linked = reflected && !nir->info.separate_shader;
+    result->separable = reflected && nir->info.separate_shader;
+    if (reflected)
         opengpu_native_linked_lower_projection(nir);
     opengpu_native_linked_geometry_exports(nir);
     result->tokens = opengpu_native_nir_to_tgsi(nir, screen);
