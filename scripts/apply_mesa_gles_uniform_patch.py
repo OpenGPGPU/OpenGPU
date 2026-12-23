@@ -73,6 +73,8 @@ VARYING_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-varying-limits.patch"
 VERSION_UNIFORM_POSTIMAGE = "58177072dfc5a99139aea5396b351589d79571379bbd62a847a9cc5f7a38e3eb"
 VERSION_PATCH = ROOT / "scripts/patches/mesa-22.3.6-es-default-uniform-limits.patch"
 RESET_POLL_PATCH = ROOT / "scripts/patches/mesa-22.3.6-reset-status-poll.patch"
+RESET_NOTIFICATION_PATCH = ROOT / "scripts/patches/mesa-22.3.6-reset-notification.patch"
+ROBUST_MANAGER_POSTIMAGE = "51cf8ef78b4e486c6eb1eda70157cb10e96918f9d7c038bb914aafb93f59772b"
 ROBUST_CONTEXT_PATCH = ROOT / "scripts/patches/mesa-22.3.6-robust-context.patch"
 LOST_OBJECT = Path("src/mesa/main/robustness.c")
 LOST_PREIMAGE = "70acbc5879b5eafc94061a291e523c5392c642a7905796ad34d2e49bf332b147"
@@ -141,7 +143,7 @@ SOURCES = {
     ),
     "st_manager.c": (
         "af90fd27ea3aa59f6f63a58f2618e7c241e07857694ddc74b8ab8611f86c9286",
-        "51cf8ef78b4e486c6eb1eda70157cb10e96918f9d7c038bb914aafb93f59772b",
+        "bc4f6cf5eab0775e12bfac73b89c02e89374a8bf55b0cb55026787e97e6930e8",
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
@@ -153,7 +155,7 @@ PRIOR_POSTIMAGES = {
     VERSION_OBJECT: (VERSION_UNIFORM_POSTIMAGE, VERSION_VARYING_POSTIMAGE),
     STAGE_LINK_OBJECT: (STAGE_COMPONENTS_POSTIMAGE,),
     CSO_OBJECT: (CSO_GEOMETRY_POSTIMAGE, CSO_CALLBACK_POSTIMAGE),
-    "st_manager.c": (GLES_MANAGER_POSTIMAGE, LEGACY_MANAGER_POSTIMAGE),
+    "st_manager.c": (GLES_MANAGER_POSTIMAGE, LEGACY_MANAGER_POSTIMAGE, ROBUST_MANAGER_POSTIMAGE),
     "st_context.c": (GLES_CONTEXT_POSTIMAGE,),
     "st_extensions.c": (GLES_EXTENSIONS_POSTIMAGE, PUBLIC_BLOCKS_POSTIMAGE, SAMPLE_SHADING_POSTIMAGE,
                         ES_SAMPLE_POSTIMAGE, OCCLUSION_QUERY_POSTIMAGE, ES_TEXTURE_FORMATS_POSTIMAGE,
@@ -231,6 +233,8 @@ def apply_gles_uniform_patch(mesa, *, overlay=None):
                        cwd=target, input=LEGACY_CONTEXT_PATCH.read_text(), text=True, check=True)
     if hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE:
         apply_patch(target, ROBUST_CONTEXT_PATCH.read_text())
+    if hashlib.sha256(manager.read_bytes()).hexdigest() == ROBUST_MANAGER_POSTIMAGE:
+        apply_patch(target, RESET_NOTIFICATION_PATCH.read_text())
     extensions = target / STATE_TRACKER / "st_extensions.c"
     if hashlib.sha256(extensions.read_bytes()).hexdigest() in LEGACY_ROBUST_POSTIMAGES:
         extensions.write_bytes(extensions.read_bytes().replace(

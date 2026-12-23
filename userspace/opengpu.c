@@ -55,7 +55,12 @@ int opengpu_driver_features(int fd, uint64_t *value)
 int opengpu_context_reset_supported(int fd)
 {
     struct drm_opengpu_param param = {.param = OPENGPU_PARAM_CONTEXT_RESET_SUPPORT};
-    return ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param) == 0 && param.value == 1;
+    int result;
+
+    do {
+        result = ioctl(fd, DRM_IOCTL_OPENGPU_GET_PARAM, &param);
+    } while (result < 0 && errno == EINTR);
+    return result == 0 && param.value == 1;
 }
 
 int opengpu_native_vertex_textures_supported(int fd)
