@@ -699,6 +699,8 @@ ESSL 3.10 未启用图像原子扩展时编译失败。启用扩展和 3.20 核�
 原生配置和 Z 轴上限 64 的配置均拒绝单轴超限和总调用数 129 的程序。
 两版本还通过[公开 16 KiB 共享内存派发](COMPUTE_RESOURCES.md#public-gles-shared-memory-and-image-atomics)，
 128 个调用写满 4,096 个共享字，跨 warp 读取并求和后更新图像，各用 39,304 个服务周期。
+[三维共享工作组](COMPUTE_RESOURCES.md#three-dimensional-shared-workgroups)使用 4×4×8 的局部线性编号访问全部共享字，
+同时逐项核对 X、Y、Z 对图像结果的贡献，两版本各用 40,384 个服务周期。
 八个调用竞争同一像素时，两版均通过整数加与浮点交换的顺序及终值校验，各用 3,574 个服务周期。
 [健壮计算图像边界](CONTEXT_ROBUSTNESS.md#robust-compute-image-boundaries)覆盖 X 为 −1 和 8 的越界操作，
 两版均返回四个零字，六个有效像素与保护区核对通过，各用 3,568 个服务周期。
