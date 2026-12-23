@@ -760,13 +760,40 @@ poll order as the [direct replays](#live-share-group-resets). After
 rebinding and peer destruction, the active texture query preserved its
 destination and returned `GL_CONTEXT_LOST`. The Linux fixture initiates
 the abort while a device read is held. Client reset polling follows worker
-synchronization. Concurrent client notification during the batch remains
-untested.
+synchronization. The [concurrent variant](#concurrent-peer-reset-polling)
+polls the peer before the batch returns.
 
 ```sh
 for mode in reset timeout scheduler-timeout; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
     --timeout 10800 "--public-gles32-$mode-draw" --glthread-reset-peer || exit
+done
+```
+
+### Concurrent peer reset polling
+
+On the two-CU GSS7/GJP6 model, a second client thread bound the shared
+idle context and obtained a healthy reset poll before patch submission.
+After Linux recorded the reset, the submitting GLThread worker waited
+inside the fence wait function until the peer completed two more polls.
+The peer received unknown for administrative cancellation and innocent
+for both watchdog and scheduler expiry. Its next poll returned no error.
+Ordinary and cached integer queries reported context loss and preserved
+their destinations.
+
+At that point the issuer had made only its initial healthy poll. After
+the batch returned it received unknown for cancellation or guilty for
+either timeout, exactly once. Rebinding the peer on the original client
+and destroying it did not revive either context. All three runs passed
+retirement and cleanup. Barriers fix the polling order after the Linux
+reset and before worker return. This tests public polling during an
+outstanding batch, without simultaneous ioctl calls or an unsolicited
+client callback.
+
+```sh
+for mode in reset timeout scheduler-timeout; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 900 "--public-gles32-$mode-draw" --concurrent-reset-peer || exit
 done
 ```
 
