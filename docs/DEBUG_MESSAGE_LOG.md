@@ -228,14 +228,26 @@ The synchronous Mesa callback matched the held command ID, status,
 device cycle 6,508, EIO and original program label. Each run took
 6,378 service cycles, issued no physical writes and preserved all
 memory through retirement. The normal GLES 3.1 control took 17,135
-cycles. These checks cover the failed count fetch and final cleanup,
-not a retry in the same context. The kernel boundary is modeled.
+cycles. The kernel boundary is modeled.
+
+Both versions also retried on the same GL context and dual-CU device
+without resetting the model or replacing RAM. After the 6,378-cycle
+failure the driver published the single SSBO range and released the
+failed private context. A fresh private dispatch retained the original
+count, texture and output allocations, identical shader code and the
+same uniform binding. The original fence still reported EIO. The new
+fence succeeded without another diagnostic or physical fault. Both
+retries took 17,124 service cycles and passed the independent memory
+check, public readback of all 16 words, IRQ retirement and final cleanup.
+This case uses one workgroup and CPU-initialized counts.
 
 ```sh
 python3 -B scripts/test_compute_indirect_owner.py
 for version in 31 32; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
     "--public-gles${version}-compute-bounded-indirect-fault" || exit
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
+    "--public-gles${version}-compute-bounded-indirect-recovery" || exit
 done
 python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 10800 \
   --public-gles31-compute-bounded-indirect
