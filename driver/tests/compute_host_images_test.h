@@ -217,7 +217,8 @@ static void test_compute_host_images(const char *parent)
  }
  assert(cases==208);
  test_image_capture_budget();
- puts(test_cancelled_image_receipts?
+ puts(test_watchdog?
+  "typed image watchdog: 208 Linux timeout/ETIMEDOUT/BUSY/ACK/resource-pin/cleanup cases PASS (CPU transport only)":test_cancelled_image_receipts?
   "typed image reset: 208 actual Linux abort/ECANCELED/BUSY/ACK/resource-pin/cleanup cases PASS (CPU transport only)":test_failed_image_receipts?
   "typed image failed receipt: 208 actual IRQ/error-fence/fault-record/cleanup and success-path rejection cases PASS (CPU transport only)":
   "typed image CPU transport: 208 original-resource/permission/pitch/layer byte-guard cases PASS (no GPU execution)");

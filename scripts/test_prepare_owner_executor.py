@@ -402,6 +402,7 @@ class ExecutorTests(unittest.TestCase):
                 q.common.write_json(path,record)
         self.assertTrue({'compute_host_hw_reset_request_under_test.inc',
                          'compute_host_hw_complete_under_test.inc',
+                         'compute_host_hw_timeout_under_test.inc',
                          'compute_host_hw_abort_under_test.inc'}<=q.COMPUTE_GENERATED_INCLUDES)
         q.verify_qualification(path,kind='compute')
 

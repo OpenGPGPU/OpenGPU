@@ -1,5 +1,7 @@
 /* Explicit CPU transport peer only. No hardware BUSY/ACK is qualified here. */
-static bool test_cancelled_image_receipts;
+static bool test_cancelled_image_receipts,test_watchdog;
+static int test_reset_error(void){return test_watchdog?-ETIMEDOUT:-ECANCELED;}
+static u32 test_reset_status(void){return test_watchdog?OPENGPU_CONTEXT_RESET_GUILTY:OPENGPU_CONTEXT_RESET_UNKNOWN;}
 static int test_reset_bad;
 
 static void test_reset_trace(const char *directory,const char *suffix,const char *magic,
@@ -26,24 +28,27 @@ static void compute_host_test_reset_peer(struct opengpu_device *gpu,const char *
  const u64 owner_cookie = compute_running->context->vm.owner_cookie;
  assert(owner_cookie && gpu->hw.reset_owner_cookie == owner_cookie &&
   gpu->hw.last_fault.owner_cookie == owner_cookie);
- assert(compute_running->context->vm.reset_status==OPENGPU_CONTEXT_RESET_UNKNOWN);
- assert(compute_running->hardware->error==-ECANCELED && dma_fence_is_signaled(compute_running->hardware));
+ assert(compute_running->context->vm.reset_status==test_reset_status());
+ assert(compute_running->hardware->error==test_reset_error() && dma_fence_is_signaled(compute_running->hardware));
  assert(!(m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_RESET_BUSY));
- assert(!(m->regs[GPU_REG_IRQ/4]&GPU_IRQ_ENABLE));
- assert(m->count-m->reset_start==3);
+ assert(m->watchdog==test_watchdog && !!(m->regs[GPU_REG_IRQ/4]&GPU_IRQ_ENABLE)==test_watchdog);
+ size_t count=test_watchdog?1:3;
+ assert(m->count-m->reset_start==count);
  const struct compute_mmio_action *a=&m->actions[m->reset_start];
- assert(a[0].kind==1 && a[0].address==GPU_REG_IRQ && !a[0].value);
- assert(a[1].kind==2 && a[1].address==GPU_REG_UCMD_STATUS &&
-  (a[1].value&GPU_UCMD_STATUS_VM_BUSY) && !(a[1].value&GPU_UCMD_STATUS_COMPLETION));
- assert(a[2].kind==1 && a[2].address==GPU_REG_UCMD_RESET && a[2].value==GPU_UCMD_RESET_REQUEST);
- test_reset_trace(directory,"request","OGCRQ001",gpu->hw.unified_command_id,m,m->reset_start,3);
+ if(!test_watchdog){
+  assert(a[0].kind==1 && a[0].address==GPU_REG_IRQ && !a[0].value);
+  assert(a[1].kind==2 && a[1].address==GPU_REG_UCMD_STATUS &&
+   (a[1].value&GPU_UCMD_STATUS_VM_BUSY) && !(a[1].value&GPU_UCMD_STATUS_COMPLETION));
+ }
+ assert(a[count-1].kind==1 && a[count-1].address==GPU_REG_UCMD_RESET && a[count-1].value==GPU_UCMD_RESET_REQUEST);
+ test_reset_trace(directory,"request",test_watchdog?"OGCTQ001":"OGCRQ001",gpu->hw.unified_command_id,m,m->reset_start,count);
  char path[4096];assert(snprintf(path,sizeof(path),"%s/record-0.reset.%s",directory,
   test_reset_bad==17?"error":"busy.response")>0);
  if(test_reset_bad==18){assert(!setenv("OPENGPU_COMPUTE_HOST_TIMEOUT","0",1));return;}
  if(test_reset_bad==19){assert(!setenv("OPENGPU_COMPUTE_HOST_TIMEOUT","1",1));return;}
  u32 v[]={gpu->hw.unified_command_id,0,GPU_UCMD_STATUS_RESET_BUSY|GPU_UCMD_STATUS_VM_BUSY|
   (m->regs[GPU_REG_UCMD_STATUS/4]&GPU_UCMD_STATUS_READY),
-  m->regs[GPU_REG_IRQ/4],0,0};
+  m->regs[GPU_REG_IRQ/4],test_watchdog && (m->regs[GPU_REG_IRQ/4]&GPU_IRQ_PENDING),0};
  if(test_reset_bad==1)v[0]^=1;
  if(test_reset_bad==2)v[1]=1;
  if(test_reset_bad==3)v[2]&=~GPU_UCMD_STATUS_RESET_BUSY;
@@ -112,10 +117,17 @@ static void test_image_cancel_retire(struct compute_host_session *s,const char *
  unsigned pops=m->pops;
  /* Unowned completion DATA can be stale. Neither abort nor ACK may POP it. */
  m->regs[GPU_REG_UCMD_COMPLETION/4]=0xdeadbeefu;
- int error=compute_host_abort_captured(s,&held,directory);
+ int error;
+ if(test_watchdog){
+  unsigned long armed=s->gpu.hw.timeout_work.delay;
+  s->gpu.hw.timeout_work.delay=0;
+  assert(compute_host_timeout_captured(s,&held,directory)==-EINVAL && !s->cancelled && !dma_fence_is_signaled(s->hardware));
+  s->gpu.hw.timeout_work.delay=armed;
+  error=compute_host_timeout_captured(s,&held,directory);
+ }else error=compute_host_abort_captured(s,&held,directory);
  if(test_reset_bad){
   assert(error<0 && s->gpu.hw.wedged && s->cancelled && s->gpu.hw.reset_pending && m->kernel_waiting);
-  assert(dma_fence_is_signaled(s->hardware) && s->hardware->error==-ECANCELED && m->pops==pops);
+  assert(dma_fence_is_signaled(s->hardware) && s->hardware->error==test_reset_error() && m->pops==pops);
   assert(!s->observed && !s->drained && !m->cleanup_active && !s->freed);
   test_reset_pinned(s,directory,slot);
   puts("typed image invalid/missing reset BUSY retained original job/GEM/PTEs: PASS (CPU transport only)");
@@ -124,10 +136,10 @@ static void test_image_cancel_retire(struct compute_host_session *s,const char *
  assert(!error && s->cancelled && s->gpu.hw.reset_pending && m->kernel_waiting && m->reset_busy_observed);
  struct drm_opengpu_context_reset notification={.context_id=s->context_id};
  assert(!opengpu_compute_context_reset_ioctl(NULL,&notification,&s->file) &&
-  notification.status==OPENGPU_CONTEXT_RESET_UNKNOWN);
+  notification.status==test_reset_status());
  notification.status=0;
  assert(!opengpu_compute_context_reset_ioctl(NULL,&notification,&s->file) && !notification.status);
- assert(s->hardware->error==-ECANCELED && !s->head->s_fence->finished.signaled && m->pops==pops);
+ assert(s->hardware->error==test_reset_error() && !s->head->s_fence->finished.signaled && m->pops==pops);
  assert(m->regs[GPU_REG_UCMD_COMPLETION/4]==0xdeadbeefu && m->count-m->reset_tail_start==1);
  assert(m->actions[m->reset_tail_start].kind==1 && m->actions[m->reset_tail_start].address==GPU_REG_IRQ &&
   m->actions[m->reset_tail_start].value==GPU_IRQ_ENABLE);
@@ -170,11 +182,11 @@ static void test_image_cancel_retire(struct compute_host_session *s,const char *
   assert(compute_host_observe_reset_retired(s,&wrong)==-EINVAL && !s->observed);
  }
  assert(!compute_host_observe_reset_retired(s,&retired) && compute_host_observe_reset_retired(s,&retired)==-EINVAL);
- assert(!compute_host_completion_status(s,&status) && status==-ECANCELED && m->pops==pops);
+ assert(!compute_host_completion_status(s,&status) && status==test_reset_error() && m->pops==pops);
  assert(m->regs[GPU_REG_UCMD_COMPLETION/4]==0xdeadbeefu && !compute_host_begin_cleanup(s,directory));
  assert(compute_host_finish_observed(s)==-EINVAL && compute_host_finish_failed_observed(s)==-EINVAL);
  s->hardware->error=-EIO;assert(compute_host_finish_cancelled_observed(s)==-EINVAL && s->head && !s->freed);
- s->hardware->error=-ECANCELED;
+ s->hardware->error=test_reset_error();
  int cleanup=compute_host_finish_cancelled_observed(s);
  if(test_fail_phase){
   assert(test_fail_phase==1 && test_failure_injected && cleanup<0 && s->gpu.hw.wedged);

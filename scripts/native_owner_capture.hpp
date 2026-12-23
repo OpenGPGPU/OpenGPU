@@ -674,7 +674,7 @@ struct Retirement {
   }
 };
 
-enum class ResetPhase { request,tail,retire,request_with_irq,watchdog_request };
+enum class ResetPhase { request,tail,retire,request_with_irq,watchdog_request,compute_watchdog_request };
 struct OwnerResetTrace {
   uint32_t command_id=0;
   std::vector<Action> actions;
@@ -690,7 +690,11 @@ struct OwnerResetTrace {
       require(n<actions.size() && actions[n].kind==kind && actions[n].address==address &&
         actions[n].value==value && actions[n].mask==mask,"reset trace changed an original MMIO observation");
     };
-    if(phase==ResetPhase::watchdog_request) {
+    if(phase==ResetPhase::compute_watchdog_request) {
+      // Compute observes BUSY before replaying the IRQ enable in the tail.
+      require(actions.size()==1,"compute watchdog must issue only RESET before BUSY");
+      write(0,GPU_REG_UCMD_RESET,GPU_UCMD_RESET_REQUEST);
+    }else if(phase==ResetPhase::watchdog_request) {
       // The timeout worker enters reset directly. Both scheduler timeout
       // and administrative abort mask IRQs and poll for a completion first.
       require(actions.size()==2,"reset request differs from the original watchdog");
@@ -718,7 +722,8 @@ struct OwnerResetTrace {
     }
   }
   static OwnerResetTrace read(std::istream &in,ResetPhase phase,uint32_t command) {
-    const char *format=phase==ResetPhase::watchdog_request?"OGJTQ001":phase==ResetPhase::request_with_irq?"OGJCQ001":
+    const char *format=phase==ResetPhase::compute_watchdog_request?"OGCTQ001":
+      phase==ResetPhase::watchdog_request?"OGJTQ001":phase==ResetPhase::request_with_irq?"OGJCQ001":
       phase==ResetPhase::request?"OGCRQ001":phase==ResetPhase::tail?"OGCRL001":"OGCRV001";
     magic(in,format);
     OwnerResetTrace trace;trace.command_id=read_le(in,4);const auto count=read_le(in,4);

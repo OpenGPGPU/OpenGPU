@@ -104,6 +104,7 @@ struct compute_host_retired_receipt {
 struct compute_host_reset_receipt {
     uint32_t command_id,legacy_status,status,irq,irq_asserted,external_drained;
 };
+int compute_host_timeout_captured(struct compute_host_session *,const struct compute_host_reset_receipt *,const char *directory);
 int compute_host_abort_captured(struct compute_host_session *,const struct compute_host_reset_receipt *,const char *directory);
 int compute_host_drain_reset(struct compute_host_session *,const struct compute_host_reset_receipt *,const char *retire_trace);
 int compute_host_observe_reset_retired(struct compute_host_session *,const struct compute_host_reset_receipt *);
