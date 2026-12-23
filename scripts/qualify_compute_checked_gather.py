@@ -1095,6 +1095,9 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             replay_case(gpu, source, directory, image, timeout, case, None, None, executor,
                         identities, prepare=False, public_bridge=(argv, name, observed, mode))
         else:
+            if mode == '--gles32-robust-api':
+                subprocess.run(container + [executable[0], '--reset-status-preflight', profiles[0]],
+                               check=True, timeout=timeout)
             if mode == '--visibility-preflight':
                 subprocess.run(container + executable + profiles[:1], check=True, timeout=timeout)
             elif mode == '--gles31-uploads':

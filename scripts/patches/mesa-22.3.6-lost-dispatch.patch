@@ -1,0 +1,9 @@
+--- a/src/mesa/main/robustness.c
++++ b/src/mesa/main/robustness.c
+@@ -105,3 +105,6 @@
+    ctx->CurrentServerDispatch = ctx->ContextLost;
++   /* MakeCurrent restores the client dispatch after a context switch. */
++   if (!ctx->GLThread.enabled)
++      ctx->CurrentClientDispatch = ctx->CurrentServerDispatch;
+    _glapi_set_dispatch(ctx->CurrentServerDispatch);
+ }

@@ -204,6 +204,7 @@ INTERPOLATION_CHECKERS = (
     'scripts/patches/mesa-22.3.6-clipped-readback.patch',
     'scripts/patches/mesa-22.3.6-compute-diagnostic.patch',
     'scripts/patches/mesa-22.3.6-object-label.patch',
+    'scripts/patches/mesa-22.3.6-lost-dispatch.patch',
     'scripts/patches/mesa-22.3.6-reset-status-poll.patch',
     'scripts/patches/mesa-22.3.6-legacy-robust-context.patch',
     'scripts/patches/mesa-22.3.6-robust-context.patch',
