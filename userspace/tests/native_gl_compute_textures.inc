@@ -622,7 +622,7 @@ static GLuint dispatch_image_atomics(void)
     const bool full = public_compute.local[0] != 0;
     const GLuint small[] = {4, 1, 1};
     const GLuint *local = full ? public_compute.local : small;
-    const char *index = full ?
+    const char *index = public_compute.shared_group && local[2] > 1 ? "gl_LocalInvocationIndex" : full ?
         "gl_LocalInvocationID.x+gl_WorkGroupSize.x*(gl_LocalInvocationID.y+gl_WorkGroupSize.y*gl_LocalInvocationID.z)" :
         "gl_GlobalInvocationID.x";
     char body[4096] = {0};
