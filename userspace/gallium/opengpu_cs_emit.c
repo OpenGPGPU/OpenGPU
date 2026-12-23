@@ -806,21 +806,22 @@ static int shared_memory(struct build *b, const struct tgsi_full_instruction *in
     return 0;
 }
 
-static int shared_symbolic(struct build *b, const struct tgsi_full_instruction *in)
+/* Mesa may vectorize address arithmetic with unrelated data. Keep the
+ * proof per component and defer all writes until the other sources have
+ * been read, including swizzles of the destination itself. */
+static unsigned shared_symbolic(const struct build *b, const struct tgsi_full_instruction *in,
+                                struct shared_expr values[4])
 {
     const struct tgsi_dst_register *d = &in->Dst[0].Register;
-    struct shared_expr values[4] = {{0}};
+    unsigned mask = 0;
     if (!b->shared || b->loop_depth || d->File != TGSI_FILE_TEMPORARY || d->Index < 0 ||
         (unsigned)d->Index >= CS_TEMPS || (d->WriteMask & ~b->declared[d->Index])) return 0;
     for (unsigned c = 0; c < 4; c++) if (d->WriteMask & (1u << c)) {
         values[c] = expression_op(in->Instruction.Opcode, expression(b, &in->Src[0], c),
             expression(b, &in->Src[1], c), shared_items(b), b->shared->lanes);
-        if (!values[c].kind) return 0;
+        if (values[c].kind) mask |= 1u << c;
     }
-    for (unsigned c = 0; c < 4; c++) if (d->WriteMask & (1u << c)) {
-        b->expr[d->Index][c] = values[c];
-    }
-    return 1;
+    return mask;
 }
 
 static void texture_unit(struct build *b, unsigned operand, bool indirect)
@@ -1295,11 +1296,11 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
     if (b->shared) for (c = 0; c < 4; ++c) if (d->WriteMask & (1u << c))
         ranges[c] = range_op(op, source_range(b, &in->Src[0], c),
             source_range(b, &in->Src[1], c));
-    if (shared_symbolic(b, in)) {
-        for (c = 0; c < 4; ++c) if (d->WriteMask & (1u << c)) b->ranges[d->Index][c] = ranges[c];
-        return 0;
-    }
-    if (b->shared && op==TGSI_OPCODE_MOV && d->File==TGSI_FILE_TEMPORARY && d->Index>=0 &&
+    struct shared_expr values[4] = {{0}};
+    unsigned symbolic = shared_symbolic(b, in, values);
+    struct tgsi_dst_register resident = *d;
+    resident.WriteMask &= ~symbolic;
+    if (!symbolic && b->shared && op==TGSI_OPCODE_MOV && d->File==TGSI_FILE_TEMPORARY && d->Index>=0 &&
         (unsigned)d->Index<CS_TEMPS && !(d->WriteMask&(d->WriteMask-1u)) &&
         !(d->WriteMask&~b->declared[d->Index])) {
         /* A single component cannot clobber another parallel MOV source.
@@ -1314,7 +1315,7 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
         }
         return 0;
     }
-    for (c = 0; c < 4; c++) if (d->WriteMask & (1u << c)) {
+    for (c = 0; c < 4; c++) if (resident.WriteMask & (1u << c)) {
         unsigned left, right, third;
         if (source_register(b, &in->Src[0], c, 22, &left)) return -1;
         if (op == TGSI_OPCODE_MOV) copy(b, 26 + c, left);
@@ -1344,7 +1345,9 @@ static int instruction(struct build *b, const struct tgsi_full_instruction *in)
             } else word(b, vec(fn, f3, 26 + c, right, left));
         }
     }
-    if (destination(b, d)) return -1;
+    for (c = 0; c < 4; ++c) if (symbolic & (1u << c))
+        b->expr[d->Index][c] = values[c];
+    if (resident.WriteMask && destination(b, &resident)) return -1;
     if (b->shared) for (c = 0; c < 4; ++c) if (d->WriteMask & (1u << c))
         b->ranges[d->Index][c] = ranges[c];
     return 0;
