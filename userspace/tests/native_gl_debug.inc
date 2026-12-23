@@ -167,6 +167,7 @@ static int public_debug_object_preflight(const char *path)
 static struct compute_host_session *reset_host;
 static uint32_t reset_target, reset_host_context;
 static unsigned reset_queries;
+static uint32_t reset_private_id, reset_private_host, reset_peer_owner;
 
 static bool omit_vertex_bounds;
 
@@ -185,10 +186,22 @@ static int public_reset_parameter(unsigned param, uint64_t *value)
 
 static int public_reset_ioctl(unsigned long request, void *argument)
 {
+    if (request == DRM_IOCTL_OPENGPU_COMPUTE_STORAGE) {
+        const struct drm_opengpu_compute_storage *command = argument;
+        assert(reset_private_host && !reset_private_id);
+        reset_private_id = command->launch.context_id;
+        assert(reset_private_id && reset_private_id != reset_target && contexts[reset_private_id].live);
+        compute_host_notify_reset(reset_host, reset_peer_owner ? reset_peer_owner : reset_private_host);
+        errno = ECANCELED;
+        return -1;
+    }
     struct drm_opengpu_context_reset *reset = argument;
     assert(request == DRM_IOCTL_OPENGPU_CONTEXT_RESET && reset_host &&
-           reset->context_id == reset_target && !reset->status);
-    struct drm_opengpu_context_reset host_request = {.context_id = reset_host_context};
+           (reset->context_id == reset_target || (reset_private_id && reset->context_id == reset_private_id)) &&
+           !reset->status);
+    struct drm_opengpu_context_reset host_request = {
+        .context_id = reset->context_id == reset_target ? reset_host_context : reset_private_host,
+    };
     const int error = compute_host_reset_ioctl(reset_host, &host_request);
     if (error) {
         errno = -error;
@@ -983,6 +996,33 @@ static int public_resource_bounds_preflight(const char *path)
 }
 #endif
 
+static void public_compute_reset_dispatch(void)
+{
+    const GLuint shader = compile_gl_shader(GL_COMPUTE_SHADER,
+        "#version 320 es\nlayout(local_size_x=1) in;"
+        "layout(std430,binding=0) buffer Output { highp uint value; };"
+        "void main(){value=42u;}");
+    const GLuint program = glCreateProgram();
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    assert(linked);
+    glUseProgram(program);
+    glDeleteShader(shader);
+    glDeleteProgram(program);
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 4096, NULL, GL_DYNAMIC_COPY);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
+    const PFNGLDISPATCHCOMPUTEPROC dispatch =
+        (PFNGLDISPATCHCOMPUTEPROC)_glapi_get_proc_address("glDispatchCompute");
+    assert(dispatch && glGetError() == GL_NO_ERROR);
+    dispatch(1, 1, 1);
+    assert(reset_private_id && !contexts[reset_private_id].live);
+}
+
 static int public_reset_status_preflight(const char *path, bool es)
 {
     assert(!getenv("MESA_GL_VERSION_OVERRIDE") && !getenv("MESA_GLSL_VERSION_OVERRIDE") &&
@@ -1028,7 +1068,9 @@ static int public_reset_status_preflight(const char *path, bool es)
         {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_INNOCENT, GL_INNOCENT_CONTEXT_RESET_ARB},
         {ST_CONTEXT_FLAG_RESET_NOTIFICATION_ENABLED, OPENGPU_CONTEXT_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_ARB},
     };
-    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+    for (unsigned n = 0; n < ARRAY_SIZE(cases) + (es ? 2 : 0); ++n) {
+        const bool compute = n >= ARRAY_SIZE(cases);
+        const unsigned i = compute ? n - ARRAY_SIZE(cases) + 1 : n;
         const bool protected_access = capable && i >= 2;
         const struct st_context_attribs attributes = {
             .profile = es ? ST_PROFILE_OPENGL_ES2 : ST_PROFILE_DEFAULT,
@@ -1073,10 +1115,21 @@ static int public_reset_status_preflight(const char *path, bool es)
 
         const uint32_t owner = cases[i].status == OPENGPU_CONTEXT_RESET_GUILTY ? reset_host_context :
             cases[i].status == OPENGPU_CONTEXT_RESET_INNOCENT ? other_context : 0;
-        compute_host_notify_reset(reset_host, owner);
+        if (compute) {
+            assert(!compute_host_context_create(reset_host, &reset_private_host));
+            reset_peer_owner = owner == other_context ? other_context : 0;
+            public_compute_reset_dispatch();
+            /* Primary at VM creation, then primary and private at retirement. */
+            assert(reset_queries == 4);
+            assert(!compute_host_context_destroy(reset_host, reset_private_host));
+            reset_private_id = reset_private_host = reset_peer_owner = 0;
+        } else {
+            compute_host_notify_reset(reset_host, owner);
+        }
         assert(get_status() == cases[i].expected);
-        assert(reset_queries == (cases[i].flags ? 2 : 0));
-        assert(get_status() == GL_NO_ERROR && reset_queries == (cases[i].flags ? 3 : 0));
+        const unsigned expected_queries = compute ? 4 : cases[i].flags ? 2 : 0;
+        assert(reset_queries == expected_queries);
+        assert(get_status() == GL_NO_ERROR && reset_queries == expected_queries + !!cases[i].flags);
         if (cases[i].flags) {
             GLuint available = GL_FALSE;
             GLint value = GL_UNSIGNALED;
