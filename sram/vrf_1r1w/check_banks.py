@@ -7,7 +7,8 @@ import tempfile
 import gdstk
 
 from banks import assemble
-from check_tile import boolean, run_drc, verify_core, verify_tile
+from check_tile import run_drc, verify_core, verify_tile
+from extract_layout import boolean
 from column_io import LEFT, WRITE_WIDTH
 from layout import BOUNDARY, END, M2, M3, M4, ROOT, SIDE, V2, V3, X, Y, box
 from vrf_array import BANKS
@@ -162,9 +163,9 @@ def verify_banks(top, size=64):
     return count * BANKS
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, help='optional GDS of the abutted bank array')
+def check_gds(description, build, verify):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument('--output', type=Path, help='optional GDS output path')
     parser.add_argument('--drc', type=Path, help='also check the pinned public ASAP7 deck')
     parser.add_argument('--klayout', default='klayout')
     args = parser.parse_args()
@@ -173,20 +174,21 @@ def main():
     (ROOT / '.artifacts').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as scratch:
         path = Path(scratch) / 'banks.gds'
-        top = assemble()
+        top = build()
         lib = gdstk.Library(precision=0.25e-9)
         lib.add(top, *top.dependencies(True))
         lib.write_gds(path)
         block, = gdstk.read_gds(path).top_level()
-        count = verify_banks(block)
+        count = verify(block)
         if args.drc:
             run_drc(args.klayout, args.drc, path, block.name)
         if args.output:
             with args.output.open('xb') as output:
                 output.write(path.read_bytes())
-    print(f'4 identical banks, {count} transistor channels. Shared data and predecode buses checked.')
-    print('Independent sense, pulse, write and evaluate signals checked at all banks.')
+    return count
 
 
 if __name__ == '__main__':
-    main()
+    count = check_gds(__doc__, assemble, verify_banks)
+    print(f'4 identical banks, {count} transistor channels. Shared data and predecode buses checked.')
+    print('Independent sense, pulse, write and evaluate signals checked at all banks.')

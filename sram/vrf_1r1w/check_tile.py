@@ -1,6 +1,6 @@
 """Check interior array topology and through tracks in the serialized GDS."""
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
 import hashlib
 import os
 from pathlib import Path
@@ -11,21 +11,14 @@ import xml.etree.ElementTree as ET
 
 import gdstk
 
-from layout import (ACTIVE, BOUNDARY, END, FIN, GATE, CUT, LIG, LISD, M1, M2, M3, M4, NSEL, NWELL, PSEL,
-                    ROOT, SDT, SIDE, SRAMVT, V0, V1, V2, V3, X, Y, box, build_cell, terminate, tile)
+from extract_layout import Geometry, boolean
+from layout import (ACTIVE, BOUNDARY, END, GATE, M2, M3, M4, NSEL, NWELL, PSEL,
+                    ROOT, SDT, SIDE, SRAMVT, V2, X, Y, box, build_cell, terminate, tile)
 from column_io import LEFT, READ_WIDTH, WRITE_WIDTH, attach_columns
 from layout_spice import cell_devices, column_devices, word_devices
 from wordlines import DRIVER_DEPTH, DRIVER_HEIGHT, GROUP_ROWS, GROUP_WIDTH, attach_rows
 
 DRC_SHA = 'b614f48ffebf07e371b0b9bdc7abfb21ae09a206b29e9e9149ea2740ff998cf5'
-
-
-def overlap(a, b):
-    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-
-
-def boolean(a, b=(), op='or'):
-    return gdstk.boolean(a, b, op, precision=0.00025)
 
 
 def bind_drivers(size, bind, node, at_point):
@@ -69,79 +62,12 @@ def driver_pin(label, x, y, size, bind, node):
     return target, x < -SIDE or x > size * X + SIDE, M4
 
 
-def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
+def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False, routed=None):
     """Reconstruct channel fin counts and terminal owners across a square array."""
     if decoded and not columns:
         raise ValueError('Wordline drivers require the column-terminated array')
-    shapes = {layer: boolean(tile.get_polygons(layer=layer, datatype=0))
-              for layer in (GATE, CUT, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4,
-                            ACTIVE, FIN, NSEL, PSEL, NWELL, SRAMVT)}
-    shapes[GATE] = boolean(shapes[GATE], shapes[CUT], 'not')
-    # Conductive rectangles are merged on each layer. A via must have positive
-    # landing area on both sides. Only these local contacts join across layers.
-    layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4)
-    # Bucket conductors by bitcell site, including the negative-coordinate
-    # edge straps. Perform the actual intersections on the GDS polygons.
-    def buckets(bounds):
-        x0, y0, x1, y1 = bounds
-        for x in range(int(x0 // X), int(x1 // X) + 1):
-            for y in range(int(y0 // Y), int(y1 // Y) + 1):
-                yield x, y
-
-    boxes = {k: [box(p) for p in group] for k, group in shapes.items()}
-    spatial = defaultdict(list)
-    for k, group in boxes.items():
-        for i, bounds in enumerate(group):
-            for site in buckets(bounds):
-                spatial[k, site].append(i)
-
-    def candidates(layer, bounds):
-        return {i for site in buckets(bounds) for i in spatial.get((layer, site), ())
-                if overlap(bounds, boxes[layer][i])}
-
-    parent = {(k, i): (k, i) for k in layers for i in range(len(shapes[k]))}
-
-    def root(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def join(left, right, via=False):
-        for i, a in enumerate(boxes[left]):
-            connected = False
-            for other in right:
-                for j in candidates(other, a):
-                    if boolean([shapes[left][i]], [shapes[other][j]], 'and'):
-                        parent[root((left, i))] = root((other, j))
-                        connected = True
-            if via and not connected:
-                raise ValueError(f'Open via {left} at {a}')
-
-    join(LIG, [GATE, LISD])
-    join(LISD, [SDT])
-    for via, below, above in ((V0, [LIG, LISD], M1), (V1, [M1], M2), (V2, [M2], M3), (V3, [M3], M4)):
-        join(via, below, True)
-        join(via, [above], True)
-
-    def at_point(layer, x, y):
-        site = int(x // X), int(y // Y)
-        return [i for i in spatial.get((layer, site), ()) if shapes[layer][i].contain((x / 1000, y / 1000))]
-
-    def node(layer, x, y):
-        found = at_point(layer, x, y)
-        if len(found) != 1:
-            raise ValueError(f'Expected one conductor at layer {layer}, ({x},{y})')
-        return root((layer, found[0]))
-
-    names, nets = {}, {}
-
-    def bind(point, label):
-        if names.setdefault(point, label) != label:
-            raise ValueError(f'Short from {names[point]} to {label}')
-        if nets.setdefault(label, point) != point:
-            raise ValueError(f'Open net {label}')
-
+    geo = Geometry(tile)
+    node, bind, at_point, net = geo.node, geo.bind, geo.at_point, geo.net
     wanted = Counter()
     netlist = list(cell_devices())
     right = size * X + SIDE
@@ -234,7 +160,7 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
             else:
                 raise ValueError(f'Unexpected pin {label.text}')
             if (not edge or label.layer != layer or label.texttype != 251
-                    or names.get(node(layer, x, y)) != target):
+                    or geo.names.get(node(layer, x, y)) != target):
                 raise ValueError(f'Wrong physical pin {label.text}')
             if target[0] in ('vss', 'vdd', 'vctrl'):
                 location = target, x
@@ -245,12 +171,6 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
             expected[target] -= 1
         if any(expected.values()):
             raise ValueError('Missing or duplicated array pins')
-
-    def net(layer, x, y):
-        label = names.get(node(layer, x, y))
-        if label is None:
-            raise ValueError(f'Unconnected terminal at ({x},{y})')
-        return label
 
     def terminal(layer, x, y, row, bit):
         label = net(layer, x, y)
@@ -265,24 +185,13 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
         return 'vss' if signal.startswith('vss') else signal
 
     actual = Counter()
-    for channel in boolean(shapes[ACTIVE], shapes[GATE], 'and'):
-        bounds = box(channel)
-        x0, y0, x1, y1 = bounds
-        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    for x, y, kind, fins in geo.channels():
         row, bit = int(x // X), int(y // Y)
-
-        def intersect(layer):
-            local = [shapes[layer][i] for i in candidates(layer, bounds)]
-            return boolean([channel], local, 'and')
-
-        kind, = [name for select, name in ((NSEL, 'nmos'), (PSEL, 'pmos')) if intersect(select)]
         driver = decoded and (y < -END or y > size * Y + END)
         peripheral = driver or (columns and (x < -SIDE or x > right))
         if bool(at_point(SRAMVT, x, y)) == peripheral:
             raise ValueError(f'Wrong threshold marker at ({x},{y})')
         model = kind + ('_rvt' if peripheral else '_sram')
-        if bool(at_point(NWELL, x, y)) != (kind == 'pmos'):
-            raise ValueError(f'Wrong well at ({x},{y})')
         if driver:
             port, edge, sign = ('w', -END, -1) if y < 0 else ('r', size * Y + END, 1)
             index = int(sign * (y - edge) // DRIVER_HEIGHT)
@@ -291,14 +200,13 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
             if kind == 'pmos' and at_point(NWELL, x, y) != at_point(NWELL, -108, tap_y):
                 raise ValueError(f'Isolated driver well at ({x},{y})')
             sides = sorted(net(SDT, x + dx, y) for dx in (-27, 27))
-            actual[port, row, model, len(intersect(FIN)), net(GATE, x, y), *sides] += 1
+            actual[port, row, model, fins, net(GATE, x, y), *sides] += 1
             continue
         if peripheral:
             row, tap = (-1, -108) if x < -SIDE else (-2, size * X + 108)
             level = bit * Y + (Y - 135 if bit % 2 else 135)
             if kind == 'pmos' and at_point(NWELL, x, y) != at_point(NWELL, tap, level):
                 raise ValueError(f'Isolated peripheral well at ({x},{y})')
-        fins = len(intersect(FIN))
         gate = terminal(GATE, x, y, row, bit)
         sides = sorted(terminal(SDT, x + dx, y, row, bit) for dx in (-27, 27))
         actual[row, bit, model, fins, gate, *sides] += 1
@@ -306,6 +214,9 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
     if actual != wanted or actual.total() != channels:
         raise ValueError(f'Device mismatch. Unexpected {(actual - wanted).most_common(2)} '
                          f'missing {(wanted - actual).most_common(2)}')
+    if routed is not None:
+        for route in geo.routes():
+            routed(*route)
     return actual.total()
 
 
