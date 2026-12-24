@@ -2188,6 +2188,7 @@ static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
 static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE, JOINT_BOUNDING_BOX } public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
+static bool public_geometry_capacity;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
 static bool patch_array, patch_matrix, patch_implicit, patch_matrix_array, patch_struct, patch_mixed;
@@ -2559,7 +2560,7 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         fputc('{', layout);
         if (uniform_source)
             fprintf(layout, "\"uniformAllocation\":%llu,", (unsigned long long)uniform_source);
-        if (bounded || public_geometry_mode != JOINT_CONTINUE_NORMAL) {
+        if (bounded || public_geometry_capacity || public_geometry_mode != JOINT_CONTINUE_NORMAL) {
             const struct drm_opengpu_native_draw_plan *plans = (const void *)(uintptr_t)request->joint.draw_plans;
             uint64_t address, size;
             assert(request->joint.draw_count == 1 && !plans->bindings[0].offset &&
@@ -4014,20 +4015,57 @@ static const struct {
 
 enum capacity_case { CAPACITY_DISTINCT, CAPACITY_SHARED, EXTRA_BLOCK, EXTRA_DEFAULT, EXTRA_SAMPLER };
 
-static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test)
+static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test, bool draw)
 {
+    static const char *inputs[] = {
+        "layout(location=0) in vec4 a0; out highp uint vs;",
+        "layout(vertices=3) out; in highp uint vs[]; out highp uvec2 tc[];",
+        "layout(triangles) in; in highp uvec2 tc[]; out highp uvec3 te;",
+        "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;"
+        "in highp uvec3 te[]; flat out highp uvec4 gs;",
+        "flat in highp uvec4 gs; layout(location=0) out highp uvec4 c0;"
+        "layout(location=1) out highp uvec4 c1; layout(location=2) out highp uvec4 c2;"
+        "layout(location=3) out highp uvec4 c3;",
+    };
+    static const char *writes[] = {
+        "gl_Position=a0; vs=value;",
+        "vec4 p=gl_in[0].gl_Position; if(gl_InvocationID==1)p=gl_in[1].gl_Position;"
+        "if(gl_InvocationID==2)p=gl_in[2].gl_Position;"
+        "gl_out[gl_InvocationID].gl_Position=p; tc[gl_InvocationID]=uvec2(vs[0],value);"
+        "gl_TessLevelOuter[gl_InvocationID]=1.0; if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0; barrier();",
+        "gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+gl_in[1].gl_Position*gl_TessCoord.y+"
+        "gl_in[2].gl_Position*gl_TessCoord.z; te=uvec3(tc[1],value);",
+        "uvec4 payload=uvec4(te[2],value);"
+        "gl_Position=gl_in[0].gl_Position; gs=payload; EmitVertex();"
+        "gl_Position=gl_in[1].gl_Position; gs=payload; EmitVertex();"
+        "gl_Position=gl_in[2].gl_Position; gs=payload; EmitVertex(); EndPrimitive();",
+        "c0=gs; c1=uvec4(value,gs.xyz); c2=uvec4(gs.yzw,value); c3=uvec4(value);",
+    };
     const unsigned blocks = GL_BLOCKS_PER_STAGE + (test == EXTRA_BLOCK);
     const unsigned vectors = GL_DEFAULT_VECTORS + (test == EXTRA_DEFAULT);
     const unsigned samplers = OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE + (test == EXTRA_SAMPLER);
     char source[GL_BLOCK_SHADER_BYTES];
     size_t at = append_block_source(source, 0,
-        "#version 310 es\n%s\nuniform vec4 defaults%u[%u]; uniform highp sampler2D images%u[%u];\n",
-        capacity_stages[stage].layout, stage, vectors, stage, samplers);
+        "%s%s\nuniform vec4 defaults%u[%u]; uniform highp sampler2D images%u[%u];\n",
+        draw ? "#version 320 es\nprecision highp float; precision highp int;\n" : "#version 310 es\n",
+        draw ? inputs[stage] : capacity_stages[stage].layout, stage, vectors, stage, samplers);
     for (unsigned slot = 0; slot < blocks; ++slot) {
         const unsigned id = test == CAPACITY_SHARED && !slot ? 0 : stage * GL_BLOCKS_PER_STAGE + slot;
         const unsigned binding = slot == GL_BLOCKS_PER_STAGE ? 0 : 12 + id;
         at = append_block_source(source, at,
             "layout(std140,binding=%u) uniform Block%u {vec4 words[1024];} b%u;\n", binding, id, slot);
+    }
+    if (draw) {
+        /* Keep each stage's result observable, including the final word
+         * of every std140 block and the last default vector. */
+        at = append_block_source(source, at, "void main(){float u=defaults%u[255].w", stage);
+        for (unsigned slot = 0; slot < blocks; ++slot)
+            at = append_block_source(source, at, "+b%u.words[1023].w", slot);
+        at = append_block_source(source, at, "; float t=0.0;");
+        for (unsigned unit = 0; unit < samplers; ++unit)
+            at = append_block_source(source, at, "t+=textureLod(images%u[%u],vec2(0.5),0.0).r;", stage, unit);
+        append_block_source(source, at, "uint value=uint(u+t*255.0+0.5); %s}\n", writes[stage]);
+        return compile_gl_shader(capacity_stages[stage].type, source);
     }
     at = append_block_source(source, at, "void main(){vec4 v=defaults%u[%u]", stage, vectors - 1);
     for (unsigned slot = 0; slot < blocks; ++slot)
@@ -4128,7 +4166,7 @@ static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interfa
     const char *errors[] = {"uniform blocks", "shader default uniform", "shader texture samplers"};
     GLuint shaders[ARRAY_SIZE(capacity_stages)];
     for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i)
-        shaders[i] = compile_capacity_stage(i, CAPACITY_DISTINCT);
+        shaders[i] = compile_capacity_stage(i, CAPACITY_DISTINCT, false);
     for (unsigned test = CAPACITY_DISTINCT; test <= EXTRA_SAMPLER; ++test) {
         const bool shared = test == CAPACITY_SHARED;
         const bool overflow = test >= EXTRA_BLOCK;
@@ -4136,7 +4174,7 @@ static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interfa
             const GLuint program = glCreateProgram();
             for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i) {
                 if (shared || (overflow && i == changed)) {
-                    const GLuint shader = compile_capacity_stage(i, test);
+                    const GLuint shader = compile_capacity_stage(i, test, false);
                     glAttachShader(program, shader);
                     glDeleteShader(shader);
                 } else {
@@ -4167,6 +4205,102 @@ static void check_capacity_interfaces(PFNGLGETPROGRAMINTERFACEIVPROC get_interfa
     }
     for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i)
         glDeleteShader(shaders[i]);
+}
+
+/* Draw the reflected five-stage layout without a version override. */
+static int public_es32_joint_capacity(const char *graphics_profile, const char *compute_profile,
+                                      const char *directory, bool shared)
+{
+    assert(!getenv("OPENGPU_ES32_VERSION"));
+    public_geometry_capacity = true;
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context_ex(&manager, graphics_profile, directory,
+        submit_public_es31_geometry_draw, false, true, false, false);
+    public_geometry_context_id = opengpu_gallium_context_id(context->pipe);
+    public_geometry_pipe = context->pipe;
+    if (directory)
+        native_sync_wait = wait_public_geometry;
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+    gl_require_integer(GL_MAX_UNIFORM_BUFFER_BINDINGS, 72);
+    gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112);
+    gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, UBO_BYTES);
+    const GLuint program = glCreateProgram();
+    for (unsigned stage = 0; stage < ARRAY_SIZE(capacity_stages); ++stage) {
+        const GLuint shader = compile_capacity_stage(stage, shared ? CAPACITY_SHARED : CAPACITY_DISTINCT, true);
+        glAttachShader(program, shader);
+        glDeleteShader(shader);
+    }
+    glLinkProgram(program);
+    GLint linked;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char message[4096];
+        glGetProgramInfoLog(program, sizeof(message), NULL, message);
+        fprintf(stderr, "Five-stage capacity draw: %s\n", message);
+    }
+    assert(linked && glGetError() == GL_NO_ERROR);
+    const PFNGLGETPROGRAMINTERFACEIVPROC get_interface =
+        (PFNGLGETPROGRAMINTERFACEIVPROC)_glapi_get_proc_address("glGetProgramInterfaceiv");
+    const PFNGLGETPROGRAMRESOURCEINDEXPROC get_index =
+        (PFNGLGETPROGRAMRESOURCEINDEXPROC)_glapi_get_proc_address("glGetProgramResourceIndex");
+    const PFNGLGETPROGRAMRESOURCEIVPROC get_properties =
+        (PFNGLGETPROGRAMRESOURCEIVPROC)_glapi_get_proc_address("glGetProgramResourceiv");
+    assert(get_interface && get_index && get_properties);
+    check_linked_capacity(program, shared, get_interface, get_index, get_properties);
+    glUseProgram(program);
+
+    GLuint framebuffer, targets[4], buffer;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    public_patch_targets(targets);
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 4);
+    glDepthRangef(0.25f, 0.75f);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(1, 1, 2, 2);
+    const unsigned blocks = ARRAY_SIZE(capacity_stages) * GL_BLOCKS_PER_STAGE;
+    GLfloat *data = calloc(blocks, UBO_BYTES);
+    assert(data);
+    for (unsigned i = 0; i < blocks; ++i)
+        data[(i + 1) * GL_BLOCK_VECTORS * 4 - 1] = i + 1;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    glBufferData(GL_UNIFORM_BUFFER, blocks * UBO_BYTES, data, GL_STATIC_DRAW);
+    free(data);
+    for (unsigned i = 0; i < blocks; ++i)
+        if (!shared || !i || i % GL_BLOCKS_PER_STAGE)
+            glBindBufferRange(GL_UNIFORM_BUFFER, 12 + i, buffer, i * UBO_BYTES, UBO_BYTES);
+    GLuint textures[ARRAY_SIZE(capacity_stages) * OPENGPU_LINKED_TEXTURE_IMAGE_UNITS_PER_STAGE];
+    glGenTextures(ARRAY_SIZE(textures), textures);
+    for (unsigned i = 0; i < ARRAY_SIZE(textures); ++i) {
+        const GLubyte pixel[] = {32 + i, 0, 0, 255};
+        glActiveTexture(GL_TEXTURE0 + 32 + i);
+        glBindTexture(GL_TEXTURE_2D, textures[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    glDrawArrays(GL_PATCHES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteTextures(ARRAY_SIZE(textures), textures);
+    glDeleteRenderbuffers(4, targets);
+    glDeleteBuffers(1, &buffer);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "GLES 3.2 joint capacity draw completed with device readback." :
+                     "GLES 3.2 joint capacity draw passed protected submission.");
+    return 0;
 }
 
 /* Linked-stage interface queries through the ES 3.1 program interface API:
