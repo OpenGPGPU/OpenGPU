@@ -794,8 +794,7 @@ Gallium can compare column count, array length and offset at each
 location. For implicit locations, Gallium retains NIR names and requires
 matching names and slots after Mesa sorts the declarations. It rejects
 mixed explicit and implicit pairs and does not remap slots.
-Nested arrays, structures, component
-packing and mixed separable and nonseparable stages are outside this path.
+Structures, component packing and mixed separable and nonseparable stages are outside this path.
 
 GLES 3.2 reported the expected program for each of the five pipeline
 stages with GL_CURRENT_PROGRAM zero. Both administrative cancellation
@@ -820,6 +819,15 @@ overlap and slot overflow. A seven-element array of two-column matrices
 fit alongside a matrix at slots 14 and 15. This capacity case did not
 run on RTL.
 
+Mesa rejected a GLES 3.2 geometry output of type `uint[2][2]` at compile
+time with the array-of-arrays diagnostic. A legal `mat2[2]` used the first
+two components at locations 2 through 5 on both submissions. The FS
+converted all eight distinct values to unsigned integers and applied
+per-component XOR masks. The dual-CU retry passed all four targets and
+guards in 47,713 service cycles after the 7,743-cycle vertex fault.
+Host checks rejected a `vec2[4]` with the same slot footprint in either
+direction.
+
 The implicit case declared two flat `uvec2` variables in opposite orders
 in GS and FS. Both submissions used only the first two components of
 slots 0 and 1. The vertex fault retired in 7,743 service cycles. The
@@ -841,6 +849,7 @@ run_patch_check --public-gles32-vertex-fault-draw --separate-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --varying-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --array-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --matrix-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --matrix-array-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --implicit-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
