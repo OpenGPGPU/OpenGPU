@@ -1,0 +1,79 @@
+* Differential write with an isolated NMOS read stack. Q=1 discharges RBL.
+.subckt vrf8t q qb wbl wblb rbl wwl rwl vdd vss
+Npu0 q qb vdd vdd pmos_sram l=21n nfin=1
+Npd0 q qb vss vss nmos_sram l=21n nfin=2
+Npu1 qb q vdd vdd pmos_sram l=21n nfin=1
+Npd1 qb q vss vss nmos_sram l=21n nfin=2
+Nwr0 q wwl wbl vss nmos_sram l=21n nfin=2
+Nwr1 qb wwl wblb vss nmos_sram l=21n nfin=2
+Nrd0 rbl rwl mid vss nmos_sram l=21n nfin=3
+Nrd1 mid q vss vss nmos_sram l=21n nfin=3
+.ends vrf8t
+
+* Local gates use RVT devices. Supplies are explicit for separate rail measurements.
+.subckt inv i o vp vn params: f=2
+Np o i vp vp pmos_rvt l=21n nfin={f}
+Nn o i vn vn nmos_rvt l=21n nfin={f}
+.ends inv
+
+.subckt nand2 a b y vp vn params: f=2
+Npa y a vp vp pmos_rvt l=21n nfin={f}
+Npb y b vp vp pmos_rvt l=21n nfin={f}
+Nna y a mid vn nmos_rvt l=21n nfin={2*f}
+Nnb mid b vn vn nmos_rvt l=21n nfin={2*f}
+.ends nand2
+
+.subckt and2 a b y vp vn params: f=4 front=2
+Xand a b yb vp vn nand2 f={front}
+Xbuf yb y vp vn inv f={f}
+.ends and2
+
+* Three predecoded pairs and a bank-qualified wordline pulse.
+.subckt word a b c en wl vp vn params: drive=12
+Npa y a vp vp pmos_rvt l=21n nfin=3
+Npb y b vp vp pmos_rvt l=21n nfin=3
+Npc y c vp vp pmos_rvt l=21n nfin=3
+Npe y en vp vp pmos_rvt l=21n nfin=3
+Nne y en s0 vn nmos_rvt l=21n nfin=8
+Nna s0 a s1 vn nmos_rvt l=21n nfin=8
+Nnb s1 b s2 vn nmos_rvt l=21n nfin=8
+Nnc s2 c vn vn nmos_rvt l=21n nfin=8
+Xout y wl vp vn inv f={drive}
+.ends word
+
+* Static transmission-gate latch, transparent when en is high.
+.subckt latch d en enb q vp vn
+Nin gated en d vn nmos_rvt l=21n nfin=2
+Nip gated enb d vp pmos_rvt l=21n nfin=2
+Xn gated qb vp vn inv
+Xq qb q vp vn inv f=3
+Nfn gated enb q vn nmos_rvt l=21n nfin=1
+Nfp gated en q vp pmos_rvt l=21n nfin=1
+.ends latch
+
+.subckt posedge d clk clkb q vp vn
+Xm d clkb clk m vp vn latch
+Xs m clk clkb q vp vn latch
+.ends posedge
+
+* Unselected bitlines remain high. The sense output is active high.
+.subckt column din dinb we evaluate wbl wblb rbl sense vp vn
+Xw dinb we wbl vp vn nand2 f=6
+Xwb din we wblb vp vn nand2 f=6
+Npre rbl evaluate vp vp pmos_rvt l=21n nfin=8
+Xsense rbl sense vp vn inv
+.ends column
+
+* Unselected banks have sense=0. Capture only after the selected bank settles.
+.subckt collect a b c d cap capb q vp vn
+Npa s0 a vp vp pmos_rvt l=21n nfin=8
+Npb s1 b s0 vp pmos_rvt l=21n nfin=8
+Npc s2 c s1 vp pmos_rvt l=21n nfin=8
+Npd yb d s2 vp pmos_rvt l=21n nfin=8
+Nna yb a vn vn nmos_rvt l=21n nfin=2
+Nnb yb b vn vn nmos_rvt l=21n nfin=2
+Nnc yb c vn vn nmos_rvt l=21n nfin=2
+Nnd yb d vn vn nmos_rvt l=21n nfin=2
+Xpos yb y vp vn inv
+Xhold y cap capb q vp vn latch
+.ends collect
