@@ -153,7 +153,7 @@ def check_boundary(top):
         raise ValueError('Unexpected macro routing')
 
 
-def verify_macro(block):
+def verify_macro(block, routed=None):
     if block.name != MACRO:
         raise ValueError('Wrong macro top cell')
     # Return to the local bitcell coordinates used for the device checks.
@@ -172,11 +172,11 @@ def verify_macro(block):
     data = ref.cell
     macro.remove(ref)
     check_pins(top, data)
-    count = verify_controls(macro, data)
+    count = verify_controls(macro, data, routed)
     return count + verify_datapath(data)
 
 
-def verify_controls(macro, data):
+def verify_controls(macro, data, routed=None):
     # Bring the interface layers into the control extraction. Lower layers
     # are checked once in the data path and separated by the end strips.
     for layer in (M3, V3, M4):
@@ -231,19 +231,14 @@ def verify_controls(macro, data):
         sign = 1 if port == 'r' else -1
         base = (64 * Y if port == 'r' else 0) + sign * (GAP + tier * Y)
         for left, gate in cells:
-
-            def at(layer, x, y, wire):
-                bind(layer, left + x, base + sign * y, wire)
-
             for (dx, dy), wire in zip(gate.layout()[2], gate.signals, strict=True):
-                at(M2, dx, dy, wire)
-            if gate.kind == 'nand2':
-                at(SDT, 108, 315, gate.name + '_mid')
-            if gate.kind == 'nor':
-                at(SDT, 108, 135, gate.name + '_mid')
+                bind(M2, left + dx, base + sign * dy, wire)
+            if gate.kind in ('nand2', 'nor'):
+                level = 315 if gate.kind == 'nand2' else 135
+                bind(SDT, left + 108, base + sign * level, gate.name + '_mid')
             if gate.kind == 'latch':
-                at(M2, 108, 225, gate.name + '_gated')
-                at(M2, 270, 270, gate.name + '_qb')
+                bind(M2, left + 108, base + sign * 225, gate.name + '_gated')
+                bind(M2, left + 270, base + sign * 270, gate.name + '_qb')
 
         for x, side in ((LOW + 54, 1), (HIGH - 54, -1)):
             for dy, name, dx, select in ((135, 'vctrl', 18, NSEL), (360, 'vss', -18, PSEL)):
@@ -277,6 +272,9 @@ def verify_controls(macro, data):
 
     if count != 2510:
         raise ValueError(f'Unexpected number of control channels {count}')
+    if routed is not None:
+        for route in geo.routes():
+            routed(*route)
     return count
 
 

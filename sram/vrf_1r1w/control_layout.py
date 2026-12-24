@@ -89,25 +89,25 @@ def schedules():
         and not line.startswith(('Xbit', 'Xcol', 'Xdinb', 'Xdata', 'Xout'))
         and ' word drive=' not in line
     }
+
+    def pair(p, i):
+        yield from (f'{p}inv{i * 2 + j}' for j in range(2))
+        for term in range(4):
+            key = f'{p}p{i}_{term}'
+            yield key + 'decode'
+            yield key + 'ff'
+            if i < 3:
+                yield key + 'a'
+                yield key + 'b'
+            yield key
+
     order = {}
     for p in 'rw':
-
-        def pair(i):
-            yield from (f'{p}inv{i * 2 + j}' for j in range(2))
-            for term in range(4):
-                key = f'{p}p{i}_{term}'
-                yield key + 'decode'
-                yield key + 'ff'
-                if i < 3:
-                    yield key + 'a'
-                    yield key + 'b'
-                yield key
-
         drivers = [f'{p}{i}_{suffix}' for i in range(BANKS) for suffix in ('sel', 'pulse')]
         order[p, 0] = [p + 'en', p + 'win', *drivers]
-        order[p, 1] = [*pair(0), *pair(3), *pair(1)]
+        order[p, 1] = [*pair(p, 0), *pair(p, 3), *pair(p, 1)]
         phase = ['capb', 'cap', 'sample', *(f't{i}' for i in range(1, 54)), 'fire', 'win']
-        order[p, 2] = [*phase, *pair(2), 'clkb'] if p == 'r' else [*pair(2)]
+        order[p, 2] = [*phase, *pair(p, 2), 'clkb'] if p == 'r' else [*pair(p, 2)]
     result = {}
     for row, names in order.items():
         result[row] = [gate for name in names for gate in cells.pop(name)]
