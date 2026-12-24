@@ -2188,7 +2188,7 @@ static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_unif
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
-static bool patch_array, patch_matrix, patch_implicit, patch_matrix_array;
+static bool patch_array, patch_matrix, patch_implicit, patch_matrix_array, patch_struct;
 static bool concurrent_reset_peer, queued_reset_peer, separate_fragment_program, varying_fragment_program;
 static util_barrier peer_client_barrier, peer_worker_barrier;
 static unsigned public_geometry_peer_id, public_geometry_peer_queries;
@@ -2530,7 +2530,8 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         struct opengpu_native_five_description shader;
         assert(!opengpu_native_five_source_describe(source, &shader));
         if (varying_fragment_program) {
-            const uint64_t expected_mask = patch_matrix_array ? UINT64_C(0x333300) :
+            const uint64_t expected_mask = patch_struct ? UINT64_C(0x1300) :
+                patch_matrix_array ? UINT64_C(0x333300) :
                 patch_implicit ? UINT64_C(0x33) :
                 patch_array || patch_matrix ? UINT64_C(0x3300) : UINT64_C(0xf00);
             assert(shader.fragment.metadata.varying_mask == expected_mask);
@@ -3088,7 +3089,13 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         assert(!status && strstr(log, "array of arrays") && glGetError() == GL_NO_ERROR);
         glDeleteShader(shader);
     }
-    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, patch_implicit ?
+#define PATCH_STRUCT "struct Payload { highp uvec2 rg; highp float alpha; };"
+#define PATCH_EMIT(i) "gl_Position=gl_in[" #i "].gl_Position;exported=Payload(uvec2(0u,255u),255.0);EmitVertex();"
+    const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, patch_struct ?
+        "#version 320 es\n"
+        "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
+        PATCH_STRUCT "layout(location=2) flat out Payload exported;"
+        "void main(){" PATCH_EMIT(0) PATCH_EMIT(1) PATCH_EMIT(2) "EndPrimitive();}" : patch_implicit ?
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "flat out highp uvec2 second; flat out highp uvec2 first;"
@@ -3126,7 +3133,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
 #define PATCH_OUTPUTS "#version 320 es\n precision highp float;" \
         "layout(location=0) out highp uvec4 out0;layout(location=1) out highp uvec4 out1;" \
         "layout(location=2) out highp uvec4 out2;layout(location=3) out highp uvec4 out3;"
-    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, patch_implicit ?
+#undef PATCH_EMIT
+    const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, patch_struct ?
+        PATCH_OUTPUTS PATCH_STRUCT "layout(location=2) flat in Payload received;"
+        "void main(){out0=uvec4(received.rg.yx,0u,uint(received.alpha));out1=out0;out2=out0;out3=out0;}" : patch_implicit ?
         PATCH_OUTPUTS "flat in highp uvec2 first; flat in highp uvec2 second;"
         "void main(){out0=uvec4(first.yx,second.yx);out1=out0;out2=out0;out3=out0;}" : patch_matrix_array ?
         PATCH_OUTPUTS "layout(location=2) flat in highp mat2 received[2];"
@@ -3141,6 +3151,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         PATCH_OUTPUTS "layout(std140,binding=7) uniform Color {highp uvec4 rgba;};"
         "void main(){out0=rgba;out1=out0;out2=out0;out3=out0;}" :
         PATCH_OUTPUTS "void main(){out0=uvec4(255u,0u,0u,255u);out1=out0;out2=out0;out3=out0;}");
+#undef PATCH_STRUCT
 #undef PATCH_OUTPUTS
     glAttachShader(program, vs);
     glAttachShader(program, tcs);
