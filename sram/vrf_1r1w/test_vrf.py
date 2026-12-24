@@ -3,8 +3,9 @@ from collections import Counter
 import unittest
 
 from probe import (address_deck, address_measures, check, deck, inventory, measures, OPS,
-                   read_measurements, standby, standby_deck, TRANSITIONS)
-from vrf_array import array, ports
+                   phase_levels, phase_standby, phase_standby_deck, read_measurements,
+                   standby, standby_deck, TRANSITIONS)
+from vrf_array import array, phases, ports
 
 
 class Netlist(unittest.TestCase):
@@ -84,12 +85,57 @@ class Netlist(unittest.TestCase):
         self.assertNotIn('xdut.xdut', '\n'.join(source))
         self.assertTrue(all(r is None or w is None or r // 32 != w // 32 for r, w, _ in OPS))
 
+    def test_delay_line_and_reference(self):
+        generated = list(phases())
+        old = list(phases(reference=True))
+        self.assertEqual(len(generated), len(old))
+        for i in range(2, 54):
+            strength = 4 if i in (13, 28, 34, 44, 53) else 3
+            gate = f'Xt{i} t{i-1} t{i} vctrl vss'
+            self.assertEqual(generated[i-1], f'{gate} delay_inv f={strength}')
+            self.assertEqual(old[i-1], f'{gate} inv f=3')
+        self.assertEqual(generated[-3], old[-3])
+        self.assertEqual(generated[-2].split()[1:3], ['t28', 't44'])
+        self.assertEqual(generated[-1].split()[1:3], ['t1', 't34'])
+        self.assertEqual(old[-2].split()[1:3], ['t32', 't46'])
+        self.assertEqual(old[-1].split()[1:3], ['t5', 't36'])
+        for reference, gates in [(True, old), (False, generated)]:
+            netlist = list(deck('* test', 'TT', 4, reference_phases=reference))
+            self.assertEqual(netlist[netlist.index(gates[0]):][:len(gates)], gates)
+
 
 class Measurements(unittest.TestCase):
+    def test_phase_standby(self):
+        source = list(phase_standby_deck('* test', 'TT'))
+        self.assertFalse(any(line.startswith(('.ic', '.nodeset')) for line in source))
+        self.assertEqual(sum(' delay_inv f=' in line for line in source), 52)
+        samples = {'i(vreference)': -1e-9, 'i(vmacro)': -2e-9}
+        for tag in ('reference', 'macro'):
+            self.assertIn(f'X{tag} 0 0 0 {tag} {tag} 0 {tag}', source)
+            samples.update({node: value * .7 for node, value in phase_levels(tag)})
+        self.assertEqual(len(samples), 114)
+        self.assertEqual([s.split()[1] for s in source if s.startswith('print ')], [
+            node for tag in ('reference', 'macro')
+            for node in [f'i(v{tag})', *(key for key, _ in phase_levels(tag))]])
+
+        def result(data):
+            return phase_standby('\n'.join(f'{k} = {v}' for k, v in data.items()), 'TT')
+
+        self.assertIn('change +0.700', result(samples))
+        for name, bad in [('v(xmacro.t53)', 0), ('v(xreference.fire)', .7),
+                          ('i(vmacro)', 0), ('v(xmacro.t2)', 'NaN')]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                result({**samples, name: bad})
+        del samples['i(vreference)']
+        with self.assertRaisesRegex(ValueError, 'idle current'):
+            result(samples)
+
     def test_address_pairs_and_capture(self):
         pairs = {(a, b) for a in range(4) for b in range(4) if a != b}
         self.assertEqual(set(TRANSITIONS), pairs)
         source = list(address_deck('* test', 'TT'))
+        self.assertIn('Xt2 t1 t2 vctrl vss delay_inv f=3', source)
+        self.assertIn('Xsample t1 vss sample vctrl vss and2 f=8 front=3', source)
         self.assertEqual(sum(line.endswith(' vctrl vss posedge') for line in source), 4)
         queries = list(address_measures())
         self.assertEqual(len(queries), len(pairs) * (4 * 2 + 2))
@@ -161,7 +207,9 @@ class Measurements(unittest.TestCase):
             return ''.join(f'{key} = {value}\n' for key, value in samples.items())
 
         log = output(values)
-        self.assertIn('300.0 ps', check(log, 'TT'))
+        summary = check(log, 'TT')
+        self.assertIn('Earliest wordline 300.0 ps, wordline falls 720.0..720.0 ps', summary)
+        self.assertIn('Discharged RBL max 0.0 mV, capture min 700.0 mV, precharged RBL min 700.0 mV', summary)
         for extra in ['Warning: bad model', 'run simulation(s) aborted', 'm1_out = 0.7',
                       'munknown = 0', 'unrecognized parameter', 'Error: failed measurement']:
             with self.subTest(extra=extra), self.assertRaises(ValueError):

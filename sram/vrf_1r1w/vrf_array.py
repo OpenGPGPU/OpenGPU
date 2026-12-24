@@ -15,17 +15,27 @@ def ports(width):
             ['vcore', 'vctrl', 'vss'])
 
 
-def phases():
+def phases(*, reference=False):
     # Early and late taps lengthen the bitline window and shorten the wordline
     # pulse. The falling clock opens capture before the delayed clock closes it.
     yield 'Xt1 re we clk clkb t1 vctrl vss phase_start'
     for i in range(2, 54):
-        yield f'Xt{i} t{i-1} t{i} vctrl vss inv f=3'
+        if reference:
+            yield f'Xt{i} t{i-1} t{i} vctrl vss inv f=3'
+        else:
+            # The five branch points also drive the longer M4 tap runs.
+            fins = 4 if i in (13, 28, 34, 44, 53) else 3
+            yield f'Xt{i} t{i-1} t{i} vctrl vss delay_inv f={fins}'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
-    # Tap 46 sets the leading edge for slow-corner read discharge.
-    # Tap 32 closes the wordline before the bitline circuits release.
-    yield 'Xfire t32 t46 fire vctrl vss and2 f=40 front=5'
-    yield 'Xsample t5 t36 sample vctrl vss and2 f=8 front=3'
+    if reference:
+        # Original unloaded schematic for the bank-only comparison.
+        yield 'Xfire t32 t46 fire vctrl vss and2 f=40 front=5'
+        yield 'Xsample t5 t36 sample vctrl vss and2 f=8 front=3'
+    else:
+        # Tap 44 starts discharge. Tap 28 drops the wordline before
+        # precharge. Start capture directly from the gated falling edge.
+        yield 'Xfire t28 t44 fire vctrl vss and2 f=40 front=5'
+        yield 'Xsample t1 t34 sample vctrl vss and2 f=8 front=3'
 
 
 def predecode(port):
@@ -74,11 +84,11 @@ def cells():
     return Path(__file__).with_name('cells.sp').read_text().rstrip()
 
 
-def array(*, slice_view=False):
+def array(*, slice_view=False, reference_phases=False):
     width = 1 if slice_view else BITS
     yield cells()
     yield '.subckt vrf256x64 ' + ' '.join(ports(width))
-    yield from phases()
+    yield from phases(reference=reference_phases)
     yield CLOCK_DRIVER
     yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
     yield 'Xcapb cap capb vctrl vss inv f=24'

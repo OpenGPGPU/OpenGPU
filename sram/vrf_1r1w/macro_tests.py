@@ -6,7 +6,7 @@ from check_banks import point
 from check_macro import verify_macro
 from control_layout import controller
 from extract_layout import overlap
-from layout import BOUNDARY, FIN, M2, M4, M5, V2, V4, box, rect
+from layout import BOUNDARY, FIN, LVT, M2, M4, M5, SLVT, V2, V4, box, rect
 from macro_lef import abstract, edges
 
 
@@ -14,10 +14,32 @@ class MacroTests(unittest.TestCase):
     def setUp(self):
         self.block = controller()
         self.cells = {c.name: c for c in self.block.dependencies(False)}
-        self.pins = {l.text: l for l in self.block.labels}
+        self.pins = {label.text: label for label in self.block.labels}
 
     def test_complete_macro(self):
         self.assertEqual(verify_macro(self.block), 149710)
+
+    def test_incomplete_delay_threshold(self):
+        gate = self.cells['gpu_vrf_delay_inv4']
+        (marker,) = [p for p in gate.polygons if p.layer == LVT]
+        x, y, right, top = box(marker)
+        gate.remove(marker)
+        gate.add(rect(LVT, x, y, right, top - 81))
+        with self.assertRaisesRegex(ValueError, 'threshold coverage'):
+            verify_macro(self.block)
+
+    def test_wrong_delay_threshold(self):
+        gate = self.cells['gpu_vrf_delay_inv3']
+        (marker,) = [p for p in gate.polygons if p.layer == LVT]
+        marker.layer = SLVT
+        with self.assertRaisesRegex(ValueError, 'low threshold'):
+            verify_macro(self.block)
+
+    def test_low_threshold_data_path(self):
+        data = self.cells['gpu_vrf8t_256x64_ports']
+        data.add(rect(LVT, 0, 0, 108, 432))
+        with self.assertRaisesRegex(ValueError, 'low threshold'):
+            verify_macro(self.block)
 
     def test_routing_abstract(self):
         pins, obs = edges(self.block)

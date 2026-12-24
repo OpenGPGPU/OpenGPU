@@ -3,7 +3,7 @@ from collections import defaultdict
 
 import gdstk
 
-from layout import (ACTIVE, CUT, FIN, GATE, LIG, LISD, M1, M2, M3, M4, M5, NSEL, NWELL, PSEL,
+from layout import (ACTIVE, CUT, FIN, GATE, LIG, LISD, LVT, M1, M2, M3, M4, M5, NSEL, NWELL, PSEL,
                     SDT, SRAMVT, V0, V1, V2, V3, V4, X, Y, box)
 
 
@@ -27,7 +27,7 @@ class Geometry:
     def __init__(self, tile):
         layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4, V4, M5)
         self.shapes = {layer: boolean(tile.get_polygons(layer=layer, datatype=0))
-                       for layer in (*layers, CUT, ACTIVE, FIN, NSEL, PSEL, NWELL, SRAMVT)}
+                       for layer in (*layers, CUT, ACTIVE, FIN, NSEL, PSEL, NWELL, SRAMVT, LVT)}
         self.shapes[GATE] = boolean(self.shapes[GATE], self.shapes[CUT], 'not')
         self.boxes = {k: [box(p) for p in group] for k, group in self.shapes.items()}
         self.spatial = defaultdict(list)

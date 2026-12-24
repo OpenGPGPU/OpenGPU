@@ -54,7 +54,7 @@ def expand(line):
     def gate(suffix, primitive, fins, *signals):
         return Gate(name + suffix, primitive, fins, signals)
 
-    if kind in ('inv', 'nand2'):
+    if kind in ('inv', 'delay_inv', 'nand2'):
         return [gate('', kind, params.get('f', 2), *nodes)]
     if kind == 'and2':
         a, b, y = nodes
