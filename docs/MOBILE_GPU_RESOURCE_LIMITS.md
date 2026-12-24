@@ -1244,6 +1244,78 @@ All 15 rejections passed. These programs exercise Mesa 22.3.6 linking
 and reflection. The five-stage device results above use the original
 Gallium programs.
 
+### Public five-stage resource draws
+
+The ordinary GLES 3.2 context on the two-CU GSS7/GJP6 model reports 72
+uniform buffer bindings, 16 KiB per block and 112 combined texture units.
+Mesa 22.3.6 links both layouts described above as ESSL 3.20 programs.
+After checking the linked resources, the application binds the original
+buffer ranges and 80 distinct RGBA8 textures, calls
+`glDrawArrays(GL_PATCHES, 0, 3)` and waits with `glFinish`. Each stage
+adds the final word of each of its 12 blocks, the last default component
+and the red bytes of its 16 textures. TCS reads the position at
+`gl_InvocationID`. TES takes the middle control point index from
+`defaults2[255].x` and uses all three control points for interpolation.
+The patch and flat geometry outputs carry the results to four
+RGBA32UI attachments.
+
+The independent checks follow the actual Mesa block order, verify all
+60 stage references and five default snapshots, and check sharing of
+the common TCS/TES block. They map units 32–111 back to the original
+read-only texels in the private address space. The device check compares
+all 256 samples directly in RAM across four 4×4 targets at 4× MSAA.
+The 64 samples in the scissor match the stage results and the other
+192 keep their clear values. It also checks guards, retirement and
+context cleanup.
+
+| Layout | Linked blocks | VS, TCS, TES, GS, FS results | Service cycles |
+|---|---:|---|---:|
+| Distinct | 60 | 714, 1115, 1516, 1917, 2318 | 520,196 |
+| Common first block | 56 | 714, 1103, 1492, 1881, 2270 | 520,196 |
+
+A straight-line run of identical immediate 2D coordinates and LODs
+can reuse the texture parameter registers. Each sample still selects
+its unit and reads its own texel. The GS converts the scaled sum to an
+unsigned integer with rounding toward zero. The signed conversion and
+both integer-to-float encodings have separate CPU tests. The five
+programs occupy 368, 388, 374, 472 and 415 words in stage order.
+The existing 512-word limit still applies after lowering. TCS keeps
+Mesa's indirect input lowering for nested arrays and matrices.
+The [original TES endpoint tests](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#full-capacity-original-tes-patch-endpoints)
+cover runtime selection across a full 32-vertex patch.
+
+Set `DUT` to the [combined model](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-graphics-texel-fetches).
+The ES 3.1 command checks reflection and the 15 link failures. Each
+ES 3.2 preflight stops at protected submission. Omit the preflight
+suffix to run the device checks.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1800 \
+  --resource-bounds --public-gles31-stage-interfaces-preflight
+for layout in capacity shared; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1800 \
+    "--public-gles32-joint-$layout-draw-preflight" || exit
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 14400 \
+    "--public-gles32-joint-$layout-draw" || exit
+done
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_native_sample_owner.py
+python3 -B scripts/test_unified_completion_race.py
+```
+
+In the pinned Linux Mesa environment, run the emitter and front-end
+checks with `BUILD` set to an empty temporary directory.
+
+```sh
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_native_geometry_emit.py --negative-controls
+OPENGPU_TEST_SANITIZERS=1 python3 -B scripts/test_tessellation_uniform_emit.py --language-negative-controls
+for mode in scalar-geometry texture; do
+  python3 -B scripts/test_tessellation_uniform_frontend.py --sanitize "--$mode" \
+    --build "$BUILD/$mode" || exit
+done
+```
+
 ### Public tessellation and geometry output limits
 
 The pinned Mesa linker checks assigned OpenGPU outputs before varying
