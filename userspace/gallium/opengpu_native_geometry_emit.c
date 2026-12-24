@@ -290,6 +290,16 @@ static int source(struct build *b,const struct tgsi_full_src_register *s,unsigne
     else constant(b,28,v);
     put(b,geo(32,to,28,29));return 0;
 }
+static unsigned temp_destination(struct build *b, const struct tgsi_dst_register *dst, unsigned channel)
+{
+    const unsigned i = dst->Index;
+    if (i >= 32 || dst->Indirect || dst->Dimension || !(b->declared[i] & (1u << channel)))
+        return 0;
+    if (!b->reg[i][channel])
+        b->reg[i][channel] = reg(b);
+    return b->reg[i][channel];
+}
+
 static int assign(struct build *b,const struct tgsi_dst_register *d,unsigned c,unsigned from,struct value value){
     unsigned file=d->File;int i=d->Index;if(i<0||d->Indirect||d->Dimension)return -1;
     if(file==TGSI_FILE_ADDRESS){if(i>=ADDRESS_REGS||c||!b->addr_decl[i])return -1;
@@ -299,9 +309,10 @@ static int assign(struct build *b,const struct tgsi_dst_register *d,unsigned c,u
         b->addr_value[i]=value;
         return 0;
         }
-    if(file==TGSI_FILE_TEMPORARY){if(i>=32||!(b->declared[i]&(1u<<c)))return -1;
-        if(!b->reg[i][c])b->reg[i][c]=reg(b);
-        move(b,b->reg[i][c],from);
+    if(file==TGSI_FILE_TEMPORARY){
+        const unsigned target = temp_destination(b, d, c);
+        if (!target) return -1;
+        if (target != from) move(b, target, from);
         b->defined[i]|=1u<<c;
         b->values[i][c]=value;
         return 0;
@@ -327,6 +338,7 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
     const struct tgsi_dst_register *d=&in->Dst[0].Register;unsigned op=in->Instruction.Opcode,mask=d->WriteMask,n=1;
     if(in->Instruction.NumDstRegs!=1||!mask)return -1;
     switch(op){case TGSI_OPCODE_MOV:case TGSI_OPCODE_UARL:case TGSI_OPCODE_INEG:break;
+    case TGSI_OPCODE_F2U:case TGSI_OPCODE_F2I:case TGSI_OPCODE_U2F:case TGSI_OPCODE_I2F:break;
     case TGSI_OPCODE_UCMP:case TGSI_OPCODE_MAD:case TGSI_OPCODE_FMA:n=3;break;
     case TGSI_OPCODE_UMIN:case TGSI_OPCODE_IMIN:case TGSI_OPCODE_UMAX:case TGSI_OPCODE_IMAX:n=2;break;
     case TGSI_OPCODE_RCP:if(!b->texture)return -1;break;
@@ -351,7 +363,15 @@ static int arithmetic(struct build *b,const struct tgsi_full_instruction *in){
         const unsigned source_reg = n == 1 && b->texture ? r : 26;
         if(source(b,in->Src,c,source_reg,&a))return -1;
         if(n==1){
-            if (op == TGSI_OPCODE_INEG) {
+            if (op == TGSI_OPCODE_F2U || op == TGSI_OPCODE_F2I) {
+                /* fmv.w.x then fcvt.w[u].s, rounding toward zero. */
+                put(b, 0xf0000053u | source_reg << 15 | r << 7);
+                put(b, 0xc0001053u | (op == TGSI_OPCODE_F2U) << 20 | r << 15 | r << 7);
+            } else if (op == TGSI_OPCODE_U2F || op == TGSI_OPCODE_I2F) {
+                /* fcvt.s.w[u], round to nearest even, then fmv.x.w. */
+                put(b, 0xd0000053u | (op == TGSI_OPCODE_U2F) << 20 | source_reg << 15 | r << 7);
+                put(b, 0xe0000053u | r << 15 | r << 7);
+            } else if (op == TGSI_OPCODE_INEG) {
                 put(b, alu(32, 0, r, 0, source_reg)); /* sub from x0 */
                 if (a.known)
                     values[c] = (struct value){1, 0u - a.value};
@@ -478,7 +498,8 @@ static int gather_parameters(struct build *b, const struct tgsi_full_instruction
     return 0;
 }
 
-static int checked_texture(struct build *b,const struct tgsi_full_instruction *in)
+static int checked_texture(struct build *b,const struct tgsi_full_instruction *in,
+    struct opengpu_checked_sample_state *state)
 {
     const struct tgsi_dst_register *dest=&in->Dst[0].Register;
     const struct tgsi_full_src_register *coord=&in->Src[0];
@@ -498,7 +519,12 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
     const bool array = opengpu_checked_texture_array(target);
-    if(gather){
+    if (opengpu_checked_reuse_sample(state, in)) {
+        if (op == TGSI_OPCODE_TXL) {
+            constant(b, 27, 1);
+            control = 27;
+        }
+    }else if(gather){
         if(gather_parameters(b,in))return -1;
         control=27;
     }else if(function==6){
@@ -546,8 +572,12 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
     for(unsigned component=0;component<4;++component){
         if(!(dest->WriteMask&(1u<<component)))continue;
         const unsigned source_component = opengpu_checked_texture_result_component(target, function, shadow, component);
-        put(b,geo(function,22+component,26,control)|(source_component<<12));
-        if(assign(b,dest,component,22+component,(struct value){0}))return -1;
+        /* Coordinates are already in the texture parameter registers. */
+        const unsigned result = dest->File == TGSI_FILE_TEMPORARY ?
+            temp_destination(b, dest, component) : 22 + component;
+        if (!result) return -1;
+        put(b,geo(function,result,26,control)|(source_component<<12));
+        if(assign(b,dest,component,result,(struct value){0}))return -1;
     }
     return b->failed?-1:0;
 }
@@ -556,10 +586,13 @@ static int checked_texture(struct build *b,const struct tgsi_full_instruction *i
  * from literal induction/ALU facts. Runtime values remain machine operations.
  * No arbitrary backedge is emitted into the existing scalar GS v1 profile. */
 static int block(struct build *b,unsigned first,unsigned last,unsigned depth,unsigned in_loop){
+    struct opengpu_checked_sample_state state = {0};
     if(depth>16)return -1;
     for(unsigned at=first;at<last;at++){
         const struct tgsi_full_instruction *in=b->instructions+at;unsigned op=in->Instruction.Opcode;
         if(op==TGSI_OPCODE_END){if(at+1!=last||in_loop)return -1;put(b,0x30500073u);return b->failed?-1:0;}
+        if(op==TGSI_OPCODE_UIF||op==TGSI_OPCODE_BGNLOOP||op==TGSI_OPCODE_EMIT||op==TGSI_OPCODE_ENDPRIM)
+            state.opcode=0;
         if(op==TGSI_OPCODE_EMIT||op==TGSI_OPCODE_ENDPRIM){
             struct value stream;if(in->Instruction.NumDstRegs||in->Instruction.NumSrcRegs!=1||source(b,in->Src,0,26,&stream)||!stream.known||stream.value)return -1;
             put(b,geo(op==TGSI_OPCODE_EMIT?35:36,0,0,0));
@@ -618,7 +651,7 @@ static int block(struct build *b,unsigned first,unsigned last,unsigned depth,uns
         }
         if(op==TGSI_OPCODE_BRK)return in_loop?1:-1;
         if(op==TGSI_OPCODE_ELSE||op==TGSI_OPCODE_ENDIF||op==TGSI_OPCODE_ENDLOOP)return -1;
-        if(in->Instruction.Texture?checked_texture(b,in):arithmetic(b,in))return -1;
+        if(in->Instruction.Texture?checked_texture(b,in,&state):arithmetic(b,in))return -1;
     }return b->failed?-1:0;
 }
 static int geometry_compile(const void *tokens,unsigned words,const struct opengpu_native_tess_input_map *input,

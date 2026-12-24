@@ -58,8 +58,7 @@ struct build {
     uint32_t immediate[16][4];
     unsigned immediates, position, point_size_output;
     int64_t payload_offset, output_offset;
-    unsigned immediate_sample_op;
-    struct tgsi_src_register immediate_coords;
+    struct opengpu_checked_sample_state sample_state;
     int failed;
 };
 static void word(struct build *b, uint32_t v)
@@ -887,21 +886,10 @@ static int texture_instruction(struct build *b, const struct tgsi_full_instructi
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
     const bool array = opengpu_checked_texture_array(target);
-    /* All lanes in this straight-line program retain the eight parameter
-     * pairs until another texture operation writes them. Only reuse an
-     * identical immediate (including its swizzle and explicit LOD). The
-     * sampler and control registers still have to be set for every use. */
     uint32_t offset = 0;
     if (!gather && !opengpu_checked_texel_offset(in, b->immediate, b->immediates, &offset))
         return -1;
-    const bool immediate = !offset && b->direct_textures && target == TGSI_TEXTURE_2D &&
-        (operation == TGSI_OPCODE_TEX || operation == TGSI_OPCODE_TXL) &&
-        coord->Register.File == TGSI_FILE_IMMEDIATE;
-    const bool reuse = immediate && b->immediate_sample_op == operation &&
-        !memcmp(&b->immediate_coords, &coord->Register, sizeof(b->immediate_coords));
-    b->immediate_sample_op = immediate ? operation : 0;
-    b->immediate_coords = coord->Register;
-    if (reuse) {
+    if (opengpu_checked_reuse_sample(&b->sample_state, in)) {
         splat(b, 27, operation == TGSI_OPCODE_TXL);
     } else if (gather) {
         if (gather_parameters(b, in))

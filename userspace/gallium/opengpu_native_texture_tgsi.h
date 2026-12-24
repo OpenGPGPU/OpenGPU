@@ -9,6 +9,32 @@
 enum { OPENGPU_CHECKED_GATHER = 28, OPENGPU_CHECKED_FETCH_MS = 29, OPENGPU_TEXTURE_UNUSED_CHANNEL = 4 };
 enum { OPENGPU_CHECKED_SAMPLER_ADDRESS = 2 };
 
+/* A sample leaves all eight parameter pairs intact. A straight-line
+ * sequence may therefore share an identical immediate 2D coordinate and
+ * LOD. Unit selection, control and the actual sample are never elided.
+ * Start a fresh sequence at control-flow boundaries. */
+struct opengpu_checked_sample_state {
+    unsigned opcode;
+    struct tgsi_src_register coordinate;
+};
+
+static inline bool opengpu_checked_reuse_sample(struct opengpu_checked_sample_state *state,
+    const struct tgsi_full_instruction *in)
+{
+    const struct tgsi_src_register *coord = &in->Src[0].Register;
+    const unsigned op = in->Instruction.Opcode;
+    if (in->Texture.Texture != TGSI_TEXTURE_2D || in->Texture.NumOffsets ||
+        (op != TGSI_OPCODE_TEX && op != TGSI_OPCODE_TXL) || coord->File != TGSI_FILE_IMMEDIATE ||
+        coord->Indirect || coord->Dimension) {
+        state->opcode = 0;
+        return false;
+    }
+    const bool reuse = state->opcode == op && !memcmp(&state->coordinate, coord, sizeof(*coord));
+    state->opcode = op;
+    state->coordinate = *coord;
+    return reuse;
+}
+
 static inline bool opengpu_checked_sampler_indirect(const struct tgsi_ind_register *address)
 {
     return address->File == TGSI_FILE_ADDRESS && address->Index == OPENGPU_CHECKED_SAMPLER_ADDRESS &&

@@ -16,6 +16,7 @@ struct builder {
     const struct opengpu_native_tess_texture_link *texture;
     uint32_t samplers;
     struct opengpu_checked_texture_views texture_views;
+    struct opengpu_checked_sample_state sample_state;
     struct semantic input[2][SEMANTICS],output[2][SEMANTICS],sys[REGS];
     unsigned temp[REGS],reg[REGS][4],defined[REGS],next,addr_decl,addr_defined;
     unsigned last_temp_use[REGS][4],instruction_index;
@@ -613,7 +614,9 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
     const bool shadow = function == 4 && reference_channel != OPENGPU_TEXTURE_UNUSED_CHANNEL;
     const bool has_z = opengpu_checked_texture_cube(target) || target == TGSI_TEXTURE_3D;
     const bool array = opengpu_checked_texture_array(target);
-    if (gather) {
+    if (opengpu_checked_reuse_sample(&b->sample_state, in)) {
+        splat(b, 27, operation == TGSI_OPCODE_TXL);
+    } else if (gather) {
         if (gather_parameters(b, in))
             return -1;
     } else if (function == 6) {
@@ -666,10 +669,21 @@ static int texture_instruction(struct builder *b, const struct tgsi_full_instruc
         splat(b, 29, unit);
         texture_word(b, OPENGPU_SIX_STAGE_TEXTURE_ARRAY_SELECT_FUNCTION, 0, 26, SAMPLER_ADDRESS_VECTOR, 29);
     } else splat(b, 26, unit);
-    for (unsigned component = 0; component < 4; ++component)
-        if (mask & (1u << component))
-            texture_word(b, function, opengpu_checked_texture_result_component(target, function, shadow, component),
-                22 + component, 26, 27);
+    /* The coordinates, control and unit have all been captured. Unlike
+     * vector ALU operands, no channel still needs the old destination. */
+    const struct tgsi_dst_register *dst = &in->Dst[0].Register;
+    for (unsigned component = 0; component < 4; ++component) {
+        if (!(mask & (1u << component)))
+            continue;
+        unsigned result = 22 + component;
+        if (b->compact_sources && dst->File == TGSI_FILE_TEMPORARY) {
+            result = temp_register(b, dst->Index, component);
+            if (!result)
+                return -1;
+        }
+        texture_word(b, function, opengpu_checked_texture_result_component(target, function, shadow, component),
+            result, 26, 27);
+    }
     return 0;
 }
 static int instruction(struct builder *b,const struct tgsi_full_instruction *in){
@@ -680,6 +694,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
     unsigned texture=opengpu_checked_texture_function(op);
     if(op==TGSI_OPCODE_BARRIER){if(b->p.layout.stage!=4||b->depth||in->Instruction.NumSrcRegs||in->Instruction.NumDstRegs)return -1;
         word(b,0x0b);
+        b->sample_state.opcode=0;
         b->p.barriers++;
         return 0;
         }
@@ -763,7 +778,7 @@ static int instruction(struct builder *b,const struct tgsi_full_instruction *in)
      * in v22..v25 so a compact destination cannot clobber a multiplier. */
     const bool fused=op==TGSI_OPCODE_MAD||op==TGSI_OPCODE_FMA;
     const unsigned direct_temp=b->compact_sources&&d->File==TGSI_FILE_TEMPORARY&&
-        !(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!fused&&!texture;
+        (texture||(!(mask&(mask-1))&&op!=TGSI_OPCODE_UCMP&&!fused));
     if(texture&&texture_instruction(b,in,mask))return -1;
     if(op==TGSI_OPCODE_RCP){
         if(source(b,in->Src,0,26))return -1;
@@ -857,6 +872,7 @@ static void find_last_temp_uses(struct builder *b,const struct node *nodes,unsig
     }
 }
 static int span(struct builder *b,const struct node *nodes,unsigned start,unsigned end){
+    b->sample_state.opcode=0;
     for(unsigned i=start;i<end;i++){
         b->instruction_index=i;
         if(nodes[i].in.Instruction.Opcode!=TGSI_OPCODE_UIF){if(instruction(b,&nodes[i].in))return -1;
@@ -883,6 +899,7 @@ static int span(struct builder *b,const struct node *nodes,unsigned start,unsign
         unsigned marker=b->p.words;
         word(b,0x205b);
         b->depth--;
+        b->sample_state.opcode=0;
         if(b->failed)return -1;
         b->p.code[sync]=branch(3,0,0,(marker-sync)*4);
         b->p.code[sync+1]=branch(0,26,27,(taken-sync-1)*4);
