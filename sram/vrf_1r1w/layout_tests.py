@@ -269,6 +269,11 @@ class RouteLoads(unittest.TestCase):
             self.assertEqual([s for s in seeded if s.startswith('.nodeset')],
                              [f'.nodeset v(xdut.xbit{bank}_0_{row}.mid)=0'
                               for bank in range(4) for row in range(64)])
+            clock_seeded = list(deck('* test', 'TT', None, routed=column_with_rc(routes, bit),
+                                     guess_read_stack=True, guess_clkb=True))
+            self.assertEqual(clock_seeded.count('.nodeset v(xdut.clkb)=0.7'), 1)
+            clock_seeded.remove('.nodeset v(xdut.clkb)=0.7')
+            self.assertEqual(clock_seeded, seeded)
             netlist = [line.split() for line in lines if line.startswith(('X', 'C', 'R'))]
             inst = {line[0]: line[1:] for line in netlist}
             self.assertEqual(len(inst), len(netlist))
