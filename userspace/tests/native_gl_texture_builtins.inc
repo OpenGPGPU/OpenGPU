@@ -2248,12 +2248,28 @@ static void check_patch_interfaces(void)
 static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
 {
     check_patch_interfaces();
+    if (patch_mixed) {
+        const PFNGLGETSTRINGIPROC indexed = (PFNGLGETSTRINGIPROC)_glapi_get_proc_address("glGetStringi");
+        GLint count = 0;
+        glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+        assert(indexed && count > 0);
+        unsigned matches = 0;
+        for (GLint i = 0; i < count; ++i) {
+            const char *name = (const char *)indexed(GL_EXTENSIONS, i);
+            assert(name);
+            matches += !strcmp(name, "GL_EXT_separate_shader_objects");
+        }
+        assert(matches == 1 && glGetError() == GL_NO_ERROR);
+    }
     const PFNGLGENPROGRAMPIPELINESPROC gen =
-        (PFNGLGENPROGRAMPIPELINESPROC)_glapi_get_proc_address("glGenProgramPipelines");
+        (PFNGLGENPROGRAMPIPELINESPROC)_glapi_get_proc_address(
+            patch_mixed ? "glGenProgramPipelinesEXT" : "glGenProgramPipelines");
     const PFNGLBINDPROGRAMPIPELINEPROC bind =
-        (PFNGLBINDPROGRAMPIPELINEPROC)_glapi_get_proc_address("glBindProgramPipeline");
+        (PFNGLBINDPROGRAMPIPELINEPROC)_glapi_get_proc_address(
+            patch_mixed ? "glBindProgramPipelineEXT" : "glBindProgramPipeline");
     const PFNGLUSEPROGRAMSTAGESPROC stages =
-        (PFNGLUSEPROGRAMSTAGESPROC)_glapi_get_proc_address("glUseProgramStages");
+        (PFNGLUSEPROGRAMSTAGESPROC)_glapi_get_proc_address(
+            patch_mixed ? "glUseProgramStagesEXT" : "glUseProgramStages");
     const PFNGLGETPROGRAMPIPELINEIVPROC get =
         (PFNGLGETPROGRAMPIPELINEIVPROC)_glapi_get_proc_address("glGetProgramPipelineiv");
     const PFNGLOBJECTLABELPROC label = (PFNGLOBJECTLABELPROC)_glapi_get_proc_address("glObjectLabel");
@@ -2275,17 +2291,19 @@ static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
            GL_TESS_EVALUATION_SHADER_BIT | GL_GEOMETRY_SHADER_BIT, program);
     if (patch_struct || patch_mixed) {
         const PFNGLVALIDATEPROGRAMPIPELINEPROC validate =
-            (PFNGLVALIDATEPROGRAMPIPELINEPROC)_glapi_get_proc_address("glValidateProgramPipeline");
+            (PFNGLVALIDATEPROGRAMPIPELINEPROC)_glapi_get_proc_address(
+            patch_mixed ? "glValidateProgramPipelineEXT" : "glValidateProgramPipeline");
         assert(validate);
 #define MIXED_FS(first, middle) "#version 320 es\n" first " flat in highp uvec2 first;" \
         middle " flat in highp uint green;flat in highp uint last;" \
         "layout(location=0) out highp uvec4 color;void main(){color=uvec4(first,green,last);}"
-        const char *invalid[] = {
+        const char *invalid_struct =
             "#version 320 es\n"
             "struct Payload { highp uvec2 rg; highp float renamed; };"
             "layout(location=2) flat in Payload received;"
             "layout(location=0) out highp uvec4 color;"
-            "void main(){color=uvec4(received.rg.yx,0u,uint(received.renamed));}",
+            "void main(){color=uvec4(received.rg.yx,0u,uint(received.renamed));}";
+        const char *invalid_mixed[] = {
             /* Same explicit name, wrong location. */
             MIXED_FS("", "layout(location=3)"),
             /* Same physical location, but only the consumer qualifies first. */
@@ -2293,7 +2311,9 @@ static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
         };
 #undef MIXED_FS
         GLint valid;
-        for (unsigned i = patch_mixed ? 1 : 0; i < (patch_mixed ? ARRAY_SIZE(invalid) : 1); ++i) {
+        const char **invalid = patch_mixed ? invalid_mixed : &invalid_struct;
+        const unsigned count = patch_mixed ? ARRAY_SIZE(invalid_mixed) : 1;
+        for (unsigned i = 0; i < count; ++i) {
             const GLuint bad_fs = compile_gl_shader(GL_FRAGMENT_SHADER, invalid[i]);
             const GLuint bad = glCreateProgram();
             glProgramParameteri(bad, GL_PROGRAM_SEPARABLE, GL_TRUE);
@@ -3133,7 +3153,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     }
 #define PATCH_STRUCT "struct Payload { highp uvec2 rg; highp float alpha; };"
 #define PATCH_EMIT(i) "gl_Position=gl_in[" #i "].gl_Position;exported=Payload(uvec2(0u,255u),255.0);EmitVertex();"
-#define MIXED_EMIT(i) "gl_Position=gl_in[" #i "].gl_Position;last=255u;green=0u;first=uvec2(0u,255u);EmitVertex();"
+#define MIXED_EMIT(i) "gl_Position=gl_in[" #i "].gl_Position;last=4u;green=3u;first=uvec2(1u,2u);EmitVertex();"
     const GLuint gs = compile_gl_shader(GL_GEOMETRY_SHADER, patch_mixed ?
         "#version 320 es\n"
         "layout(triangles) in;layout(triangle_strip,max_vertices=3) out;"
@@ -3184,7 +3204,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
 #undef PATCH_EMIT
     const GLuint fs = compile_gl_shader(GL_FRAGMENT_SHADER, patch_mixed ?
         PATCH_OUTPUTS "flat in highp uvec2 first;flat in highp uint last;layout(location=1) flat in highp uint blue;"
-        "void main(){out0=uvec4(first.yx,blue,last);out1=out0;out2=out0;out3=out0;}" : patch_struct ?
+        "void main(){out0=uvec4(first,blue,last)^uvec4(254u,2u,3u,251u);out1=out0;out2=out0;out3=out0;}" : patch_struct ?
         PATCH_OUTPUTS PATCH_STRUCT "layout(location=2) flat in Payload received;"
         "void main(){out0=uvec4(received.rg.yx,0u,uint(received.alpha));out1=out0;out2=out0;out3=out0;}" : patch_implicit ?
         PATCH_OUTPUTS "flat in highp uvec2 first; flat in highp uvec2 second;"
