@@ -72,6 +72,23 @@ shared buses across both seams. Each strip adds 1,152 transistor channels.
 The block still takes external predecode terms, bank enables, wordline
 pulses, CLK, CLKB, CAP and CAPB.
 
+`check_macro.py` completes the single-clock layout with three rows of
+control gates on each end. They register both addresses and enables,
+predecode the row and bank, select the bank and generate the gated
+timing pulses. The read edge also holds the inverter delay line and
+capture gates. Local pins connect through M3 to eight M4 tracks per
+row. M5 connects the rows to each other and to the four banks.
+The 54 × 270 nm placement grid includes room for the outer gate cuts.
+
+The top cell `gpu_vrf256x64` exposes DIN on the right in M4, DOUT on the
+left in M2, CLK, RE and RA on the top in M5 and WE and WA on the bottom
+in M5. The M4 supply pins are `vdd!` (SPICE `vcore`), `vctrl!` and `vss!`.
+The checker follows these nets and the shared bank interfaces through
+the control rows. It expands the control schematic independently, matches
+the terminals and total fins of parallel devices, and checks the well
+contacts. The 1,120 logical control transistors use 2,510 physical channels
+with 8,172 fins. The full layout has 149,710 physical channels.
+
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
 
@@ -82,12 +99,14 @@ Redistributions of derived layouts must retain the applicable
 | Four 8.316 × 27.756 µm boundaries including taps and column circuits | 923.276 |
 | Four abutted 8.316 × 36.396 µm banks with final row decode, drive and shared buses | 1,210.677 |
 | 36.450 × 36.396 µm including data registers, output collection and capture | 1,326.634 |
+| 36.450 × 39.420 µm single-clock GDS including controls and boundary padding | 1,436.859 |
 | Two incumbent 256 × 64 LEF macros | 1,494.858 |
-| Remaining area to break even after the data path | 168.224 |
+| Difference per pair | 57.999 |
 
-The remaining budget must cover address and enable registers, predecode,
-bank selection, clock and pulse generation, remaining routing, spacing
-and any overhang beyond the drawn boundaries. No complete macro area is claimed.
+The drawn block saves 3.88% of the pair's area. At 64 instances this
+would reduce macro area by 0.00371 mm². Pin access, power delivery,
+placement halos, routing and changes to the manager logic could change
+the result after placement.
 
 On each serialized 64 × 64 GDS the checker traces the indexed pins,
 128 wordlines, four supply straps, 448 horizontal tracks and supply
@@ -99,10 +118,27 @@ decode and drive add 2,048 channels for a total of 36,224. The checker
 follows the M4 pins through the decode gates to all 128 wordlines and
 compares the connections with the first bank of the generated schematic. The
 pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
-reported zero markers across 258 categories on all three versions and
-the four-bank layouts with and without registered data ports. Its
+reported zero markers across 258 categories on all three versions,
+the four-bank layouts with and without registered data ports, and the
+single-clock macro. Its
 default off-grid check is disabled. These checks leave foundry DRC, LVS and
 parasitic extraction open.
+
+### Signal access
+
+`macro_lef.py` rechecks the GDS and clips the actual metal to the outer
+216 nm at each pin. It blocks the interior through M5 and preserves the
+M3 and M5 space needed to reach the M2 outputs and M4 inputs by via.
+Unlabelled metal at these edges is rounded outwards to the 1 nm LEF
+grid. The GDS and LEF both have their lower-left corner at the origin.
+
+`route_macro.tcl` places one unrotated macro on legal ASAP7 sites, with
+a dedicated die pin opposite each signal on M6 or M7. At (5.400, 5.400)
+and (5.184, 6.210) µm, OpenROAD routed all 147 signals with zero final
+detailed router violations. Aligning DIN to M4 and CLK to M5 at the
+second location reduced the external via count from 698 to 440. Other
+pins still issue routing-grid warnings. Both runs omit timing, supply
+routing, neighboring cells and checks on a merged die GDS.
 
 ### Electrical test scope
 
@@ -228,6 +264,15 @@ curl -fsSL "https://raw.githubusercontent.com/laurentc2/ASAP7_for_KLayout/$deck/
 "$R/env/bin/python" -B "$M/check_banks.py" --drc "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/port_tests.py"
 "$R/env/bin/python" -B "$M/check_ports.py" --drc "$R/ref.lydrc"
+"$R/env/bin/python" -B "$M/macro_tests.py"
+"$R/env/bin/python" -B "$M/check_macro.py" --drc "$R/ref.lydrc" --output "$R/vrf.gds"
+"$R/env/bin/python" -B "$M/macro_lef.py" "$R/vrf.gds" --output "$R/vrf.lef"
+for aligned in 0 1; do
+  docker run --rm --network none --cpus=2 --memory=3g --env VRF_ALIGNED=$aligned \
+    -v "$R/vrf.lef:/work/vrf.lef:ro" -v "$M/route_macro.tcl:/work/route_macro.tcl:ro" \
+    -w /work --entrypoint openroad opengpgpu/yosys-physical:ebf2d34fabe1 \
+    -no_init -no_splash -threads 2 -exit route_macro.tcl
+done
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
@@ -258,6 +303,6 @@ done
 ```
 
 Remove the scratch directory once reproduction is complete. Integration
-requires routed peripheral circuits, extracted timing and energy,
-characterized LEF and Liberty views, and a new two-CU synthesis and
+requires integration-level pin access and power checks, extracted timing
+and energy, characterized Liberty views, and a new two-CU synthesis and
 functional comparison before the paired 1RW implementation can be replaced.

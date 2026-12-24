@@ -3,8 +3,8 @@ from collections import defaultdict
 
 import gdstk
 
-from layout import (ACTIVE, CUT, FIN, GATE, LIG, LISD, M1, M2, M3, M4, NSEL, NWELL, PSEL,
-                    SDT, SRAMVT, V0, V1, V2, V3, X, Y, box)
+from layout import (ACTIVE, CUT, FIN, GATE, LIG, LISD, M1, M2, M3, M4, M5, NSEL, NWELL, PSEL,
+                    SDT, SRAMVT, V0, V1, V2, V3, V4, X, Y, box)
 
 
 def overlap(a, b):
@@ -25,7 +25,7 @@ def buckets(bounds):
 class Geometry:
     """Bucket by bitcell site, then test actual polygon intersections."""
     def __init__(self, tile):
-        layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4)
+        layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4, V4, M5)
         self.shapes = {layer: boolean(tile.get_polygons(layer=layer, datatype=0))
                        for layer in (*layers, CUT, ACTIVE, FIN, NSEL, PSEL, NWELL, SRAMVT)}
         self.shapes[GATE] = boolean(self.shapes[GATE], self.shapes[CUT], 'not')
@@ -40,7 +40,7 @@ class Geometry:
         self.names, self.nets = {}, {}
         self.join(LIG, [GATE, LISD])
         self.join(LISD, [SDT])
-        for via, below, above in ((V0, [LIG, LISD], M1), (V1, [M1], M2), (V2, [M2], M3), (V3, [M3], M4)):
+        for via, below, above in ((V0, [LIG, LISD], M1), (V1, [M1], M2), (V2, [M2], M3), (V3, [M3], M4), (V4, [M4], M5)):
             self.join(via, below, True)
             self.join(via, [above], True)
 
@@ -103,7 +103,7 @@ class Geometry:
             yield x, y, kind, len(intersect(FIN))
 
     def routes(self):
-        for layer in (M2, M3, M4):
+        for layer in (M2, M3, M4, M5):
             for i, bounds in enumerate(self.boxes[layer]):
                 label = self.names.get(self.root((layer, i)))
                 if label is not None:
