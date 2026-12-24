@@ -1306,7 +1306,7 @@ class SharedL2Cache(
   // holds the transaction. The slice keeps the full requester ID locally.
   // Lowest-free allocation can therefore never reach a higher directory row.
   private val lowerIds = new L2LowerIds(config, maxOutstanding)
-  private val lowerEntries = lowerIds.directoryEntries(banks)
+  private[opengpu] val lowerEntries = lowerIds.directoryEntries(banks)
   private val lowerIndexWidth = log2Ceil(lowerEntries)
   private val sliceIdWidth = log2Ceil(lowerIds.perBank)
   private val lowerValid = RegInit(0.U(lowerEntries.W))

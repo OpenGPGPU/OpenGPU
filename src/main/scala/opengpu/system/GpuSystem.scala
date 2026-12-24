@@ -522,6 +522,7 @@ class GpuSystem(
       useSramBlackBoxes = useBlackBoxes
     )
   )
+  private[system] val lowerMemoryIds = l2.lowerEntries
   l2.io.clearPerformanceCounters := io.clearPerformanceCounters
   private val computeUnits = Seq.fill(numComputeUnits) {
     Module(

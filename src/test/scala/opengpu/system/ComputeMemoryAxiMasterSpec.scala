@@ -397,6 +397,80 @@ class ComputeMemoryAxiMasterSpec extends AnyFlatSpec {
     }
   }
 
+  private def routedMaster =
+    new ComputeMemoryAxiMaster(GpuConfig(), maxOutstanding = 16466, axiDataBytes = 32, writeIdCount = Some(60))
+
+  it should "track every L2 write ID on a wide AXI port and retire them in reverse order" in {
+    simulate(routedMaster) { dut =>
+      initialize(dut)
+      val io = dut.io
+      io.m_axi_awready.poke(true.B)
+      io.m_axi_wready.poke(true.B)
+      for (id <- 0 until 60) {
+        submit(dut, 0x1000 + id * 64, id, 15, write = true, sizeLog2 = 2, id = id)
+        io.m_axi_awvalid.expect(true.B)
+        io.m_axi_awid.expect(id.U)
+        io.m_axi_wvalid.expect(true.B)
+        io.m_axi_wlast.expect(true.B)
+      }
+      dut.clock.step()
+      io.m_axi_awvalid.expect(false.B)
+      io.response.ready.poke(true.B)
+      io.m_axi_bvalid.poke(true.B)
+      for (id <- 59 to 0 by -1) {
+        io.m_axi_bid.poke(id.U)
+        io.m_axi_bresp.poke((if (id == 59) 2 else 0).U)
+        io.m_axi_bready.expect(true.B)
+        dut.clock.step()
+        io.response.valid.expect(true.B)
+        io.response.bits.transactionId.expect(id.U)
+        io.response.bits.fault.expect((id == 59).B)
+      }
+      io.m_axi_bvalid.poke(false.B)
+      dut.clock.step()
+      io.response.valid.expect(false.B)
+      submit(dut, 0x2000, 1, 15, write = true, sizeLog2 = 2, id = 59)
+      io.m_axi_awid.expect(59.U)
+      // Only writes use the compact bitmap. Reads match the full tag.
+      submit(dut, 0x3000, 0, 0, write = false, sizeLog2 = 2, id = 16465)
+      io.m_axi_arid.expect(16465.U)
+    }
+  }
+
+  it should "reject a wide BID whose low six bits alias the last completed write" in {
+    val failure = intercept[chisel3.simulator.Exceptions.AssertionFailed] {
+      simulate(routedMaster) { dut =>
+        initialize(dut)
+        dut.io.m_axi_awready.poke(true.B)
+        dut.io.m_axi_wready.poke(true.B)
+        submit(dut, 0x1000, 1, 15, write = true, sizeLog2 = 2, id = 59)
+        dut.clock.step()
+        dut.io.m_axi_bid.poke(59.U)
+        dut.io.m_axi_bready.expect(true.B)
+        dut.io.m_axi_bid.poke((16384 + 59).U)
+        dut.io.m_axi_bvalid.poke(true.B)
+        dut.io.m_axi_bready.expect(false.B)
+        dut.clock.step()
+      }
+    }
+    assert(failure.getMessage.contains("AXI write acknowledgement must follow both address and final data handshakes"))
+  }
+
+  it should "reject a write just past the last routed ID before issuing it" in {
+    val failure = intercept[chisel3.simulator.Exceptions.AssertionFailed] {
+      simulate(routedMaster) { dut =>
+        initialize(dut)
+        dut.io.request.bits.transactionId.poke(60.U)
+        dut.io.request.bits.isWrite.poke(true.B)
+        dut.io.request.bits.sizeLog2.poke(2.U)
+        dut.io.request.valid.poke(true.B)
+        dut.io.request.ready.expect(false.B)
+        dut.clock.step()
+      }
+    }
+    assert(failure.getMessage.contains("AXI write ID must fit the routed ID range"))
+  }
+
   it should "retire an older B response while a newer burst is stalled and then transferring" in {
     simulate(new ComputeMemoryAxiMaster(GpuConfig(), maxOutstanding = 8, axiDataBytes = 8)) { dut =>
       initialize(dut)

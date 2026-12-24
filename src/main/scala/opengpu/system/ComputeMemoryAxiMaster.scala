@@ -18,13 +18,19 @@ class ComputeMemoryAxiMaster(
     config: GpuConfig = GpuConfig(),
     lineBytes: Int = 64,
     maxOutstanding: Int = 4,
-    axiDataBytes: Int = 8
+    axiDataBytes: Int = 8,
+    writeIdCount: Option[Int] = None
 ) extends Module {
   require(lineBytes == 64, "current cache hierarchy uses 64-byte lines")
   require(maxOutstanding > 0)
   require(axiDataBytes >= 4 && axiDataBytes <= lineBytes)
   require(isPow2(axiDataBytes), "AXI data width must be a power of two")
   require(lineBytes % axiDataBytes == 0)
+
+  // The host L2 allocates a dense prefix of the port's ID space. Standalone
+  // masters retain the full range. Keep the AXI IDs and credit count wide.
+  private val writeIds = writeIdCount.getOrElse(maxOutstanding)
+  require(writeIds > 0 && writeIds <= maxOutstanding)
 
   private val axiDataWidth = axiDataBytes * 8
   private val idWidth = math.max(1, log2Ceil(maxOutstanding))
@@ -103,10 +109,12 @@ class ComputeMemoryAxiMaster(
   // AW/W issue is independent of B retirement. Preserve an ID until its
   // physical acknowledgement is queued, then keep the global request credit
   // until the upper consumer accepts that reply.
-  private val pendingWrites = RegInit(0.U(maxOutstanding.W))
-  private val completedWrites = RegInit(0.U(maxOutstanding.W))
+  private val pendingWrites = RegInit(0.U(writeIds.W))
+  private val completedWrites = RegInit(0.U(writeIds.W))
   private def writeBit(bitmap: UInt, id: UInt): Bool =
-    if (maxOutstanding == 1) bitmap(0) else bitmap(id)
+    if (writeIds == 1) bitmap(0) else bitmap(id(log2Ceil(writeIds) - 1, 0))
+  private def writeMask(enable: Bool, id: UInt): UInt =
+    Mux(enable, UIntToOH(id, writeIds), 0.U(writeIds.W))
   // Include queued replies in the credit count. Backpressured consumers cannot
   // cause the bridge to accept more requests than its advertised capacity.
   private val outstanding = RegInit(0.U(log2Ceil(maxOutstanding + 1).W))
@@ -119,7 +127,12 @@ class ComputeMemoryAxiMaster(
     new Queue(new ComputeMemoryRequest(config, lineBytes, maxOutstanding), 2, flow = true)
   )
   readRequests.io.enq.valid := io.request.valid && !io.request.bits.isWrite && outstanding < maxOutstanding.U
-  writeRequests.io.enq.valid := io.request.valid && io.request.bits.isWrite && outstanding < maxOutstanding.U
+  private val writeIdAllowed = io.request.bits.transactionId < writeIds.U
+  when(io.request.valid && io.request.bits.isWrite) {
+    assert(writeIdAllowed, "AXI write ID must fit the routed ID range")
+  }
+  writeRequests.io.enq.valid :=
+    io.request.valid && io.request.bits.isWrite && writeIdAllowed && outstanding < maxOutstanding.U
   readRequests.io.enq.bits := io.request.bits
   writeRequests.io.enq.bits := io.request.bits
   private val responseArb = Module(new RRArbiter(new ComputeMemoryResponse(lineBytes, maxOutstanding), 2))
@@ -137,7 +150,7 @@ class ComputeMemoryAxiMaster(
   private val writeShift = writeBeat << log2Ceil(axiDataWidth)
 
   io.request.ready := outstanding < maxOutstanding.U &&
-    Mux(io.request.bits.isWrite, writeRequests.io.enq.ready, readRequests.io.enq.ready)
+    Mux(io.request.bits.isWrite, writeIdAllowed && writeRequests.io.enq.ready, readRequests.io.enq.ready)
   when(io.request.fire =/= io.response.fire) {
     outstanding := Mux(io.request.fire, outstanding + 1.U, outstanding - 1.U)
   }
@@ -214,7 +227,8 @@ class ComputeMemoryAxiMaster(
     writeDataSent := false.B
     writeBeat := 0.U
   }
-  private val bidInRange = io.m_axi_bid < maxOutstanding.U
+  // Check every BID bit before using a narrower bitmap index.
+  private val bidInRange = io.m_axi_bid < writeIds.U
   private val writeResponseExpected = bidInRange && writeBit(pendingWrites, io.m_axi_bid) &&
     writeBit(completedWrites, io.m_axi_bid)
   responseArb.io.in(1).valid := writeResponseExpected && io.m_axi_bvalid
@@ -228,15 +242,9 @@ class ComputeMemoryAxiMaster(
   when(io.m_axi_bvalid) {
     assert(writeResponseExpected, "AXI write acknowledgement must follow both address and final data handshakes")
   }
-  private val allocatedWrite = Mux(
-    writeRequests.io.deq.fire,
-    UIntToOH(writeRequests.io.deq.bits.transactionId, maxOutstanding),
-    0.U(maxOutstanding.W)
-  )
-  private val finishedWrite =
-    Mux(writeFinished, UIntToOH(writeRequest.transactionId, maxOutstanding), 0.U(maxOutstanding.W))
-  private val acknowledgedWrite =
-    Mux(io.m_axi_bvalid && io.m_axi_bready, UIntToOH(io.m_axi_bid, maxOutstanding), 0.U(maxOutstanding.W))
+  private val allocatedWrite = writeMask(writeRequests.io.deq.fire, writeRequests.io.deq.bits.transactionId)
+  private val finishedWrite = writeMask(writeFinished, writeRequest.transactionId)
+  private val acknowledgedWrite = writeMask(io.m_axi_bvalid && io.m_axi_bready, io.m_axi_bid)
   pendingWrites := (pendingWrites & ~acknowledgedWrite) | allocatedWrite
   completedWrites := (completedWrites & ~acknowledgedWrite) | finishedWrite
 
