@@ -2184,7 +2184,7 @@ static int public_es31_geometry_preflight(const char *graphics_profile, const ch
 static unsigned public_geometry_context_id;
 static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
-static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE } public_geometry_uniforms;
+static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE, JOINT_BOUNDING_BOX } public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
@@ -3028,11 +3028,29 @@ static void bind_patch_uniform_range(GLuint buffer, GLint size)
     assert(glGetError() == GL_NO_ERROR && binding == (GLint)buffer && offset == 256 && length == size);
 }
 
+static void check_primitive_box(const GLfloat expected[8])
+{
+    GLfloat values[10] = {123, [9] = -321};
+    glGetFloatv(GL_PRIMITIVE_BOUNDING_BOX_OES, values + 1);
+    assert(glGetError() == GL_NO_ERROR && values[0] == 123 && values[9] == -321);
+    assert(!memcmp(values + 1, expected, 8 * sizeof(GLfloat)));
+}
+
+static void update_primitive_box(const char *entry, const GLfloat box[8])
+{
+    const PFNGLPRIMITIVEBOUNDINGBOXOESPROC set_box =
+        (PFNGLPRIMITIVEBOUNDINGBOXOESPROC)_glapi_get_proc_address(entry);
+    assert(set_box);
+    set_box(box[0], box[1], box[2], box[3], box[4], box[5], box[6], box[7]);
+    check_primitive_box(box);
+}
+
 static int public_es32_geometry_draw(const char *graphics_profile, const char *compute_profile,
                                      const char *directory, enum joint_continuation_mode mode)
 {
     const bool uniforms = public_geometry_uniforms;
     const bool range = public_geometry_uniforms == JOINT_RANGE;
+    const bool box = public_geometry_uniforms == JOINT_BOUNDING_BOX;
     const bool scheduler = mode == JOINT_CONTINUE_GL_SCHEDULER;
     const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
     const bool fragment_ubo = mode == JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT;
@@ -3306,6 +3324,14 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
             util_barrier_wait(&peer_client_barrier);
         }
     }
+    if (box) {
+        const GLfloat initial[] = {-1, -1, -1, 1, 1, 1, 1, 1};
+        const GLfloat distinct[] = {-4, -3, -2, 0.5f, 3, 4, 5, 1.5f};
+        assert(!getenv("OPENGPU_ES32_VERSION"));
+        check_primitive_box(initial);
+        update_primitive_box("glPrimitiveBoundingBoxEXT", distinct);
+        update_primitive_box("glPrimitiveBoundingBox", initial);
+    }
     /* Tessellation programs draw patches through the public API. */
     glDrawArrays(GL_PATCHES, 0, 3);
     if (public_geometry_threaded) {
@@ -3328,11 +3354,16 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         glDisable(GL_SCISSOR_TEST);
         public_patch_targets(retry);
         glEnable(GL_SCISSOR_TEST);
-        if (range)
+        if (box) {
+            /* The hint misses all samples inside the central scissor.
+             * The shader inputs and the index stay fixed. */
+            const GLfloat small[] = {0.75f, 0.75f, 0, 1, 1, 1, 0.25f, 1};
+            update_primitive_box("glPrimitiveBoundingBoxOES", small);
+        } else if (range)
             bind_patch_uniform_range(offsets, 32);
         else
             glUniform1i(pick, 0);
-        check_patch_uniforms(program, pick, range ? 1 : 0);
+        check_patch_uniforms(program, pick, (range || box) ? 1 : 0);
         glDrawArrays(GL_PATCHES, 0, 3);
         glFinish();
         assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 2 && sample_expected.waits == 2);
@@ -3434,6 +3465,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
          mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT ?
          "Robust GLES 3.2 fragment fetch fault and healthy redraw completed without reset." :
          ubo_fault ? "Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset." :
+         box ? (directory ? "GLES 3.2 primitive bounding box and redraw passed." :
+                            "GLES 3.2 primitive bounding box submission passed.") :
          range ? (directory ? "GLES 3.2 joint uniform range and redraw passed." :
                               "GLES 3.2 short uniform range submission passed.") :
          uniforms ? (directory ? "GLES 3.2 joint uniform selection and redraw passed." :

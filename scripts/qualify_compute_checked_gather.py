@@ -103,6 +103,7 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
 GLES32_UNIFORM_DRAWS = {
+    '--gles32-bounding-box-draw': 'compare identical five-stage draws before and after shrinking the primitive bounding box',
     '--gles32-joint-uniforms': 'change a runtime uniform index across two public TCS, TES and GS draws',
     '--gles32-joint-uniform-range': 'expand one short UBO across public TCS, TES and GS without changing the index',
 }

@@ -823,7 +823,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     require(fault is None or (es32 and (patch_fetch or fault in (
             'admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'fragment-ubo', 'ubo', *SELECTOR_STAGES))),
             'invalid GLES geometry fault mode')
-    require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
+    require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range', 'box')),
             'invalid indexed UBO replay')
     selector_stage = SELECTOR_STAGES.get(fault)
     ubo_fault = fault == 'ubo' or selector_stage is not None
@@ -936,7 +936,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                                                                       context, row, mode=case)
                     require(not write_fault, 'geometry draw unexpectedly requested a write fault')
                     satp = regs[0x14c]
-                    selector = 1 if ranged else 1 - index if uniforms else None
+                    selector = 1 if ranged or uniforms == 'box' else 1 - index if uniforms else None
                     vertex, target = public_patch(initial, regs, context, row, code, writable, allocation,
                                                  bounded=robust, selector=selector, uniform_source=uniform_source,
                                                  full_range=ubo_fault, selector_stage=selector_stage,
@@ -1003,7 +1003,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     with SparseMemory(result) as after:
                         verify_public_patch_images(initial, after, row, writable,
                                                    rendered=uniforms is not None or bool(index),
-                                                   fragment_ubo=fragment_ubo, shifted=(uniforms is not None or ubo_fault) and index == 1, previous=prior)
+                                                   fragment_ubo=fragment_ubo, shifted=(uniforms in ('index', 'range') or ubo_fault) and index == 1,
+                                                   previous=prior)
                     check_inputs(identities)
                     atomic(session / (stem + '.retired.response'), response)
                     print(f'Public patch {index} ({case}) retired in {retired["serviceCycles"]} service cycles',
@@ -1026,6 +1027,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
             'admin': 'OpenGL ES 3.2 delivered the administrative reset once to each context.',
             None: ('GLES 3.2 joint uniform range and redraw passed.' if ranged else
+                   'GLES 3.2 primitive bounding box and redraw passed.' if uniforms == 'box' else
                    'GLES 3.2 joint uniform selection and redraw passed.' if uniforms else
                    f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.'),
         }['ubo' if ubo_fault else fault]
@@ -1863,6 +1865,9 @@ def main(argv=None):
     mode.add_argument('--public-gles32-scheduler-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 scheduler timeout draw',
                       help='time out a robust GLES 3.2 scheduler job and check independent reset causes')
+    mode.add_argument('--public-gles32-bounding-box-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 bounding box draw',
+                      help='check identical patch results with default and reduced primitive bounding boxes')
     mode.add_argument('--public-gles32-joint-uniforms', dest='public_gles_textures',
                       action='store_const', const='3.2 joint uniforms',
                       help='verify runtime TCS, TES and GS uniform selection across two draws')
@@ -2107,6 +2112,10 @@ def main(argv=None):
         if args.public_gles_textures == '3.2 scheduler timeout draw':
             run_public_geometry_live(args, es32=True, fault='scheduler')
             print('Robust GLES 3.2 scheduler timeout, idle peer then issuer reset delivery and cleanup: PASS')
+            return
+        if args.public_gles_textures == '3.2 bounding box draw':
+            run_public_geometry_live(args, es32=True, uniforms='box')
+            print('GLES 3.2 primitive bounding box queries, unchanged multisample coverage and cleanup: PASS')
             return
         if args.public_gles_textures in ('3.2 joint uniforms', '3.2 joint uniform range'):
             test = 'range' if args.public_gles_textures == '3.2 joint uniform range' else 'index'
