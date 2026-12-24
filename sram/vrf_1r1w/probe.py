@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from vrf_array import array, BANKS, BITS, ports, ROWS
+from vrf_array import array, BANKS, BITS, cells, CLOCK_DRIVER, ports, predecode, ROWS
 
 CORNERS = {
     'TT': (0.70, 25, '684708eec0f7d5960be1df6a045de811c8dd2d6b0e1ed7d0f805a3f697f262fc'),
@@ -22,6 +22,7 @@ OPS = [(None, 0, 1), (0, 63, 0), (63, 0, 0), (0, 63, 1), (63, 65, 0),
        (65, 158, 1), (158, 255, 0), (255, None, 0), (None, 255, 1),
        (255, None, 0), (None, None, 0)]
 INITIAL = [int(address not in (0, 158)) for address in range(BANKS * ROWS)]
+TRANSITIONS = [(old, new) for old in range(4) for new in range(4) if old != new]
 
 
 def verified(path, expected):
@@ -39,11 +40,132 @@ def models(directory, corner):
     return re.sub(r'(?i)\b(version|coremod|capmod|etaqm|nseg)\s*=\s*[.\d]+', '', text)
 
 
+def standby_deck(model_text, corner):
+    vdd, temp, _ = CORNERS[corner]
+    yield f'VRF hold current {corner}'
+    yield model_text
+    yield '.options abstol=1e-18 reltol=1e-6 gmin=1e-15 num_threads=1'
+    yield f'.temp {temp}'
+    # Remove only the read stack to compare with the same 6T storage circuit.
+    cell = cells().split('.ends vrf8t')[0] + '.ends vrf8t'
+    yield cell
+    yield '\n'.join(line.replace('vrf8t', 'vrf6t') for line in cell.splitlines()
+                    if not line.startswith('Nrd'))
+    vectors = []
+    for size in (6, 8):
+        for data in (0, 1):
+            tag = f'{size}{data}'
+            for rail in ('dd', 'wr', 'rd'):
+                yield f'V{rail}{tag} {rail}{tag} 0 {vdd}'
+            yield (f'X{tag} q{tag} qb{tag} wr{tag} wr{tag} rd{tag} 0 0 '
+                   f'dd{tag} 0 vrf{size}t')
+            # A DC convergence hint only. No voltage source forces Q or QB.
+            yield f'.nodeset v(q{tag})={data * vdd} v(qb{tag})={(1 - data) * vdd}'
+            vectors.append(f'v(q{tag}) v(qb{tag}) i(vdd{tag}) i(vwr{tag}) i(vrd{tag})')
+    yield '.control'
+    yield 'pre_osdi ./bsimcmg.osdi'
+    yield 'op'
+    for names in vectors:
+        yield 'print ' + names
+    yield 'quit'
+    yield '.endc'
+    yield '.end'
+
+
+def standby(log, corner):
+    vdd = CORNERS[corner][0]
+    results = {}
+    for line in log.splitlines():
+        if DIAGNOSTIC.search(line):
+            raise ValueError(f'Invalid operating point: {line[:200]}')
+        sample = re.fullmatch(r'([iv]\(\w+\))\s*=\s*(\S+)', line.strip())
+        if sample:
+            key, raw = sample.groups()
+            value = float(raw)
+            if key in results or not math.isfinite(value):
+                raise ValueError(f'Bad DC value for {key}')
+            results[key] = value
+
+    def read(key):
+        if key not in results:
+            raise ValueError(f'Missing DC value for {key}')
+        return results.pop(key)
+
+    def power(size, data):
+        tag = f'{size}{data}'
+        for node, state in (('q', data), ('qb', 1 - data)):
+            if abs(read(f'v({node}{tag})') / vdd - state) > .2:
+                raise ValueError(f'Wrong hold state for {tag}')
+        dd, wr, rd = (-read(f'i(v{rail}{tag})') for rail in ('dd', 'wr', 'rd'))
+        if dd <= 0 or wr <= 0 or (rd != 0 if size == 6 else rd <= 0):
+            raise ValueError(f'Unexpected standby rail current for {tag}')
+        return (dd + wr + rd) * vdd * 1e12
+
+    lines = [f'{corner} Q     6T pW     8T pW    8T / (2 x 6T)']
+    for data in (0, 1):
+        six, eight = power(6, data), power(8, data)
+        lines.append(f'   {data} {six:9.3f} {eight:9.3f} {eight / (2 * six):15.2%}')
+    if results:
+        raise ValueError(f'Unexpected DC result {min(results)}')
+    return '\n'.join(lines)
+
+
+def address_measures():
+    # Row predecode captures one active-low term. Both bits may change.
+    for cycle, (_, new) in enumerate(TRANSITIONS):
+        edge = 300 + 1000 * cycle
+        for i in range(4):
+            for offset in (150, 850):
+                name = f'm{cycle}_q{i}_{offset}'
+                yield name, f'find v(xaddr.rp0_{i}q) at={edge + offset}p', int(i != new)
+
+
+def address_deck(model_text, corner):
+    vdd, temp, _ = CORNERS[corner]
+    yield f'OpenGPU VRF address capture {corner}'
+    yield model_text
+    yield cells()
+    yield '.options cshunt=2e-17 method=gear maxord=2 reltol=0.003 num_threads=1'
+    yield '.options klu'
+    yield f'.temp {temp}'
+    yield f'Vctrl vctrl 0 {vdd}'
+    yield f'Vclk clk 0 PULSE(0 {vdd} 300p 12p 12p 488p 1n)'
+    for bit in range(2):
+        points = ['0 0']
+        for cycle, (old, new) in enumerate(TRANSITIONS):
+            edge = 300 + 1000 * cycle
+            before, after = (((n >> bit) & 1) * vdd for n in (old, new))
+            points.extend([f'{edge - 250}p {before}', f'{edge - 180}p {before}',
+                           f'{edge - 168}p {after}', f'{edge + 50}p {after}',
+                           f'{edge + 62}p {before}', f'{edge + 735}p {before}'])
+        yield f'Va{bit} ra{bit} 0 PWL({" ".join(points)})'
+    # Exercise one actual two-bit row predecoder and the input loads of
+    # its four captured terms. Scale the column bench clock load from
+    # 63 omitted data flops to the other 94 input flops.
+    yield '.subckt address clk ra0 ra1 vctrl vss'
+    yield CLOCK_DRIVER
+    yield f'Cclkb clkb vss {54 * 94 / 63:g}f'
+    gates = {line.split()[0]: line for line in predecode('r')}
+    for bit in range(2):
+        yield gates[f'Xrinv{bit}']
+    for i in range(4):
+        for stage in ('decode', 'ff', 'a', 'b'):
+            yield gates[f'Xrp0_{i}{stage}']
+    yield '.ends address'
+    yield 'Xaddr clk ra0 ra1 vctrl 0 address'
+    yield '.ic ' + ' '.join(f'v(xaddr.rp0_{i}q)={int(i != 0) * vdd}' for i in range(4))
+    yield f'.tran 2p {1000 * len(TRANSITIONS) + 200}p'
+    for name, query, _ in address_measures():
+        yield f'.measure tran {name} {query}'
+    yield '.control'
+    yield 'pre_osdi ./bsimcmg.osdi'
+    yield '.endc'
+    yield '.end'
+
+
 def stimulus(vdd):
     # Clock rising edges are at 200 ps, 1200 ps etc. All edges slew in 12 ps.
-    for name, delay, width in [('clk', 0, 488), ('window', 75, 705),
-                               ('fire', 205, 430), ('sample', 565, 95)]:
-        yield f'V{name} {name} 0 PULSE(0 {vdd} {200 + delay}p 12p 12p {width}p 1n)'
+    yield f'Vclk clk 0 PULSE(0 {vdd} 200p 12p 12p 488p 1n)'
 
     def wave(name, bits):
         values = [f'0 {bits[0] * vdd}']
@@ -104,7 +226,7 @@ def inventory(log):
                 raise ValueError('Duplicate expanded device ' + match[1])
             names.add(match[1])
     cells = sum(name.startswith('n.xdut.xbit') for name in names)
-    if cells != 8 * ROWS * BANKS * BITS or len(names) != 142294:
+    if cells != 8 * ROWS * BANKS * BITS or len(names) != 142416:
         raise ValueError(f'Wrong expansion, {cells} array transistors of {len(names)} total')
     return f'{len(names)} transistors including {cells} in the bitcells'
 
@@ -125,6 +247,9 @@ def measures(vdd):
                 continue
             bank, row = divmod(address, ROWS)
             wl = f'xdut.{port}{bank}_wl{row}'
+            sel = f'xdut.{port}{bank}_sel'
+            yield f'm{t}_{port}selup', f'when v({sel})={vdd / 2} rise=1 td={start}p', None
+            yield f'm{t}_{port}seldn', f'when v({sel})={vdd / 2} fall=1 td={start}p', None
             yield f'm{t}_{port}up', f'when v({wl})={vdd / 2} rise=1 td={start}p', None
             yield f'm{t}_{port}dn', f'when v({wl})={vdd / 2} fall=1 td={start}p', None
             for node, value in [('q', memory[address]), ('qb', 1 - memory[address])]:
@@ -135,7 +260,9 @@ def measures(vdd):
             yield f'm{t}_rbl', f'find v(xdut.rbl{bank}_0) at={start + 550}p', 1 - output
             yield f'm{t}_sense', f'find v(xdut.sense{bank}_0) at={start + 550}p', output
             yield f'm{t}_pre', f'find v(xdut.rbl{bank}_0) at={start + 975}p', 1
-            yield f'm{t}_cap', f'find v(xdut.cap) at={start + 650}p', 1
+            yield f'm{t}_cap', f'find v(xdut.cap) at={start + 600}p', 1
+            yield f'm{t}_capup', f'when v(xdut.cap)={vdd / 2} rise=1 td={start}p', None
+            yield f'm{t}_capdn', f'when v(xdut.cap)={vdd / 2} fall=1 td={start}p', None
         for rail in ['core', 'ctrl']:
             yield f'm{t}_{rail}', f'integ i(V{rail}) from={start - 50}p to={start + 950}p', None
     # Check both storage nodes of every unselected neighbor for disturb.
@@ -178,10 +305,9 @@ def deck(model_text, corner, bitline_ff, step_ps=2):
     yield '.end'
 
 
-def check(log, corner):
-    vdd = CORNERS[corner][0]
+def read_measurements(log, vdd, queries):
     values = {}
-    expected = {name: target for name, _, target in measures(vdd)}
+    expected = {name: target for name, _, target in queries}
     for line in log.splitlines():
         if DIAGNOSTIC.search(line):
             raise ValueError(f'Unusable transient: {line[:200]}')
@@ -199,22 +325,46 @@ def check(log, corner):
     for key, target in expected.items():
         if target is not None and abs(values[key] / vdd - target) > 0.20:
             errors.append(f'{key} = {values[key]:.4g} V expected {target * vdd:.3g} V')
+    if errors:
+        raise ValueError(f'{len(errors)} voltage checks failed: ' + ', '.join(errors[:8]))
+    return values
+
+
+def check(log, corner):
+    vdd = CORNERS[corner][0]
+    values = read_measurements(log, vdd, measures(vdd))
+    errors = []
     latest = 0
+    release = math.inf
+    capture = math.inf
     for cycle, (ra, wa, _) in enumerate(OPS):
+        def crossing(key):
+            return values[f'm{cycle}_{key}'] * 1e12 - (200 + 1000 * cycle)
+
         for port, addr in zip('rw', (ra, wa)):
             if addr is not None:
-                start = 200 + 1000 * cycle
-                up, down = (values[f'm{cycle}_{port}{edge}'] * 1e12 - start for edge in ('up', 'dn'))
+                up, down = (crossing(port + edge) for edge in ('up', 'dn'))
+                enable, disable = (crossing(port + edge) for edge in ('selup', 'seldn'))
                 if not (190 <= up < 530 and 650 <= down < 815):
                     errors.append(f'{cycle} {port} wordline active {up:.2f} to {down:.2f} ps')
+                if not (0 < enable <= up - 50 and down + 25 <= disable < 950):
+                    errors.append(f'{cycle} {port} bitline enable {enable:.2f} to {disable:.2f} ps')
                 latest = max(latest, up)
+                release = min(release, disable - down)
+                if port == 'r':
+                    opened, closed = crossing('capup'), crossing('capdn')
+                    if not (up < opened < 600 < closed and closed + 25 <= disable):
+                        errors.append(f'{cycle} capture active {opened:.2f} to {closed:.2f} ps')
+                    capture = min(capture, disable - closed)
     if errors:
         raise ValueError(f'{len(errors)} checks failed: ' + ', '.join(errors[:8]))
 
     def energy(cycle, rail):
         return -values[f'm{cycle}_{rail}'] * vdd * 1e15
 
-    lines = [f'{corner} latest selected wordline at {latest:.1f} ps from start of rising clock edge',
+    lines = [f'{corner} passed {len(values)} measurements',
+             f'Latest selected wordline at {latest:.1f} ps from start of rising clock edge',
+             f'Minimum margins to bitline release from wordline {release:.1f} ps and capture {capture:.1f} ps',
              'read write data     column fJ  controls fJ']
     for i, (ra, wa, data) in enumerate(OPS):
         lines.append(f'{str(ra):>4} {str(wa):>5} {data:4d} {energy(i, "core"):13.3f} {energy(i, "ctrl"):12.3f}')
@@ -227,7 +377,10 @@ def main():
     parser.add_argument('--osdi', type=Path, required=True, help='directory containing bsimcmg.osdi')
     parser.add_argument('--ngspice', default='ngspice', help='ngspice binary on PATH or absolute path')
     parser.add_argument('--corner', choices=CORNERS, required=True)
-    parser.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
+    mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
+    mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
     parser.add_argument('--bitline-ff', default=4.0, type=float, help='extra lumped capacitance per bitline')
     args = parser.parse_args()
@@ -235,7 +388,14 @@ def main():
         parser.error('Bitline capacitance and step must be finite and positive')
     verified(args.osdi / 'bsimcmg.osdi', OSDI_SHA)
     source = models(args.models, args.corner)
-    lines = inventory_deck(source) if args.inventory else deck(source, args.corner, args.bitline_ff, args.step_ps)
+    if args.inventory:
+        lines = inventory_deck(source)
+    elif args.standby:
+        lines = standby_deck(source, args.corner)
+    elif args.address:
+        lines = address_deck(source, args.corner)
+    else:
+        lines = deck(source, args.corner, args.bitline_ff, args.step_ps)
     netlist = '\n'.join(lines) + '\n'
     run = subprocess.run([args.ngspice, '-n', '-b'], cwd=args.osdi, text=True, input=netlist,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
@@ -243,7 +403,15 @@ def main():
         message = next((line for line in run.stdout.splitlines()
                         if re.search('error|trouble|abort|failed', line, re.I)), run.stdout[-200:])
         raise RuntimeError(f'ngspice exited {run.returncode}: {message[:200]}')
-    print(inventory(run.stdout) if args.inventory else check(run.stdout, args.corner))
+    if args.inventory:
+        print(inventory(run.stdout))
+    elif args.standby:
+        print(standby(run.stdout, args.corner))
+    elif args.address:
+        values = read_measurements(run.stdout, CORNERS[args.corner][0], address_measures())
+        print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')
+    else:
+        print(check(run.stdout, args.corner))
 
 
 if __name__ == '__main__':

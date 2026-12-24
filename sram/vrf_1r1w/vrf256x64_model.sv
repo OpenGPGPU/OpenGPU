@@ -1,5 +1,4 @@
-// Cycle contract for the experimental phased array. Simulation only.
-// The integration boundary must supply valid internal window/fire/sample timing.
+// Cycle contract for the experimental single-clock array. Simulation only.
 module vrf256x64_model (
     input wire clk, re, we,
     input wire [7:0] ra, wa,
