@@ -1793,7 +1793,7 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
 {
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = mode == JOINT_CONTINUE_CANCEL || mode == JOINT_CONTINUE_GL_CANCEL || timeout;
-    const bool ubo_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT;
+    const bool range_fault = mode == JOINT_CONTINUE_GL_UBO_FAULT || mode == JOINT_CONTINUE_GL_PATCH_FETCH_FAULT;
     const bool vertex_fault = mode == JOINT_CONTINUE_GL_VERTEX_FAULT;
     const bool fragment_fetch = mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT;
     const bool fragment_ubo = mode == JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT;
@@ -1837,10 +1837,10 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
             query.status == OPENGPU_CONTEXT_RESET_NONE, "reset notification delivered twice");
         return;
     }
-    /* A vertex fetch and a VS uniform read share the vertex fault report.
-     * The controller selects the exact physical input line from the GND. */
+    /* VS fetches report vertex faults. TCS, TES and GS use the range report.
+     * The controller selects the exact physical line from the linked descriptors. */
     int (*capture)(struct native_kernel_session *, unsigned, const char *, uint64_t, uint32_t) =
-        ubo_fault ? native_kernel_capture_joint_uniform_read_fault :
+        range_fault ? native_kernel_capture_joint_uniform_read_fault :
         vertex_fault ? native_kernel_capture_joint_vertex_uniform_read_fault :
         fragment_fetch ? native_kernel_capture_joint_fragment_fetch_fault :
         (fragment_ubo || mode == JOINT_CONTINUE_READ_FAULT) ? native_kernel_capture_joint_fragment_uniform_read_fault :
@@ -1852,7 +1852,7 @@ void joint_geometry_live_continuation_draw(struct native_kernel_session *session
         const struct opengpu_fault_snapshot *fault = &session->gpu.hw.last_fault;
         live_require(fault->error == -EIO && fault->joint_geometry_valid,
                      "missing joint draw fault report");
-        const unsigned expected_status = fragment_fetch ? 5 : fragment_ubo ? 3 : ubo_fault ? 1 : 2;
+        const unsigned expected_status = fragment_fetch ? 5 : fragment_ubo ? 3 : range_fault ? 1 : 2;
         live_require(fault->joint_geometry.status == expected_status &&
                      fault->joint_geometry.fault_stage == (fragment_fetch || fragment_ubo ? 6 : 5),
                      "unexpected joint draw fault status or stage");
