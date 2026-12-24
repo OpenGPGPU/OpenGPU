@@ -7,15 +7,23 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class L2FourBankLowerQueueSpec extends AnyFlatSpec {
   it should "retain four bank owners through a stalled lower offer and reordered replies" in {
+    checkRouting(32, 4, 2)
+  }
+
+  it should "route all banks through a 60-entry directory with wider requester IDs" in {
+    checkRouting(128, 32, 8)
+  }
+
+  private def checkRouting(credits: Int, perCu: Int, stores: Int): Unit = {
     simulate(
       new SharedL2Cache(
-        GpuConfig(lanes = 4),
+        GpuConfig(lanes = 4, l2StoreEntries = stores),
         sets = 8,
         ways = 2,
         banks = 4,
-        maxOutstanding = 32,
+        maxOutstanding = credits,
         numComputeUnits = 4,
-        transactionsPerCu = 4
+        transactionsPerCu = perCu
       )
     ) { d =>
       d.io.request.valid.poke(false.B); d.io.request.bits.poke(0.U.asTypeOf(d.io.request.bits))
@@ -52,12 +60,12 @@ class L2FourBankLowerQueueSpec extends AnyFlatSpec {
       d.io.memoryRequest.bits.address.expect(addresses.head.U)
       val firstId = d.io.memoryRequest.bits.transactionId.peek().litValue
       d.clock.step(); d.io.memoryRequest.ready.poke(false.B)
-      for (i <- 1 until 4) read(addresses(i), i * 4)
+      for (i <- 1 until 4) read(addresses(i), i * perCu)
       until("held lower request")(d.io.memoryRequest.valid.peek().litToBoolean)
       val held = d.io.memoryRequest.bits.peek().litValue
       val heldAddress = d.io.memoryRequest.bits.address.peek().litValue
       val heldId = d.io.memoryRequest.bits.transactionId.peek().litValue
-      assert(heldId != firstId && addresses.tail.contains(heldAddress.toInt))
+      assert(firstId == 0 && heldId == 1 && addresses.tail.contains(heldAddress.toInt))
       d.io.memoryResponse.bits.transactionId.poke(firstId.U)
       d.io.memoryResponse.bits.readData.poke(addresses.head.U)
       d.io.memoryResponse.valid.poke(true.B)
@@ -97,7 +105,7 @@ class L2FourBankLowerQueueSpec extends AnyFlatSpec {
         d.clock.step()
       }
       assert(
-        seen == addresses.indices.map(i => BigInt(i * 4) -> BigInt(addresses(i))).toMap,
+        seen == addresses.indices.map(i => BigInt(i * perCu) -> BigInt(addresses(i))).toMap,
         s"cross-bank response routing mismatch $seen"
       )
       until("cache drain")(d.io.drained.peek().litToBoolean)
