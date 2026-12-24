@@ -73,6 +73,19 @@ voltage tolerance is 20% of supply. At the 50% crossings, bitline enable
 must lead wordline assertion by at least 50 ps and remain asserted at
 least 25 ps after wordline release and read latch closure.
 
+All 758 measurements passed per corner. Times are measured from the
+start of the rising clock edge. Output time is the latest first crossing
+of 80% on a rise or 20% on a fall. The two margins are the minimum
+intervals from wordline deassertion and read latch closure to release
+of the associated bitlines. At SS, the worst discharged read bitline
+was 109.0 mV at +550 ps against a 126 mV limit.
+
+| Corner | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) |
+|---|---:|---:|---:|---:|
+| TT | 255.3 | 608.9 | 50.9 | 71.8 |
+| SS | 362.4 | 662.1 | 69.9 | 101.8 |
+| FF | 198.3 | 580.3 | 40.5 | 55.8 |
+
 An isolated input test exercises all 12 changes of one two-bit row
 predecoder. Both inputs settle 168 ps before the start of the rising
 clock edge and return to their previous values starting 50 ps after
@@ -81,7 +94,17 @@ that edge starts. All four active-low registered terms matched at
 inverted clock load represents the 94 other input flops. This is a
 discrete operating point. Setup and hold limits still need to be characterized.
 
-Energy integrates the two supply currents separately for 1 ns starting
+The energy ranges cover only the six concurrent operations. The control
+energy is shared across the column loads in the bench. The last column
+shows that the internal clock circuitry still switches on the idle cycle.
+
+| Corner | Column (fJ) | Controls (fJ) | Idle controls (fJ) |
+|---|---:|---:|---:|
+| TT | 3.536–9.158 | 266.707–322.447 | 112.742 |
+| SS | 2.803–7.186 | 204.897–244.610 | 85.541 |
+| FF | 4.530–11.784 | 356.485–437.285 | 157.537 |
+
+Energy is supply voltage times integrated current for 1 ns starting
 50 ps before each edge. The column rail supplies 256 cells, their bitline
 circuits and the output latch. The control rail includes the pulse generator,
 row logic and one data register. Ideal input sources, including the external
