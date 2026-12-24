@@ -1146,6 +1146,82 @@ class SharedL2CacheSpec extends AnyFlatSpec {
     }
   }
 
+  it should "size the lower directory from the available slice IDs and the shared credit limit" in {
+    val product = new L2LowerIds(GpuConfig(l2StoreEntries = 8), 16466)
+    assert(product.perBank == 15 && product.directoryEntries(4) == 60)
+    for (stores <- Seq(2, 4, 8, 16); extra <- 0 to 3) {
+      val limit = 4 + stores + 1 + extra
+      val ids = new L2LowerIds(GpuConfig(l2StoreEntries = stores), limit)
+      assert(ids.uncachedCount == math.min(2, extra))
+      assert(ids.directoryEntries(1) == math.min(limit, stores + 7))
+      assert(ids.directoryEntries(4) == limit)
+    }
+  }
+
+  private def compactDirectoryCache =
+    new SharedL2Cache(GpuConfig(lanes = 4, l2StoreEntries = 8), sets = 8, ways = 2, banks = 1, maxOutstanding = 97)
+
+  it should "restore wide requester IDs across both uncached readers and every store slot" in {
+    simulate(compactDirectoryCache) { dut =>
+      initialize(dut)
+      def issue(index: Int, lower: Int): Unit = {
+        val write = index >= 2 && index < 10
+        val address = 0x4000 + 64 * index
+        requestLine(
+          dut,
+          address,
+          96 - index,
+          isWrite = write,
+          data = index,
+          mask = 1,
+          cacheClient = false,
+          cachePolicy = if (write) 0 else 2
+        )
+        waitMemoryRequest(dut)
+        dut.io.memoryRequest.bits.transactionId.expect(lower.U)
+        dut.io.memoryRequest.bits.address.expect(address.U)
+        dut.io.memoryRequest.bits.isWrite.expect(write.B)
+        dut.clock.step()
+      }
+      def retire(index: Int, lower: Int): Unit = {
+        val fault = index == 9
+        dut.io.memoryResponse.bits.transactionId.poke(lower.U)
+        dut.io.memoryResponse.bits.fault.poke(fault.B)
+        dut.io.memoryResponse.valid.poke(true.B)
+        dut.io.memoryResponse.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.memoryResponse.valid.poke(false.B)
+        waitResponse(dut)
+        dut.io.response.bits.transactionId.expect((96 - index).U)
+        dut.io.response.bits.fault.expect(fault.B)
+        dut.clock.step()
+      }
+      for (i <- 0 until 10) issue(i, i)
+      retire(1, 1)
+      issue(10, 1)
+      for (i <- 9 to 2 by -1) retire(i, i)
+      retire(10, 1)
+      retire(0, 0)
+      dut.io.drained.expect(true.B)
+    }
+  }
+
+  it should "reject an in-range requester ID whose low bits alias a live lower route" in {
+    val failure = intercept[chisel3.simulator.Exceptions.AssertionFailed] {
+      simulate(compactDirectoryCache) { dut =>
+        initialize(dut)
+        requestLine(dut, 0x4000, 96, cacheClient = false, cachePolicy = 2)
+        waitMemoryRequest(dut)
+        dut.io.memoryRequest.bits.transactionId.expect(0.U)
+        dut.clock.step()
+        dut.io.memoryResponse.bits.transactionId.poke(16.U)
+        dut.io.memoryResponse.valid.poke(true.B)
+        dut.clock.step()
+      }
+    }
+    assert(failure.getMessage.contains("L2 lower response must reference an outstanding transaction"))
+  }
+
   it should "retire an independent uncached read behind a held uncached response" in {
     simulate(new SharedL2Cache(GpuConfig(lanes = 4), sets = 8, ways = 2, banks = 1, maxOutstanding = 16)) { dut =>
       initialize(dut)

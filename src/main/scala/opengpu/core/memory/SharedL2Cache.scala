@@ -13,6 +13,18 @@ class L2PerformanceCounters extends Bundle {
   val storeBlockedCycles = UInt(64.W)
 }
 
+/** A slice cannot reuse a lower ID until its matching response has returned to that slice. */
+private[memory] final class L2LowerIds(config: GpuConfig, maxOutstanding: Int) {
+  val misses = 4
+  val blocking = misses + config.l2StoreEntries
+  require(maxOutstanding > blocking, "four load MSHRs, configured stores, and one blocking AMO ID are required")
+  val uncachedBase = blocking + 1
+  val uncachedCount = math.min(2, maxOutstanding - uncachedBase)
+  val perBank = uncachedBase + uncachedCount
+
+  def directoryEntries(banks: Int): Int = math.min(maxOutstanding.toLong, perBank.toLong * banks).toInt
+}
+
 /** Shared L2 cache at the point where all compute-unit traffic has already been assigned a globally unique transaction
   * ID.
   *
@@ -40,10 +52,7 @@ class SharedL2Slice(
   require(numComputeUnits > 0)
   require(isPow2(bankCount) && bankIndex >= 0 && bankIndex < bankCount)
   require(maxOutstanding >= numComputeUnits * transactionsPerCu)
-  private val storeEntries = config.l2StoreEntries
-  private val blockingLowerId = 4 + storeEntries
-  private val uncachedLowerId = blockingLowerId + 1
-  require(maxOutstanding > blockingLowerId, "four load MSHRs, configured stores, and one blocking AMO ID are required")
+  private val lowerIds = new L2LowerIds(config, maxOutstanding)
 
   private val offsetWidth = log2Ceil(lineBytes)
   private val indexWidth = log2Ceil(sets)
@@ -171,7 +180,7 @@ class SharedL2Slice(
   private val missEngine = Module(
     new L2MissEngine(
       config,
-      entries = 4,
+      entries = lowerIds.misses,
       maxOutstanding = maxOutstanding,
       numComputeUnits = numComputeUnits,
       lineBytes = lineBytes,
@@ -182,16 +191,16 @@ class SharedL2Slice(
   private val storeTable = Module(
     new L2StoreTransactionTable(
       config,
-      entries = storeEntries,
+      entries = config.l2StoreEntries,
       lineBytes = lineBytes,
       maxOutstanding = maxOutstanding,
-      lowerIdBase = 4
+      lowerIdBase = lowerIds.misses
     )
   )
   // Separate lower IDs let an independent uncached reader proceed behind a
   // stalled one. Small configurations retain the existing capacity and fallback.
-  private val uncachedReads = Seq.tabulate(math.max(0, math.min(2, maxOutstanding - uncachedLowerId))) { i =>
-    Module(new L2UncachedRead(config, maxOutstanding, lowerId = uncachedLowerId + i))
+  private val uncachedReads = Seq.tabulate(lowerIds.uncachedCount) { i =>
+    Module(new L2UncachedRead(config, maxOutstanding, lowerId = lowerIds.uncachedBase + i))
   }
   private val uncachedIdle = !uncachedReads.map(_.io.active).foldLeft(false.B)(_ || _)
   private val loadHitCounter = Module(new CarrySaveEventCounter())
@@ -216,7 +225,7 @@ class SharedL2Slice(
   // The characterized ASAP7 SRAM is single-ported. A returning miss may
   // write any way, so do not launch another synchronous lookup that cycle.
   private val missResponsePresented = io.memoryResponse.valid &&
-    io.memoryResponse.bits.transactionId < 4.U
+    io.memoryResponse.bits.transactionId < lowerIds.misses.U
   private val acceptAtomic = state === State.idle && !loadMissesActive &&
     !storeTable.io.active && uncachedIdle && !missResponsePresented &&
     atomicArbiter.io.out.valid
@@ -445,7 +454,7 @@ class SharedL2Slice(
   blockingMemoryRequest.valid := (state === State.lower ||
     state === State.atomicRead || state === State.atomicWrite) && !lowerIssued
   blockingMemoryRequest.bits := request
-  blockingMemoryRequest.bits.transactionId := blockingLowerId.U
+  blockingMemoryRequest.bits.transactionId := lowerIds.blocking.U
   when(state === State.atomicRead) {
     blockingMemoryRequest.bits.address := atomicLineAddress
     blockingMemoryRequest.bits.writeData := 0.U
@@ -474,16 +483,16 @@ class SharedL2Slice(
   io.memoryRequest <> memoryRequestArbiter.io.out
   when(blockingMemoryRequest.fire) { lowerIssued := true.B }
 
-  private val responseIsMiss = io.memoryResponse.bits.transactionId < 4.U
-  private val responseIsStore = io.memoryResponse.bits.transactionId >= 4.U &&
-    io.memoryResponse.bits.transactionId < blockingLowerId.U
+  private val responseIsMiss = io.memoryResponse.bits.transactionId < lowerIds.misses.U
+  private val responseIsStore = io.memoryResponse.bits.transactionId >= lowerIds.misses.U &&
+    io.memoryResponse.bits.transactionId < lowerIds.blocking.U
   missEngine.io.lowerResponse.valid := io.memoryResponse.valid && responseIsMiss
   missEngine.io.lowerResponse.bits := io.memoryResponse.bits
   storeTable.io.lowerResponse.valid :=
     io.memoryResponse.valid && responseIsStore
   storeTable.io.lowerResponse.bits := io.memoryResponse.bits
   private val uncachedResponseMatches =
-    uncachedReads.indices.map(i => io.memoryResponse.bits.transactionId === (uncachedLowerId + i).U)
+    uncachedReads.indices.map(i => io.memoryResponse.bits.transactionId === (lowerIds.uncachedBase + i).U)
   private val responseIsUncached = uncachedResponseMatches.foldLeft(false.B)(_ || _)
   uncachedReads.zipWithIndex.foreach { case (slot, i) =>
     slot.io.lowerResponse.valid := io.memoryResponse.valid && uncachedResponseMatches(i)
@@ -512,7 +521,7 @@ class SharedL2Slice(
   when(io.memoryResponse.valid) {
     assert(
       responseIsMiss || responseIsStore || responseIsUncached ||
-        io.memoryResponse.bits.transactionId === blockingLowerId.U,
+        io.memoryResponse.bits.transactionId === lowerIds.blocking.U,
       "L2 slice response must identify a load, store, or blocking transaction"
     )
   }
@@ -1293,28 +1302,32 @@ class SharedL2Cache(
   // collisions with internal AMO refill/write traffic and permits responses
   // from different slices to return out of order.
   private val memoryArbiter = Module(new RRArbiter(new ComputeMemoryRequest(config, lineBytes, maxOutstanding), banks))
-  // Keep the outstanding-ID flags as one bitmap instead of independent
-  // scalar enables. Capacity and lowest-free-ID selection are unchanged.
-  private val lowerValid = RegInit(0.U(maxOutstanding.W))
-  // Validity is tracked separately. Capture routing metadata by index
-  // without expanding every inactive row into scalar register enables.
-  private val lowerOwner = Mem(maxOutstanding, UInt(bankWidth.W))
-  private val lowerOriginalId = Mem(maxOutstanding, UInt(math.max(1, log2Ceil(maxOutstanding)).W))
+  // Each route owns one (bank, slice ID) pair, including while either queue
+  // holds the transaction. The slice keeps the full requester ID locally.
+  // Lowest-free allocation can therefore never reach a higher directory row.
+  private val lowerIds = new L2LowerIds(config, maxOutstanding)
+  private val lowerEntries = lowerIds.directoryEntries(banks)
+  private val lowerIndexWidth = log2Ceil(lowerEntries)
+  private val sliceIdWidth = log2Ceil(lowerIds.perBank)
+  private val lowerValid = RegInit(0.U(lowerEntries.W))
+  private val lowerOwner = Mem(lowerEntries, UInt(bankWidth.W))
+  private val lowerOriginalId = Mem(lowerEntries, UInt(sliceIdWidth.W))
   private val freeLower = ~lowerValid
   private val hasFreeLower = freeLower.orR
   // Keep the exact lowest-free-ID policy, including the all-zero fallback,
   // without building a priority mux across every outstanding transaction.
   private val allocatedLowerId = L2PriorityEncoder(freeLower)
-  // Register the lower response before the large ID-directory lookup and
+  // Register the lower response before the ID-directory lookup and
   // per-bank ready selection. Two entries preserve a response per clock when
   // the destination accepts them; no downstream ready path reaches the port.
   private val lowerResponseQueue = Module(
     new Queue(new ComputeMemoryResponse(lineBytes, maxOutstanding), 2, pipe = false, flow = false)
   )
   lowerResponseQueue.io.enq <> io.memoryResponse
-  private val responseId = lowerResponseQueue.io.deq.bits.transactionId
-  private val responseInRange = responseId < maxOutstanding.U
-  private val responseValid = responseInRange && lowerValid(responseId)
+  // Check the full external ID before allowing a narrow index to select a live route.
+  private def liveLower(id: UInt): Bool = id < lowerEntries.U && lowerValid(id(lowerIndexWidth - 1, 0))
+  private val responseId = lowerResponseQueue.io.deq.bits.transactionId(lowerIndexWidth - 1, 0)
+  private val responseValid = liveLower(lowerResponseQueue.io.deq.bits.transactionId)
   // Share each asynchronous read across all bank routing consumers.
   private val responseOwner = lowerOwner(responseId)
   private val responseOriginalId = lowerOriginalId(responseId)
@@ -1339,9 +1352,15 @@ class SharedL2Cache(
   lowerRequestQueue.io.enq.bits.transactionId := allocatedLowerId
   memoryArbiter.io.out.ready := lowerRequestQueue.io.enq.ready && hasFreeLower
   io.memoryRequest <> lowerRequestQueue.io.deq
+  when(memoryArbiter.io.out.valid) {
+    assert(memoryArbiter.io.out.bits.transactionId < lowerIds.perBank.U, "L2 slice issued an unknown lower ID")
+    if (lowerEntries < maxOutstanding) {
+      assert(hasFreeLower, "L2 lower routes exhausted before all slice slots were occupied")
+    }
+  }
   when(lowerRequestQueue.io.enq.fire) {
     lowerOwner.write(allocatedLowerId, memoryArbiter.io.chosen)
-    lowerOriginalId.write(allocatedLowerId, memoryArbiter.io.out.bits.transactionId)
+    lowerOriginalId.write(allocatedLowerId, memoryArbiter.io.out.bits.transactionId(sliceIdWidth - 1, 0))
   }
   lowerResponseQueue.io.deq.ready := responseValid && (if (banks == 1) {
                                                          slices.head.io.memoryResponse.ready
@@ -1349,9 +1368,9 @@ class SharedL2Cache(
                                                          VecInit(slices.map(_.io.memoryResponse.ready))(responseOwner)
                                                        })
   private val newlyAllocatedLower =
-    Mux(lowerRequestQueue.io.enq.fire, UIntToOH(allocatedLowerId, maxOutstanding), 0.U(maxOutstanding.W))
+    Mux(lowerRequestQueue.io.enq.fire, UIntToOH(allocatedLowerId, lowerEntries), 0.U(lowerEntries.W))
   private val retiredLower =
-    Mux(lowerResponseQueue.io.deq.fire, UIntToOH(responseId, maxOutstanding), 0.U(maxOutstanding.W))
+    Mux(lowerResponseQueue.io.deq.fire, UIntToOH(responseId, lowerEntries), 0.U(lowerEntries.W))
   when(lowerRequestQueue.io.enq.fire || lowerResponseQueue.io.deq.fire) {
     // Retirement retains the original later-assignment priority, including
     // the same-ID case. Normally allocation uses an old-state free ID, so
@@ -1368,8 +1387,7 @@ class SharedL2Cache(
     probeChannelsDrained.asUInt.andR && !hostInvalidateBusy
   when(io.memoryResponse.valid) {
     assert(
-      io.memoryResponse.bits.transactionId < maxOutstanding.U &&
-        lowerValid(io.memoryResponse.bits.transactionId),
+      liveLower(io.memoryResponse.bits.transactionId),
       "L2 lower response must reference an outstanding transaction"
     )
   }
