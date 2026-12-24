@@ -16937,8 +16937,49 @@ static int public_es31_four_attachments_blend_depth_scissor(const char *graphics
     return 0;
 }
 
-static int public_es31_four_attachments_independent_blend(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+static void enable_es32_indexed_blend(void)
+{
+    const char *list = (const char *)glGetString(GL_EXTENSIONS);
+    assert(list && strstr(list, "GL_EXT_draw_buffers_indexed ") && strstr(list, "GL_OES_draw_buffers_indexed "));
+    const PFNGLENABLEIEXTPROC enable = (PFNGLENABLEIEXTPROC)_glapi_get_proc_address("glEnableiEXT");
+    const PFNGLDISABLEIOESPROC disable = (PFNGLDISABLEIOESPROC)_glapi_get_proc_address("glDisableiOES");
+    const PFNGLISENABLEDIOESPROC enabled = (PFNGLISENABLEDIOESPROC)_glapi_get_proc_address("glIsEnablediOES");
+    const PFNGLBLENDFUNCSEPARATEIEXTPROC factors =
+        (PFNGLBLENDFUNCSEPARATEIEXTPROC)_glapi_get_proc_address("glBlendFuncSeparateiEXT");
+    const PFNGLBLENDEQUATIONSEPARATEIOESPROC equation =
+        (PFNGLBLENDEQUATIONSEPARATEIOESPROC)_glapi_get_proc_address("glBlendEquationSeparateiOES");
+    const PFNGLCOLORMASKIOESPROC mask = (PFNGLCOLORMASKIOESPROC)_glapi_get_proc_address("glColorMaski");
+    assert(enable && disable && enabled && factors && equation && mask);
+    gl_require_integer(GL_MAX_DRAW_BUFFERS, 4);
+    for (unsigned i = 0; i < 4; ++i)
+        enable(GL_BLEND, i);
+    assert(enabled(GL_BLEND, 3));
+    disable(GL_BLEND, 3);
+    factors(0, GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
+    factors(1, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+    factors(2, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+    equation(1, GL_FUNC_SUBTRACT, GL_FUNC_ADD);
+    equation(2, GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD);
+    mask(1, GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
+    mask(3, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    assert(glGetError() == GL_NO_ERROR);
+    enable(GL_BLEND, 4);
+    assert(glGetError() == GL_INVALID_VALUE);
+    const GLenum equations[] = {GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD};
+    for (unsigned i = 0; i < 4; ++i) {
+        GLint rgb = -1, src = -1, dst = -1, write[4] = {0};
+        glGetIntegeri_v(GL_BLEND_EQUATION_RGB, i, &rgb);
+        glGetIntegeri_v(GL_BLEND_SRC_ALPHA, i, &src);
+        glGetIntegeri_v(GL_BLEND_DST_ALPHA, i, &dst);
+        glGetIntegeri_v(GL_COLOR_WRITEMASK, i, write);
+        assert(enabled(GL_BLEND, i) == (i != 3) && glGetError() == GL_NO_ERROR);
+        assert((GLenum)rgb == equations[i] && src == (i != 1) && dst == (i == 1 || i == 2));
+        assert(write[0] && write[1] == (i != 1) && write[2] && write[3] == (i != 3));
+    }
+}
+
+static int public_es_four_attachments_independent_blend(const char *graphics_profile, const char *compute_profile,
+    const char *directory, bool es32)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -16947,7 +16988,8 @@ static int public_es31_four_attachments_independent_blend(const char *graphics_p
                                                              submit_public_es31_four_attachments_depth, false);
     native_sync_wait = wait_public_mrt_textures;
     gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MINOR_VERSION, es32 ? 2 : 1);
+    assert(!getenv("OPENGPU_ES32_VERSION"));
 
     GLuint framebuffer;
     glGenFramebuffers(1, &framebuffer);
@@ -16982,7 +17024,10 @@ static int public_es31_four_attachments_independent_blend(const char *graphics_p
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
-    enable_independent_blend();
+    if (es32)
+        enable_es32_indexed_blend();
+    else
+        enable_independent_blend();
     GLuint texture;
     glGenTextures(1, &texture);
     glActiveTexture(GL_TEXTURE0);
@@ -17033,8 +17078,8 @@ static int public_es31_four_attachments_independent_blend(const char *graphics_p
     glDeleteRenderbuffers(1, &depth);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 four-attachments-independent-blend draw completed with device readback." :
-                     "Default OpenGL ES 3.1 four-attachments-independent-blend draw passed protected submission.");
+    printf("Default OpenGL ES %s %s.\n", es32 ? "3.2 indexed-blend draw" : "3.1 four-attachments-independent-blend draw",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 
@@ -22497,8 +22542,8 @@ static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_runtime_gather(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+static int public_es_runtime_gather(const char *graphics_profile, const char *compute_profile,
+    const char *directory, bool android)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -22506,18 +22551,23 @@ static int public_es31_runtime_gather(const char *graphics_profile, const char *
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
                                                              submit_public_es31_runtime_gather, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MINOR_VERSION, android ? 2 : 1);
+    assert(!getenv("OPENGPU_ES32_VERSION"));
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
     assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
+    const char *extension = android ? "GL_ANDROID_extension_pack_es31a" : "GL_EXT_gpu_shader5";
+    assert(strstr(extensions, extension));
 
-    const char *source =
-        "#version 310 es\n #extension GL_EXT_gpu_shader5 : require\n"
+    char source[640];
+    const int length = snprintf(source, sizeof(source),
+        "#version 310 es\n#extension %s : require\n"
         "precision highp float; precision highp int; precision highp usampler2D;"
         "uniform usampler2D gatherImage; uniform ivec2 runtimeOffset; layout(location=0) out vec4 color;"
         "void main(){uvec4 g=textureGatherOffset(gatherImage,vec2(0.5),runtimeOffset);"
         "const ivec2 offsets[4]=ivec2[4](ivec2(0),ivec2(1,0),ivec2(0,1),ivec2(-1,0));"
         "uvec4 o=textureGatherOffsets(gatherImage,vec2(0.5),offsets);"
-        "color=vec4(g+o)*(1.0/255.0);}";
+        "color=vec4(g+o)*(1.0/255.0);}", extension);
+    assert(length > 0 && (size_t)length < sizeof(source));
 
     GLuint framebuffer, texture;
     glGenFramebuffers(1, &framebuffer);
@@ -22565,8 +22615,8 @@ static int public_es31_runtime_gather(const char *graphics_profile, const char *
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 runtime gather offsets completed with device readback." :
-                     "Default OpenGL ES 3.1 runtime gather offsets passed protected submission.");
+    printf("Default OpenGL ES %s %s.\n", android ? "3.2 Android gather draw" : "3.1 runtime gather offsets",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 #endif
