@@ -527,6 +527,56 @@ static void check_texture_fallback(struct st_manager *manager, const struct st_c
     gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112);
 }
 
+/* The string is sorted by year. The indexed API uses Mesa's table order. */
+static void check_extension_lists(void)
+{
+    const PFNGLGETSTRINGIPROC get_string = (PFNGLGETSTRINGIPROC)_glapi_get_proc_address("glGetStringi");
+    const char *list = (const char *)glGetString(GL_EXTENSIONS);
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    assert(list && get_string && count > 0 && glGetError() == GL_NO_ERROR);
+    const char **names = calloc(count, sizeof(*names));
+    assert(names);
+    for (GLint i = 0; i < count; ++i) {
+        names[i] = (const char *)get_string(GL_EXTENSIONS, i);
+        assert(names[i] && !strncmp(names[i], "GL_", 3) && !strchr(names[i], ' '));
+        for (GLint j = 0; j < i; ++j)
+            assert(strcmp(names[i], names[j]));
+    }
+    assert(glGetError() == GL_NO_ERROR);
+    assert(!get_string(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE);
+    GLint matched = 0;
+    while (*list) {
+        const size_t n = strcspn(list, " ");
+        GLint i = 0;
+        while (i < count && (!names[i] || strlen(names[i]) != n || memcmp(names[i], list, n)))
+            ++i;
+        assert(i < count);
+        names[i] = NULL;
+        ++matched;
+        list += n;
+        list += strspn(list, " ");
+    }
+    assert(matched == count);
+    free(names);
+}
+
+static void require_es_extension(const char *name, bool expected)
+{
+    const char *list = (const char *)glGetString(GL_EXTENSIONS);
+    const size_t n = strlen(name);
+    assert(list && glGetError() == GL_NO_ERROR);
+    const char *p = list;
+    while ((p = strstr(p, name))) {
+        if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' '))
+            break;
+        p += n;
+    }
+    if (!!p != expected)
+        fprintf(stderr, "%s should be %s in %s\n", name, expected ? "present" : "absent", list);
+    assert(!!p == expected);
+}
+
 static void check_automatic_es31_fallback(struct st_manager *manager, struct st_context_iface *original)
 {
     assert(!getenv("OPENGPU_ES32_VERSION"));
@@ -537,6 +587,11 @@ static void check_automatic_es31_fallback(struct st_manager *manager, struct st_
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     gl_require_integer(GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4);
+    check_extension_lists();
+    const bool indexed = manager->screen->get_param(manager->screen, PIPE_CAP_INDEP_BLEND_ENABLE) &&
+                         manager->screen->get_param(manager->screen, PIPE_CAP_INDEP_BLEND_FUNC);
+    require_es_extension("GL_EXT_draw_buffers_indexed", indexed);
+    require_es_extension("GL_OES_draw_buffers_indexed", indexed);
     unsigned major, minor;
     assert(sscanf((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "OpenGL ES GLSL ES %u.%u",
                   &major, &minor) == 2 && major == 3 && minor == 10);
