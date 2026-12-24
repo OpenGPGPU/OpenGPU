@@ -54,20 +54,14 @@ class VectorRegisterManager(
 
   val readValid = RegInit(false.B)
   val readBits = Reg(new VectorRegisterReservation(config))
-  val readSaved = RegInit(false.B)
-  val readVs1 = Reg(Vec(config.lanes, UInt(config.xLen.W)))
-  val readVs2 = Reg(Vec(config.lanes, UInt(config.xLen.W)))
-  val readVs2Odd = Reg(Vec(config.lanes, UInt(config.xLen.W)))
-  val readVd = Reg(Vec(config.lanes, UInt(config.xLen.W)))
-  val readMask = Reg(UInt(config.lanes.W))
   val moveRead = readValid && canLoadIssue
   val canLoadRead = !readValid || moveRead
-  // Each warp-local macro has one physical read/write port. A write to a
-  // different warp can overlap the read; a same-warp write takes priority.
+  // Writeback takes priority in the same warp. Other warps can still launch a read.
   val writeConflict = io.writeback.valid &&
     io.writeback.bits.warpId === requestBits.warpId
   scoreboard.io.reserve.valid := requestValid && canLoadRead && !writeConflict
   val launchRead = scoreboard.io.reserve.fire
+  registerFile.io.readEnable.foreach(_ := launchRead)
   io.request.ready := !requestValid || launchRead
 
   when(io.request.fire) {
@@ -80,29 +74,30 @@ class VectorRegisterManager(
   when(launchRead) {
     readValid := true.B
     readBits := requestBits
-    readSaved := false.B
   }.elsewhen(moveRead) {
     readValid := false.B
   }
-  // The macro output changes on later read clocks, even while issue is
-  // stalled. Save its first response together with its original owner.
-  when(readValid && !moveRead && !readSaved) {
-    readSaved := true.B
-    readVs1 := registerFile.io.vs1Data
-    readVs2 := registerFile.io.vs2Data
-    readVs2Odd := registerFile.io.vs2OddData
-    readVd := registerFile.io.oldVdData
-    readMask := registerFile.io.predicateMask
-  }
+
+  // The SRAM output latches and bank selects hold until the next launch, even across writes.
+  // Only the SyncReadMem reference needs a separate copy of a stalled response.
+  private val response = Wire(new VectorIssueOperands(config))
+  response.request := readBits
+  response.vs1Data := registerFile.io.vs1Data
+  response.vs2Data := registerFile.io.vs2Data
+  response.vs2OddData := registerFile.io.vs2OddData
+  response.oldVdData := registerFile.io.oldVdData
+  response.predicateMask := registerFile.io.predicateMask
+  private val operands =
+    if (useBlackBox) response
+    else {
+      val stalled = readValid && !moveRead
+      val saved = RegNext(stalled, false.B)
+      Mux(saved, RegEnable(response, stalled && !saved), response)
+    }
   when(canLoadIssue) {
     issueValid := readValid
     when(readValid) {
-      issueBits.request := readBits
-      issueBits.vs1Data := Mux(readSaved, readVs1, registerFile.io.vs1Data)
-      issueBits.vs2Data := Mux(readSaved, readVs2, registerFile.io.vs2Data)
-      issueBits.vs2OddData := Mux(readSaved, readVs2Odd, registerFile.io.vs2OddData)
-      issueBits.oldVdData := Mux(readSaved, readVd, registerFile.io.oldVdData)
-      issueBits.predicateMask := Mux(readSaved, readMask, registerFile.io.predicateMask)
+      issueBits := operands
     }
   }
 

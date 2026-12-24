@@ -5,7 +5,6 @@ import opengpu.testutil.GpuSim._
 import circt.stage.ChiselStage
 import opengpu.config.GpuConfig
 import org.scalatest.flatspec.AnyFlatSpec
-import java.nio.file.{Files, Path}
 
 class VectorRegisterFileSpec extends AnyFlatSpec {
   behavior of "VectorRegisterFile"
@@ -134,25 +133,14 @@ class VectorRegisterFileSpec extends AnyFlatSpec {
     }
   }
 
-  it should "emit the physical RF as ASAP7 SRAM macro instances" in {
-    val target = Files.createTempDirectory("vrf-macro")
-    try {
-      ChiselStage.emitSystemVerilogFile(
-        new VectorRegisterFile(GpuConfig(lanes = 4, warps = 2), useBlackBox = true),
-        Array("--target-dir", target.toString)
-      )
-      val rtl = Files
-        .list(Path.of(target.toString))
-        .filter(_.toString.endsWith(".sv"))
-        .map(Files.readString(_))
-        .toArray
-        .mkString("\n")
-      val instanceCount = "srambank_64x4x64_6t122".r
-        .findAllMatchIn(rtl)
-        .length
-      assert(instanceCount > 0, "expected ASAP7 SRAM macro instances in physical vector RF RTL")
-    } finally {
-      // Leave the emitted RTL in place for manual inspection on failure.
-    }
+  it should "pack eight warps into 64 wide SRAMs without an extra predicate macro" in {
+    val rtl = ChiselStage.emitSystemVerilog(new VectorRegisterManager(GpuConfig(), useBlackBox = true))
+    // FIRRTL shares the four operand definitions and both bank definitions.
+    def instances(module: String): Int =
+      ("(?m)^ +" + module + """ +\w+ *\(""").r.findAllMatchIn(rtl).length
+    assert(instances("VectorOperandStore") == 4)
+    assert(instances("L2SramArray") == 2)
+    assert(instances("srambank_64x4x64_6t122") == 8)
+    assert(!rtl.contains("srambank_64x4x32_6t122"))
   }
 }

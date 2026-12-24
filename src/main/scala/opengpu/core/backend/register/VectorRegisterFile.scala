@@ -3,7 +3,6 @@ package opengpu.core.backend.register
 import chisel3._
 import chisel3.util._
 import opengpu.config.GpuConfig
-import opengpu.core.memory.{Asap7Sram1Rw256x32, Asap7Sram1Rw256x64}
 
 class VectorRegisterRead(config: GpuConfig) extends Bundle {
   val warpId = UInt(config.warpIdWidth.W)
@@ -25,22 +24,10 @@ class VectorRegisterBankWrite(config: GpuConfig) extends Bundle {
   val data = Vec(config.lanes, UInt(config.xLen.W))
 }
 
-/** One warp-local 32 x VLEN vector register bank with four operand reads, a predicate read and one write.
-  *
-  * The physical bank mirrors one 1RW macro set per read port and broadcasts writes to every copy. Macro reads return on
-  * the following cycle; the register manager retains the request and arbitrates same-warp writes. The manager uses
-  * synchronous behavioral reads with the same write priority. Standalone reference users can retain combinational reads
-  * and bypass.
-  *
-  * `predicateMask` is the architectural v0 mask: the low `lanes` bits of v0's flat data (lane 0's word), matching the
-  * packed layout mask-producing instructions write back. It reads register v0 regardless of the instruction's vs1 field
-  * — for loads/stores that field encodes the scalar base register rs1, not a vector operand.
+/** Reference storage for one warp. The issue pipeline uses synchronous reads with write priority. Standalone users can
+  * instead request combinational reads with forwarding.
   */
-class VectorRegisterBank(
-    config: GpuConfig,
-    useBlackBox: Boolean = false,
-    synchronousReads: Boolean = false
-) extends Module {
+private class VectorRegisterBank(config: GpuConfig, synchronousReads: Boolean) extends Module {
   private val vectorWidth = config.lanes * config.xLen
   val io = IO(new Bundle {
     val vs1 = Input(UInt(5.W))
@@ -60,75 +47,7 @@ class VectorRegisterBank(
     Mux(conflict, io.write.bits.data.asUInt, macroRead)
   }
 
-  if (useBlackBox) {
-    val physicalWidth = if (vectorWidth <= 32) 32 else 64
-    require(
-      vectorWidth % physicalWidth == 0,
-      s"ASAP7 vector RF macro mapping requires a multiple of $physicalWidth bits per register"
-    )
-    val chunks = vectorWidth / physicalWidth
-    val packedWriteData = io.write.bits.data.asUInt
-
-    def macroSet(readAddress: UInt, hasRead: Boolean): Vec[UInt] = {
-      val chunkData = Wire(Vec(chunks, UInt(physicalWidth.W)))
-      val selectedAddress = Mux(io.write.valid, io.write.bits.vd, readAddress).pad(8)
-      for (chunk <- 0 until chunks) {
-        if (physicalWidth == 32) {
-          val memory = Module(new Asap7Sram1Rw256x32)
-          memory.io.clk := clock
-          memory.io.ADDRESS := selectedAddress
-          memory.io.wd := packedWriteData(31, 0)
-          memory.io.banksel := hasRead.B | io.write.valid
-          memory.io.read := hasRead.B & !io.write.valid
-          memory.io.write := io.write.valid
-          chunkData(chunk) := memory.io.dataout
-        } else {
-          val memory = Module(new Asap7Sram1Rw256x64)
-          memory.io.clk := clock
-          memory.io.ADDRESS := selectedAddress
-          memory.io.wd := packedWriteData(64 * chunk + 63, 64 * chunk)
-          memory.io.banksel := hasRead.B | io.write.valid
-          memory.io.read := hasRead.B & !io.write.valid
-          memory.io.write := io.write.valid
-          chunkData(chunk) := memory.io.dataout
-        }
-      }
-      chunkData
-    }
-
-    def readPort(address: UInt, hasRead: Boolean): Vec[UInt] = {
-      val macroRead = macroSet(address, hasRead).asUInt
-      macroRead.asTypeOf(Vec(config.lanes, UInt(config.xLen.W)))
-    }
-
-    io.vs1Data := readPort(io.vs1, true)
-    io.vs2Data := readPort(io.vs2, true)
-    io.vs2OddData := readPort(io.vs2Odd, true)
-    io.oldVdData := readPort(io.vd, true)
-    io.predicateMask := {
-      val selectedAddress = Mux(io.write.valid, io.write.bits.vd, 0.U).pad(8)
-      val chunk0 = if (physicalWidth == 32) {
-        val memory = Module(new Asap7Sram1Rw256x32)
-        memory.io.clk := clock
-        memory.io.ADDRESS := selectedAddress
-        memory.io.wd := io.write.bits.data.asUInt(31, 0)
-        memory.io.banksel := true.B | io.write.valid
-        memory.io.read := true.B & !io.write.valid
-        memory.io.write := io.write.valid
-        memory.io.dataout
-      } else {
-        val memory = Module(new Asap7Sram1Rw256x64)
-        memory.io.clk := clock
-        memory.io.ADDRESS := selectedAddress
-        memory.io.wd := io.write.bits.data.asUInt(63, 0)
-        memory.io.banksel := true.B | io.write.valid
-        memory.io.read := true.B & !io.write.valid
-        memory.io.write := io.write.valid
-        memory.io.dataout
-      }
-      chunk0.pad(vectorWidth)(config.lanes - 1, 0)
-    }
-  } else if (synchronousReads) {
+  if (synchronousReads) {
     val storage = SyncReadMem(32, UInt(vectorWidth.W))
     when(io.write.valid) {
       storage.write(io.write.bits.vd, io.write.bits.data.asUInt)
@@ -171,6 +90,7 @@ class VectorRegisterFile(
 ) extends Module {
   val io = IO(new Bundle {
     val read = Input(new VectorRegisterRead(config))
+    val readEnable = Option.when(useBlackBox && synchronousReads)(Input(Bool()))
     val vs1Data = Output(Vec(config.lanes, UInt(config.xLen.W)))
     val vs2Data = Output(Vec(config.lanes, UInt(config.xLen.W)))
     val vs2OddData = Output(Vec(config.lanes, UInt(config.xLen.W)))
@@ -179,40 +99,71 @@ class VectorRegisterFile(
     val write = Flipped(Valid(new VectorRegisterWrite(config)))
   })
 
-  private val responseWarpId =
-    if (useBlackBox || synchronousReads) RegNext(io.read.warpId) else io.read.warpId
-  private val readWarpValid = responseWarpId < config.warps.U
   private val writeWarpValid = io.write.bits.warpId < config.warps.U
-  private val zeroVector =
-    0.U.asTypeOf(Vec(config.lanes, UInt(config.xLen.W)))
+  private val zeroVector = 0.U.asTypeOf(Vec(config.lanes, UInt(config.xLen.W)))
 
-  private val banks = Seq.tabulate(config.warps) { warp =>
-    val bank = Module(new VectorRegisterBank(config, useBlackBox, synchronousReads))
-    bank.io.vs1 := io.read.vs1
-    bank.io.vs2 := io.read.vs2
-    bank.io.vs2Odd := io.read.vs2Odd
-    bank.io.vd := io.read.vd
-    bank.io.write.valid :=
-      io.write.valid && writeWarpValid && io.write.bits.warpId === warp.U
-    bank.io.write.bits.vd := io.write.bits.vd
-    bank.io.write.bits.data := io.write.bits.data
-    bank
+  if (useBlackBox) {
+    val write = io.write.valid && writeWarpValid
+    val valid = io.read.warpId < config.warps.U
+    val requested = io.readEnable.getOrElse(true.B)
+    val read = requested && valid && !(write && io.read.warpId === io.write.bits.warpId)
+    val responseValid = RegEnable(valid, requested)
+    val addressWidth = log2Ceil(config.warps * 32)
+    def address(warp: UInt, register: UInt): UInt = Cat(warp, register)(addressWidth - 1, 0)
+
+    def readPort(register: UInt): Vec[UInt] = {
+      val port = Module(new VectorOperandStore(config))
+      port.io.read := read
+      port.io.readAddress := address(io.read.warpId, register)
+      port.io.write := write
+      port.io.writeAddress := address(io.write.bits.warpId, io.write.bits.vd)
+      port.io.writeData := io.write.bits.data.asUInt
+      Mux(responseValid, port.io.readData.asTypeOf(zeroVector), zeroVector)
+    }
+
+    io.vs1Data := readPort(io.read.vs1)
+    io.vs2Data := readPort(io.read.vs2)
+    io.vs2OddData := readPort(io.read.vs2Odd)
+    io.oldVdData := readPort(io.read.vd)
+
+    // v0 is writable. Only the low lane-count bits are needed by the predicate port.
+    val masks = Reg(Vec(config.warps, UInt(config.lanes.W)))
+    def mask(warp: UInt): UInt = if (config.warps == 1) masks(0) else masks(warp)
+    when(write && io.write.bits.vd === 0.U) {
+      mask(io.write.bits.warpId) := io.write.bits.data.asUInt(config.lanes - 1, 0)
+    }
+    io.predicateMask := Mux(responseValid, RegEnable(mask(io.read.warpId), read), 0.U)
+  } else {
+    val responseWarpId = if (synchronousReads) RegNext(io.read.warpId) else io.read.warpId
+    val readWarpValid = responseWarpId < config.warps.U
+    val banks = Seq.tabulate(config.warps) { warp =>
+      val bank = Module(new VectorRegisterBank(config, synchronousReads))
+      bank.io.vs1 := io.read.vs1
+      bank.io.vs2 := io.read.vs2
+      bank.io.vs2Odd := io.read.vs2Odd
+      bank.io.vd := io.read.vd
+      bank.io.write.valid :=
+        io.write.valid && writeWarpValid && io.write.bits.warpId === warp.U
+      bank.io.write.bits.vd := io.write.bits.vd
+      bank.io.write.bits.data := io.write.bits.data
+      bank
+    }
+
+    def select(values: Seq[Vec[UInt]]): Vec[UInt] = {
+      val byWarp = VecInit(values)
+      val selected =
+        if (config.warps == 1) byWarp(0) else byWarp(responseWarpId)
+      Mux(readWarpValid, selected.asUInt, zeroVector.asUInt)
+        .asTypeOf(Vec(config.lanes, UInt(config.xLen.W)))
+    }
+
+    io.vs1Data := select(banks.map(_.io.vs1Data))
+    io.vs2Data := select(banks.map(_.io.vs2Data))
+    io.vs2OddData := select(banks.map(_.io.vs2OddData))
+    io.oldVdData := select(banks.map(_.io.oldVdData))
+    val masksByWarp = VecInit(banks.map(_.io.predicateMask))
+    val selectedMask =
+      if (config.warps == 1) masksByWarp(0) else masksByWarp(responseWarpId)
+    io.predicateMask := Mux(readWarpValid, selectedMask, 0.U)
   }
-
-  private def select(values: Seq[Vec[UInt]]): Vec[UInt] = {
-    val byWarp = VecInit(values)
-    val selected =
-      if (config.warps == 1) byWarp(0) else byWarp(responseWarpId)
-    Mux(readWarpValid, selected.asUInt, zeroVector.asUInt)
-      .asTypeOf(Vec(config.lanes, UInt(config.xLen.W)))
-  }
-
-  io.vs1Data := select(banks.map(_.io.vs1Data))
-  io.vs2Data := select(banks.map(_.io.vs2Data))
-  io.vs2OddData := select(banks.map(_.io.vs2OddData))
-  io.oldVdData := select(banks.map(_.io.oldVdData))
-  private val masksByWarp = VecInit(banks.map(_.io.predicateMask))
-  private val selectedMask =
-    if (config.warps == 1) masksByWarp(0) else masksByWarp(responseWarpId)
-  io.predicateMask := Mux(readWarpValid, selectedMask, 0.U)
 }
