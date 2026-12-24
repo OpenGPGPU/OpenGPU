@@ -24,7 +24,7 @@ from verify_yosys_checkpoint import check_inputs, sha, verify_image, verify_macr
 IMAGE = 'sha256:427af679a54eb477b4c2439207f7a700496eeec6fda05a1fd963e066bb11feab'
 CLOCK = 'io_s_axi_aclk'
 MODELS = 'NativeFourEngineSramModels.sv'
-MACROS = {'srambank_64x4x32_6t122': 824, 'srambank_64x4x64_6t122': 1006}
+MACROS = {'srambank_64x4x32_6t122': 824, 'srambank_64x4x64_6t122': 606}
 
 
 def require(condition, message):

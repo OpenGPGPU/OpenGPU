@@ -3,21 +3,24 @@
 ## Two-CU GSS7/GJP6 SRAM footprint and power model
 
 The joint resource-bounds host has two CUs, eight warps per CU and 16 lanes.
-The source hierarchy and the elaborated Yosys hierarchy agree on the counts
-below. The pinned ASAP7 SRAM library (`9f5af093`) derives Liberty area from
+The counts below come from traversing the complete emitted RTL hierarchy.
+The pinned ASAP7 SRAM library (`9f5af093`) derives Liberty area from
 LEF dimensions. The totals include replicas and unused rows. They exclude
 logic, routing and placement margins. Mapped retention requires the ODB check.
 
 | SRAM | Instances | LEF size (µm) | Capacity (KiB) | Area (mm²) |
 |---|---:|---:|---:|---:|
 | 256×32 | 824 | 9.612 × 43.20 | 824 | 0.34216 |
-| 256×64 | 1,006 | 9.612 × 77.76 | 2,012 | 0.75191 |
-| Total | 1,830 | | 2,836 | 1.09407 |
+| 256×64 | 606 | 9.612 × 77.76 | 1,212 | 0.45294 |
+| Total | 1,430 | | 2,036 | 0.79510 |
 
-The vector register files use 528 wide macros (0.39464 mm², 36.1%).
-Their 32 KiB of logical registers occupy 1,056 KiB. Each warp uses 32 of
-256 rows, four copies of eight 64-bit slices and one predicate copy.
-In a cycle without writes all eight warp banks read before output selection.
+Packing eight warps per 256-row page reduces the vector register files from
+528 to 128 wide macros (0.39464 to 0.09567 mm²). They hold 32 KiB of logical
+registers in 256 KiB and account for 12.0% of the new SRAM area. The whole
+host saves 0.29897 mm² of macros (27.3% of the former 1.09407 mm²).
+Each of four operand copies has two banks. A read uses the bank holding the
+latest value and a concurrent write goes to the other bank. Only launched
+reads select SRAMs. A 16-bit v0 shadow per warp supplies the predicate.
 The shared shader payload store uses 512 narrow macros (0.21260 mm²).
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
@@ -26,6 +29,52 @@ leaves outputs unloaded and clocks both macros. At 1 GHz each reports
 all three results halve. Both Liberty clock tables distinguish only the write
 state and declare zero leakage. These values cannot establish workload
 power, leakage or the benefit of disabling unselected reads.
+
+### Vector register manager mapping
+
+One CU's `VectorRegisterManager` was extracted from each two-CU host.
+Both used hierarchy-preserving Yosys and OpenROAD synthesis STA at ASAP7
+TC/SLVT with a 1,000 ps clock and 250 ps I/O delays. OpenDB macro counts
+and constraint coverage passed. The area includes macros and standard cells.
+
+| Mapping | 256×64 | Area (µm²) | Core setup (ps) | I/O setup (ps) |
+|---|---:|---:|---:|---:|
+| Per warp (`20ac00131`) | 264 | 202,300.93 | +429.915 | +206.950 |
+| Packed | 64 | 50,695.05 | +208.037 | +203.215 |
+
+Area falls 74.9% with less core setup margin. These block results exclude
+placement and routing and leave whole-host timing open.
+
+To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
+scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
+For the historical model substitute `VectorRegisterBank.sv` for the two
+packed-only files and set the expected count to 264.
+
+```sh
+export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
+mkdir -p "$R/manager"
+cp "$DUT/rtl"/VectorRegister{Manager,Scoreboard,File}.sv "$R/manager/"
+cp "$DUT/rtl"/{VectorOperandStore,L2SramArray_32}.sv "$R/manager/"
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_ppa.py "$R/manager" VectorRegisterManager \
+  --clock clock --io-delay .25 --period-ps 1000 --synthesis-engine yosys --yosys-preserve-hierarchy \
+  --expected-sram-macro srambank_64x4x64_6t122=64 --output "$R/mapped"
+```
+
+The selectors retain their state on warm reset just like the data. A
+four-state simulator must give them concrete cold values. An X in a never
+written row could otherwise propagate to another warp's first write. Check
+all-zero, all-one and random cold states on the packed model with Icarus.
+
+```sh
+for seed in '-DRANDOM=0' '-DRANDOM=-1' '-DRANDOM=$random'; do
+  iverilog -g2012 -DRANDOMIZE_REG_INIT -DRANDOMIZE_DELAY=0 "$seed" \
+    -s vector_operand_store_tb -o "$R/cold.vvp" timing/tests/vector_operand_store_tb.sv \
+    "$R/manager"/{VectorOperandStore,L2SramArray_32}.sv "$DUT/rtl/NativeFourEngineSramModels.sv"
+  vvp "$R/cold.vvp"
+done
+```
+
+### Whole-host checks
 
 Use a matching joint model in `$DUT` and an unused path under `.artifacts/`
 for `$PPA_RUN`. The input check and macro diagnostic run independently of

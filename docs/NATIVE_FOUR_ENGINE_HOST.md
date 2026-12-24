@@ -23,7 +23,9 @@ shared by color views and depth, rather than 32 KiB for every color attachment.
 
 ## SRAM capacity
 
-The current source at `5696e97` was elaborated successfully for both viewport
+The four-CU figures in this section describe the historical mapping at
+`5696e97`. See [two-CU SRAM sizing](PHYSICAL_TIMING_RESULTS.md) for the
+packed vector register file. The historical host was elaborated for both viewport
 profiles. Each emitted 1,439 SystemVerilog files with the capacities above
 unchanged. Both viewport profiles instantiate the following characterized SRAM macros
 before synthesis pruning. These disjoint totals include physical replicas and
