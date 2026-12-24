@@ -3,7 +3,9 @@ from io import StringIO
 import unittest
 
 from check_tile import check_report, verify_core, verify_tile
-from layout import build_cell, terminate, tile, rect, box, M2, M3, V2, FIN, ACTIVE
+from column_io import attach_columns
+from layout import (ACTIVE, FIN, M1, M2, M3, SRAMVT, V0, V1, V2,
+                    box, build_cell, rect, terminate, tile)
 
 
 class Bitcell(unittest.TestCase):
@@ -81,6 +83,66 @@ class Bitcell(unittest.TestCase):
             check_report(StringIO(report.replace(rules, '')), 'a')
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             check_report(StringIO(report), 'b')
+
+
+class Columns(unittest.TestCase):
+    def setUp(self):
+        self.block = attach_columns(terminate(tile(build_cell(), 4, 4), 4, 4), 4)
+        cells = {c.name: c for c in self.block.dependencies(True)}
+        self.read = cells['gpu_vrf8t_read']
+        self.write = cells['gpu_vrf8t_write']
+
+    def verify(self):
+        return verify_tile(self.block, tapped=True, columns=True)
+
+    def test_mirrored_columns(self):
+        self.assertEqual(self.verify(), 216)
+
+    def test_read_bitline_open(self):
+        via, = [p for p in self.read.polygons if p.layer == V2 and box(p)[:2] == (153, 387)]
+        self.read.remove(via)
+        with self.assertRaisesRegex(ValueError, 'Unconnected terminal'):
+            self.verify()
+
+    def test_precharge_gate_open(self):
+        via, = [p for p in self.read.polygons if p.layer == V0 and box(p)[:2] == (207, 36)]
+        self.read.remove(via)
+        with self.assertRaisesRegex(ValueError, 'Unconnected terminal'):
+            self.verify()
+
+    def test_shorted_enable(self):
+        self.write.add(rect(M3, 286, 270, 325, 292))
+        with self.assertRaisesRegex(ValueError, 'Short'):
+            self.verify()
+
+    def test_broken_series_node(self):
+        via, = [p for p in self.write.polygons if p.layer == V1 and box(p)[:2] == (207, 306)]
+        self.write.remove(via)
+        with self.assertRaisesRegex(ValueError, 'Unconnected terminal'):
+            self.verify()
+
+    def test_swapped_write_labels(self):
+        a, b = [label for label in self.block.labels if label.text in ('DIN[0]', 'DINB[0]')]
+        a.text, b.text = b.text, a.text
+        with self.assertRaisesRegex(ValueError, 'Wrong physical pin'):
+            self.verify()
+
+    def test_swapped_write_drains(self):
+        # Keep every pin intact and move the six drain contacts onto the
+        # opposite write bitlines. The result has no opens or shorts.
+        self.write.add(rect(M2, 0, 74.5, 610, 92.5))
+        for via in self.write.polygons:
+            x, y, _, _ = box(via)
+            if via.layer == V1 and y in (74.5, 177.5):
+                via.translate(0, 0.103 if y == 74.5 else -0.103)
+                self.write.add(rect(M1, x, 74.5, x + 18, 195.5))
+        with self.assertRaisesRegex(ValueError, 'Device mismatch'):
+            self.verify()
+
+    def test_wrong_threshold(self):
+        self.read.add(rect(SRAMVT, 54, 54, 108, 216))
+        with self.assertRaisesRegex(ValueError, 'Wrong threshold'):
+            self.verify()
 
 
 if __name__ == '__main__':

@@ -32,9 +32,13 @@ from 256 KiB. The 16-bit predicate shadow stays outside the array.
 The generator reads the pinned OpenROAD 6T122 write cell, extends it for
 the two three-fin read transistors and reflects the result in both axes.
 It adds well and substrate contacts, supply straps and end strips.
-The 192 indexed bitline pins reach the left (read) and right (write)
-edges on M2. The 128 indexed wordline pins reach the top (read) and
-bottom (write) edges on M3. The checker traces each pin to its row or bit.
+The default block exposes the 192 bitlines on M2. With `--columns`,
+each read bitline terminates in an eight-fin precharge device and a sense
+inverter on the left. The right edge drives each differential pair with
+`WBL = NAND(DINB, WE)` and `WBLB = NAND(DIN, WE)`. These circuits fit the
+432 nm bit pitch. They expose 64 sense outputs and 128 data inputs on M2,
+with shared EVAL and WE on M3. The 128 wordlines still reach the top
+(read) and bottom (write) on M3.
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
 
@@ -42,16 +46,22 @@ Redistributions of derived layouts must retain the applicable
 |---|---:|
 | 16,384 sites at 108 × 432 nm | 764.412 |
 | Four 7.236 × 27.756 µm subarray boundaries with taps | 803.370 |
+| Four 8.316 × 27.756 µm boundaries including taps and column circuits | 923.276 |
 | Two incumbent 256 × 64 LEF macros | 1,494.858 |
-| Remaining area to break even | 691.489 |
+| Remaining area to break even after column circuits | 571.583 |
 
-The budget must also cover peripheral layout, routing, spacing and any
-overhang beyond the drawn boundaries. No complete macro area is claimed.
-On the serialized 64 × 64 GDS the connectivity checker matches 32,768
-transistors, including type, fin count, gate net and unordered source/drain
-nets. It checks all sites, 128 wordlines, four supply straps, 448 horizontal
-tracks and supply contacts. The pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
-reported zero markers across 258 categories on the subarray. Its default
+The remaining budget must cover row decoding and drive, registers,
+control, output collection, routing, spacing and any overhang beyond the
+drawn boundaries. No complete macro area is claimed.
+
+On each serialized 64 × 64 GDS the checker traces the indexed pins,
+128 wordlines, four supply straps, 448 horizontal tracks and supply
+contacts. It compares transistor type, fin count, gate and unordered
+source/drain nets with `cells.sp`. It matches 32,768 cell channels and,
+with columns, 1,408 additional channels. Each precharge device uses
+four parallel fingers and each write NAND transistor uses two. The
+pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
+reported zero markers across 258 categories on both versions. Its default
 off-grid check is disabled. These checks leave foundry DRC, LVS and
 parasitic extraction open.
 
@@ -173,6 +183,7 @@ python3 -m venv "$R/env"
 deck=ef77f080381cab3993428492a3dcb41044c3f518
 curl -fsSL "https://raw.githubusercontent.com/laurentc2/ASAP7_for_KLayout/$deck/drc/drc_ASAP7.lydrc" -o "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/check_tile.py" --drc "$R/ref.lydrc"
+"$R/env/bin/python" -B "$M/check_tile.py" --columns --drc "$R/ref.lydrc"
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
