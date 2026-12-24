@@ -19,6 +19,7 @@ from joint_emitted_components import ports
 
 COARSE = ('proc; check; flatten; opt_expr; opt_clean; check; '
           'opt -nodffe -nosdff; fsm; opt')
+FULL_COARSE = 'synth -noshare -flatten -noabc -run :fine'
 YOSYS = '/OpenROAD-flow-scripts/tools/install/yosys/bin/yosys'
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*\Z')
 
@@ -86,11 +87,17 @@ def equivalence_commands():
             'equiv_simple; equiv_induct -seq 4; equiv_status -assert')
 
 
-def scoped_equivalence_commands(*, different_rtl=False):
+def scoped_equivalence_commands(*, different_rtl=False, module_ports=None):
     # Keep the hierarchy for the timed runs. Remove the markers on both
     # results and expand the complete designs before comparing their logic.
-    prepare = ('setattr -mod -unset keep_hierarchy; flatten; memory_map; '
-               'opt_clean; check -assert; ')
+    # An internal name reused by a different implementation can force an
+    # incorrect correspondence. Preserve all ports and the logic behind them.
+    prepare = 'setattr -mod -unset keep_hierarchy; '
+    if module_ports is not None:
+        if not different_rtl or not IDENT.fullmatch(module_ports):
+            raise ValueError('Expected one exact module name for RTL comparison')
+        prepare += f'select -assert-any {module_ports}; rename -hide {module_ports}/w:*; '
+    prepare += 'flatten; memory_map; opt_clean; check -assert; '
     left, right = ('reference', 'candidate') if different_rtl else ('ordinary', 'scoped')
     # A vector enabled FF with synchronous reset can also be emitted as
     # separate bits with constant data folded into their reset muxes.
@@ -110,6 +117,17 @@ def post_fsm_rounds(log):
     if not rounds:
         raise RuntimeError('Missing post-FSM optimization')
     return rounds
+
+
+def coarse_rounds(log):
+    """Count each global OPT separately, excluding earlier passes and memory lowering."""
+    parts = re.split(r'Executing (FSM|WREDUCE|ALUMACC|MEMORY) pass', log)
+    if parts[1::2] != ['FSM', 'WREDUCE', 'ALUMACC', 'MEMORY']:
+        raise RuntimeError('Unexpected coarse synthesis pass order')
+    counts = [part.count('Executing OPT_DFF pass') for part in (parts[2], parts[6])]
+    if not all(counts):
+        raise RuntimeError('Missing coarse optimization')
+    return dict(post_fsm_rounds=counts[0], post_alumacc_rounds=counts[1])
 
 
 def proven_points(log):
@@ -189,7 +207,8 @@ def compare(rtl, top, image, temporary_root, timeout, *, pre_opt=None):
             raise RuntimeError('Input RTL or assertion layers changed during comparison')
 
 
-def compare_rtl(reference, candidate, top, image, temporary_root, timeout):
+def compare_rtl(reference, candidate, top, image, temporary_root, timeout, *,
+                full_coarse=False, module_ports=None):
     """Measure identical passes on two complete, independently emitted hierarchies."""
     if not IDENT.fullmatch(top):
         raise ValueError('Invalid module identifier')
@@ -200,10 +219,18 @@ def compare_rtl(reference, candidate, top, image, temporary_root, timeout):
     try:
         if not __debug__:
             raise RuntimeError('Port validation requires Python assertions')
-        interfaces = [ports(root / (top + '.sv')) for root in roots.values()]
-        if (interfaces[0] != interfaces[1] or
-                not any(direction == 'output' for direction, _ in interfaces[0].values())):
-            raise ValueError('Expected matching top ports and at least one output')
+        designs = {name: component_closure(root, top) for name, root in roots.items()}
+        boundaries = {top}
+        if module_ports is not None:
+            if not IDENT.fullmatch(module_ports) or any(module_ports not in modules for modules, _ in designs.values()):
+                raise ValueError('Select an exact module name reachable in both components')
+            boundaries.add(module_ports)
+        for module in sorted(boundaries):
+            interfaces = [ports(root / (module + '.sv')) for root in roots.values()]
+            if (interfaces[0] != interfaces[1] or
+                    not any(direction == 'output' for direction, _ in interfaces[0].values())):
+                label = 'top' if module == top else module
+                raise ValueError(f'Expected matching {label} ports and at least one output')
         image_id = pin_image(image)
         temporary_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='opt-', dir=temporary_root) as name:
@@ -212,19 +239,21 @@ def compare_rtl(reference, candidate, top, image, temporary_root, timeout):
             (work / 'home').mkdir()
             results = {}
             for variant, rtl in roots.items():
-                modules, closure = component_closure(rtl, top)
+                modules, closure = designs[variant]
                 sources = ' '.join(f'/src/{module}.sv' for module in sorted(modules))
+                passes = FULL_COARSE if full_coarse else COARSE
                 commands = (f'read_verilog -sv -DSYNTHESIS {sources}; hierarchy -check -top {top}; '
-                            f'setattr -mod -set keep_hierarchy 1; {COARSE}; check -assert; '
+                            f'setattr -mod -set keep_hierarchy 1; {passes}; check -assert; '
                             f'write_rtlil /work/{variant}.il')
                 seconds, log = run_yosys(image_id, rtl, work, commands, timeout)
+                rounds = coarse_rounds(log) if full_coarse else dict(post_fsm_rounds=post_fsm_rounds(log))
                 results[variant] = dict(definitions=len(modules), physical_instances=sum(closure.values()),
-                                        post_fsm_rounds=post_fsm_rounds(log), seconds=seconds)
-            commands = scoped_equivalence_commands(different_rtl=True)
+                                        **rounds, seconds=seconds)
+            commands = scoped_equivalence_commands(different_rtl=True, module_ports=module_ports)
             _, proof = run_yosys(image_id, roots['candidate'], work, commands, timeout)
             if 'Equivalence successfully proven!' not in proof:
                 raise RuntimeError('Missing successful equivalence receipt')
-            return dict(top=top, image_id=image_id, **results, equivalent=True,
+            return dict(top=top, image_id=image_id, **results, equivalent=True, module_ports=module_ports,
                         equivalence_points=proven_points(proof), mappedTiming=False, wholeHostQualified=False)
     finally:
         if any(snapshot(root) != before[name] for name, root in roots.items()):
@@ -239,14 +268,21 @@ def main():
     mode.add_argument('--reference-rtl', type=Path,
                       help='compare the supplied RTL with this reference using the same coarse passes')
     mode.add_argument('--pre-opt', help='compare optimizing one reachable module before the full coarse passes')
+    parser.add_argument('--full-coarse', action='store_true',
+                        help='compare both emissions through the end of coarse synthesis')
+    parser.add_argument('--module-ports', metavar='MODULE',
+                        help='match this module at its ports without matching its private wire names')
     parser.add_argument('--image', required=True)
     parser.add_argument('--timeout', type=int, default=120)
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error('timeout must be positive')
+    if (args.full_coarse or args.module_ports is not None) and args.reference_rtl is None:
+        parser.error('--full-coarse and --module-ports require --reference-rtl')
     for top in args.top:
         options = (top, args.image, gpu_temporary_root(), args.timeout)
-        result = (compare_rtl(args.reference_rtl, args.rtl, *options) if args.reference_rtl is not None
+        result = (compare_rtl(args.reference_rtl, args.rtl, *options, full_coarse=args.full_coarse,
+                              module_ports=args.module_ports) if args.reference_rtl is not None
                   else compare(args.rtl, *options, pre_opt=args.pre_opt))
         print(json.dumps(result), flush=True)
 
