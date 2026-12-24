@@ -78,8 +78,9 @@ Xs m clk clkb q vp vn latch
 .subckt column din dinb we evaluate wbl wblb rbl sense vp vn
 Xw dinb we wbl vp vn nand2 f=6
 Xwb din we wblb vp vn nand2 f=6
-Npre rbl evaluate vp vp pmos_rvt l=21n nfin=8
-Xsense rbl sense vp vn inv
+Npre rbl evaluate vp vp pmos_rvt l=21n nfin=6
+Nsp sense rbl vp vp pmos_rvt l=21n nfin=9
+Nsn sense rbl vn vn nmos_rvt l=21n nfin=2
 .ends column
 
 * Unselected banks have sense=0. Capture only after the selected bank settles.

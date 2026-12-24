@@ -3,7 +3,7 @@ from collections import Counter
 import unittest
 
 from probe import (address_deck, address_measures, check, deck, inventory, measures, OPS,
-                   phase_levels, phase_standby, phase_standby_deck, read_measurements,
+                   idle_deck, idle_levels, idle_power, read_measurements,
                    standby, standby_deck, TRANSITIONS)
 from vrf_array import array, phases, ports
 
@@ -99,34 +99,52 @@ class Netlist(unittest.TestCase):
         self.assertEqual(generated[-1].split()[1:3], ['t1', 't34'])
         self.assertEqual(old[-2].split()[1:3], ['t32', 't46'])
         self.assertEqual(old[-1].split()[1:3], ['t5', 't36'])
-        for reference, gates in [(True, old), (False, generated)]:
-            netlist = list(deck('* test', 'TT', 4, reference_phases=reference))
-            self.assertEqual(netlist[netlist.index(gates[0]):][:len(gates)], gates)
+        netlist = list(deck('* test', 'TT', 4))
+        self.assertEqual(netlist[netlist.index(generated[0]):][:len(generated)], generated)
 
 
 class Measurements(unittest.TestCase):
-    def test_phase_standby(self):
-        source = list(phase_standby_deck('* test', 'TT'))
-        self.assertFalse(any(line.startswith(('.ic', '.nodeset')) for line in source))
-        self.assertEqual(sum(' delay_inv f=' in line for line in source), 52)
-        samples = {'i(vreference)': -1e-9, 'i(vmacro)': -2e-9}
-        for tag in ('reference', 'macro'):
-            self.assertIn(f'X{tag} 0 0 0 {tag} {tag} 0 {tag}', source)
-            samples.update({node: value * .7 for node, value in phase_levels(tag)})
-        self.assertEqual(len(samples), 114)
-        self.assertEqual([s.split()[1] for s in source if s.startswith('print ')], [
-            node for tag in ('reference', 'macro')
-            for node in [f'i(v{tag})', *(key for key, _ in phase_levels(tag))]])
+    def test_idle_power(self):
+        for target, states in [('phases', [None]), ('column', [0, 1])]:
+            with self.subTest(target=target):
+                self.verify_idle(target, states)
 
-        def result(data):
-            return phase_standby('\n'.join(f'{k} = {v}' for k, v in data.items()), 'TT')
+    def verify_idle(self, target, states):
+        source = list(idle_deck('* test', 'TT', target))
+        self.assertFalse(any(line.startswith('.ic') for line in source))
+        columns = 4 if target == 'column' else 0
+        self.assertEqual(sum(line.startswith('.nodeset') for line in source), columns * 65)
+        self.assertEqual(sum(line.endswith(' vrf8t') for line in source), columns * 64)
+        self.assertEqual(sum(' delay_inv f=' in line for line in source), 0 if columns else 52)
+        samples = {}
+        for version, current in [('reference', -1e-9), ('macro', -2e-9)]:
+            for data in states:
+                if data is None:
+                    tag = version
+                    self.assertIn(f'X{tag} 0 0 0 {tag} {tag} 0 {tag}', source)
+                else:
+                    tag = f'{version}{data}'
+                    kind = 'old_column' if version == 'reference' else 'column'
+                    self.assertIn(f'X{tag} 0 {tag} 0 0 wbl{tag} wblb{tag} rbl{tag} sense{tag} {tag} 0 {kind}', source)
+                samples[f'i(v{tag})'] = current
+                samples.update({node: value * .7 for node, value in idle_levels(tag, data)})
+        self.assertEqual(len(samples), 4 * (1 + 4 + 2 * 64) if columns else 114)
+        self.assertEqual([s.split()[1] for s in source if s.startswith('print ')], list(samples))
 
-        self.assertIn('change +0.700', result(samples))
-        for name, bad in [('v(xmacro.t53)', 0), ('v(xreference.fire)', .7),
-                          ('i(vmacro)', 0), ('v(xmacro.t2)', 'NaN')]:
+        def result(values):
+            return idle_power('\n'.join(f'{k} = {v}' for k, v in values.items()), 'TT', target)
+
+        self.assertEqual(result(samples).count('+0.7000'), len(states))
+        if columns:
+            faults = [('v(qbmacro1_63)', .7), ('v(qreference0_0)', .7),
+                      ('v(rblmacro0)', 0), ('v(sensemacro1)', .7), ('i(vmacro1)', 1e-9)]
+        else:
+            faults = [('v(xmacro.t53)', 0), ('v(xreference.fire)', .7),
+                      ('i(vmacro)', 0), ('v(xmacro.t2)', 'NaN')]
+        for name, bad in faults:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 result({**samples, name: bad})
-        del samples['i(vreference)']
+        del samples['i(vreference0)' if columns else 'i(vreference)']
         with self.assertRaisesRegex(ValueError, 'idle current'):
             result(samples)
 
@@ -209,7 +227,8 @@ class Measurements(unittest.TestCase):
         log = output(values)
         summary = check(log, 'TT')
         self.assertIn('Earliest wordline 300.0 ps, wordline falls 720.0..720.0 ps', summary)
-        self.assertIn('Discharged RBL max 0.0 mV, capture min 700.0 mV, precharged RBL min 700.0 mV', summary)
+        self.assertIn('Discharged RBL max 0.0 mV, high sense min 700.0 mV, '
+                      'capture min 700.0 mV, precharged RBL min 700.0 mV', summary)
         for extra in ['Warning: bad model', 'run simulation(s) aborted', 'm1_out = 0.7',
                       'munknown = 0', 'unrecognized parameter', 'Error: failed measurement']:
             with self.subTest(extra=extra), self.assertRaises(ValueError):

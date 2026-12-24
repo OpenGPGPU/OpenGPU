@@ -22,7 +22,10 @@ def expand(parts, pins, fingers=1, parameter=0):
     if (length != 'l=21n' or model not in ('pmos_rvt', 'nmos_rvt')
             or bulk != ('vp' if model == 'pmos_rvt' else 'vn')):
         raise ValueError('Unexpected peripheral device')
-    fins = {'nfin={f}': parameter, 'nfin={2*f}': 2 * parameter, 'nfin=8': 8, 'nfin=3': 3}[count]
+    if count.startswith('nfin=') and count[5:].isdigit():
+        fins = int(count[5:])
+    else:
+        fins = {'nfin={f}': parameter, 'nfin={2*f}': 2 * parameter}[count]
     if not fins or fins % fingers:
         raise ValueError('Invalid finger count')
     for _ in range(fingers):
@@ -34,15 +37,16 @@ def column_devices():
     header, instances = subcircuit('column')
     signals = 'din dinb we eval wbl wblb rbl sense vdd vss'.split()
     ports = dict(zip(header, signals, strict=True))
+    read_fingers = {'Npre': 2, 'Nsp': 3, 'Nsn': 1}
     for device in instances:
-        if device[0] == 'Npre':
-            for spec in expand(device, ports, 4):
+        if device[0] in read_fingers:
+            for spec in expand(device, ports, read_fingers[device[0]]):
                 yield -1, *spec
             continue
         name, *nodes = device
         override = int(nodes.pop()[2:]) if nodes[-1].startswith('f=') else None
         kind = nodes.pop()
-        if kind not in ('inv', 'nand2'):
+        if kind != 'nand2':
             raise ValueError(f'Unexpected column element {kind}')
         inputs, transistors = subcircuit(kind)
         pins = dict(zip(inputs[:-2], (ports[n] for n in nodes), strict=True))
@@ -50,10 +54,9 @@ def column_devices():
             raise ValueError('Wrong column supplies')
         pins['mid'] = name + '_mid'
         parameter = int(inputs[-1][2:]) if override is None else override
-        side, fingers = (-2, 2) if kind == 'nand2' else (-1, 1)
         for transistor in transistors:
-            for spec in expand(transistor, pins, fingers, parameter):
-                yield side, *spec
+            for spec in expand(transistor, pins, 2, parameter):
+                yield -2, *spec
 
 
 def word_devices(size):

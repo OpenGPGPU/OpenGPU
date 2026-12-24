@@ -28,7 +28,7 @@ def phases(*, reference=False):
             yield f'Xt{i} t{i-1} t{i} vctrl vss delay_inv f={fins}'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
     if reference:
-        # Original unloaded schematic for the bank-only comparison.
+        # Original RVT generator for the isolated idle-current comparison.
         yield 'Xfire t32 t46 fire vctrl vss and2 f=40 front=5'
         yield 'Xsample t5 t36 sample vctrl vss and2 f=8 front=3'
     else:
@@ -84,11 +84,11 @@ def cells():
     return Path(__file__).with_name('cells.sp').read_text().rstrip()
 
 
-def array(*, slice_view=False, reference_phases=False):
+def array(*, slice_view=False):
     width = 1 if slice_view else BITS
     yield cells()
     yield '.subckt vrf256x64 ' + ' '.join(ports(width))
-    yield from phases(reference=reference_phases)
+    yield from phases()
     yield CLOCK_DRIVER
     yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
     yield 'Xcapb cap capb vctrl vss inv f=24'

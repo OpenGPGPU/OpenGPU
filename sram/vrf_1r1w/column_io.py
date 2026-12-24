@@ -46,32 +46,33 @@ def reach(cell, x, local, track):
 def read_column():
     cell = column_base('gpu_vrf8t_read', READ_WIDTH, 216)
 
-    # The first gate implements the sense inverter. The adjacent four
-    # gates fold the eight-fin precharge PMOS into parallel two-fin fingers.
-    diffusion(cell, 54, 324, 94.5, 2)
+    # Three PMOS fingers charge the long sense bus. Two precharge RBL.
+    # The single NMOS sense device discharges the bus during precharge.
+    diffusion(cell, 54, 324, 94.5, 3)
     diffusion(cell, 54, 108, 283.5, 2)
 
     # The inverter drains connect on M1. Sense leaves on the left.
     reach(cell, 54, 108, 270)
     via(cell, V0, 54, 315)
-    cell.add(rect(M1, 45, 270, 63, 324), rect(M2, 0, 261, 70, 279))
+    reach(cell, 162, 108, 270)
+    cell.add(rect(M1, 45, 270, 63, 324), rect(M2, 0, 261, 180, 279))
     for x in (108, 216, 324):
         reach(cell, x, 135, 135)
     reach(cell, 108, 315, 360)
     for rail in (135, 360):
         cell.add(rect(M2, 90, rail - 9, READ_WIDTH, rail + 9))
 
-    # Read bitline to both precharge drains and the inverter input.
-    cell.add(rect(LIG, 69, 216, 108, 234), rect(M2, 90, 216, 286, 234),
+    # The two precharge fingers share a drain. The M3 crossing at
+    # x=162 has no via to the M2 sense bus.
+    cell.add(rect(LIG, 69, 216, 201, 234), rect(M2, 90, 216, 286, 234),
              rect(M3, 153, 210, 171, 411), rect(M2, 146, 387, READ_WIDTH, 405))
     reach(cell, 99, 225, 225)
-    for x in (162, 270):
-        reach(cell, x, 108, 225)
+    reach(cell, 270, 108, 225)
     for y in (225, 396):
         via(cell, V2, 162, y)
     # A shared bank select holds the precharge devices off during evaluation.
-    cell.add(rect(LIG, 124, 36, 308, 54), rect(M2, 192, 36, 240, 54))
-    reach(cell, 216, 45, 45)
+    cell.add(rect(LIG, 232, 36, 308, 54), rect(M2, 192, 36, 288, 54))
+    reach(cell, 270, 45, 45)
     via(cell, V2, 216, 45)
     return cell
 

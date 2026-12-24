@@ -39,8 +39,11 @@ The generator reads the pinned OpenROAD 6T122 write cell, extends it for
 the two three-fin read transistors and reflects the result in both axes.
 It adds well and substrate contacts, supply straps and end strips.
 The default block exposes the 192 bitlines on M2. With `--columns`,
-each read bitline terminates in an eight-fin precharge device and a sense
-inverter on the left. The right edge drives each differential pair with
+each read bitline terminates in a six-fin precharge PMOS and a sense
+inverter on the left. Three three-fin PMOS fingers in the inverter drive
+the shared sense track. One two-fin NMOS pulls it low on precharge.
+Sharing the remaining two PMOS fingers for precharge keeps the column
+width unchanged. The right edge drives each differential pair with
 `WBL = NAND(DINB, WE)` and `WBLB = NAND(DIN, WE)`. These circuits fit the
 432 nm bit pitch. They expose 64 sense outputs and 128 data inputs on M2,
 with shared EVAL and WE on M3. The 128 wordlines still reach the top
@@ -125,7 +128,7 @@ On each serialized 64 × 64 GDS the checker traces the indexed pins,
 contacts. It compares transistor type, fin count, gate and unordered
 source/drain nets with `cells.sp`. It matches 32,768 cell channels and,
 with columns, 1,408 additional channels. Each precharge device uses
-four parallel fingers and each write NAND transistor uses two. Final row
+two parallel fingers and each write NAND transistor uses two. Final row
 decode and drive add 2,048 channels for a total of 36,224. The checker
 follows the M4 pins through the decode gates to all 128 wordlines and
 compares the connections with the first bank of the generated schematic. The
@@ -161,7 +164,10 @@ ngspice expands all 64 columns to 142,432 transistors, of which 131,072
 are in the bitcells. Transient simulation uses one full-depth column,
 all eight row decoders and all 512 wordline drivers. The other 63 columns
 are represented by lumped loads on shared controls. Extra loads include
-4 fF per bitline, 14/26 fF per read/write wordline and 2 fF at the output.
+4 fF per bitline before wire modeling, 14/26 fF per read/write wordline,
+26/72 fF on the read/write selects and 2 fF at the output. The omitted
+columns retain their original read-select budget even with smaller
+precharge gates. The simulated column uses the new transistor sizes.
 The test uses a 1 ns clock, 50% duty cycle, 12 ps input edges, data stable
 168 ps before the rising edge, a 2 ps transient step and 20 aF numerical
 shunts. Storage starts from a specified pattern.
@@ -176,62 +182,19 @@ voltage tolerance is 20% of supply. At the 50% crossings, bitline enable
 must lead wordline assertion by at least 50 ps and remain asserted at
 least 25 ps after wordline release and read latch closure.
 
-### Unloaded reference
+### Input timing
 
-The original RVT timing circuit is retained for the no-bus comparison
-with `--reference-phases`. It uses wordline taps 46 and 32 and capture
-taps 5 and 36. The GDS, emitted full array and default transient all
-use the retimed LVT delay inverters. The probe rejects the reference
-option with `--macro-gds`.
-
-All 863 reference measurements passed per corner. Times are measured from the
-start of the rising clock edge. Output time is the latest first crossing
-of 80% on a rise or 20% on a fall. The two margins are the minimum
-intervals from wordline deassertion and read latch closure to release
-of the associated bitlines. At SS, the worst discharged read bitline
-was 109.1 mV at +550 ps against a 126 mV limit.
-
-| Corner | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) |
-|---|---:|---:|---:|---:|
-| TT | 255.2 | 609.2 | 50.9 | 71.8 |
-| SS | 362.7 | 662.5 | 69.9 | 101.8 |
-| FF | 198.2 | 580.4 | 40.5 | 55.8 |
-
-An isolated input test with the new first-stage loads exercises all 12 changes of one two-bit row
+An isolated input test exercises all 12 changes of one two-bit row
 predecoder. Both inputs settle 168 ps before the start of the rising
 clock edge and return to their previous values starting 50 ps after
 that edge starts. All four active-low registered terms matched at
 +150 and +850 ps for TT, SS and FF. The same two waveforms drive the
-isolated gate's read and write enables. The first stage maintained its
-expected level from +45 to +490 ps and returned high by +850 ps for
-120 checks per corner including the address checks. The inverted clock
-load represents the 94 other input flops. This is a discrete operating
-point. Setup and hold limits still need to be characterized.
-
-The ranges below cover the seven concurrent operations. Idle entries
-measure the control rail only. The first idle cycle follows a read of
-row 255, with the address returning to zero. The comparison uses that
-same cycle at [the ungated revision](https://github.com/OpenGPGPU/OpenGPU/commit/9248488c6eb6b4e1b029e95f3db197962a194f17)
-with identical supply, loads and stimulus through that cycle. The next
-idle cycle holds the pins steady. All energies are in fJ.
-
-| Corner | Column | Controls | First idle, ungated | First idle, gated | Reduction | Second idle, gated |
-|---|---:|---:|---:|---:|---:|---:|
-| TT | 3.536–9.158 | 264.650–322.559 | 112.742 | 87.534 | 22.4% | 34.624 |
-| SS | 2.689–7.186 | 203.711–244.704 | 85.541 | 67.611 | 21.0% | 30.241 |
-| FF | 4.530–11.784 | 353.261–437.462 | 157.537 | 120.965 | 23.2% | 42.962 |
-
-The gate adds 16 transistors. At SS, the latest output crossing moved
-from 662.1 to 662.5 ps. Peak TT control energy across the original six
-concurrent operations increased from 322.447 to 322.559 fJ.
-
-Energy is supply voltage times integrated current for 1 ns starting
-50 ps before each edge. The column rail supplies 256 cells, their bitline
-circuits and the output latch. The control rail includes the pulse generator,
-row logic and one data register. Ideal input sources, including the external
-clock driver, are excluded. A 64-bit transient, extracted capacitances,
-slew and load sweeps, variation, retention, macro leakage and workload power
-remain unqualified. The 1 ns test does not establish a clock rating.
+clock gate's read and write enables. Its first stage drives the first
+LVT inverter and the capture gate with the other input held low.
+The first stage maintained its expected level from +45 to +490 ps and
+returned high by +850 ps for 120 checks per corner including the
+address checks. The inverted clock load represents the 94 other input
+flops. Setup and hold limits still need to be characterized.
 
 ### Interconnect sensitivity
 
@@ -249,23 +212,6 @@ load. Wordline and select metal adds to the omitted-column load budgets.
 The read and write wordline trunks span 878–997 Ω. Predecode and pulse
 metal is lumped at each bank input.
 
-With the RVT reference phases, all 863 checks passed at each of the six
-bank operating points. The unassisted TT column 0 DC solve reported a
-singular matrix during startup.
-That run was rejected. The result below uses a read-stack voltage guess
-for the initial solve, with the same devices, loads, stimuli and limits.
-The energy column gives the maximum control-rail energy over the seven
-concurrent operations.
-
-| Corner | Column | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) | Peak control energy (fJ) |
-|---|---:|---:|---:|---:|---:|---:|
-| TT | 0 | 262.1 | 609.2 | 40.1 | 80.9 | 381.094 |
-| TT | 63 | 271.5 | 609.2 | 40.5 | 68.1 | 381.090 |
-| SS | 0 | 374.2 | 662.5 | 56.7 | 111.3 | 291.961 |
-| SS | 63 | 383.6 | 662.5 | 55.1 | 97.9 | 291.968 |
-| FF | 0 | 204.1 | 580.4 | 31.9 | 65.0 | 508.119 |
-| FF | 63 | 212.4 | 580.4 | 32.8 | 52.6 | 508.105 |
-
 `--macro-gds` additionally traces M3–M5 in the single-clock GDS. It
 subtracts the shared metal already counted in the four banks and maps
 the physical column onto the single-column transient. This adds 265
@@ -274,37 +220,57 @@ and 18.582 fF on the wordline pulse control. The existing estimates
 for omitted clock and latch loads remain in the circuit. Ideal external
 sources still exclude their drive energy from the supply measurements.
 
-With these buses the [original RVT layout](https://github.com/OpenGPGPU/OpenGPU/pull/1502)
-passed TT column 0 and FF column 63, but failed SS column 0. The read
-wordline rose around +469 ps. A discharging bitline still had 409.6 mV
-at +550 ps against the 126 mV limit. Capture reached only 343 mV at
-+600 ps against a 504 mV minimum. The read enable extended to the next
-edge, missing precharge at +975 ps.
+The [previous design and its unloaded and bank-only results](https://github.com/OpenGPGPU/OpenGPU/blob/314b5babd2fe732dfbbd771698bdf3f8fa0b4f25/sram/vrf_1r1w/README.md#interconnect-sensitivity)
+use an RVT delay line and a two-fin sense inverter. With the M3–M5
+buses, SS column 0 missed the +550 ps discharge limit (409.6 mV versus
+126 mV), the +600 ps capture minimum (343 mV versus 504 mV) and the
++975 ps precharge check. The new layout advances wordline activation
+and capture and moves two PMOS fingers from precharge to sense.
 
-With the retimed delay line, both TT and both FF columns passed. At SS
-column 0, the maximum discharged bitline voltage fell to 39.5 mV. Both
-SS columns still missed the +550 ps sense check on banks 2 and 3. The
-lowest high level was 238.9 mV against a minimum of 504 mV.
+Times below start at the rising clock edge. Output time is the latest
+first crossing of 80% on a rise or 20% on a fall. The two margins are
+the minimum intervals from wordline deassertion and read latch closure
+to release of the associated bitlines.
+
+Energy is rail voltage times integrated current for 1 ns starting
+50 ps before each edge. The column rail supplies 256 cells, their bitline
+circuits and the output latch. The control rail includes the pulse generator,
+row logic and one data register. Peak energy covers the seven concurrent
+operations. The second idle cycle holds all input signals except CLK steady.
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
-drop. Neither mode replaces extraction or a full-width simulation.
+drop. Full-width switching, extracted timing and energy, slew and load
+sweeps, variation, retention, macro leakage and workload power remain
+unqualified. The 1 ns stimulus does not establish a clock rating.
 
-### Idle pulse generator
+### Idle power of the changed circuits
 
-The DC test holds both enables and CLK low and CLKB high. It checks
-the levels of all 53 stages and all three pulse outputs for each circuit.
-The isolated supply feeds the clock gate, delay line and pulse gates.
-The bank logic, clock driver, capture buffers and array are excluded.
+The isolated pulse generator test holds both enables and CLK low and
+CLKB high. It checks the levels of all 53 stages and all three pulse
+outputs for each circuit. The supply feeds the clock gate, delay line
+and pulse gates. The reference uses the previous RVT chain with taps
+46 and 32 for the wordline and 5 and 36 for capture.
 
-| Corner | Original RVT (nW) | Retimed (nW) | Increase per macro (nW) |
-|---|---:|---:|---:|
-| TT | 2.771 | 17.249 | 14.477 |
-| SS | 43.354 | 197.067 | 153.713 |
-| FF | 1.869 | 8.883 | 7.014 |
+The column test connects 64 cells to the actual precharge, sense and
+write devices. It holds both selects, DIN and all wordlines low and
+DINB high. The supply also powers the cells and DINB. The reference
+uses an eight-fin precharge and a two-fin sense inverter. Separate DC
+solves for columns and pulse generators avoid disturbing the storage
+state during convergence. The solver releases the initial bitline and
+cell voltage guesses before checking all three bitlines, the sense
+output and both nodes of every cell.
 
-At 64 instances the increase would be about 0.93 µW at TT and 9.84 µW
-at SS. This static estimate excludes switching with a running clock.
+| Corner | Generator (nW) old → new | Column Q=0 (nW) old → new | Column Q=1 (nW) old → new | Increase for 64 macros (µW) |
+|---|---:|---:|---:|---:|
+| TT | 2.7715 → 17.2486 | 3.2101 → 3.2883 | 3.2944 → 3.3726 | 2.21 |
+| SS | 43.3538 → 197.0665 | 9.9273 → 11.6587 | 10.6687 → 12.4002 | 38.21 |
+| FF | 1.8688 → 8.8829 | 5.6904 → 5.7165 | 5.7759 → 5.8020 | 0.88 |
+
+The estimate adds one pulse generator change and 256 times the larger
+column change per macro. It compares two revisions of the 1R1W circuit
+under static bias. Other circuitry, running clocks and the production
+1RW pair are outside this comparison.
 
 ### Cell standby comparison
 
@@ -436,9 +402,9 @@ probe=(python3 -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs")
 "${probe[@]}" --corner TT --inventory
 for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --standby
-  "${probe[@]}" --corner "$corner" --phase-standby
+  "${probe[@]}" --corner "$corner" --idle-power phases
+  "${probe[@]}" --corner "$corner" --idle-power column
   "${probe[@]}" --corner "$corner" --address
-  "${probe[@]}" --corner "$corner" --reference-phases
 done
 ```
 
@@ -457,9 +423,11 @@ rcprobe=("$R/env/bin/python" -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs"
 for corner in TT SS FF; do
   for bit in 0 63; do
     opts=(--corner "$corner" --column "$bit")
-    if test "$corner$bit" = TT0; then opts+=(--guess-read-stack); fi
-    "${rcprobe[@]}" --bank-gds "$R/rows64.gds" --reference-phases "${opts[@]}"
-    "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner "$corner" --column "$bit" --guess-read-stack
+    case "$corner$bit" in
+      SS63|FF0) ;;
+      *) opts+=(--guess-read-stack) ;;
+    esac
+    "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}"
   done
 done
 ```
