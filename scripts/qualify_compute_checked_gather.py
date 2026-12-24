@@ -1113,6 +1113,15 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
             replay_case(gpu, source, directory, image, timeout, case, None, None, executor,
                         identities, prepare=False, public_bridge=(argv, name, observed, mode))
         else:
+            if mode == '--gles32-diagnostics':
+                # Isolate Mesa's process-wide dispatch state while keeping
+                # the producer binary and the discovered device fixed.
+                for option in ('--debug-object-preflight', '--visibility-preflight', '--reset-status-preflight'):
+                    subprocess.run(container + [executable[0], option, profiles[0]], check=True, timeout=timeout)
+                for option in ('--gles32-resource-bounds', '--gles32-robust-api'):
+                    subprocess.run(container + [executable[0], option, *profiles], check=True, timeout=timeout)
+                check_inputs(identities)
+                return
             if mode == '--gles32-robust-api':
                 subprocess.run(container + [executable[0], '--reset-status-preflight', profiles[0]],
                                check=True, timeout=timeout)
@@ -2630,6 +2639,9 @@ def main():
                        help='replay a public GLES 3.1 first-vertex draw on the shared model')
     cases.add_argument('--public-gles31-geometry-draw', action='store_true',
                        help='replay a public GLES 3.1 geometry draw on the shared model')
+    cases.add_argument('--public-gles32-diagnostics-preflight', dest='gles_preflight',
+                       action='store_const', const='--gles32-diagnostics',
+                       help='check debug objects, bounded getters, robust contexts and reset delivery with one Mesa build')
     cases.add_argument('--public-gles32-resource-bounds-preflight', dest='gles_preflight',
                        action='store_const', const='--gles32-resource-bounds',
                        help='require robust context creation from combined discovery')
@@ -2730,7 +2742,7 @@ def main():
             '--gles31-compute-textures-bounded-counter', '--gles31-compute-textures-bounded-storage',
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics',
-            '--gles32-robust-image-signed-atomics', '--gles32-robust-image-float-exchange', '--gles32-resource-bounds',
+            '--gles32-robust-image-signed-atomics', '--gles32-robust-image-float-exchange', '--gles32-resource-bounds', '--gles32-diagnostics',
             '--gles32-fragment-ubo-fault-draw', '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_PATCH_FETCHES, *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
