@@ -1,6 +1,6 @@
 """Check interior array topology and through tracks in the serialized GDS."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import os
 from pathlib import Path
@@ -34,8 +34,8 @@ def devices():
             yield model, int(fins.split('=')[1]), g, sorted([s, d])
 
 
-def verify_tile(tile, *, tapped=False):
-    """Check rectilinear 4 x 4 sharing, channel fin counts and source/drain connectivity."""
+def verify_tile(tile, *, tapped=False, size=4):
+    """Reconstruct channel fin counts and terminal owners across a square array."""
     shapes = {layer: boolean(tile.get_polygons(layer=layer, datatype=0))
               for layer in (GATE, CUT, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3,
                             ACTIVE, FIN, NSEL, PSEL, NWELL)}
@@ -43,7 +43,25 @@ def verify_tile(tile, *, tapped=False):
     # Conductive rectangles are merged on each layer. A via must have positive
     # landing area on both sides. Only these local contacts join across layers.
     layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3)
-    boxes = {k: [box(p) for p in shapes[k]] for k in layers}
+    # Bucket conductors by bitcell site, including the negative-coordinate
+    # edge straps. Perform the actual intersections on the GDS polygons.
+    def buckets(bounds):
+        x0, y0, x1, y1 = bounds
+        for x in range(int(x0 // X), int(x1 // X) + 1):
+            for y in range(int(y0 // Y), int(y1 // Y) + 1):
+                yield x, y
+
+    boxes = {k: [box(p) for p in group] for k, group in shapes.items()}
+    spatial = defaultdict(list)
+    for k, group in boxes.items():
+        for i, bounds in enumerate(group):
+            for site in buckets(bounds):
+                spatial[k, site].append(i)
+
+    def candidates(layer, bounds):
+        return {i for site in buckets(bounds) for i in spatial.get((layer, site), ())
+                if overlap(bounds, boxes[layer][i])}
+
     parent = {(k, i): (k, i) for k in layers for i in range(len(shapes[k]))}
 
     def root(x):
@@ -56,8 +74,8 @@ def verify_tile(tile, *, tapped=False):
         for i, a in enumerate(boxes[left]):
             connected = False
             for other in right:
-                for j, b in enumerate(boxes[other]):
-                    if overlap(a, b) and boolean([shapes[left][i]], [shapes[other][j]], 'and'):
+                for j in candidates(other, a):
+                    if boolean([shapes[left][i]], [shapes[other][j]], 'and'):
                         parent[root((left, i))] = root((other, j))
                         connected = True
             if via and not connected:
@@ -70,7 +88,8 @@ def verify_tile(tile, *, tapped=False):
         join(via, [above], True)
 
     def at_point(layer, x, y):
-        return [i for i, p in enumerate(shapes[layer]) if p.contain((x / 1000, y / 1000))]
+        site = int(x // X), int(y // Y)
+        return [i for i in spatial.get((layer, site), ()) if shapes[layer][i].contain((x / 1000, y / 1000))]
 
     def node(layer, x, y):
         found = at_point(layer, x, y)
@@ -87,11 +106,12 @@ def verify_tile(tile, *, tapped=False):
             raise ValueError(f'Open net {label}')
 
     wanted = Counter()
+    netlist = list(devices())
     if tapped:
-        for x, sign in [(0, -1), (4 * X, 1)]:
+        for x, sign in [(0, -1), (size * X, 1)]:
             bind(node(M3, x + sign * 90, 0), ('vdd',))
             bind(node(M3, x + sign * 126, 0), ('vss',))
-            for bit in range(4):
+            for bit in range(size):
                 for y, rail in [(36, 'vss'), (135, 'vdd'), (234, 'vss'), (360, 'vss')]:
                     level = bit * Y + (Y - y if bit % 2 else y)
                     tap = x + sign * 108
@@ -103,8 +123,8 @@ def verify_tile(tile, *, tapped=False):
                     bind(node(SDT, tap, level), (rail,))
                     # A missing local via can be hidden by the opposite edge strap.
                     bind(node(V2, x + sign * (90 if is_well else 126), level), (rail,))
-    for row in range(4):
-        for bit in range(4):
+    for row in range(size):
+        for bit in range(size):
             def at(layer, x, y):
                 return node(layer, row * X + (X - x if row % 2 else x), bit * Y + (Y - y if bit % 2 else y))
             for signal, x in (('wwl', 42), ('rwl', 78)):
@@ -118,7 +138,7 @@ def verify_tile(tile, *, tapped=False):
                     bind(at(M2, 54, y), (signal, (bit + 1) // 2 if signal == 'vss0' else bit))
             for signal, y in (('q', 225), ('qb', 45), ('mid', 375)):
                 bind(at(SDT, 54, y), (signal, row, bit))
-            for model, fins, gate, sd in devices():
+            for model, fins, gate, sd in netlist:
                 wanted[row, bit, model, fins, gate, *sd] += 1
 
     def terminal(layer, x, y, row, bit):
@@ -137,18 +157,24 @@ def verify_tile(tile, *, tapped=False):
 
     actual = Counter()
     for channel in boolean(shapes[ACTIVE], shapes[GATE], 'and'):
-        x0, y0, x1, y1 = box(channel)
+        bounds = box(channel)
+        x0, y0, x1, y1 = bounds
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
         row, bit = int(x // X), int(y // Y)
+
+        def intersect(layer):
+            local = [shapes[layer][i] for i in candidates(layer, bounds)]
+            return boolean([channel], local, 'and')
+
         model, = [name for select, name in ((NSEL, 'nmos_sram'), (PSEL, 'pmos_sram'))
-                  if boolean([channel], shapes[select], 'and')]
+                  if intersect(select)]
         if bool(at_point(NWELL, x, y)) != (model == 'pmos_sram'):
             raise ValueError(f'Wrong well at ({x},{y})')
-        fins = len(boolean([channel], shapes[FIN], 'and'))
+        fins = len(intersect(FIN))
         gate = terminal(GATE, x, y, row, bit)
         sides = sorted(terminal(SDT, x + dx, y, row, bit) for dx in (-27, 27))
         actual[row, bit, model, fins, gate, *sides] += 1
-    if actual != wanted or actual.total() != 128:
+    if actual != wanted or actual.total() != 8 * size * size:
         raise ValueError(f'Device mismatch. Unexpected {(actual - wanted).most_common(2)} '
                          f'missing {(wanted - actual).most_common(2)}')
     return actual.total()
@@ -228,17 +254,12 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT / '.artifacts') as scratch:
         path = Path(scratch) / 'tile.gds'
         lib = gdstk.Library(precision=0.25e-9)
-        small = terminate(tile(cell, 4, 4), 4, 4)
-        lib.add(small, *small.dependencies(True))
-        lib.write_gds(path)
-        check, = gdstk.read_gds(path).top_level()
-        count = verify_tile(check, tapped=True)
-        lib = gdstk.Library(precision=0.25e-9)
         large = terminate(tile(cell, 64, 64), 64, 64)
         lib.add(large, *large.dependencies(True))
         lib.write_gds(path)
         core, = gdstk.read_gds(path).top_level()
         verify_core(core, tapped=True)
+        count = verify_tile(core, tapped=True, size=64)
         if args.drc:
             run_drc(args.klayout, args.drc, path, core.name)
         if args.output:
