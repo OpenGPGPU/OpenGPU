@@ -18,7 +18,8 @@ from apply_mesa_gles_uniform_patch import (
     ES_GEOMETRY_SHADER_PATCH, ES_GEOMETRY_SHADER_POSTIMAGE, ES_TESSELLATION_SHADER_PATCH,
     ES_TESSELLATION_SHADER_POSTIMAGE, ES32_VERSION_GATES_PATCH, ES32_VERSION_GATES_POSTIMAGE, TESS_LIMITS_PATCH,
     OUTPUT_LINK_PATCH, STAGE_COMPONENTS_POSTIMAGE,
-    ES_UBO_ALIGNMENT_PATCH, DEFAULT_ES32_POSTIMAGE, DEFAULT_ES32_PATCH, JOINT_TEXTURE_POSTIMAGE, JOINT_TEXTURE_PATCH, JOINT_CAPACITY_POSTIMAGE,
+    ES_EXTENSION_GATES_PATCH, ES_UBO_ALIGNMENT_POSTIMAGE, ES_UBO_ALIGNMENT_PATCH,
+    DEFAULT_ES32_POSTIMAGE, DEFAULT_ES32_PATCH, JOINT_TEXTURE_POSTIMAGE, JOINT_TEXTURE_PATCH, JOINT_CAPACITY_POSTIMAGE,
     JOINT_CAPACITY_PATCH, ES32_OUTPUT_POSTIMAGE,
     ES32_OUTPUT_PATCH, JOINT_STAGE_POSTIMAGE, JOINT_STAGE_PATCH, ES32_COMBINED_STORAGE_POSTIMAGE, ES32_COMBINED_STORAGE_PATCH,
     CSO_JOINT_STAGE_PATCH, CSO_CALLBACK_POSTIMAGE, ES32_IMAGE_SIZE_POSTIMAGE,
@@ -134,7 +135,16 @@ def main():
     assert hashlib.sha256(manager.read_bytes()).hexdigest() == GLES_MANAGER_POSTIMAGE
     run(["patch", "-p1", "--batch", "--fuzz=0", "--directory", str(mesa), "--input", str(LEGACY_CONTEXT_PATCH)])
 
+    def restore_ubo_alignment():
+        run([*reverse, str(ES_EXTENSION_GATES_PATCH)])
+        assert hashlib.sha256(extensions.read_bytes()).hexdigest() == ES_UBO_ALIGNMENT_POSTIMAGE
+
+    restore_ubo_alignment()
+    run(stage)
+    assert hashlib.sha256(extensions.read_bytes()).hexdigest() == SOURCES["st_extensions.c"][1]
+
     def restore_joint_stage():
+        restore_ubo_alignment()
         run([*reverse, str(ES_UBO_ALIGNMENT_PATCH)])
         assert hashlib.sha256(extensions.read_bytes()).hexdigest() == DEFAULT_ES32_POSTIMAGE
         run([*reverse, str(DEFAULT_ES32_PATCH)])

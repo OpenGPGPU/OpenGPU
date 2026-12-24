@@ -1,0 +1,40 @@
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1627,4 +1627,23 @@
+       extensions->ARB_texture_buffer_object_rgb32;
+
++   if (opengpu_gles) {
++      /* The EXT and OES indexed blend interfaces expose both the
++       * enable/mask and function/equation operations as one feature. */
++      const bool indexed = extensions->EXT_draw_buffers2 &&
++                           extensions->ARB_draw_buffers_blend;
++      extensions->EXT_draw_buffers2 = indexed;
++      extensions->ARB_draw_buffers_blend = indexed;
++
++      /* Keep the buffer queries and the ES extension names in sync.
++       * The query handlers consult the desktop flags directly. */
++      const bool buffer = extensions->OES_texture_buffer &&
++                          consts->MaxTextureBufferSize >= 65536 &&
++                          consts->TextureBufferOffsetAlignment > 0 &&
++                          consts->TextureBufferOffsetAlignment <= 256;
++      extensions->OES_texture_buffer = buffer;
++      extensions->ARB_texture_buffer_object = buffer;
++      extensions->ARB_texture_buffer_range = buffer;
++   }
++
+    extensions->EXT_framebuffer_sRGB =
+          screen->get_param(screen, PIPE_CAP_DEST_SURFACE_SRGB_CONTROL) &&
+@@ -1908,6 +1927,12 @@
+    }
+
++   /* The Android extension pack also raises all four fragment
++    * storage minima on an ES 3.1 context. */
++   const struct gl_program_constants *frag = &consts->Program[MESA_SHADER_FRAGMENT];
+    extensions->ANDROID_extension_pack_es31a =
+-      consts->Program[MESA_SHADER_FRAGMENT].MaxImageUniforms &&
++      frag->MaxImageUniforms &&
++      (!opengpu_gles || (frag->MaxImageUniforms >= 4 &&
++                         frag->MaxShaderStorageBlocks >= 4 &&
++                         frag->MaxAtomicCounters >= 8 && frag->MaxAtomicBuffers)) &&
+       extensions->KHR_texture_compression_astc_ldr &&
+       extensions->KHR_blend_equation_advanced &&
