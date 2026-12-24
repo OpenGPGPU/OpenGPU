@@ -73,7 +73,6 @@ class ClipFloatStreamingDivider(tagWidth: Int = 8) extends Module {
   when(invalid) {
     setup.response.value.negative := false.B
     setup.response.value.special := 2.U
-    setup.response.value.significand := "h400000".U
     setup.response.arithmeticStatus := 16.U
   }.elsewhen(aInf || bZero) {
     setup.response.value.special := 1.U
@@ -126,6 +125,9 @@ class ClipFloatStreamingDivider(tagWidth: Int = 8) extends Module {
   // Until the range check the only error is a malformed input. Encode
   // that flag here, where the two-bit error code is first needed.
   next(27).response.error := tokens(26).malformed.asUInt
+  // Bypass values have a zero significand except for canonical NaN (special = 2).
+  // Rebuild its quiet bit from the delayed class after malformed inputs have been cleared.
+  next(27).response.value.significand := Cat(0.U(1.W), tokens(26).response.value.special(1), 0.U(22.W))
   when(tokens(26).normal) {
     next(27).response.value.negative := tokens(26).negative
     next(27).response.value.special := 0.U
