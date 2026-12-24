@@ -1,0 +1,172 @@
+# OpenGPU vector register file 256 × 64 1R1W prototype
+
+The two-CU hardware still uses [paired 1RW banks](../../docs/PHYSICAL_TIMING_RESULTS.md#two-cu-gss7gjp6-sram-footprint-and-power-model).
+This experiment targets the read bandwidth of one operand copy. Each CU
+needs four independent reads of 512 bits and one broadcast write. Eight
+64-bit slices per copy give 64 macros across two CUs. With one physical
+copy per read port, 32 KiB of logical data would occupy 128 KiB, down
+from 256 KiB. The 16-bit predicate shadow stays outside the array.
+
+## Interface and implementation
+
+- `ra` and `wa` are independent 8-bit addresses, with warp in bits 7–5
+  and register in bits 4–0. A rising edge accepts `re` and `we` independently.
+  A disabled read holds the output. There is no reset or defined cold data.
+  The manager excludes simultaneous accesses to the same warp. The cycle
+  model rejects simultaneous access to the same row.
+- Each address selects one of four 64 × 64 subarrays and one row.
+  Two-bit predecode terms, enables and write data are registered. The
+  8T cell has a differential write port and an isolated two-device read
+  stack. Stored one discharges the precharged read bitline. A latch holds
+  the result across precharge. The SPICE generator numbers each bus from
+  bit zero upwards. Separate equal-voltage rails expose energy by circuit.
+- The single input clock drives a tapped inverter chain. The long pulse
+  enables the bitline circuits, a shorter pulse selects the wordline and
+  a falling-edge pulse times the output latch. Pulse placement depends
+  on device speed, fanout and clock duty cycle.
+
+### Layout and area budget
+
+The generator reads the pinned OpenROAD 6T122 write cell, extends it for
+the two three-fin read transistors and reflects the result in both axes.
+It adds well and substrate contacts, supply straps and end strips.
+The 192 indexed bitline pins reach the left (read) and right (write)
+edges on M2. The 128 indexed wordline pins reach the top (read) and
+bottom (write) edges on M3. The checker traces each pin to its row or bit.
+Redistributions of derived layouts must retain the applicable
+[upstream notices](../../depends/asap7_sram_0p0/LICENSE).
+
+| Quantity | Area (µm²) |
+|---|---:|
+| 16,384 sites at 108 × 432 nm | 764.412 |
+| Four 7.236 × 27.756 µm subarray boundaries with taps | 803.370 |
+| Two incumbent 256 × 64 LEF macros | 1,494.858 |
+| Remaining area to break even | 691.489 |
+
+The budget must also cover peripheral layout, routing, spacing and any
+overhang beyond the drawn boundaries. No complete macro area is claimed.
+On the serialized 64 × 64 GDS the connectivity checker matches 32,768
+transistors, including type, fin count, gate net and unordered source/drain
+nets. It checks all sites, 128 wordlines, four supply straps, 448 horizontal
+tracks and supply contacts. The pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
+reported zero markers across 258 categories on the subarray. Its default
+off-grid check is disabled. These checks leave foundry DRC, LVS and
+parasitic extraction open.
+
+### Electrical test scope
+
+ngspice expands all 64 columns to 142,416 transistors, of which 131,072
+are in the bitcells. Transient simulation uses one full-depth column,
+all eight row decoders and all 512 wordline drivers. The other 63 columns
+are represented by lumped loads on shared controls. Extra loads include
+4 fF per bitline, 14/26 fF per read/write wordline and 2 fF at the output.
+The test uses a 1 ns clock, 50% duty cycle, 12 ps input edges, data stable
+168 ps before the rising edge, a 2 ps transient step and 20 aF numerical
+shunts. Storage starts from a specified pattern.
+
+The 11 cycles cover six concurrent cross-warp operations, writes, reads
+and idle. The probe monitors both storage nodes of the 251 unwritten
+cells for disturb, 72 inactive bank select intervals and seven output
+transitions. The checker samples sense and bitline levels at +550 ps,
+capture at +600 ps, output at +900 ps and precharge at +975 ps. Its
+voltage tolerance is 20% of supply. At the 50% crossings, bitline enable
+must lead wordline assertion by at least 50 ps and remain asserted at
+least 25 ps after wordline release and read latch closure.
+
+An isolated input test exercises all 12 changes of one two-bit row
+predecoder. Both inputs settle 168 ps before the start of the rising
+clock edge and return to their previous values starting 50 ps after
+that edge starts. All four active-low registered terms matched at
++150 and +850 ps for TT, SS and FF, for 96 checks per corner. The
+inverted clock load represents the 94 other input flops. This is a
+discrete operating point. Setup and hold limits still need to be characterized.
+
+Energy integrates the two supply currents separately for 1 ns starting
+50 ps before each edge. The column rail supplies 256 cells, their bitline
+circuits and the output latch. The control rail includes the pulse generator,
+row logic and one data register. Ideal input sources, including the external
+clock driver, are excluded. A 64-bit transient, extracted capacitances,
+slew and load sweeps, variation, retention, macro leakage and workload power
+remain unqualified. The 1 ns test does not establish a clock rating.
+
+### Cell standby comparison
+
+The DC probe compares the proposed 8T schematic with the same cell after
+removing both read transistors. It holds wordlines low and bitlines high,
+and sums current from VDD and both bitline supplies. Initial guesses select
+the state. The solver settles both storage nodes without forcing them.
+
+| Corner | V | °C | 6T pW per bit, Q=0 or 1 | 8T pW, Q=0 | 8T pW, Q=1 |
+|---|---:|---:|---:|---:|---:|
+| TT | 0.70 | 25 | 36.806 | 46.579 | 47.896 |
+| SS | 0.63 | 100 | 113.080 | 125.994 | 137.579 |
+| FF | 0.77 | 0 | 66.387 | 84.953 | 86.290 |
+
+Under these biases, one 8T cell consumes 55.7–65.1% of the standby power
+of two modeled 6T cells. This comparison excludes peripheral circuits,
+actual standby biasing in the incumbent macro and switching energy.
+
+## Reproduction
+
+Run from the repository root with Bash, Python 3.10+ and the pinned
+`depends/asap7_sram_0p0` submodule. Set `DUT` to the emitted two-CU
+resource-bounds host. The dependency-free structural tests run in script
+CI. The local Icarus comparison covers all 57,344 legal ordered row pairs
+against `VectorOperandStore`, plus idle, write-only hold and readback.
+
+```bash
+set -eu
+M="$PWD/sram/vrf_1r1w"
+mkdir -p .artifacts
+R=$(mktemp -d "$PWD/.artifacts/vrf.XXXXXXXX")
+python3 -B "$M/test_vrf.py"
+iverilog -g2012 -DRANDOMIZE_REG_INIT -DRANDOMIZE_DELAY=0 -s vrf_1r1w_tb \
+  -o "$R/test.vvp" "$M"/{vrf256x64_model,vrf_1r1w_tb}.sv \
+  "$DUT/rtl"/{VectorOperandStore,L2SramArray_32,NativeFourEngineSramModels}.sv
+vvp "$R/test.vvp"
+```
+
+The GDS tests used gdstk 1.0.3 and KLayout 0.30.1. Omit `--drc` to run
+connectivity checks alone. The deck and GDS inputs are digest checked.
+Use `--output "$R/core.gds"` for a temporary tapped subarray.
+
+```bash
+python3 -m venv "$R/env"
+"$R/env/bin/python" -m pip install gdstk==1.0.3
+"$R/env/bin/python" -B "$M/layout_tests.py"
+deck=ef77f080381cab3993428492a3dcb41044c3f518
+curl -fsSL "https://raw.githubusercontent.com/laurentc2/ASAP7_for_KLayout/$deck/drc/drc_ASAP7.lydrc" -o "$R/ref.lydrc"
+"$R/env/bin/python" -B "$M/check_tile.py" --drc "$R/ref.lydrc"
+```
+
+The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
+and KLU, [VA-Models v2.2](https://github.com/dwarning/VA-Models/releases/tag/v2.2)
+and [ASAP7 model cards](https://github.com/The-OpenROAD-Project/asap7_pdk_r1p7/tree/58d72c9d291e186a77468586ab0c43d8a21eda6a/models/hspice).
+The probe checks the input digests and adapts the BSIM-CMG 107 cards to
+the available Verilog-A implementation in memory. It substitutes the model
+type and omits `version`, `coremod`, `capmod`, `etaqm` and `nseg`.
+Results are sensitivity tests of this approximation. Keep upstream model
+licenses with the inputs.
+
+```bash
+pdk=58d72c9d291e186a77468586ab0c43d8a21eda6a
+for corner in TT SS FF; do
+  card="7nm_${corner}_160803.pm"
+  curl -fsSL "https://raw.githubusercontent.com/The-OpenROAD-Project/asap7_pdk_r1p7/$pdk/models/hspice/$card" -o "$R/$card"
+done
+curl -fsSL https://github.com/dwarning/VA-Models/releases/download/v2.2/VA-Models-osdilibs.tar.gz -o "$R/models.tgz"
+echo "79b4f34ee931bd64cffb7f0be46c48d331988981f6f20b783f9ee75ecac42487  $R/models.tgz" | sha256sum -c -
+tar -xzf "$R/models.tgz" -C "$R" osdilibs/bsimcmg.osdi
+probe=(python3 -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs")
+"${probe[@]}" --corner TT --inventory
+for corner in TT SS FF; do
+  "${probe[@]}" --corner "$corner" --standby
+  "${probe[@]}" --corner "$corner" --address
+  "${probe[@]}" --corner "$corner"
+done
+```
+
+Remove the scratch directory once reproduction is complete. Integration
+requires routed peripheral circuits, extracted timing and energy,
+characterized LEF and Liberty views, and a new two-CU synthesis and
+functional comparison before the paired 1RW implementation can be replaced.
