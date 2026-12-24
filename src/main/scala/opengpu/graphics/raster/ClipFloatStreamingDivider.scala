@@ -6,6 +6,7 @@ import opengpu.util.BlockPrefixAdder
 
 private class ClipFloatDivideToken(tagWidth: Int) extends Bundle {
   val response = new ClipFloatResponse(tagWidth)
+  val malformed = Bool()
   val normal = Bool()
   val less = Bool()
   val negative = Bool()
@@ -78,10 +79,10 @@ class ClipFloatStreamingDivider(tagWidth: Int = 8) extends Module {
     setup.response.value.special := 1.U
     setup.response.arithmeticStatus := Mux(!aInf && bZero, 8.U, 0.U)
   }
+  setup.malformed := malformed
   when(malformed) {
     setup.response.value := ClipFloat.zero
     setup.response.arithmeticStatus := 0.U
-    setup.response.error := 1.U
   }
 
   private val next = Wire(Vec(count, new ClipFloatDivideToken(tagWidth)))
@@ -107,7 +108,9 @@ class ClipFloatStreamingDivider(tagWidth: Int = 8) extends Module {
     subtract.io.carryIn := true.B
     val bit = subtract.io.sum(25)
     next(i).remainder := Mux(bit, subtract.io.sum(23, 0), shifted(23, 0))
-    next(i).fraction := Cat(previous.fraction(22, 0), bit)
+    // Stage 2 produces the first bit. Only the i - 2 bits already
+    // computed can contribute to this quotient prefix.
+    next(i).fraction := (if (i == 2) bit.asUInt else Cat(previous.fraction(i - 3, 0), bit))
   }
 
   private val candidate = Cat(1.U(1.W), tokens(25).fraction(23, 1))
@@ -120,6 +123,9 @@ class ClipFloatStreamingDivider(tagWidth: Int = 8) extends Module {
 
   private val rounded = tokens(26).rounded
   private val exponent = tokens(26).exponent + rounded(24).asUInt.zext
+  // Until the range check the only error is a malformed input. Encode
+  // that flag here, where the two-bit error code is first needed.
+  next(27).response.error := tokens(26).malformed.asUInt
   when(tokens(26).normal) {
     next(27).response.value.negative := tokens(26).negative
     next(27).response.value.special := 0.U
