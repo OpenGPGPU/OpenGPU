@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import native_sample_owner_controller as controller
-from native_public_geometry_oracle import (shader_fetch_line, fragment_uniform_line, joint_uniform_line,
+from native_public_geometry_oracle import (capacity_uniforms, shader_fetch_line, fragment_uniform_line, joint_uniform_line,
                                            joint_uniform_source,
                                            joint_uniforms, selector_line,
                                            vertex_line, verify_public_patch_images)
@@ -233,6 +233,49 @@ class PublicPatchTests(unittest.TestCase):
         ram[8192 + 16] |= 4
         with self.assertRaisesRegex(ValueError, 'permissions'):
             check()
+
+    def test_capacity_uniform_order_sharing_and_last_words(self):
+        identity = (1, 2, 3)
+        roots = [64 * (i + 1) for i in range(5)]
+        records, blocks = {}, []
+        for index, (stage, version) in enumerate(((0, 1), (4, 3), (5, 3), (3, 2), (1, 1))):
+            # Both tessellation stages share slot 0 of a single 24-entry table.
+            table = (2 if stage == 5 else index + 1) * 4096
+            default = roots[index] + 512
+            offset = 11 if stage == 5 else 0
+            slots = [0] + list(range(offset + 1, offset + 12))
+            mapping = [sum(slot << (5 * j) for j, slot in enumerate(group))
+                       for group in (slots[:6], slots[6:])]
+            records[roots[index]] = [0x47555200 + version, 64, version, *identity, stage, 4095, *mapping,
+                                     table, table + 1536, 0, default, 1, 0]
+            # Deliberately differ from source order, including the last binding.
+            assigned = [0] + list(range(index * 12 + 11, index * 12, -1))
+            blocks.extend(assigned)
+            for slot, block in zip([*slots, 31], [*assigned, None], strict=True):
+                address = default if block is None else table + 64 * slot
+                mask = 48 if version == 3 and slot == 0 else 1 << stage
+                base = address * 256
+                end = base + (4096 if block is None else 16384)
+                records[address] = [0x47554200 + version, 64, version, *identity, slot, mask, base, end, 0,
+                                    base, end, 0, 1, 0]
+                tail = [1, 2, 3, index + 4] if block is None else [block + 1]
+                count = len(tail)
+                records[base] = [0] * ((end - base) // 4 - count) + list(
+                    struct.unpack(f'<{count}I', struct.pack(f'<{count}f', *tail)))
+
+        def verify():
+            capacity_uniforms(lambda address, count: tuple(records[address][:count]), roots, identity, 'shared', blocks)
+
+        verify()
+        blocks[1], blocks[2] = blocks[2], blocks[1]
+        with self.assertRaisesRegex(ValueError, 'contents'):
+            verify()
+        blocks[1], blocks[2] = blocks[2], blocks[1]
+        for address, word in ((8192, 7), (roots[2], 8), (8192 * 256, -1), ((roots[-1] + 512) * 256, -1)):
+            records[address][word] ^= 1
+            with self.subTest(address=address, word=word), self.assertRaises(ValueError):
+                verify()
+            records[address][word] ^= 1
 
     def test_capacity_matches_each_stage_and_rejects_a_wrong_shared_block_or_sample(self):
         bases = [4096 * i for i in range(1, 5)]
