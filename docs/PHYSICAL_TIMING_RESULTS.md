@@ -23,6 +23,11 @@ latest value and a concurrent write goes to the other bank. Only launched
 reads select SRAMs. A 16-bit v0 shadow per warp supplies the predicate.
 The shared shader payload store uses 512 narrow macros (0.21260 mm²).
 
+The [experimental 256×64 1R1W register file](../sram/vrf_1r1w/README.md)
+targets one macro per pair of 1RW banks. Its tapped subarrays occupy
+803.370 µm² of the 1,494.858 µm² break-even budget before peripheral layout
+and routing. All host counts and timing results here use the paired banks.
+
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports
 4.291 mW deselected, 4.291 mW reading and 0.320 mW writing. At 500 MHz
@@ -58,6 +63,23 @@ cp "$DUT/rtl"/{VectorOperandStore,L2SramArray_32}.sv "$R/manager/"
 "$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_ppa.py "$R/manager" VectorRegisterManager \
   --clock clock --io-delay .25 --period-ps 1000 --synthesis-engine yosys --yosys-preserve-hierarchy \
   --expected-sram-macro srambank_64x4x64_6t122=64 --output "$R/mapped"
+```
+
+In the packed block the latest SRAM address arrived at 742.552 ps,
+leaving 257.448 ps to the active edge. The existing bank required
+49.411 ps of setup there. The worst path launched from a bank used
+125.176 ps for clock to output, arrived at 177.758 ps and had 817.320 ps
+of slack. These values set a reference for the [1R1W experiment](../sram/vrf_1r1w/README.md).
+Changing the banks would also change the surrounding muxes and pin loads.
+
+To inspect these paths, replay the packed block's synthesis STA command
+with a scratch copy of `flow/synthesis_sta.tcl` and append the following
+after the Liberty, database and constraint reads.
+
+```tcl
+set m [get_cells -hierarchical -filter {ref_name == srambank_64x4x64_6t122} *]
+report_checks -path_delay max -to [get_pins -of_objects $m -filter {name =~ ADDRESS*}] -digits 3
+report_checks -path_delay max -from $m -fields {slew capacitance} -digits 3
 ```
 
 The selectors retain their state on warm reset just like the data. A
