@@ -97,3 +97,48 @@ for suffix in '' _1; do
     --image "$PINNED_YOSYS_IMAGE" --timeout 120
 done
 ```
+
+## Expose the divider constants in RTL
+
+The streaming divider now carries one malformed-input flag until the
+exponent check needs a two-bit error code. Each radix-2 stage shifts only
+the quotient bits already computed. All 24 steps, the guard and sticky
+bits, and round-to-nearest-even are preserved.
+
+The comparison used the same ordinary coarse Yosys passes on both
+resource-bounds emissions. Rounds count post-FSM `opt_dff` invocations.
+Each weighted component includes all 22 definitions and 189 instances.
+
+| Component | Previous rounds | Updated rounds | Proven points |
+|---|---:|---:|---:|
+| `ClipFloatStreamingDivider` | 28 | 2 | 5,005 |
+| `ClipFloatStreamingDivider_1` | 28 | 2 | 5,150 |
+| `ClipFloatWeightedComponent` | 28 | 6 | 59,461 |
+| `ClipFloatWeightedComponent_1` | 28 | 6 | 60,911 |
+
+The checker compares top ports, flattens both optimized hierarchies for
+the proof, expands synchronous reset muxes and splits vector muxes and
+enabled flops into bits. It requires a nonempty structural comparison and
+zero unproven points. A deliberately inverted child transition fails.
+The proof covers these synthesis components only. Seven assertion-enabled
+Verilator tests separately covered dense streams, bubbles, stalls,
+cancellation, malformed operands, range failures, flags and packing.
+The divider accepted 512 consecutive requests with a 29-cycle latency.
+The weighted component sustained one result per cycle with a 64-cycle
+latency. Whole-host mapping, frequency and product throughput require
+their own measurements.
+
+Set `BEFORE` and `AFTER` to the joint resource-bounds RTL directories
+from `80408fad5` and the updated source, respectively. Reproduce with
+the same hierarchy image as above.
+
+```sh
+python3 -B scripts/verify_yosys_opt_equivalence.py "$AFTER" --reference-rtl "$BEFORE" \
+  --top ClipFloatStreamingDivider --top ClipFloatStreamingDivider_1 \
+  --top ClipFloatWeightedComponent --top ClipFloatWeightedComponent_1 \
+  --image "$PINNED_YOSYS_IMAGE" --timeout 120
+python3 -B scripts/test_verify_yosys_opt_equivalence.py --image "$PINNED_YOSYS_IMAGE"
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.ClipFloatStreamingDividerSpec opengpu.graphics.ClipFloatWeightedComponentSpec'
+```
