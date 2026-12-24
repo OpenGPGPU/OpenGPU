@@ -98,14 +98,12 @@ def build_cell():
         contact(x, y)
         cell.add(rect(LISD, x - 12, 345, x + 12, 418.5),
                  rect(M2, -27, y - 9, 135, y + 9))
+    # Signal names belong to the array. Repeated labels at cell level would
+    # assign identical names to different physical rows or bit positions.
     for label in base.labels:
-        copy = label.copy()
-        if label.text == 'WL':
-            copy.origin = (0.042, label.origin[1])
-        copy.text = {'BL': 'WBL', 'BLN': 'WBLB', 'WL': 'WWL'}.get(label.text, label.text)
-        cell.add(copy)
-    for name, x, y, layer in (('RWL', 78, 324, M3), ('RBL', 108, 396, M2), ('vss!', 0, 360, M2)):
-        cell.add(gdstk.Label(name, (x / 1000, y / 1000), layer=layer, texttype=251))
+        if label.text in ('vdd!', 'vss!'):
+            cell.add(label.copy())
+    cell.add(gdstk.Label('vss!', (0, .36), layer=M2, texttype=251))
     return cell
 
 
@@ -128,6 +126,27 @@ def tile(cell, rows, bits):
 # One 54 nm edge strip plus a 108 nm body-tap column per side.
 SIDE = 162
 END = 54
+
+
+def connect_edges(block, rows, bits):
+    """Separate read and write driver access on opposite edges of the array."""
+    def pin(name, index, layer, x, y):
+        block.add(gdstk.Label(f'{name}[{index}]', (x / 1000, y / 1000), layer=layer, texttype=251))
+
+    width, height = X * rows, Y * bits
+    # M2 crosses the edge supply straps on M3 without vias.
+    for bit in range(bits):
+        for name, offset in [('RBL', 396), ('WBL', 186.5), ('WBLB', 83.5)]:
+            y = Y * bit + (Y - offset if bit % 2 else offset)
+            lo, hi = (-SIDE, 0) if name == 'RBL' else (width, width + SIDE)
+            block.add(rect(M2, lo, y - 9, hi, y + 9))
+            pin(name, bit, M2, lo + 20 if name == 'RBL' else hi - 20, y)
+    for row in range(rows):
+        for name, offset in [('RWL', 78), ('WWL', 42)]:
+            x = X * row + (X - offset if row % 2 else offset)
+            lo, hi = (height, height + END) if name == 'RWL' else (-END, 0)
+            block.add(rect(M3, x - 9, lo, x + 9, hi))
+            pin(name, row, M3, x, hi - 20 if name == 'RWL' else lo + 20)
 
 
 def terminate(core, rows, bits):
@@ -179,4 +198,5 @@ def terminate(core, rows, bits):
             block.add(rect(FIN, -SIDE, cy - 3.5, width + SIDE, cy + 3.5))
     for mark in (SRAMDRC, BOUNDARY):
         block.add(rect(mark, -SIDE, -END, width + SIDE, height + END))
+    connect_edges(block, rows, bits)
     return block

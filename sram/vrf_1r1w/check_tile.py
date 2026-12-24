@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -141,6 +142,33 @@ def verify_tile(tile, *, tapped=False, size=4):
             for model, fins, gate, sd in netlist:
                 wanted[row, bit, model, fins, gate, *sd] += 1
 
+    if tapped:
+        expected = Counter((signal, i) for signal in ('rbl', 'wbl', 'wblb', 'rwl', 'wwl')
+                           for i in range(size))
+        expected.update({('vdd',): 2, ('vss',): 2})
+        for label in tile.labels:
+            match = re.fullmatch(r'(RBL|WBLB?|RWL|WWL)\[(\d+)\]', label.text)
+            x, y = (round(v * 1000, 2) for v in label.origin)
+            if match:
+                signal = match[1].lower()
+                target = (signal, int(match[2]))
+                if signal.endswith('wl'):
+                    edge = y > size * Y if signal == 'rwl' else y < 0
+                    layer = M3
+                else:
+                    edge = x < 0 if signal == 'rbl' else x > size * X
+                    layer = M2
+            elif label.text in ('vdd!', 'vss!'):
+                target, edge, layer = (label.text[:3],), True, M3
+            else:
+                raise ValueError(f'Unexpected pin {label.text}')
+            if (not edge or label.layer != layer or label.texttype != 251
+                    or names.get(node(layer, x, y)) != target):
+                raise ValueError(f'Wrong physical pin {label.text}')
+            expected[target] -= 1
+        if any(expected.values()):
+            raise ValueError('Missing or duplicated array pins')
+
     def terminal(layer, x, y, row, bit):
         label = names.get(node(layer, x, y))
         if label is None:
@@ -200,14 +228,17 @@ def verify_core(core, *, tapped=False):
     for i in range(64):
         def offset(pitch, location):
             return i * pitch + (pitch - location if i % 2 else location)
-        for x in (offset(X, 42), offset(X, 78)):
-            wordlines[x - 9, -40, x + 9, height + 40] += 1
+        for track in (42, 78):
+            x = offset(X, track)
+            bottom = END if tapped and track == 42 else 40
+            top = END if tapped and track == 78 else 40
+            wordlines[x - 9, -bottom, x + 9, height + top] += 1
         for track in (36, 83.5, 135, 186.5, 234, 360, 396):
             y = offset(Y, track)
-            edge = 26 if track in (83.5, 186.5) else 27
-            if tapped and track in (36, 135, 234, 360):
-                edge = SIDE
-            rails[-edge, y - 9, width + edge, y + 9] += 1
+            write = track in (83.5, 186.5)
+            left = 26 if write else SIDE if tapped else 27
+            right = SIDE if tapped and track != 396 else 26 if write else 27
+            rails[-left, y - 9, width + right, y + 9] += 1
     if Counter(map(box, vertical)) != wordlines:
         raise ValueError('M3 wordline discontinuity or short')
     if Counter(box(p) for p in horizontal if box(p)[2] - box(p)[0] > X) != rails:
@@ -269,6 +300,7 @@ def main():
     print(f'{count} devices matched. Cell pitch {X} x {Y} nm. Net array area {net_area:.3f} um^2.')
     area = 4 * (64 * X + 2 * SIDE) * (64 * Y + 2 * END) / 1e6
     print('4096 sites, 128 wordlines, 4 supply straps and 448 horizontal rails checked.')
+    print('320 indexed signal pins traced to their owning rows and bit positions.')
     print(f'Four subarray boundaries including taps {area:.3f} um^2 before peripherals.')
 
 
