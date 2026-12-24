@@ -116,7 +116,14 @@ def standby(log, corner):
     return '\n'.join(lines)
 
 
-def phase_levels(tag):
+def idle_levels(tag, data):
+    if data is not None:
+        for line in ('wbl', 'wblb', 'rbl', 'sense'):
+            yield f'v({line}{tag})', int(line != 'sense')
+        for row in range(ROWS):
+            yield f'v(q{tag}_{row})', data
+            yield f'v(qb{tag}_{row})', 1 - data
+        return
     # With the port enables low, t1 is high and all pulse outputs are low.
     for i in range(1, 54):
         yield f'v(x{tag}.t{i})', i % 2
@@ -124,47 +131,85 @@ def phase_levels(tag):
         yield f'v(x{tag}.{pulse})', 0
 
 
-def phase_standby_deck(model_text, corner):
+def idle_columns(vdd):
+    # Original column with a two-fin sense inverter and eight-fin precharge.
+    yield '.subckt old_column din dinb we evaluate wbl wblb rbl sense vp vn'
+    yield 'Xw dinb we wbl vp vn nand2 f=6'
+    yield 'Xwb din we wblb vp vn nand2 f=6'
+    yield 'Npre rbl evaluate vp vp pmos_rvt l=21n nfin=8'
+    yield 'Xsense rbl sense vp vn inv'
+    yield '.ends old_column'
+    for version in ('reference', 'macro'):
+        column = 'old_column' if version == 'reference' else 'column'
+        for data in (0, 1):
+            tag = f'{version}{data}'
+            yield f'V{tag} {tag} 0 {vdd}'
+            lines = f'wbl{tag} wblb{tag} rbl{tag}'
+            yield f'X{tag} 0 {tag} 0 0 {lines} sense{tag} {tag} 0 {column}'
+            # Start the DC solve near the precharged state. The cell and
+            # column levels are checked again after releasing these guesses.
+            yield '.nodeset ' + ' '.join(f'v({line})={vdd}' for line in lines.split())
+            for row in range(ROWS):
+                name = f'{tag}_{row}'
+                yield f'X{name} q{name} qb{name} {lines} 0 0 {tag} 0 vrf8t'
+                yield f'.nodeset v(q{name})={data * vdd} v(qb{name})={(1 - data) * vdd}'
+
+
+def idle_deck(model_text, corner, target):
     vdd, temp, _ = CORNERS[corner]
-    yield f'VRF idle pulse generators {corner}'
+    yield f'VRF idle {target} {corner}'
     yield model_text
     yield cells()
     yield '.options abstol=1e-18 reltol=1e-6 gmin=1e-15 num_threads=1'
     yield f'.temp {temp}'
-    for tag in ('reference', 'macro'):
-        yield f'V{tag} {tag} 0 {vdd}'
-        yield f'.subckt {tag} re we clk clkb vctrl vss'
-        yield from phases(reference=tag == 'reference')
-        yield f'.ends {tag}'
-        yield f'X{tag} 0 0 0 {tag} {tag} 0 {tag}'
+    # Solve the two circuits separately. Gmin stepping on the phase
+    # generator can otherwise erase the initial state of the SRAM cells.
+    if target == 'phases':
+        for tag in ('reference', 'macro'):
+            yield f'V{tag} {tag} 0 {vdd}'
+            yield f'.subckt {tag} re we clk clkb vctrl vss'
+            yield from phases(reference=tag == 'reference')
+            yield f'.ends {tag}'
+            yield f'X{tag} 0 0 0 {tag} {tag} 0 {tag}'
+    else:
+        yield from idle_columns(vdd)
     yield '.control'
     yield 'pre_osdi ./bsimcmg.osdi'
     yield 'op'
-    for tag in ('reference', 'macro'):
-        yield f'print i(v{tag})'
-        for node, _ in phase_levels(tag):
-            yield 'print ' + node
+    for version in ('reference', 'macro'):
+        for data in ((None,) if target == 'phases' else (0, 1)):
+            tag = version if data is None else f'{version}{data}'
+            yield f'print i(v{tag})'
+            for node, _ in idle_levels(tag, data):
+                yield 'print ' + node
     yield 'quit'
     yield '.endc'
     yield '.end'
 
 
-def phase_standby(log, corner):
+def idle_power(log, corner, target):
     vdd = CORNERS[corner][0]
     results = read_dc(log)
-    power = {}
-    for tag in ('reference', 'macro'):
-        for node, expected in phase_levels(tag):
+
+    def power(version, data):
+        tag = version if data is None else f'{version}{data}'
+        for node, expected in idle_levels(tag, data):
             if node not in results or abs(results.pop(node) / vdd - expected) > .2:
                 raise ValueError(f'Missing or wrong idle level at {node}')
         current = -results.pop(f'i(v{tag})', 0)
         if current <= 0:
             raise ValueError(f'Missing or invalid idle current for {tag}')
-        power[tag] = current * vdd * 1e9
+        return current * vdd * 1e9
+
+    lines = [f'{corner} idle power (nW)       reference       macro      change']
+    cases = [('pulse generator', None)] if target == 'phases' else [('column Q=0', 0), ('column Q=1', 1)]
+    for name, data in cases:
+        old = power('reference', data)
+        new = power('macro', data)
+        lines.append(f'{name:<22} {old:12.4f} {new:11.4f} {new-old:+11.4f}')
     if results:
         raise ValueError(f'Unexpected DC result {min(results)}')
-    return (f"{corner} idle pulse generator in nW, reference {power['reference']:.3f}, "
-            f"macro {power['macro']:.3f}, change {power['macro'] - power['reference']:+.3f}")
+    return '\n'.join(lines)
 
 
 def address_measures():
@@ -359,8 +404,7 @@ def measures(vdd):
                 yield f'mguard{addr}_{node}', f'{op} v(xdut.{node}{suffix(addr)}) from=100p', value
 
 
-def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False,
-         reference_phases=False):
+def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False):
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -370,7 +414,7 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
     yield f'Vcore vcore 0 {vdd}'
     yield f'Vctrl vctrl 0 {vdd}'
     yield from stimulus(vdd)
-    for line in array(slice_view=True, reference_phases=reference_phases) if routed is None else routed:
+    for line in array(slice_view=True) if routed is None else routed:
         if line == '.ends vrf256x64':
             if routed is None:
                 yield from loads(bitline_ff)
@@ -478,6 +522,7 @@ def check(log, corner):
              f'Earliest wordline {min(rises):.1f} ps, wordline falls {min(falls):.1f}..{max(falls):.1f} ps, '
              f'latest bitline release {max(disables):.1f} ps',
              f"Discharged RBL max {max(millivolts('rbl', 0)):.1f} mV, "
+             f"high sense min {min(millivolts('sense')):.1f} mV, "
              f"capture min {min(millivolts('cap')):.1f} mV, precharged RBL min {min(millivolts('pre')):.1f} mV",
              'read write data     column fJ  controls fJ']
     for i, (ra, wa, data) in enumerate(OPS):
@@ -494,7 +539,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
-    mode.add_argument('--phase-standby', action='store_true', help='compare idle pulse generator DC power')
+    mode.add_argument('--idle-power', choices=('phases', 'column'), help='compare idle DC power')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
     mode.add_argument('--bank-gds', type=Path, help='measure the decoded GDS using the approximate layer RC model')
@@ -503,13 +548,8 @@ def main():
     parser.add_argument('--column', type=int, choices=range(BITS), help='physical bit position for the GDS test')
     parser.add_argument('--guess-read-stack', action='store_true',
                         help='start the GDS DC solve with a zero guess on each read-stack midpoint')
-    parser.add_argument('--reference-phases', action='store_true',
-                        help='use the original RVT delay line for the no-bus transient comparison')
     parser.add_argument('--bitline-ff', type=float, help='extra lumped capacitance per bitline (default 4 fF)')
     args = parser.parse_args()
-    if args.reference_phases and (args.macro_gds or args.inventory or args.address or args.standby
-                                  or args.phase_standby):
-        parser.error('Reference phases apply only to the unloaded or bank-only transient')
     gds = args.bank_gds or args.macro_gds
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
@@ -524,8 +564,8 @@ def main():
         lines = inventory_deck(source)
     elif args.standby:
         lines = standby_deck(source, args.corner)
-    elif args.phase_standby:
-        lines = phase_standby_deck(source, args.corner)
+    elif args.idle_power:
+        lines = idle_deck(source, args.corner, args.idle_power)
     elif args.address:
         lines = address_deck(source, args.corner)
     elif gds:
@@ -535,12 +575,10 @@ def main():
         if buses:
             print('Additional M3-M5 load in fF, ' + ', '.join(
                 f'{name} {buses[name]:.3f}' for name in ('clk', 'clkb', 'fire', 'cap', 'capb')), flush=True)
-        circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None,
-                                 reference_phases=args.reference_phases)
+        circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit, guess_read_stack=args.guess_read_stack)
     else:
-        lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps,
-                     reference_phases=args.reference_phases)
+        lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps)
     netlist = '\n'.join(lines) + '\n'
     run = subprocess.run([args.ngspice, '-n', '-b'], cwd=args.osdi, text=True, input=netlist,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
@@ -552,8 +590,8 @@ def main():
         print(inventory(run.stdout))
     elif args.standby:
         print(standby(run.stdout, args.corner))
-    elif args.phase_standby:
-        print(phase_standby(run.stdout, args.corner))
+    elif args.idle_power:
+        print(idle_power(run.stdout, args.corner, args.idle_power))
     elif args.address:
         values = read_measurements(run.stdout, CORNERS[args.corner][0], address_measures())
         print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')

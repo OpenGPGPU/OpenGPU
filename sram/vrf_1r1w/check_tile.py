@@ -259,6 +259,8 @@ def verify_core(core, *, tapped=False, columns=False, decoded=False):
                 wordlines[x - 9, lo, x + 9, hi] += 1
             y = offset(Y, 225)
             rails[LEFT + 90, y - 9, LEFT + 286, y + 9] += 1
+            y = offset(Y, 270)
+            rails[LEFT, y - 9, LEFT + 180, y + 9] += 1
             for start, end, track in ((83, 304, 45), (407, 648, 45), (272, 648, 396),
                                       (105, 462, 245), (90, 232, 315), (414, 556, 315)):
                 y = offset(Y, track)
