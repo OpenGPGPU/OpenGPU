@@ -159,10 +159,56 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
   'testOnly opengpu.core.memory.SharedL2CacheSpec opengpu.core.memory.L2*Spec opengpu.system.ComputeMemoryAxiMasterSpec'
 ```
 
+### AXI write acknowledgements
+
+The AXI master takes its write ID count from the attached L2 directory.
+The two-CU host uses two 60-bit maps for pending and completed writes,
+down from two 16,466-bit maps. This removes 32,812 bits of register
+state. The bridge checks the full ID at admission and on B responses
+before using a six-bit index. Port IDs remain 15 bits wide. Read tags,
+request credits and the default standalone write ID range are unchanged.
+
+All 62 AXI master and shared L2 tests passed. The master issued all 60
+write IDs before any acknowledgements, retired them in reverse order
+and reused ID 59. The negative tests rejected write ID 60 and BID 16,443
+while ID 59 was live. The two B IDs share the same low six bits.
+
+The complete master includes two request queues, a response arbiter
+and a response queue. Both emissions used identical child definitions
+and the same master and host interfaces. At ASAP7 TC/SLVT
+with a 1,000 ps clock and 250 ps I/O delays, the revised master mapped
+to 5,032.287 µm², including 1,905.898 µm² of sequential cells. Setup
+slack was +356.210 ps for the core group and +251.047 ps for virtual
+I/O. Mapping and constraint coverage passed. The original master timed
+out in ABC under the same 2,700 s limit. The register count alone gives
+no measured area reduction. Whole-host area and timing remain open.
+
+Use the joint resource-bounds RTL at `0c6f4882b` for `BEFORE` and the
+revised emission for `AFTER`. Set `CHIPAGENT_DIR` to the matching
+checkout. Run in Bash from the repository root.
+
+```bash
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=2 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.system.ComputeMemoryAxiMasterSpec opengpu.core.memory.SharedL2CacheSpec'
+export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
+mkdir -p .artifacts
+for rtl in "$AFTER" "$BEFORE"; do
+  d=$(mktemp -d "$PWD/.artifacts/axi.XXXXXXXX")
+  mkdir "$d/rtl"
+  cp "$rtl"/{ComputeMemoryAxiMaster,Queue2_ComputeMemoryRequest_82,Queue2_ComputeMemoryResponse_19}.sv \
+     "$rtl"/{RRArbiter2_ComputeMemoryResponse_35,ram_2x626,ram_2x528}.sv "$d/rtl/"
+  "$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_ppa.py "$d/rtl" ComputeMemoryAxiMaster \
+    --clock clock --period-ps 1000 --io-delay .25 --synthesis-engine yosys --yosys-preserve-hierarchy \
+    --docker-cpus 1 --docker-memory-gib 4 --coverage-memory-gib 3 --timeout 2700 --output "$d/mapped"
+done
+```
+
 ### Whole-host checks
 
 The packed 1RW host passed the distinct-block [public five-stage draw](MOBILE_GPU_RESOURCE_LIMITS.md#public-five-stage-resource-draws)
-in 520,196 service cycles, matching the original count. With two CUs,
+in 520,196 service cycles, matching the original count. The compact
+L2 directory at `e7ce07acb` preserved the result and cycle count. With two CUs,
 60 uniform blocks and 80 textures, all 256 samples across four 4×4
 multisampled attachments matched. The guard and context cleanup checks
 passed. This is a functional check and establishes no clock frequency.
