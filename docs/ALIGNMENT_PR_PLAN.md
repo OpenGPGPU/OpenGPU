@@ -785,7 +785,9 @@ P32 独立片元程序还通过显式位置 2 的跨程序 flat uvec4 传递。�
 两个隐式位置的 flat uvec2 在 GS 和 FS 中反序声明，按名称和槽位匹配，双 CU 无复位重绘通过。
 显式位置 2–5 的 mat2[2] 通过双 CU 故障重绘。GLES 3.2 几何着色器输出二维数组按预期编译失败。
 结构体的 uvec2 与 float 成员按位置 2、3 传递。成员改名时管线校验失败，恢复匹配程序后双 CU 故障重绘通过。
-跨槽重映射的适用范围仍待核对。
+GLES 3.2 枚举并使用 GL_EXT_separate_shader_objects 创建、绑定和校验管线，核心 API 读回通过。
+显式位置 1 两侧的隐式变量按名分配到 0、2，无需跨槽重映射。同名显式变量错位、仅一端显式指定位置
+均未通过管线校验。恢复匹配程序后双 CU 无复位重绘通过。其他链接器的跨槽输入未验收。
 两个版本的[设备计算图像读错误](DEBUG_MESSAGE_LOG.md#device-compute-image-read-failure)
 均验证失败完成、Linux EIO 围栏、同步回调、原内存不变和作业清理。
 两版的[计算看门狗回放](CONTEXT_ROBUSTNESS.md#live-compute-watchdog)分别暂扣图像读、写响应。
