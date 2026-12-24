@@ -3,7 +3,7 @@ from collections import Counter
 import unittest
 
 from probe import (address_deck, address_measures, check, clock_deck, clock_measures,
-                   clock_power, deck, idle_deck, idle_levels, idle_power, input_loads,
+                   clock_power, clock_pulse, deck, idle_deck, idle_levels, idle_power, input_loads,
                    input_sweep, inventory, measures, OPS, read_measurements, standby,
                    standby_deck, TRANSITIONS, VoltageError)
 from vrf_array import array, phases, ports
@@ -105,6 +105,33 @@ class Netlist(unittest.TestCase):
 
 
 class InputTiming(unittest.TestCase):
+    def test_slew_keeps_both_clock_midpoints_and_the_input_window(self):
+        self.assertEqual(clock_pulse(.7, 200, 12), 'PULSE(0 0.7 200p 12p 12p 488p 1n)')
+        for slew in (1, 6, 12, 23, 48, 60):
+            pulse = clock_pulse(.7, 200, slew)
+            start, rise, fall, width = (float(w[:-1]) for w in pulse.split()[2:6])
+            self.assertEqual((rise, fall), (slew, slew))
+            self.assertEqual(start + rise / 2, 206)
+            self.assertEqual(start + rise + width + fall / 2, 706)
+            self.assertGreater(start + 1000, 200 + 975)
+        for slew in (0, -1, 61, float('nan'), float('inf')):
+            with self.subTest(slew=slew), self.assertRaises(ValueError):
+                clock_pulse(.7, 200, slew)
+        for generator, args in [(address_deck, dict(window=(32, 16))), (deck, dict(bitline_ff=4))]:
+            nominal = list(generator('* test', 'TT', **args))
+            slower = list(generator('* test', 'TT', slew_ps=48, **args))
+            start = 282 if generator is address_deck else 182
+            changed = [b for a, b in zip(nominal, slower, strict=True) if a != b]
+            self.assertEqual(changed, [f'Vclk clk 0 PULSE(0 0.7 {start}p 48p 48p 452p 1n)'])
+
+    def test_both_driver_plateaus_end_before_the_next_ramp(self):
+        source = list(clock_deck('* model', 'TT', .25, slew_ps=48))
+        for tag in ('reference', 'macro'):
+            self.assertIn(f'Vclk_{tag} clk_{tag} 0 PULSE(0 0.7 182p 48p 48p 452p 1n)', source)
+            self.assertIn(f'.measure tran m_{tag}_low max v(clkb_{tag}) from=1450p to=1672p', source)
+            self.assertIn(f'.measure tran m_{tag}_high min v(clkb_{tag}) from=1950p to=2172p', source)
+            self.assertIn(f'.measure tran m_{tag}_pin integ i(Vclk_{tag}) from=1150p to=1650p', source)
+
     def test_clock_driver(self):
         source = list(clock_deck('* model', 'TT', .25))
         self.assertIn('Xclkb clk clkb vctrl vss inv f=48', source)
