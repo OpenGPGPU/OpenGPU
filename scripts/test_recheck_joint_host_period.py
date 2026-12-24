@@ -41,7 +41,9 @@ def test_no_repair_of_wrong_source_constraints(source):
 
 
 @pytest.mark.parametrize('report', [REPORT.split('Startpoint: ff')[0], REPORT + 'Startpoint: missing',
-                                    REPORT.replace('Type: max', 'Type: min', 1), REPORT.rsplit('\n', 2)[0]])
+                                    REPORT.replace('Type: max', 'Type: min', 1), REPORT.rsplit('\n', 2)[0],
+                                    REPORT.replace('Endpoint: ff\n', ''), REPORT.replace('27.902', '-27.902'),
+                                    FAIL_IO.replace('-49.619', '49.619')])
 def test_partial_path_reports(report):
     with pytest.raises(RuntimeError):
         replay.path_reports(report)
@@ -123,6 +125,69 @@ def test_reject_changed_database(inputs, monkeypatch):
         replay.recheck(dut, run, 1500, 30, 1)
 
 
+def test_search_returns_measured_adjacent_periods_when_critical_path_changes(inputs, monkeypatch):
+    dut, run, record = inputs
+    calls = []
+
+    def slack(value):
+        return f'{value:.3f} slack ({"MET" if value >= 0 else "VIOLATED"})'
+
+    def timing(period):
+        # Core starts out worst, then I/O takes over as its delay grows.
+        return (REPORT.replace('27.902 slack (MET)', slack(period - 1342.125))
+                .replace('775.381 slack (MET)', slack(.75 * (period - 1360.5))))
+
+    def measure(*, constraints, period, **kwargs):
+        calls.append(period)
+        assert constraints == (SDC if period == 1200 else replay.period_sdc(SDC, 1200, period))
+        return timing(period)
+
+    saved = replay.path_reports(timing(1200))
+    monkeypatch.setattr(replay, 'verify_run', lambda *args: (*record[:3], saved, STATS, {}))
+    monkeypatch.setattr(replay, 'measure', measure)
+    result = replay.recheck(dut, run, 2000, 30, 1, search=True)
+    assert calls[:2] == [1200, 2000] and {1360, 1361} <= set(calls)
+    assert len(calls) == len(set(calls)) <= 22
+    assert result['period_ps'] == 1361 and result['adjacent_failed_period_ps'] == 1360
+    assert result['setup_slack_ps'] == {'core_clock': 18.875, 'vclk_core_clock': .375}
+    assert result['service_cycles_per_frame_at_60_hz'] == 10**12 // 1361 // 60
+    assert not result['physical_timing_qualified'] and not result['fps_qualified']
+
+
+def test_search_keeps_passing_baseline_and_rejects_missing_bracket():
+    def no_probe(_):
+        pytest.fail('unexpected measurement')
+
+    assert replay.find_period(1200, REPORT, 2000, no_probe) == (1200, REPORT, None)
+    with pytest.raises(RuntimeError, match='limit'):
+        replay.find_period(1200, FAIL_IO, 2000, lambda _: FAIL_IO)
+    with pytest.raises(RuntimeError, match='limit'):
+        replay.find_period(1200, FAIL_IO, 1200, no_probe)
+    for limit in (0, 1199, 1500.5, True):
+        with pytest.raises(RuntimeError, match='whole ps'):
+            replay.find_period(1200, FAIL_IO, limit, no_probe)
+
+
+def test_search_respects_rounded_violation_and_partial_reports():
+    failed = FAIL_IO.replace('-49.619', '-0.000')
+    passed = REPORT.replace('775.381', '0.000')
+    def probe(period):
+        return passed if period >= 17 else failed
+
+    assert replay.find_period(10, failed, 100, probe) == (17, passed, 16)
+    with pytest.raises(RuntimeError, match='Incomplete'):
+        replay.find_period(10, failed, 100, lambda p: passed if p == 100 else 'Startpoint: incomplete')
+
+
+def test_search_rejects_changed_mapping_after_a_passing_trial(inputs, monkeypatch):
+    dut, run, record = inputs
+    scans = iter(['original', 'changed'])
+    monkeypatch.setattr(replay, 'verify_run', lambda *args: (*record, {'odb': next(scans)}))
+    monkeypatch.setattr(replay, 'measure', lambda **kw: FAIL_IO if kw['period'] == 1200 else REPORT)
+    with pytest.raises(RuntimeError, match='changed during'):
+        replay.recheck(dut, run, 1500, 30, 1, search=True)
+
+
 @pytest.mark.skipif(os.environ.get('OPENGPU_PERIOD_INTEGRATION') != '1', reason='explicit OpenROAD fixture')
 def test_tiny_linked_sram(tmp_path, monkeypatch):
     from verify_ppa_sram_macros import NETLIST, M32, M64
@@ -164,6 +229,12 @@ def test_tiny_linked_sram(tmp_path, monkeypatch):
     monkeypatch.setattr(replay, 'MACROS', {M32: 2, M64: 1})
     assert replay.path_reports(measure(1000)) == replay.path_reports((flow / 'synthesis_sta.log').read_text())
     assert replay.joint.timing_summary(measure(1200), stats, 1200)['synthesis_clock_hz'] == 833333333
+    assert replay.joint.check_constraints(sdc, 1000) == replay.joint.delay_ports(rtl / (replay.TOP + '.sv'))
+    replay.joint.timing_summary(measure(3883), stats, 3883)
+    baseline = measure(100)
     with pytest.raises(RuntimeError, match='vclk_core_clock'):
-        replay.joint.timing_summary(measure(100), stats, 100)
+        replay.joint.timing_summary(baseline, stats, 100)
+    passing, report, failing = replay.find_period(100, baseline, 1001, measure)
+    assert (failing, passing) == (166, 167)
+    assert replay.joint.timing_summary(report, stats, passing)['setup_slack_ps']['vclk_core_clock'] > 0
     assert odb.with_suffix('.sdc').read_text() == sdc

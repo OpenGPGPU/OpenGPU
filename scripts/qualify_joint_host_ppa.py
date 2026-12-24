@@ -75,10 +75,11 @@ def written_ps(ps):
     return float(f'{single(single(ps * unit) / unit):.4f}')
 
 
-def check_constraints(sdc, period, *, written=False, expected_ports=None):
+def check_constraints(sdc, period, *, writes=0, expected_ports=None):
     """Check literal constraints or their exact serialization by the pinned image."""
-    clock_ps = written_ps(period) if written else period
-    delay_ps = written_ps(period / 4) if written else period / 4
+    clock_ps, delay_ps = period, period / 4
+    for _ in range(writes):
+        clock_ps, delay_ps = written_ps(clock_ps), written_ps(delay_ps)
     clocks = {}
     ports = {}
     for line in sdc.splitlines():
@@ -149,7 +150,7 @@ def checked_result(output, inputs, period):
     require(sha(sdc) == coverage['input_sha256']['sdc'] and sha(sta) == gate['report_sha256'] and
             sha(sdc.with_suffix('.odb')) == coverage['input_sha256']['odb'],
             'Saved database, constraints or timing report changed')
-    check_constraints(sdc.read_text(), period, written=True, expected_ports=inputs['ports'])
+    check_constraints(sdc.read_text(), period, writes=1, expected_ports=inputs['ports'])
     return timing_summary(sta.read_text(), (work / 'reports/base/synth_stat.txt').read_text(), period)
 
 

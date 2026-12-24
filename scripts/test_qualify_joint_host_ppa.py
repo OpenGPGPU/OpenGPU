@@ -63,14 +63,23 @@ def test_emitted_grouped_ports_and_nonzero_indices(tmp_path):
                                                (3883, '3883.0002', '970.7501')])
 def test_only_exact_pinned_serialization_is_accepted(period, clock, delay):
     written = SDC.replace('1200.0000', clock).replace('300.0000', delay)
-    joint.check_constraints(written, period, written=True)
+    joint.check_constraints(written, period, writes=1)
     with pytest.raises(RuntimeError):
         joint.check_constraints(written, period)
     for value in (clock, delay):
         for offset in (-.0001, .0001):
             changed = written.replace(value, f'{float(value) + offset:.4f}', 1)
             with pytest.raises(RuntimeError):
-                joint.check_constraints(changed, period, written=True)
+                joint.check_constraints(changed, period, writes=1)
+
+
+@pytest.mark.parametrize('period,clock,delay', [(1002, '1002.0002', '250.5000'),
+                                               (3973, '3973.0002', '993.2502')])
+def test_second_write_only_matches_a_replayed_baseline(period, clock, delay):
+    written = SDC.replace('1200.0000', clock).replace('300.0000', delay)
+    joint.check_constraints(written, period, writes=2)
+    with pytest.raises(RuntimeError):
+        joint.check_constraints(written, period, writes=1)
 
 
 @pytest.mark.parametrize('report,stats', [
