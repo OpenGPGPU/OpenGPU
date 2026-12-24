@@ -540,6 +540,44 @@ class NormalizedPackingOracleTests(unittest.TestCase):
 
 
 class SampleByteOracleTests(unittest.TestCase):
+    def test_srgb_decode_checks_both_views_and_original_storage(self):
+        ident = oracle.GALLIUM_SAMPLE_IDENTITY
+        root = (0x47585201, 128, 1, *ident, 1, 2, 128, 256, 0, 256, 512, 0, 512, 0, 640, 0) + (0,) * 14
+        data = bytearray(1040)
+        for slot, fmt in enumerate((8, 3)):
+            struct.pack_into('<11I', data, 128 + slot * 64, 0x47584201, 64, 1, *ident, 1, slot, slot, slot, 0)
+            struct.pack_into('<20I', data, 256 + slot * 128, 0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0,
+                             4, 1, 1, 1, 1024, 1040, 0, 0, 640)
+            struct.pack_into('<12I', data, 512 + slot * 64, 0x47585301, 64, 1, *ident, slot, 0, 0, 1, 1, 0)
+        struct.pack_into('<19I', data, 640, 0x47584c01, 128, 1, *ident, 0, 0, 0, 1024, 1040, 0, 1024, 4, 1, 1, 1, 16, 0)
+        struct.pack_into('<I', data, 640 + 24 * 4, 4)
+        data[1024:] = bytes((10, 0, 0, 17, 64, 0, 0, 81, 128, 0, 0, 129, 192, 0, 0, 239))
+        view = dict(allocation=dict(physical=4096, bytes=64), offset=0, bytes=16)
+        space = Mock()
+        space.read.side_effect = lambda addr, size: data[addr:addr + size]
+        space.physical.return_value = 4096
+        writable = []
+
+        def check():
+            oracle.verify_public_gles_srgb_decode_draw(Mock(ranges=[(4096, 4160, None)]), None,
+                {'textures': [view, dict(view)]}, None, None, None, owner_profile=None)
+
+        job = (None, space, None, None, None, writable, 0, root)
+        with patch.object(oracle, 'public_gles_textured_job', return_value=job), \
+                patch.object(oracle, 'verify_public_gles_textured_pixels') as pixels:
+            check()
+            self.assertEqual(pixels.call_args.args[-1], bytes((1, 10, 17, 17, 13, 64, 81, 81,
+                                                               55, 128, 129, 129, 134, 192, 239, 239)))
+            for offset in (256 + 8 * 4, 384 + 8 * 4, 640 + 17 * 4, 1024):
+                data[offset] ^= 1
+                with self.subTest(offset=offset), self.assertRaises(ValueError):
+                    check()
+                data[offset] ^= 1
+            writable.append((4096, 4100))
+            with self.assertRaisesRegex(ValueError, 'read-only'):
+                check()
+            pixels.assert_called_once()
+
     def test_dither_ranks_coverage_and_resolved_colors(self):
         enabled = [oracle.public_dither_image(i, True) for i in range(5)]
         disabled = [oracle.public_dither_image(i, False) for i in range(5)]
