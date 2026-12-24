@@ -212,16 +212,25 @@ def idle_power(log, corner, target):
     return '\n'.join(lines)
 
 
-def address_measures():
+def address_measures(*, inputs=False):
     # Row predecode captures one active-low term. Both bits may change.
     for cycle, (_, new) in enumerate(TRANSITIONS):
         edge = 300 + 1000 * cycle
-        for i in range(4):
-            for offset in (150, 850):
-                name = f'm{cycle}_q{i}_{offset}'
-                yield name, f'find v(xaddr.rp0_{i}q) at={edge + offset}p', int(i != new)
+        if inputs:
+            # Also observe the enable flops, one write data bit and its complement.
+            levels = {f'rp0_{i}q': int(i != new) for i in range(4)}
+            levels.update(req=new & 1, weq=new >> 1, d0=new & 1, d0b=1 - (new & 1))
+            for net, level in levels.items():
+                extreme = 'min' if level else 'max'
+                query = f'{extreme} v(xaddr.{net}) from={edge + 150}p to={edge + 850}p'
+                yield f'm{cycle}_{net}', query, level
+        else:
+            for i in range(4):
+                for offset in (150, 850):
+                    name = f'm{cycle}_q{i}_{offset}'
+                    yield name, f'find v(xaddr.rp0_{i}q) at={edge + offset}p', int(i != new)
         # In this bench the two independent input waves also exercise the
-        # enable latch. Reversing the inputs at +50 ps must neither start
+        # enable latch. Reversing the inputs must neither start
         # a late pulse nor truncate an already running pulse.
         extreme = 'max' if new else 'min'
         yield (f'm{cycle}_gate', f'{extreme} v(xaddr.t1) from={edge + 45}p to={edge + 490}p',
@@ -229,7 +238,25 @@ def address_measures():
         yield f'm{cycle}_restore', f'find v(xaddr.t1) at={edge + 850}p', 1
 
 
-def address_deck(model_text, corner):
+def input_loads(buses, bit):
+    """Attach M3-M5 capacitance to nets present in the input fixture."""
+    # RE and DIN follow RA0. WE follows RA1. The primary sources are ideal.
+    names = ['clk', 'clkb', 't1', 'req', 'weq', 'ra0', 'ra0b', 'ra1', 'ra1b']
+    names.extend(f'rp0_{i}{suffix}' for i in range(4) for suffix in 'dqab')
+    mapping = {name: name for name in names}
+    mapping.update({'re': 'ra0', 'we': 'ra1', f'din{bit}': 'ra0',
+                    f'DIN[{bit}]': 'd0', f'DINB[{bit}]': 'd0b'})
+    for label, node in mapping.items():
+        ff = buses.get(label, 0)
+        if not math.isfinite(ff) or ff <= 0:
+            raise ValueError(f'Missing or invalid input routing load for {label}')
+        yield f'Cbus_{label} {node} vss {ff:.8g}f'
+
+
+def address_deck(model_text, corner, *, window=None, step_ps=2, loads=()):
+    setup, hold = window if window is not None else (168, 50)
+    if not (-250 < -setup - 12 < -setup < hold < hold + 12 < 735):
+        raise ValueError('Input transitions overlap or leave the clock cycle')
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF address capture {corner}'
     yield model_text
@@ -244,13 +271,13 @@ def address_deck(model_text, corner):
         for cycle, (old, new) in enumerate(TRANSITIONS):
             edge = 300 + 1000 * cycle
             before, after = (((n >> bit) & 1) * vdd for n in (old, new))
-            points.extend([f'{edge - 250}p {before}', f'{edge - 180}p {before}',
-                           f'{edge - 168}p {after}', f'{edge + 50}p {after}',
-                           f'{edge + 62}p {before}', f'{edge + 735}p {before}'])
+            points.extend([f'{edge - 250}p {before}', f'{edge - setup - 12}p {before}',
+                           f'{edge - setup}p {after}', f'{edge + hold}p {after}',
+                           f'{edge + hold + 12}p {before}', f'{edge + 735}p {before}'])
         yield f'Va{bit} ra{bit} 0 PWL({" ".join(points)})'
     # Exercise one actual two-bit row predecoder and the input loads of
     # its four captured terms. Scale the column bench clock load from
-    # 63 omitted data flops to the other 94 input flops.
+    # 63 omitted data flops to the remaining inputs out of 98 total.
     yield '.subckt address clk ra0 ra1 vctrl vss'
     yield CLOCK_DRIVER
     yield 'Xt1 ra0 ra1 clk clkb t1 vctrl vss phase_start'
@@ -261,7 +288,22 @@ def address_deck(model_text, corner):
             yield line
         elif line.startswith('Xsample '):
             yield line.replace(' t34 ', ' vss ')
-    yield f'Cclkb clkb vss {54 * 94 / 63:g}f'
+    if window is not None:
+        # The same 12 two-bit transitions exercise RE/WE and both DIN polarities.
+        # Tie off the second inputs of the fanout gates to isolate their loads.
+        for port, bit in (('r', 0), ('w', 1)):
+            enable, gate = list(predecode(port))[-2:]
+            yield enable.replace(f' {port}e ', f' ra{bit} ')
+            yield gate.replace(' window ', ' vss ')
+        yield 'Xcap req vss cap vctrl vss and2 f=32 front=8'
+        yield 'Xdata0 ra0 clk clkb d0 vctrl vss posedge'
+        yield 'Xdinb0 d0 d0b vctrl vss inv f=4'
+        for bank in range(BANKS):
+            for node in ('d0', 'd0b'):
+                yield f'Xload{bank}{node} {node} vss load{bank}{node} vctrl vss nand2 f=6'
+        yield from loads
+    omitted = 91 if window is not None else 94
+    yield f'Cclkb clkb vss {54 * omitted / 63:g}f'
     gates = {line.split()[0]: line for line in predecode('r')}
     for bit in range(2):
         yield gates[f'Xrinv{bit}']
@@ -271,8 +313,8 @@ def address_deck(model_text, corner):
     yield '.ends address'
     yield 'Xaddr clk ra0 ra1 vctrl 0 address'
     yield '.ic ' + ' '.join(f'v(xaddr.rp0_{i}q)={int(i != 0) * vdd}' for i in range(4))
-    yield f'.tran 2p {1000 * len(TRANSITIONS) + 200}p'
-    for name, query, _ in address_measures():
+    yield f'.tran {step_ps:g}p {1000 * len(TRANSITIONS) + 200}p'
+    for name, query, _ in address_measures(inputs=window is not None):
         yield f'.measure tran {name} {query}'
     yield '.control'
     yield 'pre_osdi ./bsimcmg.osdi'
@@ -444,6 +486,10 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
     yield '.end'
 
 
+class VoltageError(ValueError):
+    """Complete transient with one or more incorrect logic levels."""
+
+
 def read_measurements(log, vdd, queries):
     values = {}
     expected = {name: target for name, _, target in queries}
@@ -465,7 +511,7 @@ def read_measurements(log, vdd, queries):
         if target is not None and abs(values[key] / vdd - target) > 0.20:
             errors.append(f'{key} = {values[key]:.4g} V expected {target * vdd:.3g} V')
     if errors:
-        raise ValueError(f'{len(errors)} voltage checks failed: ' + ', '.join(errors[:8]))
+        raise VoltageError(f'{len(errors)} voltage checks failed: ' + ', '.join(errors[:8]))
     return values
 
 
@@ -530,6 +576,50 @@ def check(log, corner):
     return '\n'.join(lines)
 
 
+def simulate(args, lines):
+    netlist = '\n'.join(lines) + '\n'
+    run = subprocess.run([args.ngspice, '-n', '-b'], cwd=args.osdi, text=True, input=netlist,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
+    if run.returncode:
+        message = next((line for line in run.stdout.splitlines()
+                        if re.search('error|trouble|abort|failed', line, re.I)), run.stdout[-200:])
+        raise RuntimeError(f'ngspice exited {run.returncode}: {message[:200]}')
+    return run.stdout
+
+
+def input_sweep(sample):
+    """Find adjacent failing/passing samples on a 2 ps grid, one axis at a time."""
+    reference = (168, 50)
+    sample(*reference)
+    bounds = {}
+    for index, axis in enumerate(('setup', 'hold')):
+        def passes(value):
+            window = list(reference)
+            window[index] = value
+            try:
+                sample(*window)
+            except VoltageError:
+                return False
+            return True
+
+        good = reference[index]
+        for bad in (64, 32, 16, 0, -16, -32):
+            if bad < good:
+                if not passes(bad):
+                    break
+                good = bad
+        else:
+            raise ValueError(f'No failing {axis} sample through -32 ps')
+        while good - bad > 2:
+            mid = bad + 2 * ((good - bad) // 4)
+            if passes(mid):
+                good = mid
+            else:
+                bad = mid
+        bounds[axis] = (bad, good)
+    return bounds
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--models', type=Path, required=True, help='directory of 7nm_*_160803.pm files')
@@ -541,6 +631,11 @@ def main():
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
     mode.add_argument('--idle-power', choices=('phases', 'column'), help='compare idle DC power')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--input-window', nargs=2, type=int, metavar=('SETUP_PS', 'HOLD_PS'),
+                        help='test predecode, enables, data and clock gating about the start of CLK rise')
+    inputs.add_argument('--input-sweep', action='store_true',
+                        help='bracket setup with 50 ps hold, then hold with 168 ps setup')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
     mode.add_argument('--bank-gds', type=Path, help='measure the decoded GDS using the approximate layer RC model')
     mode.add_argument('--macro-gds', type=Path, help='also load the M3-M5 buses of the complete macro')
@@ -551,6 +646,10 @@ def main():
     parser.add_argument('--bitline-ff', type=float, help='extra lumped capacitance per bitline (default 4 fF)')
     args = parser.parse_args()
     gds = args.bank_gds or args.macro_gds
+    test_inputs = args.input_sweep or args.input_window is not None
+    if test_inputs and (args.inventory or args.standby or args.idle_power or args.address or args.bank_gds
+                        or args.bitline_ff is not None or args.guess_read_stack):
+        parser.error('Input timing can only be combined with the complete --macro-gds load model')
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
             parser.error('GDS tests need --layer-rc and --column and replace --bitline-ff')
@@ -566,8 +665,33 @@ def main():
         lines = standby_deck(source, args.corner)
     elif args.idle_power:
         lines = idle_deck(source, args.corner, args.idle_power)
+    elif test_inputs:
+        loads = []
+        if args.macro_gds:
+            from route_loads import read_routes
+            _, buses = read_routes(gds, args.layer_rc, macro=True)
+            loads = list(input_loads(buses, args.column))
+            print(f'Column {args.column}: {len(loads)} M3-M5 input loads', flush=True)
+
+        def sample(setup, hold):
+            lines = address_deck(source, args.corner, window=(setup, hold), step_ps=args.step_ps, loads=loads)
+            log = simulate(args, lines)
+            label = f'{args.corner} setup {setup} ps hold {hold} ps'
+            try:
+                values = read_measurements(log, CORNERS[args.corner][0], address_measures(inputs=True))
+            except VoltageError as error:
+                print(f'{label}: {error}', flush=True)
+                raise
+            print(f'{label}: passed {len(values)} input checks', flush=True)
+
+        if args.input_sweep:
+            for axis, (bad, good) in input_sweep(sample).items():
+                print(f'{args.corner} {axis}: failed at {bad} ps, passed at {good} ps')
+        else:
+            sample(*args.input_window)
+        return
     elif args.address:
-        lines = address_deck(source, args.corner)
+        lines = address_deck(source, args.corner, step_ps=args.step_ps)
     elif gds:
         from route_loads import column_with_rc, describe, read_routes
         routes, buses = read_routes(gds, args.layer_rc, macro=bool(args.macro_gds))
@@ -579,24 +703,18 @@ def main():
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit, guess_read_stack=args.guess_read_stack)
     else:
         lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps)
-    netlist = '\n'.join(lines) + '\n'
-    run = subprocess.run([args.ngspice, '-n', '-b'], cwd=args.osdi, text=True, input=netlist,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
-    if run.returncode:
-        message = next((line for line in run.stdout.splitlines()
-                        if re.search('error|trouble|abort|failed', line, re.I)), run.stdout[-200:])
-        raise RuntimeError(f'ngspice exited {run.returncode}: {message[:200]}')
+    log = simulate(args, lines)
     if args.inventory:
-        print(inventory(run.stdout))
+        print(inventory(log))
     elif args.standby:
-        print(standby(run.stdout, args.corner))
+        print(standby(log, args.corner))
     elif args.idle_power:
-        print(idle_power(run.stdout, args.corner, args.idle_power))
+        print(idle_power(log, args.corner, args.idle_power))
     elif args.address:
-        values = read_measurements(run.stdout, CORNERS[args.corner][0], address_measures())
+        values = read_measurements(log, CORNERS[args.corner][0], address_measures())
         print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')
     else:
-        print(check(run.stdout, args.corner))
+        print(check(log, args.corner))
 
 
 if __name__ == '__main__':
