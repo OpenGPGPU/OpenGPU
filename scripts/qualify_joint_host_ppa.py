@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Map the full two-CU GSS7/GJP6 resource-bounds host and check linked setup."""
+import argparse
+import fcntl
+import math
+import os
+from pathlib import Path
+import re
+
+from compute_owner_protocol import strict_json
+from prepare_joint_geometry_verilator import SRAM, sram_models
+from qualify_native_joint_geometry_live import (
+    SAMPLE_JOINT_RESOURCE_PROFILE, TOP, VERILATOR_LOCK, verilator_qualification,
+)
+from qualify_native_owner_ppa import ROOT, retire_gate, tool_inputs
+import qualify_ppa as ppa
+from report_ppa_sram_inventory import inventory
+from verify_yosys_checkpoint import sha, verify_image
+
+
+# The installed Yosys includes the two physical-flow fixes from the source
+# tree shared by ebf2d34fa and the gpu-physical-pinned-v1 merge, 1cf33ea3e.
+IMAGE = 'sha256:427af679a54eb477b4c2439207f7a700496eeec6fda05a1fd963e066bb11feab'
+CLOCK = 'io_s_axi_aclk'
+MODELS = 'NativeFourEngineSramModels.sv'
+MACROS = {'srambank_64x4x32_6t122': 824, 'srambank_64x4x64_6t122': 1006}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def host_inputs(dut):
+    build, rtl = dut / 'verilator', dut / 'rtl'
+    _, files, _, _ = verilator_qualification(
+        build, rtl, require_advanced_blend=True, ordered_dither=True, fragment_buffers=True,
+        resource_bounds=True)
+    generation = strict_json(build / 'generation.json')
+    require((rtl / MODELS).read_bytes() == sram_models(ROOT / SRAM, generation['head']),
+            'Unexpected behavioral SRAM models')
+    names = [line.strip() for line in (rtl / 'filelist.f').read_text().splitlines()
+             if line.strip() and not line.strip().startswith('verification/')]
+    emitted = {name: digest for name, digest in generation['rtl_sha256'].items()
+               if name.endswith('.sv') and not name.startswith('verification/')}
+    require(len(names) == len(emitted) and set(names) == emitted.keys() and MODELS in names and
+            all(Path(name).name == name for name in names), 'Incomplete physical RTL inventory')
+    tools = tool_inputs(ROOT)
+    for name in ('qualify_joint_host_ppa.py', 'prepare_joint_geometry_verilator.py',
+                 'qualify_native_joint_geometry_live.py', 'verify_yosys_checkpoint.py'):
+        path = ROOT / 'scripts' / name
+        tools[str(path)] = sha(path)
+    return dict(files=files, tools=tools, emitted=emitted,
+                rtl_files=[str(rtl / name) for name in names if name != MODELS])
+
+
+def check_constraints(sdc, period):
+    """Check the actual expanded constraints saved alongside the linked ODB."""
+    clocks = {}
+    delays = set()
+    for line in sdc.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or line == 'current_design ' + TOP:
+            continue
+        clock = re.fullmatch(r'create_clock -name (\w+) -period ([\d.]+)(.*)', line)
+        if clock:
+            name, value, port = clock.groups()
+            require(name not in clocks and float(value) == period, 'Wrong or duplicated clock')
+            clocks[name] = port.strip()
+            continue
+        delay = re.fullmatch(r'set_(input|output)_delay ([\d.]+) -clock \[get_clocks \{vclk_core_clock\}\]'
+                             r' -add_delay \[get_ports \{[^}]+\}\]', line)
+        require(delay and float(delay[2]) == period / 4, 'Unexpected I/O constraint or exception: ' + line)
+        delays.add(delay[1])
+    require(clocks == {'core_clock': '[get_ports {' + CLOCK + '}]', 'vclk_core_clock': ''} and
+            delays == {'input', 'output'}, 'Missing host clock or I/O delays')
+
+
+def timing_summary(report, stats, period):
+    """Use a period with passing I/O and register paths, never core-only Fmax."""
+    groups = re.split(r'(?m)^Path Group:\s*(\S+)\s*$', report)
+    require(set(groups[1::2]) == {'core_clock', 'vclk_core_clock'}, 'Missing core or virtual I/O timing')
+    slacks = {}
+    for group, body in zip(groups[1::2], groups[2::2], strict=True):
+        checks = ppa.synthesis_setup_gate(body)
+        require(checks['passed'], 'Setup failed for ' + group)
+        slacks[group] = min(slacks.get(group, math.inf), *checks['reported_setup_slacks_ps'])
+    areas = re.findall(r"(?m)^\s*Chip area for top module '\\"
+                       + TOP + r"':\s*(\S+)\s*$", stats)
+    require(len(areas) == 1 and 0 < float(areas[0]) < math.inf and 'Area for cell type' not in stats,
+            'Missing or incomplete mapped area')
+    hz = 10**12 // period
+    return dict(period_ps=period, setup_slack_ps=slacks, mapped_area_um2=float(areas[0]),
+                synthesis_clock_hz=hz, service_cycles_per_frame_at_60_hz=hz // 60,
+                fps_qualified=False)
+
+
+def checked_result(output, inputs, period):
+    manifest = strict_json(output / 'manifest.json')
+    gate = strict_json(output / 'qualification.json')
+    profile = manifest['hierarchy_profile']
+    require(profile['base_image_id'] == IMAGE and
+            verify_image(profile) == manifest['tool_image_id'] == gate['constraint_coverage']['image'],
+            'Wrong physical tool image')
+    require(manifest['emitted_sha256'] == inputs['emitted'] and
+            manifest['inputs']['rtl_files'] == inputs['rtl_files'] and
+            manifest['excluded_simulation_models'] == [MODELS] and manifest['expected_sram_macros'] == MACROS,
+            'Synthesis inputs differ from the qualified joint host')
+    coverage = gate['constraint_coverage']
+    require(gate['passed'] is True and gate['mapping']['passed'] is True and coverage['passed'] is True and
+            coverage['sram_macros']['passed'] is True and coverage['sram_macros']['actual'] == MACROS,
+            'Incomplete whole-host mapping, constraints or physical SRAM retention')
+    work = output / 'flow/orfs-work'
+    sdc = work / 'results/base/1_synth.sdc'
+    sta = output / 'flow/synthesis_sta.log'
+    require(sha(sdc) == coverage['input_sha256']['sdc'] and sha(sta) == gate['report_sha256'],
+            'Saved constraints or timing report changed')
+    check_constraints(sdc.read_text(), period)
+    return timing_summary(sta.read_text(), (work / 'reports/base/synth_stat.txt').read_text(), period)
+
+
+def qualify(dut, output, period, resources):
+    dut = dut.resolve()
+    if output is not None:
+        output = output.resolve()
+        require(output.is_relative_to(ROOT / '.artifacts') and not output.exists() and
+                not output.is_relative_to(dut), 'Use a new artifact directory outside the model')
+    with (dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        inputs = host_inputs(dut)
+        require(dict(inventory(dut / 'rtl', TOP)) == MACROS, 'Wrong joint host SRAM hierarchy')
+        if output is None:
+            return dict(profile=SAMPLE_JOINT_RESOURCE_PROFILE, source_sram=MACROS,
+                        physical_rtl_files=len(inputs['rtl_files']), synthesis_run=False)
+        previous = os.environ.get('CHIPAGENT_OPENROAD_IMAGE')
+        os.environ['CHIPAGENT_OPENROAD_IMAGE'] = IMAGE
+        try:
+            try:
+                ppa.main([str(dut / 'rtl'), TOP, '--stage', 'synthesis', '--synthesis-engine', 'yosys',
+                          '--yosys-preserve-hierarchy', '--clock', CLOCK, '--period-ps', str(period),
+                          '--io-delay', '0.25', '--output', str(output),
+                          *[item for name, count in MACROS.items()
+                            for item in ('--expected-sram-macro', f'{name}={count}')], *resources])
+            finally:
+                require(host_inputs(dut) == inputs, 'Joint host or physical tools changed during synthesis')
+            return checked_result(output, inputs, period)
+        except BaseException:
+            retire_gate(output)
+            raise
+        finally:
+            if previous is None:
+                del os.environ['CHIPAGENT_OPENROAD_IMAGE']
+            else:
+                os.environ['CHIPAGENT_OPENROAD_IMAGE'] = previous
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dut', type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--check-inputs', action='store_true')
+    action.add_argument('--output', type=Path)
+    parser.add_argument('--period-ps', type=ppa.positive_integer, default=1000)
+    resources = {'timeout': 43200, 'docker-cpus': 6, 'docker-memory-gib': 26,
+                 'coverage-timeout': 7200, 'coverage-memory-gib': 24}
+    for key, default in resources.items():
+        parser.add_argument('--' + key, type=ppa.positive_integer, default=default)
+    args = parser.parse_args()
+    options = [token for key in resources for token in ('--' + key, str(getattr(args, key.replace('-', '_'))))]
+    print(qualify(args.dut, args.output, args.period_ps, options))
+
+
+if __name__ == '__main__':
+    main()
