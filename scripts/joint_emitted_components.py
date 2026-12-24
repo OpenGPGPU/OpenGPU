@@ -9,26 +9,35 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def ports(path):
+def ports(path, *, expand_bits=False):
+    """Read module ports as (direction, width) or per-bit SDC names and directions."""
     source = Path(path).read_text()
     code = re.sub(r'//[^\n]*|/\*.*?\*/', '', source, flags=re.S)
     # Assertion-enabled joint emissions also have macros before the module.
     start = re.search(r'\bmodule\s+\w+\s*\(', code).end()
     header = code[start:code.index(');', start)]
     result = {}
-    direction, width = None, 1
+    names = set()
+    direction, width, indices = None, 1, None
     for item in header.split(','):
         item = item.strip()
         match = re.fullmatch(r'(input|output)\s*(?:\[(\d+):(\d+)\])?\s*(\w+)', item)
         if match:
             direction = match[1]
             width = int(match[2]) - int(match[3]) + 1 if match[2] else 1
+            indices = range(int(match[3]), int(match[2]) + 1) if match[2] else None
             name = match[4]
         else:
             assert re.fullmatch(r'\w+', item), f'Unsupported port declaration: {item}'
             name = item
-        assert direction and width > 0 and name not in result
-        result[name] = (direction, width)
+        assert direction and width > 0 and name not in names
+        names.add(name)
+        if not expand_bits:
+            result[name] = (direction, width)
+        elif indices is None:
+            result[name] = direction
+        else:
+            result.update((f'{name}[{i}]', direction) for i in indices)
     return result
 
 

@@ -22,7 +22,7 @@ DESIGN = f'{FLOW}/designs/asap7/{TOP}'
 
 def period_sdc(source, old, new):
     """Scale both clocks and every explicit I/O delay, preserving the port set."""
-    ports = joint.check_constraints(source, old)
+    ports = joint.check_constraints(source, old, written=True)
     require(type(new) is int and new > 0, 'Expected a positive period in whole ps')
     require(all(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_$]*(?:\[\d+\])*', name) for name in ports),
             'Unsupported port name in linked SDC')
@@ -48,12 +48,13 @@ def path_reports(log):
     return sorted(paths)
 
 
-def measure(odb, design, image, script, constraints, period, timeout, memory):
+def measure(odb, design, image, script, constraints, period, timeout, memory, *, baseline=False):
     """Each call loads a fresh database with only one set of clocks and delays."""
+    ports = joint.check_constraints(constraints, period, written=baseline)
     with tempfile.TemporaryDirectory(prefix='linked-period-', dir=ROOT / '.artifacts') as tmp:
         scratch = Path(tmp)
         (scratch / 'period.sdc').write_text(constraints)
-        (scratch / 'check.tcl').write_text(script + '\nwrite_sdc /trial/expanded.sdc\n'
+        (scratch / 'check.tcl').write_text(script + '\nwrite_sdc -digits 4 /trial/expanded.sdc\n'
                                           + ppa.constraint_coverage_tcl())
         command = ['docker', 'run', '--rm', '--network', 'none',
                    '-v', f'{odb}:{BASE}/1_synth.odb:ro',
@@ -66,8 +67,7 @@ def measure(odb, design, image, script, constraints, period, timeout, memory):
         require(coverage['passed'], 'Linked setup coverage failed: ' + (coverage['issues'] or report[-600:]))
         require(ppa.sram_macro_gate(report, code, MACROS)['passed'], 'Physical SRAM inventory differs')
         actual = (scratch / 'expanded.sdc').read_text()
-        require(joint.check_constraints(actual, period) == joint.check_constraints(constraints, period),
-                'Linked ports or clock constraints changed after OpenROAD readback')
+        joint.check_constraints(actual, period, written=True, expected_ports=ports)
         path_reports(report)
         return report
 
@@ -152,7 +152,7 @@ def verify_run(run, host):
     sdc = odb.with_suffix('.sdc')
     source = sdc.read_text()
     period = inputs['clock_period']
-    joint.check_constraints(source, period)
+    joint.check_constraints(source, period, written=True, expected_ports=host['ports'])
     saved = flow / 'synthesis_sta.log'
     paths = path_reports(saved.read_text())
     files = [stats, saved, *mapped, *copied.values(), flow / 'synthesis_sta.tcl', run / 'manifest.json',
@@ -174,7 +174,7 @@ def recheck(dut, run, period, timeout, memory):
         original = verify_run(run, host)
         config, old, source, saved, stats, _ = original
         trial = period_sdc(source, old, period)
-        baseline = measure(**config, constraints=source, period=old, timeout=timeout, memory=memory)
+        baseline = measure(**config, constraints=source, period=old, timeout=timeout, memory=memory, baseline=True)
         require(path_reports(baseline) == saved, 'Original linked timing did not reproduce')
         report = measure(**config, constraints=trial, period=period, timeout=timeout, memory=memory)
         require(host == joint.host_inputs(dut) and original == verify_run(run, host),
