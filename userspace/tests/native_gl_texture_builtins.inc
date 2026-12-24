@@ -4096,12 +4096,10 @@ static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test, bo
     };
     static const char *writes[] = {
         "gl_Position=a0; vs=value;",
-        "vec4 p=gl_in[0].gl_Position; if(gl_InvocationID==1)p=gl_in[1].gl_Position;"
-        "if(gl_InvocationID==2)p=gl_in[2].gl_Position;"
-        "gl_out[gl_InvocationID].gl_Position=p;"
-        "if(gl_InvocationID==0){tc=uvec2(vs[0],value);gl_TessLevelInner[0]=1.0;"
+        "gl_out[gl_InvocationID].gl_Position=gl_in[gl_InvocationID].gl_Position;"
+        "if(gl_InvocationID==0){tc=uvec2(vs[gl_InvocationID],value);gl_TessLevelInner[0]=1.0;"
         "gl_TessLevelOuter[0]=1.0;gl_TessLevelOuter[1]=1.0;gl_TessLevelOuter[2]=1.0;} barrier();",
-        "gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+gl_in[1].gl_Position*gl_TessCoord.y+"
+        "gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+gl_in[int(defaults2[255].x)].gl_Position*gl_TessCoord.y+"
         "gl_in[2].gl_Position*gl_TessCoord.z; te=uvec3(tc,value);",
         "uvec4 payload=uvec4(te[2],value);"
         "gl_Position=gl_in[0].gl_Position; gs=payload; EmitVertex();"

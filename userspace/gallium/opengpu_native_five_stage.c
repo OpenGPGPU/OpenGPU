@@ -270,6 +270,19 @@ struct opengpu_native_five_stage *opengpu_native_five_stage_create(struct pipe_s
         errno = ENOTSUP;
         return NULL;
     }
+    /* The TCS reader can select a control vertex dynamically, but only
+     * TES can additionally select a varying slot. Keep Mesa's input
+     * lowering for TCS interfaces with nested arrays or matrices. */
+    if (stage == PIPE_SHADER_TESS_CTRL) {
+        nir_foreach_shader_in_variable(var, nir) {
+            const struct glsl_type *type = nir_is_arrayed_io(var, nir->info.stage) ?
+                glsl_get_array_element(var->type) : var->type;
+            if (!glsl_type_is_vector_or_scalar(type)) {
+                NIR_PASS_V(nir, nir_lower_indirect_derefs, nir_var_shader_in, UINT32_MAX);
+                break;
+            }
+        }
+    }
     struct opengpu_native_five_stage *result = calloc(1, sizeof(*result));
     if (!result) {
         ralloc_free(nir);
