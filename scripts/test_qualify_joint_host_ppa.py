@@ -97,9 +97,10 @@ def test_input_check_is_separate_from_mapping(model, monkeypatch):
         joint.qualify(dut, None, 1200, [])
 
 
-def test_frozen_macros_cannot_start_the_joint_flow(model, monkeypatch):
+@pytest.mark.parametrize('counts', [(752, 992), (824, 1006)])
+def test_frozen_macros_cannot_start_the_joint_flow(model, monkeypatch, counts):
     dut, output = model
-    monkeypatch.setattr(joint, 'inventory', lambda rtl, top: dict(zip(joint.MACROS, [752, 992])))
+    monkeypatch.setattr(joint, 'inventory', lambda rtl, top: dict(zip(joint.MACROS, counts)))
     monkeypatch.setattr(joint.ppa, 'main', lambda _: pytest.fail('stale geometry started synthesis'))
     with pytest.raises(RuntimeError, match='SRAM hierarchy'):
         joint.qualify(dut, output, 1200, [])
