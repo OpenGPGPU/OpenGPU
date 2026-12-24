@@ -1519,19 +1519,22 @@ class JointGeometryLiveOracle(unittest.TestCase):
                 self.assertEqual(struct.unpack_from('<4I', rebound, offset), (after,) * 4)
                 self.assertEqual(original[:offset] + original[offset + 16:], rebound[:offset] + rebound[offset + 16:])
 
-    def test_original_vertex_fault_retires_without_patch_or_frame_output(self):
-        row = self.row
+    def test_vertex_and_range_faults_retire_without_patch_or_frame_output(self):
         line = 0x7000
-        value = held(row, 'read-fault', line)
-        value['completion'] = 0x11705
-        value['gnz3'][1] = 0xaa
-        self.assertTrue(receipt_words(value, 'held', 5, 7, row, mode=VERTEX_READ_FAULT, read_fault_line=line))
-        for word in (7, 8, 10, 12, 14):
-            wrong = list(value['gnz3'])
-            wrong[word] = 1
+        for mode, status, wrong_mode in (('read-fault', 1, VERTEX_READ_FAULT),
+                                         (VERTEX_READ_FAULT, 2, 'read-fault')):
+            value = held(self.row, 'read-fault', line)
+            value['completion'] = 0x10705 | status << 11
+            value['gnz3'][1] = 0xa8 | status
+            receipt_words(value, 'held', 5, 7, self.row, mode=mode, read_fault_line=line)
             with self.assertRaises(ValueError):
-                receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, row,
-                              mode=VERTEX_READ_FAULT, read_fault_line=line)
+                receipt_words(value, 'held', 5, 7, self.row, mode=wrong_mode, read_fault_line=line)
+            for word in range(7, 16):
+                wrong = list(value['gnz3'])
+                wrong[word] = 1
+                with self.subTest(mode=mode, word=word), self.assertRaises(ValueError):
+                    receipt_words(dict(value, gnz3=wrong), 'held', 5, 7, self.row,
+                                  mode=mode, read_fault_line=line)
 
     def test_fragment_fetch_and_data_faults_are_not_interchangeable(self):
         for mode, status, wrong in ((FRAGMENT_FETCH_FAULT, 5, FRAGMENT_READ_FAULT),

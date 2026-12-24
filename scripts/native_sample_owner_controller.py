@@ -815,8 +815,13 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
     fetch_stage = next((index for name, index in PATCH_FETCHES.items() if fault == f'{name}-fetch'), None)
-    patch_fetch = fetch_stage is not None and fetch_stage != 0
-    require(fault is None or (es32 and (fetch_stage is not None or fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'fragment-ubo', 'ubo', *SELECTOR_STAGES))),
+    if fetch_stage is not None:
+        # The private capture describes the GNZ3 fault class. The physical
+        # entry line distinguishes shader fetches within the class.
+        fault = 'vertex' if fetch_stage == 0 else 'patch-fetch'
+    patch_fetch = fault == 'patch-fetch' and fetch_stage is not None
+    require(fault is None or (es32 and (patch_fetch or fault in (
+            'admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'fragment-ubo', 'ubo', *SELECTOR_STAGES))),
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
             'invalid indexed UBO replay')
@@ -917,7 +922,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                 uniform_source = description.pop('uniformAllocation', None) if ranged or fragment_ubo else None
                 require(not (ranged or fragment_ubo) or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
-                fault_mode = FRAGMENT_READ_FAULT if fragment_ubo else FRAGMENT_FETCH_FAULT if fragment_fetch else 'read-fault' if ubo_fault or patch_fetch else VERTEX_READ_FAULT
+                fault_mode = (FRAGMENT_READ_FAULT if fragment_ubo else FRAGMENT_FETCH_FAULT if fragment_fetch
+                              else 'read-fault' if ubo_fault or patch_fetch else VERTEX_READ_FAULT)
                 case = 'cancel' if cancel else fault_mode if inject else 'normal'
                 with SparseMemory(memory) as initial:
                     context, (row,) = mesa_records(description, initial, pixel_mask=True,
@@ -931,7 +937,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                                                  selector=selector, uniform_source=uniform_source,
                                                  full_range=ubo_fault, selector_stage=selector_stage,
                                                  fetch_stage=4 if fragment_fetch else fetch_stage, fragment_ubo=fragment_ubo)
-                    fault_line = (target if target is not None else vertex) if inject else 0
+                    fault_line = (vertex if fault == 'vertex' and fetch_stage is None else target) if inject else 0
+                    require(not inject or fault_line, 'missing physical patch fault target')
                     sources = (context, satp, vertex, code, uniform_source)
                     if index:
                         require(sources == original and command_id != first_command,
@@ -1006,7 +1013,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             None: ('GLES 3.2 joint uniform range and redraw passed.' if ranged else
                    'GLES 3.2 joint uniform selection and redraw passed.' if uniforms else
                    f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.'),
-        }['ubo' if ubo_fault else 'patch-fetch' if patch_fetch else 'vertex' if fetch_stage == 0 else fault]
+        }['ubo' if ubo_fault else fault]
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
         for name in ('probe.log', 'bridge.log', 'execution.log'):
