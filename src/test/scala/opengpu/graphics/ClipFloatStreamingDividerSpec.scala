@@ -174,6 +174,22 @@ class ClipFloatStreamingDividerSpec extends AnyFlatSpec {
           Request(one, one)
         )
       run(d, requests, dense = true)
+      // Alternate invalid operations with malformed NaNs, signed zeros,
+      // infinities and normal results while holding the output under backpressure.
+      val nan = Value(negative = true, significand = 0x12345, special = 2)
+      val inf = Value(special = 1)
+      val zero = Value(negative = true)
+      val mixed = Seq(
+        Request(nan, one),
+        Request(nan, one, ClipFloatOperation.add),
+        Request(zero, zero),
+        Request(one, zero),
+        Request(inf, inf),
+        Request(zero, inf),
+        Request(one, nan.copy(significand = 0)),
+        Request(one, one)
+      )
+      run(d, Seq.fill(16)(mixed).flatten, dense = false)
     }
   }
   it should "drain cancelled tokens without mutating an offered response and recover admission" in {
