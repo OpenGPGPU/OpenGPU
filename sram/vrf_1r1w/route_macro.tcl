@@ -69,6 +69,31 @@ foreach term [$master getMTerms] {
     }
 }
 
+# Keep the control and array supplies independent. The 288 nm straps
+# match the ASAP7 M6_M5widePWR1p152 via rule.
+add_global_connection -net VDD -pin_pattern {^vdd!$} -power
+add_global_connection -net VCTRL -pin_pattern {^vctrl!$} -power
+add_global_connection -net VSS -pin_pattern {^vss!$} -ground
+global_connect
+set_voltage_domain -name CORE -power VDD -ground VSS -secondary_power VCTRL
+define_pdn_grid -name top -voltage_domains CORE -pins M7
+# Keep the M6 straps away from the address escapes at both ends.
+foreach {layer offset} {M6 1.92 M7 1.3} {
+    add_pdn_stripe -grid top -layer $layer -width 0.288 -spacing 0.288 \
+        -pitch 4.32 -offset $offset -nets {VDD VSS VCTRL} -snap_to_grid
+}
+add_pdn_connect -grid top -layers {M6 M7}
+define_pdn_grid -macro -name memory -cells {gpu_vrf256x64} -grid_over_pg_pins
+add_pdn_connect -grid memory -layers {M5 M6}
+pdngen
+foreach rail {VDD VSS VCTRL} {
+    set net [$block findNet $rail]
+    if {[llength [$net getITerms]] != 1 || ![llength [$net getBTerms]]} {
+        error "Missing supply pin on $rail"
+    }
+    check_power_grid -net $rail
+}
+
 set_routing_layers -signal M2-M7 -clock M4-M7
 pin_access -verbose 2
 global_route
@@ -84,6 +109,7 @@ try {
 }
 set count 0
 foreach net [$block getNets] {
+    if {[$net getSigType] in {POWER GROUND}} { continue }
     if {[llength [$net getITerms]] != 1 || [llength [$net getBTerms]] != 1 ||
         [$net getWire] eq "NULL"} {
         error "Missing VRF connection on [$net getName]"
@@ -91,4 +117,4 @@ foreach net [$block getNets] {
     incr count
 }
 if {$count != 147} { error "Expected 147 routed signals, got $count" }
-puts "VRF at ($x0, $y0) nm routed all $count signals without detailed router violations. Power delivery and timing excluded."
+puts "VRF at ($x0, $y0) nm routed all $count signals without detailed router violations. Supply connectivity checked. IR drop and timing excluded."

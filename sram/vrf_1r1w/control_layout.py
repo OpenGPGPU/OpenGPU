@@ -244,6 +244,30 @@ def routing(placed):
     return routes, xs, external, clocks
 
 
+def supply_stripes(block, occupied):
+    """Bring each rail to M5 twice per bank without crossing signal trunks."""
+    # Feed near the centre of each group of 32 rows, leaving one unused
+    # track between supplies. Align to CLK at the block's lower-left origin.
+    for bank in range(BANKS):
+        for half in range(2):
+            lo = bank * PITCH + half * 32 * X
+            hi = lo + 32 * X
+            tracks = (
+                x
+                for x in range(LOW + 12, HIGH, 48)
+                if lo + 96 < x < hi - 96 and all(abs(x - other) >= 192 for other in occupied)
+            )
+            center = min(tracks, key=lambda x: abs(x - (lo + hi) / 2))
+            for dx, name in ((-96, 'vdd!'), (0, 'vss!'), (96, 'vctrl!')):
+                x = center + dx
+                block.add(rect(M5, x - 12, -204, x + 12, 64 * Y + 204))
+                block.add(gdstk.Label(name, (x / 1000, 32 * Y / 1000), layer=M5, texttype=251))
+                for label in block.labels:
+                    if label.layer == M4 and label.text == name:
+                        y = round(label.origin[1] * 1000)
+                        block.add(rect(V4, x - 12, y - 12, x + 12, y + 12))
+
+
 def controller():
     """Assemble the single-clock 256 x 64 prototype with shared M5 trunks."""
     logic.cache_clear()
@@ -352,5 +376,6 @@ def controller():
                 y = hi - 24
             block.add(gdstk.Label(pins[name], (x / 1000, y / 1000), layer=M5, texttype=251))
         block.add(rect(M5, x - 12, lo, x + 12, hi))
+    supply_stripes(block, xs.values())
     # Keep the GDS and the routing abstract at the same lower-left origin.
     return block.copy(MACRO, translation=OFFSET)

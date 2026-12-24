@@ -82,7 +82,11 @@ The 54 × 270 nm placement grid includes room for the outer gate cuts.
 
 The top cell `gpu_vrf256x64` exposes DIN on the right in M4, DOUT on the
 left in M2, CLK, RE and RA on the top in M5 and WE and WA on the bottom
-in M5. The M4 supply pins are `vdd!` (SPICE `vcore`), `vctrl!` and `vss!`.
+in M5. The M4 supply rails are `vdd!` (SPICE `vcore`), `vctrl!` and `vss!`.
+Each rail also has two M5 stripes per bank. The 24 stripes cross the
+array on free tracks. Each contacts every matching M4 rail, for 1,040
+V4 connections in total. The checker requires each connection even
+when the other stripes provide redundant paths.
 The checker follows these nets and the shared bank interfaces through
 the control rows. It expands the control schematic independently, matches
 the terminals and total fins of parallel devices, and checks the well
@@ -120,25 +124,28 @@ compares the connections with the first bank of the generated schematic. The
 pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
 reported zero markers across 258 categories on all three versions,
 the four-bank layouts with and without registered data ports, and the
-single-clock macro. Its
-default off-grid check is disabled. These checks leave foundry DRC, LVS and
+single-clock macro. Its default off-grid check is disabled.
+These checks leave foundry DRC, LVS and
 parasitic extraction open.
 
-### Signal access
+### Signal and supply access
 
 `macro_lef.py` rechecks the GDS and clips the actual metal to the outer
-216 nm at each pin. It blocks the interior through M5 and preserves the
-M3 and M5 space needed to reach the M2 outputs and M4 inputs by via.
+216 nm at each edge pin. It blocks the interior through M5, except at
+the M5 supply stripes. It preserves the M3 and M5 space needed to reach
+the M2 outputs and M4 inputs by via.
 Unlabelled metal at these edges is rounded outwards to the 1 nm LEF
 grid. The GDS and LEF both have their lower-left corner at the origin.
 
 `route_macro.tcl` places one unrotated macro on legal ASAP7 sites, with
-a dedicated die pin opposite each signal on M6 or M7. At (5.400, 5.400)
-and (5.184, 6.210) µm, OpenROAD routed all 147 signals with zero final
-detailed router violations. Aligning DIN to M4 and CLK to M5 at the
-second location reduced the external via count from 698 to 440. Other
-pins still issue routing-grid warnings. Both runs omit timing, supply
-routing, neighboring cells and checks on a merged die GDS.
+a dedicated die pin opposite each signal on M6 or M7. The M6/M7 power
+grid uses 288 nm straps at a 4.32 µm pitch per supply. At (5.400, 5.400)
+and (5.184, 6.210) µm, OpenROAD found all three supply networks connected
+and routed all 147 signals with zero final detailed router violations.
+Aligning DIN to M4 and CLK to M5 at the second location reduced the
+signal via count from 750 to 470. Other pins still issue routing-grid
+warnings. Both runs omit timing, IR drop, electromigration, neighboring
+cells and checks on a merged die GDS.
 
 ### Electrical test scope
 

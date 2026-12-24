@@ -22,7 +22,9 @@ class MacroTests(unittest.TestCase):
     def test_routing_abstract(self):
         pins, obs = edges(self.block)
         self.assertEqual(len(pins), 150)
-        self.assertEqual([len(pins[name]) for name in ('vdd!', 'vctrl!', 'vss!')], [64, 2, 64])
+        for name, rails in [('vdd!', 64), ('vctrl!', 2), ('vss!', 64)]:
+            self.assertEqual(sum(layer == M4 for layer, _ in pins[name]), rails)
+            self.assertEqual(sum(layer == M5 for layer, _ in pins[name]), 8)
         for name, group in pins.items():
             for layer, pad in group:
                 self.assertFalse(any(overlap(pad, obstruction) for obstruction in obs[layer]), name)
@@ -50,6 +52,14 @@ class MacroTests(unittest.TestCase):
         self.block.add(rect(M5, a, b, c, d - 12))
         with self.assertRaisesRegex(ValueError, 'Insufficient pin metal'):
             edges(self.block)
+        with self.assertRaisesRegex(ValueError, 'Expected one conductor'):
+            verify_macro(self.block)
+
+    def test_missing_redundant_supply_via(self):
+        x = point(next(p for p in self.block.labels if p.text == 'vdd!' and p.layer == M5))[0]
+        contacts = [p for p in self.block.polygons if p.layer == V4 and box(p)[0] == x - 12]
+        self.assertEqual(len(contacts), 64)
+        self.block.remove(contacts[15])
         with self.assertRaisesRegex(ValueError, 'Expected one conductor'):
             verify_macro(self.block)
 

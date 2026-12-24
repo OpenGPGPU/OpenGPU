@@ -29,8 +29,10 @@ four banks, data registers, capture, address and pulse logic measures
 36.450 × 39.420 µm (1,436.859 µm²). Relative to the 1,494.858 µm² LEF
 area of the pair this saves 3.88%, or 0.00371 mm² across 64 instances.
 The comparison excludes external routing, halos and changes to the
-manager. Timing, power and pin access still need qualification. The
-host implementation and results here use the paired banks.
+manager. Two isolated placements passed signal routing and power-grid
+connectivity in OpenROAD. Integrated timing, power and routability still
+need qualification. The host implementation and results here use the
+paired banks.
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports

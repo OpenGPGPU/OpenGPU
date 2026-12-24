@@ -7,6 +7,7 @@ from pathlib import Path
 
 import gdstk
 
+from check_banks import point
 from check_macro import verify_macro
 from extract_layout import boolean
 from layout import M1, M2, M3, M4, M5, box, rect
@@ -33,8 +34,18 @@ def edges(top):
         M2: [(RIM, 0, width, height)],
         M3: [(RIM, 0, width, height)],
         M4: [(RIM, 0, width - RIM, height)],
-        M5: [(0, RIM, width - RIM, height - RIM)],
+        M5: [],
     }
+    # Leave a 24 nm margin on either side of each M5 supply stripe. Preserve
+    # all metal in those openings, just as at the signal edges.
+    start = 0
+    for x in sorted(point(p)[0] for p in top.labels if p.layer == M5 and p.text in SUPPLIES):
+        if x - 36 <= start or x + 36 >= width - RIM:
+            raise ValueError('Overlapping supply access windows')
+        obs[M5].append((start, RIM, x - 36, height - RIM))
+        strips[M5].append((x - 36, RIM, x + 36, height - RIM))
+        start = x + 36
+    obs[M5].append((start, RIM, width - RIM, height - RIM))
     pins = defaultdict(list)
     for layer, windows in strips.items():
         rim = [rect(layer, *window) for window in windows]
@@ -53,6 +64,8 @@ def edges(top):
             if any(v % 1 for v in (a, b, c, d)):
                 raise ValueError(f'Off-grid pin {name}')
             dims = {M2: (RIM, 18), M4: (RIM, 24), M5: (24, RIM)}
+            if name in SUPPLIES:
+                dims[M5] = (24, 28056)
             if (c - a, d - b) != dims[layer]:
                 raise ValueError(f'Insufficient pin metal for {name}')
             pins[name].append((layer, (a, b, c, d)))
