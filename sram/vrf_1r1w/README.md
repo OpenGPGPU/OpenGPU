@@ -217,6 +217,61 @@ clock driver, are excluded. A 64-bit transient, extracted capacitances,
 slew and load sweeps, variation, retention, macro leakage and workload power
 remain unqualified. The 1 ns test does not establish a clock rating.
 
+### Interconnect sensitivity
+
+`--bank-gds` verifies a decoded 64 × 64 bank and measures the M2–M4
+tracks on 348 named nets. It uses the pinned ASAP7 `setRC.tcl` layer
+coefficients. The longest M2 bitline or M3 wordline and bank-select
+segment on each net is modeled as four equal π sections. Each cell taps
+the nearest section boundary. The macro drives RWL and EVAL from the
+top, WWL and WE from the bottom, and the read and write bitlines from
+opposite sides. Column 0 is farthest from the read drivers, and column
+63 is farthest from the write drivers.
+
+The estimated 1.292–1.358 fF of bitline metal replaces the 4 fF lumped
+load. Wordline and select metal adds to the omitted-column load budgets.
+The read and write wordline trunks span 878–997 Ω. Predecode and pulse
+metal is lumped at each bank input.
+
+All 863 checks passed at each of the six bank operating points. The
+unassisted TT column 0 DC solve reported a singular matrix during startup.
+That run was rejected. The result below uses a read-stack voltage guess
+for the initial solve, with the same devices, loads, stimuli and limits.
+The energy column gives the maximum control-rail energy over the seven
+concurrent operations.
+
+| Corner | Column | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) | Peak control energy (fJ) |
+|---|---:|---:|---:|---:|---:|---:|
+| TT | 0 | 262.1 | 609.2 | 40.1 | 80.9 | 381.094 |
+| TT | 63 | 271.5 | 609.2 | 40.5 | 68.1 | 381.090 |
+| SS | 0 | 374.2 | 662.5 | 56.7 | 111.3 | 291.961 |
+| SS | 63 | 383.6 | 662.5 | 55.1 | 97.9 | 291.968 |
+| FF | 0 | 204.1 | 580.4 | 31.9 | 65.0 | 508.119 |
+| FF | 63 | 212.4 | 580.4 | 32.8 | 52.6 | 508.105 |
+
+`--macro-gds` additionally traces M3–M5 in the single-clock GDS. It
+subtracts the shared metal already counted in the four banks and maps
+the physical column onto the single-column transient. This adds 265
+lumped loads per slice, including 58.882 fF on CLK, 58.140 fF on CLKB
+and 18.582 fF on the wordline pulse control. The existing estimates
+for omitted clock and latch loads remain in the circuit. Ideal external
+sources still exclude their drive energy from the supply measurements.
+
+With these buses and the same read-stack guess, TT column 0 and FF
+column 63 passed all 863 checks each. Their latest output crossings
+were 622.2 and 588.7 ps. The TT peak control energy rose from 381.094
+to 456.814 fJ. **SS column 0 failed** at 0.63 V and 100 °C. The selected
+read wordline rose around +469 ps. A discharging bitline still had
+409.6 mV at +550 ps against the 126 mV limit. Capture reached only
+343 mV at +600 ps against a 504 mV minimum. The read enable extended
+to the next edge, missing precharge at +975 ps and the final falling
+edge measurement. The bank-only pass therefore does not qualify the
+single-clock macro.
+
+These are sensitivity models. They omit resistance in local branches,
+vias and shared buses, coupling, wiring inside control gates and supply
+drop. Neither mode replaces extraction or a full-width simulation.
+
 ### Cell standby comparison
 
 The DC probe compares the proposed 8T schematic with the same cell after
@@ -289,9 +344,9 @@ for src in delay_cell.v sram_control.v; do
   curl -fsSL "https://raw.githubusercontent.com/shao-chien-lu/OpenFinRAM/$fin/tech/verilog_dp/$src" -o "$R/$src"
 done
 for n in 1 4; do
-  opts=()
-  if test "$n" = 1; then opts=(-Wno-fatal); fi
-  verilator --binary --timing -j 2 --top-module openfinram_decode_tb "${opts[@]}" -GSLICES=$n \
+  opts=(-GSLICES=$n)
+  if test "$n" = 1; then opts+=(-Wno-fatal); fi
+  verilator --binary --timing -j 2 --top-module openfinram_decode_tb "${opts[@]}" \
     --Mdir "$R/model$n" "$M/openfinram_decode_tb.sv" "$R/delay_cell.v" "$R/sram_control.v"
   "$R/model$n/Vopenfinram_decode_tb"
 done
@@ -350,6 +405,35 @@ for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --address
   "${probe[@]}" --corner "$corner"
 done
+```
+
+The interconnect tests also use the gdstk environment and the verified
+GDS from the layout tests. The optional `--guess-read-stack` adds a
+zero-volt DC solver guess at each read-stack midpoint. It changes no
+storage values, transient stimuli or pass limits.
+
+```bash
+docker run --rm --network none --entrypoint cat opengpgpu/yosys-physical:ebf2d34fabe1 \
+  /OpenROAD-flow-scripts/flow/platforms/asap7/setRC.tcl > "$R/setRC.tcl"
+"$R/env/bin/python" -B "$M/check_tile.py" --decoded --output "$R/rows64.gds"
+"$R/env/bin/python" -B "$M/route_loads.py" --bank-gds "$R/rows64.gds" \
+  --macro-gds "$R/vrf.gds" --layer-rc "$R/setRC.tcl"
+rcprobe=("$R/env/bin/python" -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs" --layer-rc "$R/setRC.tcl")
+for corner in TT SS FF; do
+  for bit in 0 63; do
+    opts=(--corner "$corner" --column "$bit")
+    if test "$corner$bit" = TT0; then opts+=(--guess-read-stack); fi
+    "${rcprobe[@]}" --bank-gds "$R/rows64.gds" "${opts[@]}"
+  done
+done
+"${rcprobe[@]}" --corner TT --column 0 --macro-gds "$R/vrf.gds" --guess-read-stack
+"${rcprobe[@]}" --corner FF --column 63 --macro-gds "$R/vrf.gds" --guess-read-stack
+```
+
+Reproduce the slow-corner rejection separately. This command exits nonzero.
+
+```bash
+"${rcprobe[@]}" --corner SS --column 0 --macro-gds "$R/vrf.gds" --guess-read-stack
 ```
 
 Remove the scratch directory once reproduction is complete. Integration

@@ -6,6 +6,8 @@ from check_tile import check_report, verify_core, verify_tile
 from column_io import attach_columns
 from layout import (ACTIVE, FIN, M1, M2, M3, M4, SRAMVT, V0, V1, V2, V3,
                     box, build_cell, rect, terminate, tile)
+from probe import deck
+from route_loads import Route, SECTIONS, column_with_rc, global_loads, ladder, shared_nets
 from wordlines import attach_rows
 
 
@@ -198,6 +200,79 @@ class Wordlines(unittest.TestCase):
         self.read.remove(tap)
         with self.assertRaisesRegex(ValueError, 'Bad driver tap'):
             self.verify()
+
+
+class RouteLoads(unittest.TestCase):
+    def test_shared_wire_owners(self):
+        self.assertEqual(list(shared_nets(('pre', 'w', 6))), ['wp1_2'] * 4)
+        self.assertEqual(list(shared_nets(('pulse', 'r'))), [f'r{i}_pulse' for i in range(4)])
+        self.assertEqual(list(shared_nets(('we',))), [f'w{i}_sel' for i in range(4)])
+        self.assertEqual(list(shared_nets(('eval',))), [f'r{i}_sel' for i in range(4)])
+        self.assertEqual(list(shared_nets(('rwl', 0))), [])
+
+    def test_bus_loads_select_only_the_probed_column(self):
+        buses = {'DIN[63]': 2, 'DINB[63]': 3, 'din63': 4, 'SENSE3[63]': 5, 'SENSE3[0]': 6,
+                 'din0': 7, 'DIN[0]': 8, 'fire': 9, 'r1_sel': 10, 't1_idle': 11}
+        parts = list(global_loads(buses, 63, {'r1_sel': 'r1_sel_rc0'}))
+        self.assertCountEqual(parts, [
+            'Cbus_d0 d0 vss 2f', 'Cbus_d0b d0b vss 3f', 'Cbus_din0 din0 vss 4f',
+            'Cbus_sense3_0 sense3_0 vss 5f', 'Cbus_fire fire vss 9f',
+            'Cbus_r1_sel r1_sel_rc0 vss 10f'])
+
+    def test_ladder(self):
+        route = Route(5, 900, 28000, 0)
+        self.assertEqual([route.tap(y) for y in (0, 14000, 28000)], [SECTIONS, SECTIONS // 2, 0])
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            route.tap(-1)
+        nodes, parts = ladder('wl', route, load=14, probe=SECTIONS)
+        self.assertEqual(nodes[-1], 'wl')
+        resistors = [line.split() for line in parts if line.startswith('R')]
+        caps = [line.split() for line in parts if line.startswith('C')]
+        self.assertEqual([tuple(p[1:3]) for p in resistors], list(zip(nodes, nodes[1:])))
+        self.assertEqual(sum(float(p[-1]) for p in resistors), 900)
+        self.assertEqual([p[1] for p in caps if p[2] == 'vss'], nodes)
+        self.assertEqual(sum(float(p[-1].removesuffix('f')) for p in caps), 19)
+        self.assertEqual(caps[0][-1], caps[-1][-1])
+
+    def test_endpoints(self):
+        routes = {}
+        for i in range(64):
+            for line in ('rwl', 'wwl'):
+                routes[line, i] = Route.from_trunk(line, 5, 900, 0, 28000)
+            for line in ('rbl', 'wbl', 'wblb'):
+                routes[line, i] = Route.from_trunk(line, 1, 220, 0, 7000)
+        for name in ('eval', 'we'):
+            routes[name,] = Route.from_trunk(name, 6, 870, 0, 28000)
+        for port in 'rw':
+            routes['pulse', port] = Route(7, 120, 0, 7000)
+            for code in range(12):
+                routes['pre', port, code] = Route(3, 120, 0, 7000)
+        for bit in (0, 63):
+            lines = list(deck('* test', 'TT', None, routed=column_with_rc(routes, bit)))
+            seeded = list(deck('* test', 'TT', None, routed=column_with_rc(routes, bit),
+                               guess_read_stack=True))
+            # Numerical guesses must not alter devices, stimuli, thresholds or initial storage.
+            self.assertEqual([s for s in seeded if not s.startswith('.nodeset')], lines)
+            self.assertEqual([s for s in seeded if s.startswith('.nodeset')],
+                             [f'.nodeset v(xdut.xbit{bank}_0_{row}.mid)=0'
+                              for bank in range(4) for row in range(64)])
+            netlist = [line.split() for line in lines if line.startswith(('X', 'C', 'R'))]
+            inst = {line[0]: line[1:] for line in netlist}
+            self.assertEqual(len(inst), len(netlist))
+            self.assertNotIn('Cr0_0', inst)
+            self.assertNotIn('Crbl0', inst)
+            self.assertEqual(inst['Xcol0_0'][2:4], ['w0_sel', 'r0_sel'])
+            self.assertEqual(inst['Xr0_pulse'][0], inst['Xr0_sel'][2])
+            self.assertEqual(inst['Xr0_sel'][2] == 'r0_sel', bit == 63)
+            self.assertEqual(inst['Xw0_sel'][2] == 'w0_sel', bit == 0)
+            self.assertEqual(inst['Xr0_wl0'][4] == 'r0_wl0', bit == 63)
+            self.assertEqual(inst['Xw0_wl0'][4] == 'w0_wl0', bit == 0)
+            self.assertEqual(inst['Xbit0_0_0'][4], 'rbl0_0')
+            self.assertEqual(inst['Xbit0_0_63'][4], f'rbl0_0_rc{SECTIONS}')
+            self.assertEqual(inst['Xbit0_0_63'][2:4], ['wbl0_0', 'wblb0_0'])
+            self.assertEqual(inst['Xbit0_0_0'][5:7], ['w0_wl0', 'r0_wl0'])
+            self.assertEqual(sum(key.startswith('R') for key in inst), 4 * (128 + 2 + 3) * SECTIONS)
+            self.assertEqual(sum(line.startswith('.measure ') for line in lines), 863)
 
 
 if __name__ == '__main__':

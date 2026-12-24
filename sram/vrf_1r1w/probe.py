@@ -203,9 +203,6 @@ def loads(bitline_ff):
             yield f'C{line}{bank} {line}{bank}_0 vss {bitline_ff}f'
         yield f'Crsel{bank} r{bank}_sel vss 26f'
         yield f'Cwsel{bank} w{bank}_sel vss 72f'
-    yield 'Ccap cap vss 24f'
-    yield 'Ccapb capb vss 24f'
-    yield 'Cclkb clkb vss 54f'
 
 
 def suffix(address):
@@ -300,7 +297,7 @@ def measures(vdd):
                 yield f'mguard{addr}_{node}', f'{op} v(xdut.{node}{suffix(addr)}) from=100p', value
 
 
-def deck(model_text, corner, bitline_ff, step_ps=2):
+def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False):
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -310,9 +307,13 @@ def deck(model_text, corner, bitline_ff, step_ps=2):
     yield f'Vcore vcore 0 {vdd}'
     yield f'Vctrl vctrl 0 {vdd}'
     yield from stimulus(vdd)
-    for line in array(slice_view=True):
+    for line in array(slice_view=True) if routed is None else routed:
         if line == '.ends vrf256x64':
-            yield from loads(bitline_ff)
+            if routed is None:
+                yield from loads(bitline_ff)
+            yield 'Ccap cap vss 24f'
+            yield 'Ccapb capb vss 24f'
+            yield 'Cclkb clkb vss 54f'
         yield line
     yield 'Xdut ' + ' '.join(ports(1)[:-1] + ['0']) + ' vrf256x64'
     yield 'Cout dout0 0 2f'
@@ -322,6 +323,11 @@ def deck(model_text, corner, bitline_ff, step_ps=2):
     for address, bit in enumerate(INITIAL):
         s = suffix(address)
         yield f'.ic v(xdut.q{s})={bit * vdd} v(xdut.qb{s})={(1 - bit) * vdd}'
+    if guess_read_stack:
+        # Help the initial DC solve on the distributed netlist. A nodeset
+        # is released before convergence and does not drive the transient.
+        for address in range(len(INITIAL)):
+            yield f'.nodeset v(xdut.xbit{suffix(address)}.mid)=0'
     yield f'.tran {step_ps:g}p {1000 * len(OPS) + 180}p'
     for name, query, _ in measures(vdd):
         yield f'.measure tran {name} {query}'
@@ -416,9 +422,21 @@ def main():
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
-    parser.add_argument('--bitline-ff', default=4.0, type=float, help='extra lumped capacitance per bitline')
+    mode.add_argument('--bank-gds', type=Path, help='measure the decoded GDS using the approximate layer RC model')
+    mode.add_argument('--macro-gds', type=Path, help='also load the M3-M5 buses of the complete macro')
+    parser.add_argument('--layer-rc', type=Path, help='ASAP7 setRC.tcl for the GDS test')
+    parser.add_argument('--column', type=int, choices=range(BITS), help='physical bit position for the GDS test')
+    parser.add_argument('--guess-read-stack', action='store_true',
+                        help='start the GDS DC solve with a zero guess on each read-stack midpoint')
+    parser.add_argument('--bitline-ff', type=float, help='extra lumped capacitance per bitline (default 4 fF)')
     args = parser.parse_args()
-    if not all(math.isfinite(x) and x > 0 for x in (args.bitline_ff, args.step_ps)):
+    gds = args.bank_gds or args.macro_gds
+    if gds:
+        if not args.layer_rc or args.column is None or args.bitline_ff is not None:
+            parser.error('GDS tests need --layer-rc and --column and replace --bitline-ff')
+    elif args.layer_rc or args.column is not None or args.guess_read_stack:
+        parser.error('The physical column, layer coefficients and read-stack guess require a GDS input')
+    if not all(math.isfinite(x) and x > 0 for x in (args.bitline_ff, args.step_ps) if x is not None):
         parser.error('Bitline capacitance and step must be finite and positive')
     verified(args.osdi / 'bsimcmg.osdi', OSDI_SHA)
     source = models(args.models, args.corner)
@@ -428,8 +446,17 @@ def main():
         lines = standby_deck(source, args.corner)
     elif args.address:
         lines = address_deck(source, args.corner)
+    elif gds:
+        from route_loads import column_with_rc, describe, read_routes
+        routes, buses = read_routes(gds, args.layer_rc, macro=bool(args.macro_gds))
+        print(*describe(routes), sep='\n', flush=True)
+        if buses:
+            print('Additional M3-M5 load in fF, ' + ', '.join(
+                f'{name} {buses[name]:.3f}' for name in ('clk', 'clkb', 'fire', 'cap', 'capb')), flush=True)
+        lines = deck(source, args.corner, None, args.step_ps, routed=column_with_rc(routes, args.column, buses),
+                     guess_read_stack=args.guess_read_stack)
     else:
-        lines = deck(source, args.corner, args.bitline_ff, args.step_ps)
+        lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps)
     netlist = '\n'.join(lines) + '\n'
     run = subprocess.run([args.ngspice, '-n', '-b'], cwd=args.osdi, text=True, input=netlist,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
