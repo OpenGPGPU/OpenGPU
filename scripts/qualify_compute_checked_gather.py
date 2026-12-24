@@ -2759,6 +2759,7 @@ def main():
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
             args.gles_preflight in ('--visibility-preflight', '--gles32-robust-api', '--gles31-resource-limits',
+                                    '--gles31-stage-interfaces',
                                     '--gles31-runtime-gather', '--gles31-cube-array-texture-fetch',
                                     '--gles31-four-attachments-independent-blend-draw') or
             (args.gles_preflight or args.gles_resource_draw) in ('--gles31-fragment-images', '--gles31-fragment-buffers') or
