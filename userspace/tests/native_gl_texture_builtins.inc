@@ -22559,6 +22559,109 @@ static int public_es31_pointcoord(const char *graphics_profile, const char *comp
 
 
 
+static int submit_public_srgb_decode(unsigned long ioctl, void *argument)
+{
+    assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);
+    struct drm_opengpu_submit_native_binned *draw = argument;
+    assert(draw->version == OPENGPU_NATIVE_LAYERED_TEXTURE_SUBMIT_VERSION && draw->plan_count == 1);
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)draw->reserved[1];
+    assert(list && list->count == 2 && list->version == OPENGPU_JOINT_TEXTURE_BINDINGS_BORDER_VERSION);
+    const struct drm_opengpu_joint_texture_binding_v2 *entries = (const void *)(uintptr_t)list->bindings;
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct drm_opengpu_joint_texture_binding *entry = &entries[i].binding;
+        assert(entry->stage == OPENGPU_SIX_STAGE_TEXTURE_STAGE_FRAGMENT && entry->unit == i);
+        assert(entry->view.format == (i ? OPENGPU_TEXTURE_FORMAT_RGBA8 : OPENGPU_TEXTURE_FORMAT_SRGB8_ALPHA8));
+        assert(entry->view.width == WIDTH && entry->view.height == 1 && entry->view.level_count == 1);
+        assert(entry->texels.handle && entry->texels.handle == entries[0].binding.texels.handle &&
+               entry->texels.offset == entries[0].binding.texels.offset);
+        public_texture_views[i] = entry->texels;
+    }
+    public_texture_count = list->count;
+    return submit_public_textured_draw(draw);
+}
+
+static int public_es32_srgb_decode(const char *graphics_profile, const char *compute_profile, const char *directory)
+{
+    rendered_compute.host = native_rendered_compute_open(compute_profile);
+    native_compute_ioctl = rendered_compute_request;
+    struct st_manager manager;
+    struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
+                                                             submit_public_srgb_decode, false);
+    assert(!getenv("OPENGPU_ES32_VERSION"));
+    gl_require_integer(GL_MAJOR_VERSION, 3);
+    gl_require_integer(GL_MINOR_VERSION, 2);
+    require_es_extension((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_sRGB_decode", true);
+    GLuint framebuffer, texture, samplers[2];
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLuint color = new_sample_renderbuffer(NULL, GL_RGBA8, 1, WIDTH, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+    assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const GLuint vertex = bind_gl_triangle();
+    glViewport(0, 0, WIDTH, 1);
+    const GLubyte pixels[4][4] = {{10, 0, 0, 17}, {64, 0, 0, 81}, {128, 0, 0, 129}, {192, 0, 0, 239}};
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, WIDTH, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glGenSamplers(2, samplers);
+    for (unsigned i = 0; i < 2; ++i) {
+        glActiveTexture(GL_TEXTURE0 + i);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindSampler(i, samplers[i]);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glSamplerParameteri(samplers[1], GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT);
+    assert(glGetError() == GL_NO_ERROR);
+    glSamplerParameteri(samplers[1], GL_TEXTURE_SRGB_DECODE_EXT, GL_NEAREST);
+    assert(glGetError() == GL_INVALID_ENUM);
+    GLint mode = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SRGB_DECODE_EXT, &mode);
+    assert(mode == GL_DECODE_EXT);
+    for (unsigned i = 0; i < 2; ++i) {
+        glGetSamplerParameteriv(samplers[i], GL_TEXTURE_SRGB_DECODE_EXT, &mode);
+        assert(mode == (i ? GL_SKIP_DECODE_EXT : GL_DECODE_EXT) && glGetError() == GL_NO_ERROR);
+    }
+    const GLuint program = link_gl_program(
+        "#version 310 es\nin vec4 a0; void main(){gl_Position=a0;}",
+        "#version 310 es\nprecision highp float;uniform highp sampler2D decoded,encoded;"
+        "layout(location=0) out vec4 color;void main(){vec2 uv=vec2(gl_FragCoord.x*0.25,0.5);"
+        "vec4 a=textureLod(decoded,uv,0.0);vec4 b=textureLod(encoded,uv,0.0);"
+        "color=vec4(a.r,b.r,a.a,b.a);}", 1, NULL);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "decoded"), 0);
+    glUniform1i(glGetUniformLocation(program, "encoded"), 1);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+    assert(glGetError() == GL_NO_ERROR && sample_expected.submits == 1 && sample_expected.waits == 1);
+    if (directory) {
+        const GLubyte red[] = {1, 13, 55, 134};
+        GLubyte result[WIDTH][4];
+        glReadPixels(0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, result);
+        assert(glGetError() == GL_NO_ERROR);
+        for (unsigned x = 0; x < WIDTH; ++x)
+            assert(result[x][0] == red[x] && result[x][1] == pixels[x][0] &&
+                   result[x][2] == pixels[x][3] && result[x][3] == pixels[x][3]);
+    }
+    glUseProgram(0);
+    glDeleteProgram(program);
+    glDeleteSamplers(2, samplers);
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &vertex);
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteRenderbuffers(1, &color);
+    close_public_texture_context(&manager, context);
+    assert(!compute_host_destroy(rendered_compute.host));
+    puts(directory ? "Default OpenGL ES 3.2 sRGB decode draw completed with device readback." :
+                     "Default OpenGL ES 3.2 sRGB decode draw passed protected submission.");
+    return 0;
+}
+
 static int submit_public_es31_runtime_gather(unsigned long ioctl, void *argument)
 {
     assert(ioctl == DRM_IOCTL_OPENGPU_SUBMIT_NATIVE_BINNED && !sample_expected.submits);

@@ -875,6 +875,8 @@ class SampleControllerGuardTests(unittest.TestCase):
         blend = controller.verify_public_gles31_four_attachments_independent_blend_draw
         for mode, verify, profile in (
                 ('31-cube-array-texture-fetch', cube, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
+                ('32-srgb-decode-draw', controller.verify_public_gles_srgb_decode_draw,
+                 controller.SAMPLE_JOINT_RESOURCE_PROFILE),
                 ('32-cube-array-draw', cube, controller.SAMPLE_JOINT_RESOURCE_PROFILE),
                 ('31-runtime-gather', gather, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
                 ('31-four-attachments-independent-blend-draw', blend, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
