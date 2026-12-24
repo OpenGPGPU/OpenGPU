@@ -45,6 +45,34 @@ def test_wrong_sdc_is_rejected(sdc):
         joint.check_constraints(sdc, 1200)
 
 
+def test_emitted_grouped_ports_and_nonzero_indices(tmp_path):
+    top = tmp_path / 'host.sv'
+    top.write_text(f'''module {joint.TOP}(input {joint.CLOCK}, valid, input [3:2] a, b,
+                       output [0:0] q, output done); endmodule''')
+    assert joint.delay_ports(top) == {
+        'valid': 'input', 'a[2]': 'input', 'a[3]': 'input', 'b[2]': 'input',
+        'b[3]': 'input', 'q[0]': 'output', 'done': 'output'}
+    assert joint.emitted_ports(top)['b'] == ('input', 2)
+    top.write_text(f'module {joint.TOP}(input [1:0] {joint.CLOCK}, output done); endmodule')
+    with pytest.raises(RuntimeError, match='scalar host clock'):
+        joint.delay_ports(top)
+
+
+@pytest.mark.parametrize('period,clock,delay', [(1001, '1000.9999', '250.2500'),
+                                               (1889, '1889.0001', '472.2500'),
+                                               (3883, '3883.0002', '970.7501')])
+def test_only_exact_pinned_serialization_is_accepted(period, clock, delay):
+    written = SDC.replace('1200.0000', clock).replace('300.0000', delay)
+    joint.check_constraints(written, period, written=True)
+    with pytest.raises(RuntimeError):
+        joint.check_constraints(written, period)
+    for value in (clock, delay):
+        for offset in (-.0001, .0001):
+            changed = written.replace(value, f'{float(value) + offset:.4f}', 1)
+            with pytest.raises(RuntimeError):
+                joint.check_constraints(changed, period, written=True)
+
+
 @pytest.mark.parametrize('report,stats', [
     (REPORT.replace('0.001 slack (MET)', '-0.001 slack (VIOLATED)'), STATS),
     (REPORT.split('Path Group: vclk')[0], STATS), (REPORT.rsplit('\n', 2)[0], STATS),
@@ -66,6 +94,8 @@ def model(tmp_path, monkeypatch):
     rtl = dut / 'rtl'
     rtl.mkdir()
     sources = {joint.TOP + '.sv': 'top', joint.MODELS: 'behavioral'}
+    (rtl / (joint.TOP + '.sv')).write_text(
+        f'module {joint.TOP}(input {joint.CLOCK}, valid, output [0:0] data); endmodule')
     (rtl / 'filelist.f').write_text('\n'.join(sources) + '\n')
     (rtl / joint.MODELS).write_bytes(b'models')
     (build / 'generation.json').write_text(json.dumps(dict(head='rev', rtl_sha256=sources)))
@@ -107,10 +137,14 @@ def test_frozen_macros_cannot_start_the_joint_flow(model, monkeypatch, counts):
     assert not output.exists()
 
 
-@pytest.mark.parametrize('change', ['none', 'driver', 'behavioral', 'tool', 'image', 'macro', 'rtl', 'stale', 'odb'])
+@pytest.mark.parametrize('change', ['none', 'driver', 'behavioral', 'tool', 'image', 'macro', 'rtl', 'stale', 'odb',
+                                    'missing', 'extra', 'wrong_bit', 'direction'])
 def test_pinned_flow_and_changed_inputs(model, change, monkeypatch):
     dut, output = model
     monkeypatch.setenv('CHIPAGENT_OPENROAD_IMAGE', 'previous')
+    if change == 'missing':
+        (dut / 'rtl' / (joint.TOP + '.sv')).write_text(
+            f'module {joint.TOP}(input {joint.CLOCK}, valid, ready, output [0:0] data); endmodule')
     inputs = joint.host_inputs(dut)
     gate = output / 'qualification.json'
 
@@ -136,7 +170,14 @@ def test_pinned_flow_and_changed_inputs(model, change, monkeypatch):
                         sram_macros=dict(passed=True, actual={} if change == 'macro' else joint.MACROS))
         gate.write_text(json.dumps(dict(passed=True, mapping=dict(passed=True), constraint_coverage=coverage,
                                         report_sha256='old' if change == 'stale' else 'fixture')))
-        for filename, content in [('orfs-work/results/base/1_synth.sdc', SDC),
+        sdc = SDC
+        if change == 'extra':
+            sdc += SDC.splitlines()[-1].replace('data[0]', 'extra') + '\n'
+        if change == 'wrong_bit':
+            sdc = SDC.replace('data[0]', 'data[1]')
+        if change == 'direction':
+            sdc = SDC.replace('{valid}', '{tmp}').replace('{data[0]}', '{valid}').replace('{tmp}', '{data[0]}')
+        for filename, content in [('orfs-work/results/base/1_synth.sdc', sdc),
                                   ('orfs-work/reports/base/synth_stat.txt', STATS), ('synthesis_sta.log', REPORT)]:
             path = output / 'flow' / filename
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -6,9 +6,11 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
 
 from compute_owner_protocol import strict_json
+from joint_emitted_components import ports as emitted_ports
 from prepare_joint_geometry_verilator import SRAM, sram_models
 from qualify_native_joint_geometry_live import (
     SAMPLE_JOINT_RESOURCE_PROFILE, TOP, VERILATOR_LOCK, verilator_qualification,
@@ -32,6 +34,14 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def delay_ports(top):
+    """Expand the actual emitted port ranges, excluding only the core clock."""
+    require(__debug__, 'Port validation requires Python assertions')
+    ports = emitted_ports(top, expand_bits=True)
+    require(ports.pop(CLOCK, None) == 'input', 'Expected a scalar host clock input')
+    return ports
+
+
 def host_inputs(dut):
     build, rtl = dut / 'verilator', dut / 'rtl'
     _, files, _, _ = verilator_qualification(
@@ -47,16 +57,28 @@ def host_inputs(dut):
     require(len(names) == len(emitted) and set(names) == emitted.keys() and MODELS in names and
             all(Path(name).name == name for name in names), 'Incomplete physical RTL inventory')
     tools = tool_inputs(ROOT)
-    for name in ('qualify_joint_host_ppa.py', 'prepare_joint_geometry_verilator.py',
+    for name in ('qualify_joint_host_ppa.py', 'joint_emitted_components.py', 'prepare_joint_geometry_verilator.py',
                  'qualify_native_joint_geometry_live.py', 'verify_yosys_checkpoint.py'):
         path = ROOT / 'scripts' / name
         tools[str(path)] = sha(path)
-    return dict(files=files, tools=tools, emitted=emitted,
+    return dict(files=files, tools=tools, emitted=emitted, ports=delay_ports(rtl / (TOP + '.sv')),
                 rtl_files=[str(rtl / name) for name in names if name != MODELS])
 
 
-def check_constraints(sdc, period):
-    """Check the actual expanded constraints saved alongside the linked ODB."""
+def written_ps(ps):
+    """Predict the pinned OpenSTA write_sdc representation at four decimal places."""
+    def single(value):
+        return struct.unpack('f', struct.pack('f', value))[0]
+
+    # Each conversion between ps and seconds rounds to single precision.
+    unit = single(1e-12)
+    return float(f'{single(single(ps * unit) / unit):.4f}')
+
+
+def check_constraints(sdc, period, *, written=False, expected_ports=None):
+    """Check literal constraints or their exact serialization by the pinned image."""
+    clock_ps = written_ps(period) if written else period
+    delay_ps = written_ps(period / 4) if written else period / 4
     clocks = {}
     ports = {}
     for line in sdc.splitlines():
@@ -66,16 +88,18 @@ def check_constraints(sdc, period):
         clock = re.fullmatch(r'create_clock -name (\w+) -period ([\d.]+)(.*)', line)
         if clock:
             name, value, port = clock.groups()
-            require(name not in clocks and float(value) == period, 'Wrong or duplicated clock')
+            require(name not in clocks and float(value) == clock_ps, 'Wrong or duplicated clock')
             clocks[name] = port.strip()
             continue
         delay = re.fullmatch(r'set_(input|output)_delay ([\d.]+) -clock \[get_clocks \{vclk_core_clock\}\]'
                              r' -add_delay \[get_ports \{([^}]+)\}\]', line)
-        require(delay and float(delay[2]) == period / 4, 'Unexpected I/O constraint or exception: ' + line)
+        require(delay and float(delay[2]) == delay_ps, 'Unexpected I/O constraint or exception: ' + line)
         require(delay[3] not in ports and delay[3] != CLOCK, 'Duplicate delay or delay on clock port')
         ports[delay[3]] = delay[1]
     require(clocks == {'core_clock': '[get_ports {' + CLOCK + '}]', 'vclk_core_clock': ''} and
             set(ports.values()) == {'input', 'output'}, 'Missing host clock or I/O delays')
+    if expected_ports is not None:
+        require(ports == expected_ports, 'I/O delays do not exactly cover the expected port bits and directions')
     return ports
 
 
@@ -125,7 +149,7 @@ def checked_result(output, inputs, period):
     require(sha(sdc) == coverage['input_sha256']['sdc'] and sha(sta) == gate['report_sha256'] and
             sha(sdc.with_suffix('.odb')) == coverage['input_sha256']['odb'],
             'Saved database, constraints or timing report changed')
-    check_constraints(sdc.read_text(), period)
+    check_constraints(sdc.read_text(), period, written=True, expected_ports=inputs['ports'])
     return timing_summary(sta.read_text(), (work / 'reports/base/synth_stat.txt').read_text(), period)
 
 
