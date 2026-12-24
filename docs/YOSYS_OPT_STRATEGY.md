@@ -54,3 +54,46 @@ python -B "$OWNER_ROOT/scripts/prepare_native_owner_flashsim.py" \
 The image used Yosys 0.67+ (`a518c869e`), the same tool filesystem as the
 whole-host attempt. A successful component proof does not qualify the complete
 host, its assertions, clock or product frame rate.
+
+## Optimize the streaming divider before its parent
+
+In the two-CU GSS7/GJP6 host, the streaming divider shifts one quotient bit
+per stage. Early stages have constant high bits in the fraction and error
+registers. Yosys can propagate these constants one register stage per
+optimization round. The `--pre-opt` comparison runs `proc` and `opt` on the
+specified module before applying the ordinary coarse passes to the entire
+component. The timed variant includes this extra work.
+
+Both runs read the same elaborated RTLIL and keep the full hierarchy through
+post-FSM `opt`. Each component has 22 definitions and 189 instances including
+the top. The counts below cover global `opt_dff` invocations after FSM.
+The times include container startup, reading RTLIL, all coarse passes through
+this optimization, `check -assert` and writing the result. They exclude the
+common elaboration and the proof.
+
+| Component | Ordinary rounds | Scoped rounds | Ordinary time | Scoped time | Proven points |
+|---|---:|---:|---:|---:|---:|
+| `ClipFloatWeightedComponent` | 28 | 6 | 2.50 s | 1.38 s | 61,965 |
+| `ClipFloatWeightedComponent_1` | 28 | 6 | 2.58 s | 1.42 s | 63,415 |
+
+For the structural proof, both results are flattened and inferred memories
+are expanded. Yosys matches the designs with `equiv_make`, combines identical
+logic with `opt_merge` and cleans unused logic. The checker requires a nonempty
+comparison and zero unproven points from `equiv_status -assert`. Changing a
+child's enabled state transition fails the integration test even when the
+parent RTL is identical. Structurally different implementations may need
+additional proof methods. Whole-host synthesis keeps its original schedule.
+These component times give no whole-host runtime or clock estimate.
+
+To reproduce, set `DUT` to the joint resource-bounds model and
+`PINNED_YOSYS_IMAGE` to the local hierarchy image used for that host.
+
+```sh
+python3 -B scripts/test_verify_yosys_opt_equivalence.py --image "$PINNED_YOSYS_IMAGE"
+for suffix in '' _1; do
+  python3 -B scripts/verify_yosys_opt_equivalence.py "$DUT/rtl" \
+    --top "ClipFloatWeightedComponent${suffix}" \
+    --pre-opt "ClipFloatStreamingDivider${suffix}" \
+    --image "$PINNED_YOSYS_IMAGE" --timeout 120
+done
+```
