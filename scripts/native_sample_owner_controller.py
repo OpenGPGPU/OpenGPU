@@ -814,10 +814,9 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
-    fetch_stage = PATCH_FETCHES.get(fault.removesuffix('-fetch')) if fault and fault.endswith('-fetch') else None
-    if fetch_stage is not None:
-        fault = 'vertex'
-    require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'fragment-ubo', 'ubo', *SELECTOR_STAGES)),
+    fetch_stage = next((index for name, index in PATCH_FETCHES.items() if fault == f'{name}-fetch'), None)
+    patch_fetch = fetch_stage is not None and fetch_stage != 0
+    require(fault is None or (es32 and (fetch_stage is not None or fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'fragment-ubo', 'ubo', *SELECTOR_STAGES))),
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
             'invalid indexed UBO replay')
@@ -826,7 +825,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     ranged = uniforms == 'range' or ubo_fault
     fragment_fetch = fault == 'fragment-fetch'
     fragment_ubo = fault == 'fragment-ubo'
-    recovery = fault == 'vertex' or fragment_ubo or fragment_fetch or ubo_fault
+    recovery = fetch_stage is not None or fault == 'vertex' or fragment_ubo or fragment_fetch or ubo_fault
     count = 2 if recovery or uniforms else 1
     timed_out = fault in ('watchdog', 'scheduler')
     cancel = fault == 'admin' or timed_out
@@ -918,7 +917,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                 uniform_source = description.pop('uniformAllocation', None) if ranged or fragment_ubo else None
                 require(not (ranged or fragment_ubo) or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
-                fault_mode = FRAGMENT_READ_FAULT if fragment_ubo else FRAGMENT_FETCH_FAULT if fragment_fetch else 'read-fault' if ubo_fault else VERTEX_READ_FAULT
+                fault_mode = FRAGMENT_READ_FAULT if fragment_ubo else FRAGMENT_FETCH_FAULT if fragment_fetch else 'read-fault' if ubo_fault or patch_fetch else VERTEX_READ_FAULT
                 case = 'cancel' if cancel else fault_mode if inject else 'normal'
                 with SparseMemory(memory) as initial:
                     context, (row,) = mesa_records(description, initial, pixel_mask=True,
@@ -997,6 +996,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             require(bridge.wait(timeout=args.timeout) == 0, 'producer rejected final release')
         confirmation = {
             'ubo': 'Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset.',
+            'patch-fetch': 'Robust GLES 3.2 patch fetch fault and healthy redraw completed without reset.',
             'fragment-fetch': 'Robust GLES 3.2 fragment fetch fault and healthy redraw completed without reset.',
             'fragment-ubo': 'Robust GLES 3.2 fragment UBO fault and healthy redraw completed without reset.',
             'vertex': 'Robust GLES 3.2 vertex fault and healthy redraw completed without reset.',
@@ -1006,7 +1006,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             None: ('GLES 3.2 joint uniform range and redraw passed.' if ranged else
                    'GLES 3.2 joint uniform selection and redraw passed.' if uniforms else
                    f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.'),
-        }['ubo' if ubo_fault else fault]
+        }['ubo' if ubo_fault else 'patch-fetch' if patch_fetch else 'vertex' if fetch_stage == 0 else fault]
         require(confirmation in (directory / 'bridge.log').read_text(), 'missing public GL completion or reset status')
     except BaseException:
         for name in ('probe.log', 'bridge.log', 'execution.log'):

@@ -3426,6 +3426,8 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
     puts(fragment_ubo ? "Robust GLES 3.2 fragment UBO fault and healthy redraw completed without reset." :
+         mode == JOINT_CONTINUE_GL_PATCH_FETCH_FAULT ?
+         "Robust GLES 3.2 patch fetch fault and healthy redraw completed without reset." :
          mode == JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT ?
          "Robust GLES 3.2 fragment fetch fault and healthy redraw completed without reset." :
          ubo_fault ? "Robust GLES 3.2 joint UBO fault and healthy redraw completed without reset." :

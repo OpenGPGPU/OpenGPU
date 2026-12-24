@@ -961,6 +961,8 @@ int main(int argc, char **argv)
     }
     if (argc == 5 && !strcmp(argv[1], "--gles32-fragment-ubo-fault-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_FRAGMENT_UBO_FAULT);
+    if (argc == 5 && !strcmp(argv[1], "--gles32-patch-fetch-fault-draw"))
+        return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_PATCH_FETCH_FAULT);
     if (argc == 5 && !strcmp(argv[1], "--gles32-fragment-fetch-fault-draw"))
         return public_es32_geometry_draw(argv[2], argv[3], argv[4], JOINT_CONTINUE_GL_FRAGMENT_FETCH_FAULT);
     if (argc == 6 && !strcmp(argv[1], "--gles32-vertex-fault-draw") &&

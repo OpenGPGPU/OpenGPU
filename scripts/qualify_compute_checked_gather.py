@@ -640,7 +640,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
         # controller selects which uniform line receives the physical error.
         producer_mode = '--gles32-ubo-fault-draw' if mode in GLES32_SELECTOR_FAULTS else mode
         if mode in GLES32_PATCH_FETCHES:
-            producer_mode = '--gles32-vertex-fault-draw'
+            producer_mode = ('--gles32-vertex-fault-draw' if mode == '--gles32-vs-fetch-fault-draw'
+                             else '--gles32-patch-fetch-fault-draw')
         # Only the AXI fault target changes. Keep the GLES workload identical.
         producer_mode = producer_mode.replace('-image-fetch-recovery', '-image-recovery')
         for suffix in ENTRY_WATCHDOGS:
