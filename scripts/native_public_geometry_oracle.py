@@ -3,6 +3,7 @@ import struct
 
 from compute_owner_protocol import uint
 from five_stage_frame_oracle import bits
+from five_stage_inputs import NAMES, STAGES
 from native_graphics_uniform_oracle import require
 from native_joint_geometry_live_oracle import physical, verify_guards
 from native_joint_geometry_mesa_oracle import expected_image
@@ -123,9 +124,105 @@ def shader_fetch_line(programs, writable, stage):
     return line
 
 
+def capacity_blocks(layout, index):
+    """Logical block indices in declaration order, independent of Gallium slot placement."""
+    require(layout in ('distinct', 'shared'), 'invalid five-stage layout')
+    return tuple(0 if layout == 'shared' and slot == 0 else 12 * index + slot for slot in range(12))
+
+
+def capacity_colors(layout):
+    # The last default component is 4+index. Each UBO contributes its
+    # one-based index and each normalized sample its GL texture unit.
+    values = []
+    for index in range(5):
+        first = 32 + 16 * index
+        uniforms = 4 + index + sum(block + 1 for block in capacity_blocks(layout, index))
+        values.append(uniforms + sum(range(first, first + 16)))
+    vs, tc, te, gs, fs = values
+    return ((vs, tc, te, gs), (fs, vs, tc, te), (tc, te, gs, fs), (fs,) * 4)
+
+
+def capacity_uniforms(words, roots, identity, layout, blocks):
+    """Check all GUR remaps, full GUB snapshots and the TCS/TES deduplication boundary."""
+    require(all(roots) and len(set(roots)) == 5, 'missing capacity stage roots')
+    require(type(blocks) is list and len(blocks) == 60 and all(type(block) is int for block in blocks),
+            'missing uniform slot assignments')
+    shared = []
+    spans = []
+    for index, (address, stage, version) in enumerate(zip(roots, STAGES, (1, 3, 3, 2, 1), strict=True)):
+        name = NAMES[index]
+        root = words(address, 16)
+        table, default = root[10], root[13]
+        require(table and default and root[:8] == (0x47555200 + version, 64, version, *identity, stage, 0xfff)
+                and max(root[8:10]) < 1 << 30 and root[11:] == (table + 24 * 64, 0, default, 1, 0),
+                f'invalid {name} capacity root {root}')
+        slots = tuple(word >> shift & 31 for word in root[8:10] for shift in range(0, 30, 5))
+        require(max(slots) < 24 and len(set(slots)) == 12, f'aliased {name} capacity slots')
+        assigned = blocks[index * 12:(index + 1) * 12]
+        require(sorted(assigned) == list(capacity_blocks(layout, index)), f'wrong {name} uniform binding set')
+        for slot, block in zip((*slots, 31), (*assigned, None), strict=True):
+            record = default if slot == 31 else table + slot * 64
+            view = words(record, 16)
+            base = view[8]
+            length = 4096 if block is None else 16384
+            end = base + length
+            common = version == 3 and layout == 'shared' and block == 0
+            mask = 0x30 if common else 1 << stage
+            require(base and base % 256 == 0 and view == (0x47554200 + version, 64, version, *identity,
+                    slot, mask, base, end, 0, base, end, 0, 1, 0), f'wrong {name} UBO {block} view {view}')
+            payload = words(base, length // 4)
+            tail = tuple(map(bits, (1, 2, 3, 4 + index))) if block is None else (bits(block + 1),)
+            require(payload[-len(tail):] == tail and not any(payload[:-len(tail)]),
+                    f'wrong {name} UBO {block} contents ending in {payload[-4:]}')
+            if common:
+                shared.append((record, base))
+                if len(shared) > 1:
+                    continue
+            spans.append((base, end))
+    if layout == 'shared':
+        require(len(shared) == 2 and shared[0] == shared[1], 'missing shared TCS/TES uniform snapshot')
+    spans.sort()
+    require(all(end <= start for (_, end), (start, _) in zip(spans, spans[1:])), 'overlapping capacity snapshots')
+
+
+def capacity_textures(initial, satp, words, geometry, identity, allocations, writable):
+    """Map each stage-local Mesa slot back to its GL unit and original read-only texel."""
+    require(type(allocations) is list and len(allocations) == 80 and
+            len({uint(address, 64) for address in allocations}) == 80, 'missing distinct GL texture allocations')
+    require(not any(geometry[201:211]), 'unexpected compute sampler table in capacity draw')
+    mapping = tuple(sum((first + n) << (7 * n) for n in range(4)) for first in range(0, 16, 4)) + (0,) * 4
+    for index, stage in enumerate(STAGES):
+        first = 181 + 10 * stage if stage < 3 else 226 + 10 * (stage - 3)
+        root = geometry[first]
+        require(root and geometry[first + 1:first + 10] == (0xffff, *mapping), f'wrong stage {stage} sampler map')
+        resource = words(root, 32)
+        require(resource[:8] == (0x47585202, 128, 1, *identity, stage, 16) and
+                resource[18:27] == (0xffff, *mapping), f'wrong stage {stage} sampler root')
+        for slot in range(16):
+            unit = 32 + 16 * index + slot
+            binding = words(resource[8] + 64 * slot, 16)
+            image = words(resource[11] + 128 * binding[8], 32)
+            sampler = words(resource[14] + 64 * binding[9], 16)
+            require(binding[:8] == (0x47584202, 64, 1, *identity, stage, slot) and binding[10:12] == (0, 0)
+                    and sampler[:12] == (0x47585301, 64, 1, *identity, binding[9], 0, 0, 1, 1, 0),
+                    f'wrong GL unit {unit} binding or sampler {binding} {sampler}')
+            level = words(image[19] + 128 * image[22], 32)
+            address = level[12]
+            extent = (address, address + 4, 0)
+            require(image[:18] == (0x47584901, 128, 1, *identity, binding[8], 0, 3, 0, 0, 1, 1, 1, 1, *extent)
+                    and image[23:28] == (1, 0, 1, 2, 3) and level[:19] == (
+                        0x47584c01, 128, 1, *identity, image[22], 0, 0, *extent, address, 1, 1, 1, 1, 4, 0)
+                    and level[24] == 4, f'wrong GL unit {unit} image or level {image} {level}')
+            original = allocations[unit - 32]
+            require(original and original % 4096 == 0 and physical(initial, satp, address, 4, 3) == original and
+                    all(end <= original or start >= original + 4096 for start, end in writable) and
+                    initial.read(original, 4) == bytes((unit, 0, 0, 255)),
+                    f'wrong original read-only texel for GL unit {unit}')
+
+
 def public_patch(initial, regs, context, row, code, writable, allocation, *,
                  bounded=True, selector=None, uniform_source=None, full_range=False, selector_stage=None,
-                 fetch_stage=None, fragment_ubo=False):
+                 fetch_stage=None, fragment_ubo=False, capacity=None, blocks=None, textures=None):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -171,6 +268,10 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
                       selector_line(initial, satp, blocks, selectors, selector_stage, writable))
     frame = words(job[21], 512)
     state = words(frame[292], 128)
+    if capacity is not None:
+        identity = context, row['pass'], row['generation']
+        capacity_uniforms(words, (draw[507], sequence[500], sequence[505], gng[24], state[119]), identity, capacity, blocks)
+        capacity_textures(initial, satp, words, geometry, identity, textures, writable)
     programs = []
     for pc, original in zip((draw[342], sequence[210], sequence[233], gng[16], state[54]), code, strict=True):
         require(0 < len(original) <= 2048 and not len(original) % 4 and not pc & 3,
@@ -193,8 +294,11 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
     return vertex, target
 
 
-def verify_public_patch_images(before, after, row, writable, *, rendered=False, shifted=False, fragment_ubo=False, previous=None):
+def verify_public_patch_images(before, after, row, writable, *, rendered=False, shifted=False, fragment_ubo=False,
+                               previous=None, capacity=None):
     require(not shifted or rendered, 'shifted patch must render')
+    require(capacity is None or (rendered and not shifted and not fragment_ubo), 'invalid capacity draw')
+    colors = capacity_colors(capacity) if capacity else ((19, 61, 127, 0) if fragment_ubo else (255, 0, 0, 255),) * 4
     verify_guards(before, after, [row], row, writable)
     if previous:
         for image in previous['images']:
@@ -209,7 +313,7 @@ def verify_public_patch_images(before, after, row, writable, *, rendered=False, 
                 for x in range(2 if shifted else 1, 3):
                     for sample in range(4):
                         struct.pack_into('<4I', expected, ((4 * y + x) * 4 + sample) * 16,
-                                         *((19, 61, 127, 0) if fragment_ubo else (255, 0, 0, 255)))
+                                         *colors[attachment])
         actual = after.read(image['allocation'], 4096)
         if actual != expected:
             offset = next(i for i in range(4096) if actual[i] != expected[i])
