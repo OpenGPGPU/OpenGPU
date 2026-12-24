@@ -2755,10 +2755,13 @@ def main():
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
-            args.gles_preflight in ('--visibility-preflight', '--gles32-robust-api', '--gles31-resource-limits') or
+            args.gles_preflight in ('--visibility-preflight', '--gles32-robust-api', '--gles31-resource-limits',
+                                    '--gles31-runtime-gather', '--gles31-cube-array-texture-fetch',
+                                    '--gles31-four-attachments-independent-blend-draw') or
             (args.gles_preflight or args.gles_resource_draw) in ('--gles31-fragment-images', '--gles31-fragment-buffers') or
             (args.public_gles_compute and args.public_gles_compute != '--gles31-compute-textures-flow')):
-        parser.error('--resource-bounds requires --case, standalone GLES compute, GLES 3.2 geometry, or fragment resources, robustness or limits preflight')
+        parser.error('--resource-bounds requires --case, standalone GLES compute, GLES 3.2 geometry, '
+                     'or a supported fragment resource, extension, robustness or limits check')
     cases = ([] if (args.public_gles_vertex_feedback or args.public_gl_visibility_sync or args.public_gles_ordered_dither or
                     args.public_gles_typed_mrt or args.gallium_typed_rgb or args.gallium_integer_arithmetic) else
              ['indirect-draw-args'] if args.indirect_draw_args else
