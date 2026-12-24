@@ -1,5 +1,47 @@
 # Physical timing results and whole-host qualification
 
+## Two-CU GSS7/GJP6 SRAM footprint and power model
+
+The joint resource-bounds host has two CUs, eight warps per CU and 16 lanes.
+The source hierarchy and the elaborated Yosys hierarchy agree on the counts
+below. The pinned ASAP7 SRAM library (`9f5af093`) derives Liberty area from
+LEF dimensions. The totals include replicas and unused rows. They exclude
+logic, routing and placement margins. Mapped retention requires the ODB check.
+
+| SRAM | Instances | LEF size (µm) | Capacity (KiB) | Area (mm²) |
+|---|---:|---:|---:|---:|
+| 256×32 | 824 | 9.612 × 43.20 | 824 | 0.34216 |
+| 256×64 | 1,006 | 9.612 × 77.76 | 2,012 | 0.75191 |
+| Total | 1,830 | | 2,836 | 1.09407 |
+
+The vector register files use 528 wide macros (0.39464 mm², 36.1%).
+Their 32 KiB of logical registers occupy 1,056 KiB. Each warp uses 32 of
+256 rows, four copies of eight 64-bit slices and one predicate copy.
+In a cycle without writes all eight warp banks read before output selection.
+The shared shader payload store uses 512 narrow macros (0.21260 mm²).
+
+At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
+leaves outputs unloaded and clocks both macros. At 1 GHz each reports
+4.291 mW deselected, 4.291 mW reading and 0.320 mW writing. At 500 MHz
+all three results halve. Both Liberty clock tables distinguish only the write
+state and declare zero leakage. These values cannot establish workload
+power, leakage or the benefit of disabling unselected reads.
+
+Use a matching joint model in `$DUT` and an unused path under `.artifacts/`
+for `$PPA_RUN`. The input check and macro diagnostic run independently of
+the complete synthesis command.
+
+```sh
+export CHIPAGENT_DIR="$PWD/../chipagent"
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_joint_host_ppa.py --dut "$DUT" --check-inputs
+docker run --rm --pull=never --network none \
+  -v "$PWD/depends/asap7_sram_0p0/generated:/sram:ro" \
+  -v "$PWD/scripts/probe_joint_sram_power.tcl:/probe.tcl:ro" \
+  opengpgpu/yosys-physical:ebf2d34fabe1 openroad -exit -no_init -no_splash /probe.tcl
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_joint_host_ppa.py \
+  --dut "$DUT" --period-ps 1000 --output "$PPA_RUN"
+```
+
 ## Historical block results
 
 The following local ASAP7 TC/SLVT post-route runs used the
