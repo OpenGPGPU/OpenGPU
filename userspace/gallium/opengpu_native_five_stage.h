@@ -13,6 +13,8 @@ struct opengpu_stage_interface {
     } slots[16];
     /* Only the first slot of an implicitly located declaration owns a name. */
     char *names[16];
+    /* Mesa interns struct types, including member names and order. */
+    const struct glsl_type *records[16];
 };
 
 /* One location per vector or matrix column. Zero array length denotes a
@@ -47,6 +49,7 @@ static inline bool opengpu_stage_interface_matches(const struct opengpu_stage_in
         if (inputs->slots[i].components &&
             (!!inputs->names[i] != !!outputs->names[i] ||
              (inputs->names[i] && strcmp(inputs->names[i], outputs->names[i])) ||
+             inputs->records[i] != outputs->records[i] ||
              inputs->slots[i].type != outputs->slots[i].type ||
              inputs->slots[i].components != outputs->slots[i].components ||
              inputs->slots[i].columns != outputs->slots[i].columns ||
