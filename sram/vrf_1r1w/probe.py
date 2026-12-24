@@ -20,7 +20,8 @@ DIAGNOSTIC = re.compile(r'\b(error|warning|aborted|failed|ignored|unrecognized)\
 # accesses both within and across subarrays, write-only hold, read-only and idle.
 OPS = [(None, 0, 1), (0, 63, 0), (63, 0, 0), (0, 63, 1), (63, 65, 0),
        (65, 158, 1), (158, 255, 0), (255, None, 0), (None, 255, 1),
-       (255, None, 0), (None, None, 0)]
+       (255, None, 0), (None, None, 0), (None, None, 0),
+       (0, 255, 0), (255, None, 0)]
 INITIAL = [int(address not in (0, 158)) for address in range(BANKS * ROWS)]
 TRANSITIONS = [(old, new) for old in range(4) for new in range(4) if old != new]
 
@@ -118,6 +119,13 @@ def address_measures():
             for offset in (150, 850):
                 name = f'm{cycle}_q{i}_{offset}'
                 yield name, f'find v(xaddr.rp0_{i}q) at={edge + offset}p', int(i != new)
+        # In this bench the two independent input waves also exercise the
+        # enable latch. Reversing the inputs at +50 ps must neither start
+        # a late pulse nor truncate an already running pulse.
+        extreme = 'max' if new else 'min'
+        yield (f'm{cycle}_gate', f'{extreme} v(xaddr.t1) from={edge + 45}p to={edge + 490}p',
+               int(new == 0))
+        yield f'm{cycle}_restore', f'find v(xaddr.t1) at={edge + 850}p', 1
 
 
 def address_deck(model_text, corner):
@@ -144,6 +152,8 @@ def address_deck(model_text, corner):
     # 63 omitted data flops to the other 94 input flops.
     yield '.subckt address clk ra0 ra1 vctrl vss'
     yield CLOCK_DRIVER
+    yield 'Xt1 ra0 ra1 clk clkb t1 vctrl vss phase_start'
+    yield 'Xt2 t1 t2 vctrl vss inv f=3'
     yield f'Cclkb clkb vss {54 * 94 / 63:g}f'
     gates = {line.split()[0]: line for line in predecode('r')}
     for bit in range(2):
@@ -226,7 +236,7 @@ def inventory(log):
                 raise ValueError('Duplicate expanded device ' + match[1])
             names.add(match[1])
     cells = sum(name.startswith('n.xdut.xbit') for name in names)
-    if cells != 8 * ROWS * BANKS * BITS or len(names) != 142416:
+    if cells != 8 * ROWS * BANKS * BITS or len(names) != 142432:
         raise ValueError(f'Wrong expansion, {cells} array transistors of {len(names)} total')
     return f'{len(names)} transistors including {cells} in the bitcells'
 
@@ -243,6 +253,14 @@ def measures(vdd):
         if wa is not None:
             memory[wa] = data
         yield f'm{t}_out', f'find v(dout0) at={start + 900}p', output
+        # A quiet column still has input clock activity. Check the internal
+        # pulse generator itself, including the first access after idle.
+        busy = ra is not None or wa is not None
+        for signal in ('window', 'fire', 'sample'):
+            yield (f'm{t}_{signal}',
+                   f'max v(xdut.{signal}) from={start}p to={start + 975}p', int(busy))
+        if not busy:
+            yield f'm{t}_stop', f'min v(xdut.t1) from={start}p to={start + 975}p', 1
         if output != held:
             threshold, edge = (.8, 'rise') if output else (.2, 'fall')
             yield f'm{t}_valid', f'when v(dout0)={threshold * vdd} {edge}=1 td={start}p', None

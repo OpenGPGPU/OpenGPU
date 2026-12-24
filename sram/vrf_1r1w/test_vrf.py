@@ -42,6 +42,9 @@ class Netlist(unittest.TestCase):
         self.assertEqual(signatures[name], ports(64))
         self.assertEqual(signatures[name][:3], ['clk', 're', 'we'])
         self.assertTrue({'window', 'fire', 'sample'}.isdisjoint(signatures[name]))
+        self.assertEqual(inst['xt1'], ['re', 'we', 'clk', 'clkb', 't1', 'vctrl', 'vss', 'phase_start'])
+        for stage in range(2, 54):
+            self.assertEqual(inst[f'xt{stage}'][:2], [f't{stage - 1}', f't{stage}'])
         self.assertEqual(sum(v[-1] == 'vrf8t' for v in inst.values()), 16384)
         self.assertEqual(sum(v[-1] == 'word' for v in inst.values()), 512)
         self.assertEqual(sum(v[-1] == 'column' for v in inst.values()), 256)
@@ -89,7 +92,7 @@ class Measurements(unittest.TestCase):
         source = list(address_deck('* test', 'TT'))
         self.assertEqual(sum(line.endswith(' vctrl vss posedge') for line in source), 4)
         queries = list(address_measures())
-        self.assertEqual(len(queries), len(pairs) * 4 * 2)
+        self.assertEqual(len(queries), len(pairs) * (4 * 2 + 2))
         samples = {key: .7 * target for key, _, target in queries}
 
         def read():
@@ -99,6 +102,8 @@ class Measurements(unittest.TestCase):
         self.assertEqual(read(), samples)
         for cycle, (_, new) in enumerate(TRANSITIONS):
             self.assertEqual(samples[f'm{cycle}_q{new}_850'], 0)
+            self.assertEqual(samples[f'm{cycle}_gate'], 0 if new else .7)
+            self.assertEqual(samples[f'm{cycle}_restore'], .7)
         samples['m0_q1_850'] = .7
         with self.assertRaisesRegex(ValueError, 'voltage checks'):
             read()
@@ -164,7 +169,8 @@ class Measurements(unittest.TestCase):
         for key, bad in [('m1_out', 0), ('m1_core', 'NaN'), ('m1_rup', 0), ('m1_pre', .3),
                          ('mguard1_qb', .3), ('m1_sense', .4), ('m1_rdn', 1.1e-9),
                          ('m1_wseldn', 1.93e-9), ('m1_rselup', 1.49e-9), ('m1_capdn', 2e-9),
-                         ('m1_valid', 2.12e-9), ('m1_roff1', .2), ('m10_woff0', .7)]:
+                         ('m1_valid', 2.12e-9), ('m1_roff1', .2), ('m10_woff0', .7),
+                         ('m10_stop', .5), ('m11_fire', .4), ('m12_sample', .2), ('m13_out', .7)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check(output({**values, key: bad}), 'TT')
         with self.assertRaises(ValueError):
