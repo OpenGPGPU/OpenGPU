@@ -2,7 +2,8 @@
 from collections import Counter
 import unittest
 
-from probe import check, deck, inventory, measures, OPS
+from probe import (address_deck, address_measures, check, deck, inventory, measures, OPS,
+                   read_measurements, standby, standby_deck, TRANSITIONS)
 from vrf_array import array, ports
 
 
@@ -39,6 +40,8 @@ class Netlist(unittest.TestCase):
                     self.assertEqual(len(words), 6)
         self.assertEqual(name, 'vrf256x64')
         self.assertEqual(signatures[name], ports(64))
+        self.assertEqual(signatures[name][:3], ['clk', 're', 'we'])
+        self.assertTrue({'window', 'fire', 'sample'}.isdisjoint(signatures[name]))
         self.assertEqual(sum(v[-1] == 'vrf8t' for v in inst.values()), 16384)
         self.assertEqual(sum(v[-1] == 'word' for v in inst.values()), 512)
         self.assertEqual(sum(v[-1] == 'column' for v in inst.values()), 256)
@@ -70,6 +73,7 @@ class Netlist(unittest.TestCase):
 
     def test_column_preserves_full_depth_and_decoders(self):
         source = list(deck('* test', 'SS', 4))
+        self.assertEqual([line.split()[0] for line in source if 'PULSE(' in line], ['Vclk'])
         self.assertEqual(sum(line.startswith('Xbit') for line in source), 256)
         self.assertEqual(sum(' vctrl vss word drive=' in line for line in source), 512)
         self.assertEqual(sum(line.startswith('.ic v(xdut.q') for line in source), 256)
@@ -79,6 +83,53 @@ class Netlist(unittest.TestCase):
 
 
 class Measurements(unittest.TestCase):
+    def test_address_pairs_and_capture(self):
+        pairs = {(a, b) for a in range(4) for b in range(4) if a != b}
+        self.assertEqual(set(TRANSITIONS), pairs)
+        source = list(address_deck('* test', 'TT'))
+        self.assertEqual(sum(line.endswith(' vctrl vss posedge') for line in source), 4)
+        queries = list(address_measures())
+        self.assertEqual(len(queries), len(pairs) * 4 * 2)
+        samples = {key: .7 * target for key, _, target in queries}
+
+        def read():
+            text = ''.join(f'{k} = {v}\n' for k, v in samples.items())
+            return read_measurements(text, .7, queries)
+
+        self.assertEqual(read(), samples)
+        for cycle, (_, new) in enumerate(TRANSITIONS):
+            self.assertEqual(samples[f'm{cycle}_q{new}_850'], 0)
+        samples['m0_q1_850'] = .7
+        with self.assertRaisesRegex(ValueError, 'voltage checks'):
+            read()
+
+    def test_standby_uses_unforced_cells_and_both_bitline_supplies(self):
+        source = list(standby_deck('* test', 'TT'))
+        self.assertEqual(sum(line.startswith('.nodeset') for line in source), 4)
+        self.assertFalse(any(line.startswith('.ic') for line in source))
+        for count in (6, 8):
+            cell, = [line for line in source if f'.subckt vrf{count}t ' in line]
+            self.assertEqual(sum(s.startswith('N') for s in cell.splitlines()), count)
+            self.assertEqual('Nrd' in cell, count == 8)
+        values = {}
+        for tag in ('60', '61', '80', '81'):
+            values[f'v(q{tag})'] = .7 * int(tag[1])
+            values[f'v(qb{tag})'] = .7 * (1 - int(tag[1]))
+            values[f'i(vdd{tag})'] = -1e-12
+            values[f'i(vwr{tag})'] = -3e-12
+            values[f'i(vrd{tag})'] = -2e-12 if tag[0] == '8' else 0
+
+        def run(samples):
+            return standby('\n'.join(f'{k} = {v}' for k, v in samples.items()), 'TT')
+
+        self.assertEqual(run(values).count('75.00%'), 2)
+        for key, bad in [('v(qb80)', .1), ('i(vrd60)', -1e-12), ('i(vwr61)', 0), ('i(vdd80)', 'NaN')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                run({**values, key: bad})
+        del values['v(q81)']
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            run(values)
+
     def test_partial_and_duplicated_expansion(self):
         line = '    42 : n.xdut.xbit0_0_0.npu0 q qb vp vp pmos_sram'
         with self.assertRaisesRegex(ValueError, 'Wrong expansion'):
@@ -93,7 +144,9 @@ class Measurements(unittest.TestCase):
                 value = .7 * target
             elif name.endswith(('up', 'dn')):
                 start = int(name.split('_')[0][1:]) * 1000 + 200
-                value = (start + (300 if name.endswith('up') else 720)) * 1e-12
+                edges = {'selup': 100, 'seldn': 810, 'capup': 545, 'capdn': 665,
+                         'up': 300, 'dn': 720}
+                value = (start + next(t for edge, t in edges.items() if name.endswith(edge))) * 1e-12
             else:
                 value = -1.e-15
             self.assertNotIn(name, values)
@@ -109,7 +162,8 @@ class Measurements(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 check(log + extra, 'TT')
         for key, bad in [('m1_out', 0), ('m1_core', 'NaN'), ('m1_rup', 0), ('m1_pre', .3),
-                         ('mguard1_qb', .3), ('m1_sense', .4), ('m1_rdn', 1.1e-9)]:
+                         ('mguard1_qb', .3), ('m1_sense', .4), ('m1_rdn', 1.1e-9),
+                         ('m1_wseldn', 1.93e-9), ('m1_rselup', 1.49e-9), ('m1_capdn', 2e-9)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check(output({**values, key: bad}), 'TT')
         with self.assertRaises(ValueError):

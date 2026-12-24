@@ -5,13 +5,25 @@ from pathlib import Path
 ROWS = 64
 BANKS = 4
 BITS = 64
+CLOCK_DRIVER = 'Xclkb clk clkb vctrl vss inv f=48'
 
 
 def ports(width):
-    return (['clk', 'window', 'fire', 'sample', 're', 'we'] +
+    return (['clk', 're', 'we'] +
             [f'{op}a{i}' for op in 'rw' for i in range(8)] +
             [f'{op}{i}' for op in ('din', 'dout') for i in range(width)] +
             ['vcore', 'vctrl', 'vss'])
+
+
+def phases():
+    # Early and late taps lengthen the bitline window and shorten the wordline
+    # pulse. The falling clock opens capture before the delayed clock closes it.
+    for i in range(1, 54):
+        prev = 'clk' if i == 1 else f't{i-1}'
+        yield f'Xt{i} {prev} t{i} vctrl vss inv f=3'
+    yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
+    yield 'Xfire t32 t48 fire vctrl vss and2 f=40 front=5'
+    yield 'Xsample t5 t36 sample vctrl vss and2 f=8 front=3'
 
 
 def predecode(port):
@@ -56,11 +68,16 @@ def column(bank, bit):
                f'r{bank}_wl{row} vcore vss vrf8t')
 
 
+def cells():
+    return Path(__file__).with_name('cells.sp').read_text().rstrip()
+
+
 def array(*, slice_view=False):
     width = 1 if slice_view else BITS
-    yield Path(__file__).with_name('cells.sp').read_text().rstrip()
+    yield cells()
     yield '.subckt vrf256x64 ' + ' '.join(ports(width))
-    yield 'Xclkb clk clkb vctrl vss inv f=48'
+    yield from phases()
+    yield CLOCK_DRIVER
     yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
     yield 'Xcapb cap capb vctrl vss inv f=24'
     for port in 'rw':
