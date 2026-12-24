@@ -211,6 +211,8 @@ class RouteLoads(unittest.TestCase):
         self.assertEqual(list(shared_nets(('rwl', 0))), [])
 
     def test_bus_loads_select_only_the_probed_column(self):
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            list(column_with_rc({}, 0, {'fire': 2}, reference_phases=True))
         buses = {'DIN[63]': 2, 'DINB[63]': 3, 'din63': 4, 'SENSE3[63]': 5, 'SENSE3[0]': 6,
                  'din0': 7, 'DIN[0]': 8, 'fire': 9, 'r1_sel': 10, 't1_idle': 11}
         parts = list(global_loads(buses, 63, {'r1_sel': 'r1_sel_rc0'}))
@@ -249,6 +251,9 @@ class RouteLoads(unittest.TestCase):
                 routes['pre', port, code] = Route(3, 120, 0, 7000)
         for bit in (0, 63):
             lines = list(deck('* test', 'TT', None, routed=column_with_rc(routes, bit)))
+            reference = list(column_with_rc(routes, bit, reference_phases=True))
+            self.assertIn('Xt2 t1 t2 vctrl vss inv f=3', reference)
+            self.assertIn('Xt2 t1 t2 vctrl vss delay_inv f=3', lines)
             seeded = list(deck('* test', 'TT', None, routed=column_with_rc(routes, bit),
                                guess_read_stack=True))
             # Numerical guesses must not alter devices, stimuli, thresholds or initial storage.

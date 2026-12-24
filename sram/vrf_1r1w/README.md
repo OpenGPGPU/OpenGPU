@@ -26,6 +26,12 @@ from 256 KiB. The 16-bit predicate shadow stays outside the array.
   on device speed, fanout and clock duty cycle. A low-transparent latch
   arms the chain when either port requests access. During idle the chain
   stays quiet while the input flops continue to clock and retire enables.
+- The physical macro uses 52 LVT delay inverters after the RVT clock
+  gate. Stages 13, 28, 34, 44 and 53 have four fins per transistor.
+  The others have three. Taps 13 and 53 set the bitline window. Taps
+  44 and 28 start and end the wordline pulse. Capture opens from the
+  gated falling edge and closes from tap 34. The bitcells retain their
+  SRAM threshold and the remaining peripheral logic uses RVT.
 
 ### Layout and area budget
 
@@ -90,8 +96,10 @@ when the other stripes provide redundant paths.
 The checker follows these nets and the shared bank interfaces through
 the control rows. It expands the control schematic independently, matches
 the terminals and total fins of parallel devices, and checks the well
-contacts. The 1,120 logical control transistors use 2,510 physical channels
-with 8,172 fins. The full layout has 149,710 physical channels.
+contacts. It checks that the LVT mask covers exactly the delay inverters,
+including their outer fins. The 1,120 logical control transistors use
+2,510 physical channels with 8,182 fins. The full layout has 149,710
+physical channels.
 
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
@@ -168,7 +176,15 @@ voltage tolerance is 20% of supply. At the 50% crossings, bitline enable
 must lead wordline assertion by at least 50 ps and remain asserted at
 least 25 ps after wordline release and read latch closure.
 
-All 863 measurements passed per corner. Times are measured from the
+### Unloaded reference
+
+The original RVT timing circuit is retained for the no-bus comparison
+with `--reference-phases`. It uses wordline taps 46 and 32 and capture
+taps 5 and 36. The GDS, emitted full array and default transient all
+use the retimed LVT delay inverters. The probe rejects the reference
+option with `--macro-gds`.
+
+All 863 reference measurements passed per corner. Times are measured from the
 start of the rising clock edge. Output time is the latest first crossing
 of 80% on a rise or 20% on a fall. The two margins are the minimum
 intervals from wordline deassertion and read latch closure to release
@@ -181,7 +197,7 @@ was 109.1 mV at +550 ps against a 126 mV limit.
 | SS | 362.7 | 662.5 | 69.9 | 101.8 |
 | FF | 198.2 | 580.4 | 40.5 | 55.8 |
 
-An isolated input test exercises all 12 changes of one two-bit row
+An isolated input test with the new first-stage loads exercises all 12 changes of one two-bit row
 predecoder. Both inputs settle 168 ps before the start of the rising
 clock edge and return to their previous values starting 50 ps after
 that edge starts. All four active-low registered terms matched at
@@ -233,8 +249,9 @@ load. Wordline and select metal adds to the omitted-column load budgets.
 The read and write wordline trunks span 878–997 Ω. Predecode and pulse
 metal is lumped at each bank input.
 
-All 863 checks passed at each of the six bank operating points. The
-unassisted TT column 0 DC solve reported a singular matrix during startup.
+With the RVT reference phases, all 863 checks passed at each of the six
+bank operating points. The unassisted TT column 0 DC solve reported a
+singular matrix during startup.
 That run was rejected. The result below uses a read-stack voltage guess
 for the initial solve, with the same devices, loads, stimuli and limits.
 The energy column gives the maximum control-rail energy over the seven
@@ -257,20 +274,37 @@ and 18.582 fF on the wordline pulse control. The existing estimates
 for omitted clock and latch loads remain in the circuit. Ideal external
 sources still exclude their drive energy from the supply measurements.
 
-With these buses and the same read-stack guess, TT column 0 and FF
-column 63 passed all 863 checks each. Their latest output crossings
-were 622.2 and 588.7 ps. The TT peak control energy rose from 381.094
-to 456.814 fJ. **SS column 0 failed** at 0.63 V and 100 °C. The selected
-read wordline rose around +469 ps. A discharging bitline still had
-409.6 mV at +550 ps against the 126 mV limit. Capture reached only
-343 mV at +600 ps against a 504 mV minimum. The read enable extended
-to the next edge, missing precharge at +975 ps and the final falling
-edge measurement. The bank-only pass therefore does not qualify the
-single-clock macro.
+With these buses the [original RVT layout](https://github.com/OpenGPGPU/OpenGPU/pull/1502)
+passed TT column 0 and FF column 63, but failed SS column 0. The read
+wordline rose around +469 ps. A discharging bitline still had 409.6 mV
+at +550 ps against the 126 mV limit. Capture reached only 343 mV at
++600 ps against a 504 mV minimum. The read enable extended to the next
+edge, missing precharge at +975 ps.
+
+With the retimed delay line, both TT and both FF columns passed. At SS
+column 0, the maximum discharged bitline voltage fell to 39.5 mV. Both
+SS columns still missed the +550 ps sense check on banks 2 and 3. The
+lowest high level was 238.9 mV against a minimum of 504 mV.
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
 drop. Neither mode replaces extraction or a full-width simulation.
+
+### Idle pulse generator
+
+The DC test holds both enables and CLK low and CLKB high. It checks
+the levels of all 53 stages and all three pulse outputs for each circuit.
+The isolated supply feeds the clock gate, delay line and pulse gates.
+The bank logic, clock driver, capture buffers and array are excluded.
+
+| Corner | Original RVT (nW) | Retimed (nW) | Increase per macro (nW) |
+|---|---:|---:|---:|
+| TT | 2.771 | 17.249 | 14.477 |
+| SS | 43.354 | 197.067 | 153.713 |
+| FF | 1.869 | 8.883 | 7.014 |
+
+At 64 instances the increase would be about 0.93 µW at TT and 9.84 µW
+at SS. This static estimate excludes switching with a running clock.
 
 ### Cell standby comparison
 
@@ -402,8 +436,9 @@ probe=(python3 -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs")
 "${probe[@]}" --corner TT --inventory
 for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --standby
+  "${probe[@]}" --corner "$corner" --phase-standby
   "${probe[@]}" --corner "$corner" --address
-  "${probe[@]}" --corner "$corner"
+  "${probe[@]}" --corner "$corner" --reference-phases
 done
 ```
 
@@ -423,17 +458,10 @@ for corner in TT SS FF; do
   for bit in 0 63; do
     opts=(--corner "$corner" --column "$bit")
     if test "$corner$bit" = TT0; then opts+=(--guess-read-stack); fi
-    "${rcprobe[@]}" --bank-gds "$R/rows64.gds" "${opts[@]}"
+    "${rcprobe[@]}" --bank-gds "$R/rows64.gds" --reference-phases "${opts[@]}"
+    "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner "$corner" --column "$bit" --guess-read-stack
   done
 done
-"${rcprobe[@]}" --corner TT --column 0 --macro-gds "$R/vrf.gds" --guess-read-stack
-"${rcprobe[@]}" --corner FF --column 63 --macro-gds "$R/vrf.gds" --guess-read-stack
-```
-
-Reproduce the slow-corner rejection separately. This command exits nonzero.
-
-```bash
-"${rcprobe[@]}" --corner SS --column 0 --macro-gds "$R/vrf.gds" --guess-read-stack
 ```
 
 Remove the scratch directory once reproduction is complete. Integration

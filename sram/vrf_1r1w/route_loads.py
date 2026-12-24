@@ -140,10 +140,12 @@ def ladder(name, route, load=0, probe=0):
     return nodes, parts
 
 
-def column_with_rc(routes, bit, global_ff=None):
+def column_with_rc(routes, bit, global_ff=None, *, reference_phases=False):
     """Attach a one-bit slice at its physical position and all 64 cell taps per bank."""
     if not 0 <= bit < BITS:
         raise ValueError('Invalid column index')
+    if reference_phases and global_ff is not None:
+        raise ValueError('Reference timing does not match the macro GDS')
     drivers, taps, parts = {}, {}, []
     for bank in range(BANKS):
         for line in BITLINES:
@@ -175,7 +177,7 @@ def column_with_rc(routes, bit, global_ff=None):
             for code in range(12):
                 cap = routes['pre', port, code].capacitance
                 parts.append(f'C{name}_p{code} {port}p{code // 4}_{code % 4} vss {cap:.8g}f')
-    for line in array(slice_view=True):
+    for line in array(slice_view=True, reference_phases=reference_phases):
         if line.startswith('Xbit'):
             instance, *nodes = line.split()
             row = int(instance.rsplit('_', 1)[1])

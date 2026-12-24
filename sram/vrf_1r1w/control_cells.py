@@ -1,4 +1,4 @@
-"""RVT logic at the 432 nm register pitch. All inputs and outputs land on M2."""
+"""Control logic at the 432 nm register pitch. All inputs and outputs land on M2."""
 
 from functools import lru_cache
 
@@ -6,7 +6,7 @@ import gdstk
 
 from column_io import diffusion, reach, via
 from datapath import LATCH, connect, latch
-from layout import CUT, FIN, GATE, LIG, M2, NSEL, NWELL, PSEL, V2, Y, rect
+from layout import CUT, FIN, GATE, LIG, LVT, M2, NSEL, NWELL, PSEL, V2, Y, rect
 
 
 def base(name, width):
@@ -104,6 +104,11 @@ def two_input(f, nor=False):
 def logic(kind, f):
     if kind == 'inv':
         return inverter(f)
+    if kind == 'delay_inv':
+        cell, width, pins = inverter(f)
+        cell.name = f'gpu_vrf_delay_inv{f}'
+        cell.add(rect(LVT, 0, 0, width, Y))
+        return cell, width, pins
     if kind in ('nand2', 'nor'):
         return two_input(f, kind == 'nor')
     if kind == 'latch':

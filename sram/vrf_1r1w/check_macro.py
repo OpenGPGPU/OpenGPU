@@ -15,11 +15,12 @@ from control_layout import (
     controller,
     place,
 )
-from extract_layout import Geometry
+from extract_layout import Geometry, boolean
 from layout import (
     ACTIVE,
     BOUNDARY,
     GATE,
+    LVT,
     M2,
     M3,
     M4,
@@ -28,6 +29,7 @@ from layout import (
     NWELL,
     PSEL,
     SDT,
+    SLVT,
     SRAMVT,
     V2,
     V3,
@@ -35,6 +37,7 @@ from layout import (
     X,
     Y,
     box,
+    rect,
 )
 from layout_spice import subcircuit
 from vrf_array import array, ports
@@ -53,8 +56,8 @@ def expand_control(words, prefix, env, parameters):
         _, d, g, s, b, model, length, fins = words
         if (
             length != 'l=21n'
-            or model not in ('pmos_rvt', 'nmos_rvt')
-            or wire(b) != ('vctrl' if model == 'pmos_rvt' else 'vss')
+            or model not in ('pmos_rvt', 'nmos_rvt', 'pmos_lvt', 'nmos_lvt')
+            or wire(b) != ('vctrl' if model.startswith('pmos_') else 'vss')
         ):
             raise ValueError('Unexpected control device')
         count = fins.removeprefix('nfin=')
@@ -171,6 +174,8 @@ def verify_macro(block, routed=None):
         raise ValueError('Invalid data block placement')
     data = ref.cell
     macro.remove(ref)
+    if data.get_polygons(layer=LVT, datatype=0) or top.get_polygons(layer=SLVT, datatype=0):
+        raise ValueError('Unexpected low threshold outside delay line')
     check_pins(top, data)
     count = verify_controls(macro, data, routed)
     return count + verify_datapath(data)
@@ -227,11 +232,16 @@ def verify_controls(macro, data, routed=None):
         else:
             wire = pin_net(label.text)
         bind(label.layer, *point(label)[:2], wire)
+    delay_masks = []
     for (port, tier), cells in place().items():
         sign = 1 if port == 'r' else -1
         base = (64 * Y if port == 'r' else 0) + sign * (GAP + tier * Y)
         for left, gate in cells:
-            for (dx, dy), wire in zip(gate.layout()[2], gate.signals, strict=True):
+            _, width, pins = gate.layout()
+            if gate.kind == 'delay_inv':
+                lo, hi = sorted((base, base + sign * Y))
+                delay_masks.append(rect(LVT, left, lo, left + width, hi))
+            for (dx, dy), wire in zip(pins, gate.signals, strict=True):
                 bind(M2, left + dx, base + sign * dy, wire)
             if gate.kind in ('nand2', 'nor'):
                 level = 315 if gate.kind == 'nand2' else 135
@@ -251,6 +261,9 @@ def verify_controls(macro, data, routed=None):
                     raise ValueError(f'Bad control tap at ({x},{y})')
                 bind(SDT, x, y, name)
                 bind(V2, x + side * dx, y, name)
+    # A marker that merely covers a channel center could miss an outer fin.
+    if len(delay_masks) != 52 or boolean(geo.shapes[LVT], delay_masks, 'xor'):
+        raise ValueError('Wrong delay line threshold coverage')
     # Compare parallel fingers by total fin count for each terminal tuple.
     actual = Counter()
     count = 0
@@ -258,10 +271,11 @@ def verify_controls(macro, data, routed=None):
         if not fins:
             raise ValueError('Missing control fin')
         if geo.at_point(SRAMVT, x, y):
-            raise ValueError('SRAM threshold on control gate')
+            raise ValueError('Unexpected control threshold')
+        threshold = '_lvt' if geo.at_point(LVT, x, y) else '_rvt'
         if kind == 'pmos' and geo.at_point(NWELL, x, y) != geo.at_point(NWELL, HIGH - 54, y):
             raise ValueError(f'Bad control well {x} {y}')
-        k = (kind + '_rvt', geo.net(GATE, x, y), *sorted(geo.net(SDT, x + dx, y) for dx in (-27, 27)))
+        k = (kind + threshold, geo.net(GATE, x, y), *sorted(geo.net(SDT, x + dx, y) for dx in (-27, 27)))
         actual[k] += fins
         count += 1
     wanted = expected_controls()

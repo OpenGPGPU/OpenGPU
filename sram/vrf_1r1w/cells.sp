@@ -10,11 +10,17 @@ Nrd0 rbl rwl mid vss nmos_sram l=21n nfin=3
 Nrd1 mid q vss vss nmos_sram l=21n nfin=3
 .ends vrf8t
 
-* Local gates use RVT devices. Supplies are explicit for separate rail measurements.
+* Local gates use RVT except for the loaded clock delay line.
+* Supplies are explicit for separate rail measurements.
 .subckt inv i o vp vn params: f=2
 Np o i vp vp pmos_rvt l=21n nfin={f}
 Nn o i vn vn nmos_rvt l=21n nfin={f}
 .ends inv
+
+.subckt delay_inv i o vp vn params: f=3
+Np o i vp vp pmos_lvt l=21n nfin={f}
+Nn o i vn vn nmos_lvt l=21n nfin={f}
+.ends delay_inv
 
 .subckt nand2 a b y vp vn params: f=2
 Npa y a vp vp pmos_rvt l=21n nfin={f}
