@@ -179,15 +179,14 @@ the same GEM through a read-only Sv32 view and combined the rendered face,
 the corresponding face of the first cube, a base-mip texel and the cube
 count. All sixteen RGBA32F pixels matched `(1, 123/255, 147/255, 0.5)`.
 Both GNY2 completions, allocation guards and observed cleanup passed.
-Default public GLES cube-array qualification remains pending. The
-non-array cube target does replay through default GLES 3.1: `textureLod`
-with direction `(x*0.5, 0.25, 1)` selects the +Z face for the first two
-pixels and the +X face for the last two, with all six face uploads
-verified in the original allocation, plus API readback and cleanup. Cube
-arrays also replay through default GLES 3.1 after the pinned Mesa patch
-exposes `GL_OES_texture_cube_map_array` for the OpenGPU ES 3.1 profile
-without enabling geometry shaders: `textureLod` layer selection over
-four uploaded cube layers is verified in the original allocation.
+The default GLES 3.1 non-array cube replay used `textureLod` with
+direction `(x*0.5, 0.25, 1)` to select the +Z face for the first two
+pixels and the +X face for the last two. All six face uploads matched
+the original allocation, with API readback and cleanup. The cube-array
+replay selects four uploaded layers through `textureLod`. OpenGPU requires
+geometry support for both cube-array extensions. The
+[joint stage checks](MOBILE_GPU_RESOURCE_LIMITS.md#joint-stage-discovery)
+also exercise contexts with missing geometry and missing tessellation.
 
 Build the sanitized Mesa producer and run the protected submission preflight
 with the matching observed graphics discovery packet.
@@ -423,9 +422,9 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
 ```
 
 Use `--public-gles31-textures-preflight` for the host submission check.
-Public cube arrays, dynamically indexed sampler arrays and runtime gather
-offsets remain pending. The cube-array extension requires public geometry
-shader support. [Khronos OES_texture_cube_map_array](https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_cube_map_array.txt)
+Related public replays cover [cube arrays](#cube-array-face-attachments),
+[dynamically indexed samplers](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-vertex-and-fragment-texture-capacity)
+and [runtime gather offsets](#default-opengl-texture-gather).
 
 ### Plain gather snapshot reuse
 
