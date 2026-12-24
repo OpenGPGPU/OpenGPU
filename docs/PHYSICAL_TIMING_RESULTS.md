@@ -25,9 +25,9 @@ The shared shader payload store uses 512 narrow macros (0.21260 mm²).
 
 The [experimental 256×64 1R1W register file](../sram/vrf_1r1w/README.md)
 targets one macro per pair of 1RW banks. Its four tapped subarrays with
-precharge, sense and write circuits occupy 923.276 µm² of the 1,494.858 µm²
-break-even budget before row drivers, decode, registers, control, output
-collection and interconnect. Host counts and timing still use the paired banks.
+column circuits, final row decode and wordline drivers occupy 1,210.677 µm²
+of the 1,494.858 µm² break-even budget before predecode, registers, control,
+output collection and interconnect. Host counts and timing still use the paired banks.
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports

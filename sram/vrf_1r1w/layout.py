@@ -14,6 +14,7 @@ X, Y = 108, 432
 NWELL, FIN, GATE, CUT, ACTIVE, NSEL, PSEL = 1, 2, 7, 10, 11, 12, 13
 LIG, LISD, V0, M1, V1, M2, V2, M3, SDT = 16, 17, 18, 19, 21, 20, 25, 30, 88
 SRAMDRC, BOUNDARY, SRAMVT = 99, 100, 110
+V3, M4 = 35, 40
 
 
 def rect(layer, x0, y0, x1, y1):

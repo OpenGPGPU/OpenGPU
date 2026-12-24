@@ -11,9 +11,11 @@ import xml.etree.ElementTree as ET
 
 import gdstk
 
-from layout import (ACTIVE, BOUNDARY, END, FIN, GATE, CUT, LIG, LISD, M1, M2, M3, NSEL, NWELL, PSEL,
-                    ROOT, SDT, SIDE, SRAMVT, V0, V1, V2, X, Y, box, build_cell, terminate, tile)
+from layout import (ACTIVE, BOUNDARY, END, FIN, GATE, CUT, LIG, LISD, M1, M2, M3, M4, NSEL, NWELL, PSEL,
+                    ROOT, SDT, SIDE, SRAMVT, V0, V1, V2, V3, X, Y, box, build_cell, terminate, tile)
 from column_io import LEFT, READ_WIDTH, WRITE_WIDTH, attach_columns
+from layout_spice import cell_devices, column_devices, word_devices
+from wordlines import DRIVER_DEPTH, DRIVER_HEIGHT, GROUP_ROWS, GROUP_WIDTH, attach_rows
 
 DRC_SHA = 'b614f48ffebf07e371b0b9bdc7abfb21ae09a206b29e9e9149ea2740ff998cf5'
 
@@ -26,65 +28,58 @@ def boolean(a, b=(), op='or'):
     return gdstk.boolean(a, b, op, precision=0.00025)
 
 
-def devices():
-    body = Path(__file__).with_name('cells.sp').read_text().split('.ends vrf8t')[0]
-    for line in body.splitlines():
-        if line.startswith('N'):
-            _, d, g, s, bulk, model, length, fins = line.split()
-            if length != 'l=21n' or bulk != ('vdd' if model == 'pmos_sram' else 'vss'):
-                raise ValueError('Unexpected device contract')
-            yield model, int(fins.split('=')[1]), g, sorted([s, d])
+def bind_drivers(size, bind, node, at_point):
+    """Name series nodes and check taps on the independent control supplies."""
+    for port, edge, sign in (('r', size * Y + END, 1), ('w', -END, -1)):
+        for index in range(GROUP_ROWS):
+            def level(offset):
+                return edge + sign * (index * DRIVER_HEIGHT + offset)
+
+            for side, x in ((-1, 0), (1, size * X)):
+                tap = x + side * 108
+                for rail, dy, dx in ((('vctrl', port), 135, 90), (('vss',), 405, 126)):
+                    y = level(dy)
+                    well = rail[0] == 'vctrl'
+                    if (not at_point(ACTIVE, tap, y) or not at_point(NSEL if well else PSEL, tap, y)
+                            or bool(at_point(NWELL, tap, y)) != well):
+                        raise ValueError(f'Bad driver tap at ({tap},{y})')
+                    bind(node(SDT, tap, y), rail)
+                    bind(node(V2, x + side * dx, y), rail)
+            for group in range(size // GROUP_ROWS):
+                row = group * GROUP_ROWS + index
+                for i in range(3):
+                    bind(node(SDT, group * GROUP_WIDTH + 108 + i * 54, level(333)), (f's{i}', port, row))
+                bind(node(M2, group * GROUP_WIDTH + 162, level(234)), ('y', port, row))
 
 
-def column_devices():
-    """Expand the column subcircuit into the fingers used on its two edges."""
-    spice = Path(__file__).with_name('cells.sp').read_text()
-
-    def subcircuit(name):
-        body = spice.split(f'.subckt {name} ')[1].split(f'.ends {name}')[0]
-        header, *lines = [line.split() for line in body.splitlines() if line.strip()]
-        return header, lines
-
-    def expand(parts, pins, side, fingers, parameter=0):
-        _, d, g, s, bulk, model, length, count = parts
-        if length != 'l=21n' or pins[bulk] != ('vdd' if model == 'pmos_rvt' else 'vss'):
-            raise ValueError('Unexpected peripheral device')
-        fins = {'nfin={f}': parameter, 'nfin={2*f}': 2 * parameter, 'nfin=8': 8}[count]
-        if not fins or fins % fingers:
-            raise ValueError('Invalid finger count')
-        for _ in range(fingers):
-            yield side, model, fins // fingers, pins[g], *sorted((pins[s], pins[d]))
-
-    header, instances = subcircuit('column')
-    signals = 'din dinb we eval wbl wblb rbl sense vdd vss'.split()
-    ports = dict(zip(header, signals, strict=True))
-    for device in instances:
-        if device[0] == 'Npre':
-            yield from expand(device, ports, -1, 4)
-            continue
-        name, *nodes = device
-        override = int(nodes.pop()[2:]) if nodes[-1].startswith('f=') else None
-        kind = nodes.pop()
-        if kind not in ('inv', 'nand2'):
-            raise ValueError(f'Unexpected column element {kind}')
-        inputs, transistors = subcircuit(kind)
-        pins = dict(zip(inputs[:-2], (ports[n] for n in nodes), strict=True))
-        pins['mid'] = name + '_mid'
-        parameter = int(inputs[-1][2:]) if override is None else override
-        side, fingers = (-2, 2) if kind == 'nand2' else (-1, 1)
-        for transistor in transistors:
-            yield from expand(transistor, pins, side, fingers, parameter)
+def driver_pin(label, x, y, size, bind, node):
+    if -END - DRIVER_DEPTH <= y < -END:
+        port = 'w'
+    elif size * Y + END < y <= size * Y + END + DRIVER_DEPTH:
+        port = 'r'
+    else:
+        raise ValueError(f'Wrong physical pin {label.text}')
+    if label.text == 'vctrl!':
+        return ('vctrl', port), True, M3
+    match = re.fullmatch(r'([RW])(?:PRE\[(\d+)\]|PULSE)', label.text)
+    if not match or match[1].lower() != port:
+        raise ValueError(f'Unexpected driver pin {label.text}')
+    target = ('pre', port, int(match[2])) if match[2] is not None else ('pulse', port)
+    bind(node(M4, x, y), target)
+    return target, x < -SIDE or x > size * X + SIDE, M4
 
 
-def verify_tile(tile, *, tapped=False, size=4, columns=False):
+def verify_tile(tile, *, tapped=False, size=4, columns=False, decoded=False):
     """Reconstruct channel fin counts and terminal owners across a square array."""
+    if decoded and not columns:
+        raise ValueError('Wordline drivers require the column-terminated array')
     shapes = {layer: boolean(tile.get_polygons(layer=layer, datatype=0))
-              for layer in (GATE, CUT, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3,
+              for layer in (GATE, CUT, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4,
                             ACTIVE, FIN, NSEL, PSEL, NWELL, SRAMVT)}
     shapes[GATE] = boolean(shapes[GATE], shapes[CUT], 'not')
     # Conductive rectangles are merged on each layer. A via must have positive
     # landing area on both sides. Only these local contacts join across layers.
-    layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3)
+    layers = (GATE, LIG, LISD, SDT, V0, M1, V1, M2, V2, M3, V3, M4)
     # Bucket conductors by bitcell site, including the negative-coordinate
     # edge straps. Perform the actual intersections on the GDS polygons.
     def buckets(bounds):
@@ -125,7 +120,7 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False):
 
     join(LIG, [GATE, LISD])
     join(LISD, [SDT])
-    for via, below, above in ((V0, [LIG, LISD], M1), (V1, [M1], M2), (V2, [M2], M3)):
+    for via, below, above in ((V0, [LIG, LISD], M1), (V1, [M1], M2), (V2, [M2], M3), (V3, [M3], M4)):
         join(via, below, True)
         join(via, [above], True)
 
@@ -148,8 +143,11 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False):
             raise ValueError(f'Open net {label}')
 
     wanted = Counter()
-    netlist = list(devices())
+    netlist = list(cell_devices())
     right = size * X + SIDE
+    if decoded:
+        bind_drivers(size, bind, node, at_point)
+        wanted.update(word_devices(size))
     if columns:
         if not tapped:
             raise ValueError('Column circuits require supply and body contacts')
@@ -199,10 +197,17 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False):
 
     if tapped:
         data = ('sense', 'din', 'dinb') if columns else ('rbl', 'wbl', 'wblb')
-        expected = Counter((signal, i) for signal in (*data, 'rwl', 'wwl') for i in range(size))
+        indexed = data if decoded else (*data, 'rwl', 'wwl')
+        expected = Counter((signal, i) for signal in indexed for i in range(size))
+        if decoded:
+            codes = {4 * p + ((row >> (2 * p)) & 3) for row in range(size) for p in range(3)}
+            for port in 'rw':
+                expected.update({('vctrl', port): 2, ('pulse', port): 1})
+                expected.update(('pre', port, code) for code in codes)
         if columns:
             expected.update([('eval',), ('we',)])
         expected.update({('vdd',): 2, ('vss',): 2})
+        supplies = set()
         for label in tile.labels:
             match = re.fullmatch(r'(RBL|SENSE|DINB?|WBLB?|RWL|WWL)\[(\d+)\]', label.text)
             x, y = (round(v * 1000, 2) for v in label.origin)
@@ -224,19 +229,31 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False):
                 layer = M3
             elif label.text in ('vdd!', 'vss!'):
                 target, edge, layer = (label.text[:3],), True, M3
+            elif decoded:
+                target, edge, layer = driver_pin(label, x, y, size, bind, node)
             else:
                 raise ValueError(f'Unexpected pin {label.text}')
             if (not edge or label.layer != layer or label.texttype != 251
                     or names.get(node(layer, x, y)) != target):
                 raise ValueError(f'Wrong physical pin {label.text}')
+            if target[0] in ('vss', 'vdd', 'vctrl'):
+                location = target, x
+                offset = 126 if target[0] == 'vss' else 90
+                if x not in (-offset, size * X + offset) or location in supplies:
+                    raise ValueError(f'Wrong supply pin {label.text}')
+                supplies.add(location)
             expected[target] -= 1
         if any(expected.values()):
             raise ValueError('Missing or duplicated array pins')
 
-    def terminal(layer, x, y, row, bit):
+    def net(layer, x, y):
         label = names.get(node(layer, x, y))
         if label is None:
             raise ValueError(f'Unconnected terminal at ({x},{y})')
+        return label
+
+    def terminal(layer, x, y, row, bit):
+        label = net(layer, x, y)
         signal = label[0]
         scope = (row, bit) if signal in ('q', 'qb', 'mid') else (row,) if signal in ('wwl', 'rwl') else (bit,)
         if signal == 'vss0':
@@ -259,12 +276,23 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False):
             return boolean([channel], local, 'and')
 
         kind, = [name for select, name in ((NSEL, 'nmos'), (PSEL, 'pmos')) if intersect(select)]
-        peripheral = columns and (x < -SIDE or x > right)
+        driver = decoded and (y < -END or y > size * Y + END)
+        peripheral = driver or (columns and (x < -SIDE or x > right))
         if bool(at_point(SRAMVT, x, y)) == peripheral:
             raise ValueError(f'Wrong threshold marker at ({x},{y})')
         model = kind + ('_rvt' if peripheral else '_sram')
         if bool(at_point(NWELL, x, y)) != (kind == 'pmos'):
             raise ValueError(f'Wrong well at ({x},{y})')
+        if driver:
+            port, edge, sign = ('w', -END, -1) if y < 0 else ('r', size * Y + END, 1)
+            index = int(sign * (y - edge) // DRIVER_HEIGHT)
+            row = int(x // GROUP_WIDTH) * GROUP_ROWS + index
+            tap_y = edge + sign * (index * DRIVER_HEIGHT + 135)
+            if kind == 'pmos' and at_point(NWELL, x, y) != at_point(NWELL, -108, tap_y):
+                raise ValueError(f'Isolated driver well at ({x},{y})')
+            sides = sorted(net(SDT, x + dx, y) for dx in (-27, 27))
+            actual[port, row, model, len(intersect(FIN)), net(GATE, x, y), *sides] += 1
+            continue
         if peripheral:
             row, tap = (-1, -108) if x < -SIDE else (-2, size * X + 108)
             level = bit * Y + (Y - 135 if bit % 2 else 135)
@@ -274,19 +302,21 @@ def verify_tile(tile, *, tapped=False, size=4, columns=False):
         gate = terminal(GATE, x, y, row, bit)
         sides = sorted(terminal(SDT, x + dx, y, row, bit) for dx in (-27, 27))
         actual[row, bit, model, fins, gate, *sides] += 1
-    if actual != wanted or actual.total() != 8 * size * size + (22 * size if columns else 0):
+    channels = 8 * size * size + (22 * size if columns else 0) + (32 * size if decoded else 0)
+    if actual != wanted or actual.total() != channels:
         raise ValueError(f'Device mismatch. Unexpected {(actual - wanted).most_common(2)} '
                          f'missing {(wanted - actual).most_common(2)}')
     return actual.total()
 
 
-def verify_core(core, *, tapped=False, columns=False):
+def verify_core(core, *, tapped=False, columns=False, decoded=False):
     width, height = 64 * X, 64 * Y
     right = width + SIDE
     sites = core.get_polygons(layer=BOUNDARY, datatype=0)
     expected = Counter((x, y, x + X, y + Y) for x in range(0, width, X) for y in range(0, height, Y))
     if tapped:
-        expected[LEFT if columns else -SIDE, -END, right + (WRITE_WIDTH if columns else 0), height + END] = 1
+        end = END + (DRIVER_DEPTH if decoded else 0)
+        expected[LEFT if columns else -SIDE, -end, right + (WRITE_WIDTH if columns else 0), height + end] = 1
     if Counter(map(box, sites)) != expected:
         raise ValueError('Incomplete or overlapping 64 x 64 sites')
     # Expect the two wordlines and seven horizontal rails across every seam.
@@ -297,7 +327,9 @@ def verify_core(core, *, tapped=False, columns=False):
     rails = Counter()
     if tapped:
         for x in (-126, -90, width + 90, width + 126):
-            wordlines[x - 9, -40, x + 9, height + 40] += 1
+            ground = x in (-126, width + 126)
+            end = END + DRIVER_DEPTH - 36 if decoded and ground else 40
+            wordlines[x - 9, -end, x + 9, height + end] += 1
     if columns:
         for x in (LEFT + 216, right + 324):
             wordlines[x - 9, -40, x + 9, height + 40] += 1
@@ -306,8 +338,9 @@ def verify_core(core, *, tapped=False, columns=False):
             return i * pitch + (pitch - location if i % 2 else location)
         for track in (42, 78):
             x = offset(X, track)
-            bottom = END if tapped and track == 42 else 40
-            top = END if tapped and track == 78 else 40
+            end = END + ((i % GROUP_ROWS) * DRIVER_HEIGHT + 333 if decoded else 0)
+            bottom = end if tapped and track == 42 else 40
+            top = end if tapped and track == 78 else 40
             wordlines[x - 9, -bottom, x + 9, height + top] += 1
         if columns:
             for x, y0 in ((LEFT + 162, 210), (right + 288, 30)):
@@ -331,9 +364,13 @@ def verify_core(core, *, tapped=False, columns=False):
             if columns:
                 extension += {83.5: 286, 186.5: 610, 135: 556, 360: 504}.get(track, 0)
             rails[-left, y - 9, width + extension, y + 9] += 1
-    if Counter(map(box, vertical)) != wordlines:
+
+    def crosses_core(bounds):
+        return bounds[1] < height and bounds[3] > 0
+
+    if Counter(b for b in map(box, vertical) if crosses_core(b)) != wordlines:
         raise ValueError('M3 wordline discontinuity or short')
-    if Counter(box(p) for p in horizontal if box(p)[2] - box(p)[0] > X) != rails:
+    if Counter(b for b in map(box, horizontal) if crosses_core(b) and b[2] - b[0] > X) != rails:
         raise ValueError('M2 horizontal discontinuity or short')
 
 
@@ -367,9 +404,11 @@ def main():
     parser = argparse.ArgumentParser(description='Check the experimental read-isolated bitcell and mirrored abutments.')
     parser.add_argument('--output', type=Path, help='optional 64 x 64 array GDS with supply straps')
     parser.add_argument('--columns', action='store_true', help='attach precharge, sense and write circuits')
+    parser.add_argument('--decoded', action='store_true', help='include columns, final decoders and wordline drivers')
     parser.add_argument('--drc', type=Path, help='also run the pinned public KLayout ASAP7 deck')
     parser.add_argument('--klayout', default='klayout', help='KLayout on PATH or absolute executable path')
     args = parser.parse_args()
+    columns = args.columns or args.decoded
     if args.output and (args.output.exists() or args.output.is_symlink()):
         parser.error('Output already exists')
     cell = build_cell()
@@ -379,13 +418,15 @@ def main():
         path = Path(scratch) / 'tile.gds'
         lib = gdstk.Library(precision=0.25e-9)
         large = terminate(tile(cell, 64, 64), 64, 64)
-        if args.columns:
+        if columns:
             attach_columns(large, 64)
+        if args.decoded:
+            attach_rows(large, 64)
         lib.add(large, *large.dependencies(True))
         lib.write_gds(path)
         core, = gdstk.read_gds(path).top_level()
-        verify_core(core, tapped=True, columns=args.columns)
-        count = verify_tile(core, tapped=True, size=64, columns=args.columns)
+        verify_core(core, tapped=True, columns=columns, decoded=args.decoded)
+        count = verify_tile(core, tapped=True, size=64, columns=columns, decoded=args.decoded)
         if args.drc:
             run_drc(args.klayout, args.drc, path, core.name)
         if args.output:
@@ -393,10 +434,15 @@ def main():
                 output.write(path.read_bytes())
     net_area = 256 * 64 * X * Y / 1e6
     print(f'{count} transistor channels matched. Cell pitch {X} x {Y} nm. Net array area {net_area:.3f} um^2.')
-    area = 4 * (64 * X + 2 * SIDE + (READ_WIDTH + WRITE_WIDTH if args.columns else 0)) * (64 * Y + 2 * END) / 1e6
+    width = 64 * X + 2 * SIDE + (READ_WIDTH + WRITE_WIDTH if columns else 0)
+    height = 64 * Y + 2 * END + (2 * DRIVER_DEPTH if args.decoded else 0)
+    area = 4 * width * height / 1e6
     print('4096 sites, 128 wordlines, 4 supply straps and 448 horizontal rails checked.')
-    print('320 indexed signal pins traced to their owning rows and bit positions.')
-    if args.columns:
+    if args.decoded:
+        print('192 data pins, 24 predecode terms, two pulses and 128 final row drivers checked.')
+    else:
+        print('320 indexed signal pins traced to their owning rows and bit positions.')
+    if columns:
         print('64 precharges, 64 sense inverters, 128 write NANDs and shared EVAL / WE checked.')
     print(f'Four subarray boundaries {area:.3f} um^2 before remaining peripherals.')
 

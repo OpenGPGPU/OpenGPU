@@ -4,8 +4,9 @@ import unittest
 
 from check_tile import check_report, verify_core, verify_tile
 from column_io import attach_columns
-from layout import (ACTIVE, FIN, M1, M2, M3, SRAMVT, V0, V1, V2,
+from layout import (ACTIVE, FIN, M1, M2, M3, M4, SRAMVT, V0, V1, V2, V3,
                     box, build_cell, rect, terminate, tile)
+from wordlines import attach_rows
 
 
 class Bitcell(unittest.TestCase):
@@ -142,6 +143,60 @@ class Columns(unittest.TestCase):
     def test_wrong_threshold(self):
         self.read.add(rect(SRAMVT, 54, 54, 108, 216))
         with self.assertRaisesRegex(ValueError, 'Wrong threshold'):
+            self.verify()
+
+
+class Wordlines(unittest.TestCase):
+    def setUp(self):
+        base = terminate(tile(build_cell(), 8, 8), 8, 8)
+        self.block = attach_rows(attach_columns(base, 8), 8)
+        cells = {c.name: c for c in self.block.dependencies(True)}
+        self.read = cells['gpu_vrf8t_8_rdecode']
+        self.write = cells['gpu_vrf8t_8_wdecode']
+
+    def verify(self):
+        return verify_tile(self.block, size=8, tapped=True, columns=True, decoded=True)
+
+    def test_all_eight_positions(self):
+        self.assertEqual(self.verify(), 944)
+
+    def test_wrong_row(self):
+        # Swap the first two predecode connections without changing any pin.
+        a, b = sorted((p for p in self.read.polygons if p.layer == V3 and box(p)[0] in (29, 171)), key=box)
+        self.read.add(rect(M4, 0, box(a)[1], 204, box(a)[3]))
+        delta = (box(b)[1] - box(a)[1]) / 1000
+        a.translate(0, delta)
+        b.translate(0, -delta)
+        with self.assertRaisesRegex(ValueError, 'Device mismatch'):
+            self.verify()
+
+    def test_missing_pulse_contact(self):
+        via, = [p for p in self.write.polygons if p.layer == V3 and box(p)[0] == -9]
+        self.write.remove(via)
+        with self.assertRaisesRegex(ValueError, 'Unconnected terminal'):
+            self.verify()
+
+    def test_write_driver_open(self):
+        via, = [p for p in self.write.polygons if p.layer == V2 and box(p)[:2] == (33, 306)]
+        self.write.remove(via)
+        with self.assertRaisesRegex(ValueError, 'Unconnected terminal'):
+            self.verify()
+
+    def test_wrong_port(self):
+        pulse, = [p for p in self.block.labels if p.text == 'WPULSE']
+        pulse.text = 'RPULSE'
+        with self.assertRaisesRegex(ValueError, 'Unexpected driver pin'):
+            self.verify()
+
+    def test_core_control_short(self):
+        self.write.add(rect(M3, -99, -20, -81, 70))
+        with self.assertRaisesRegex(ValueError, 'Short'):
+            self.verify()
+
+    def test_missing_driver_tap(self):
+        tap, = [p for p in self.read.polygons if p.layer == ACTIVE and box(p)[:2] == (-116, 94.5)]
+        self.read.remove(tap)
+        with self.assertRaisesRegex(ValueError, 'Bad driver tap'):
             self.verify()
 
 
