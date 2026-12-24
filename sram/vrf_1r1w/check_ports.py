@@ -28,7 +28,8 @@ def expand_gates(kind, nodes, prefix, parameter=None):
     for parts in lines:
         if parts[0].startswith('X'):
             name, *signals = parts
-            f = int(signals.pop()[2:]) if signals[-1].startswith('f=') else None
+            raw = signals.pop()[2:] if signals[-1].startswith('f=') else None
+            f = parameter if raw == '{f}' else (int(raw) if raw else None)
             nested = signals.pop()
             yield from expand_gates(nested, [wire(s) for s in signals], prefix + '_' + name, f)
             continue

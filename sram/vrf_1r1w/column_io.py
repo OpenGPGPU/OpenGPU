@@ -10,12 +10,12 @@ NAND_WIDTH = 324
 WRITE_WIDTH = 2 * NAND_WIDTH
 
 
-def column_base(name, width, well_end):
+def column_base(name, width, well_end, *, well_start=54):
     cell = gdstk.Cell(name)
     # RVT region outside the SRAM marker. Continue the cell well to the
     # existing edge tap and use the same fin and gate grids.
-    cell.add(rect(NWELL, 0, 54, width, well_end), rect(PSEL, 0, 54, width, well_end),
-             rect(NSEL, 0, 0, width, 54), rect(NSEL, 0, well_end, width, Y))
+    cell.add(rect(NWELL, 0, well_start, width, well_end), rect(PSEL, 0, well_start, width, well_end),
+             rect(NSEL, 0, 0, width, well_start), rect(NSEL, 0, well_end, width, Y))
     for y in range(0, Y + 1, 27):
         cell.add(rect(FIN, 0, y - 3.5, width, y + 3.5))
     for x in range(27, width, 54):

@@ -48,11 +48,11 @@ Xout y wl vp vn inv f={drive}
 .ends word
 
 * Static transmission-gate latch, transparent when en is high.
-.subckt latch d en enb q vp vn
+.subckt latch d en enb q vp vn params: f=3
 Nin gated en d vn nmos_rvt l=21n nfin=2
 Nip gated enb d vp pmos_rvt l=21n nfin=2
 Xn gated qb vp vn inv
-Xq qb q vp vn inv f=3
+Xq qb q vp vn inv f={f}
 Nfn gated enb q vn nmos_rvt l=21n nfin=1
 Nfp gated en q vp pmos_rvt l=21n nfin=1
 .ends latch
@@ -69,9 +69,9 @@ Xarm request clkb clk active vp vn latch
 Xstart clk active t1 vp vn nand2 f=4
 .ends phase_start
 
-.subckt posedge d clk clkb q vp vn
+.subckt posedge d clk clkb q vp vn params: f=3
 Xm d clkb clk m vp vn latch
-Xs m clk clkb q vp vn latch
+Xs m clk clkb q vp vn latch f={f}
 .ends posedge
 
 * Unselected bitlines remain high. The sense output is active high.

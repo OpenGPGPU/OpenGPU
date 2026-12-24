@@ -17,7 +17,14 @@ class MacroTests(unittest.TestCase):
         self.pins = {label.text: label for label in self.block.labels}
 
     def test_complete_macro(self):
-        self.assertEqual(verify_macro(self.block), 149710)
+        self.assertEqual(verify_macro(self.block), 149750)
+
+    def test_weakened_clock_driver(self):
+        driver = self.cells['gpu_vrf_inv128']
+        (fin,) = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == 293.5]
+        driver.remove(fin)
+        with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
+            verify_macro(self.block)
 
     def test_incomplete_delay_threshold(self):
         gate = self.cells['gpu_vrf_delay_inv4']

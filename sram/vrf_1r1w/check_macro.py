@@ -284,7 +284,7 @@ def verify_controls(macro, data, routed=None):
             f'Unexpected {(actual - wanted).most_common(4)} missing {(wanted - actual).most_common(4)}'
         )
 
-    if count != 2510:
+    if count != 2550:
         raise ValueError(f'Unexpected number of control channels {count}')
     if routed is not None:
         for route in geo.routes():
