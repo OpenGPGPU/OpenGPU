@@ -59,9 +59,18 @@ straps above and below the array.
 
 The checker verifies one decoded bank, requires four identical copies
 in a single row at the expected pitch, and traces their connections.
-It checks that every write input reaches all
-four banks, each sense pin belongs to exactly one bank and each supply
-strap contacts both sides of every bank.
+It checks that each write input reaches all four banks, each sense pin
+belongs to one bank and each supply strap contacts both sides of every bank.
+
+`check_ports.py` attaches a positive-edge data register and complement
+inverter per bit on the right, plus a four-input NOR, inverter and
+transmission-gate latch on the left. The two register stages switch on
+opposite clock phases. Control power feeds the input registers through
+an isolated well. The collectors use the cell supply. The checker compares
+these two strips against the generated SPICE instances and traces the
+shared buses across both seams. Each strip adds 1,152 transistor channels.
+The block still takes external predecode terms, bank enables, wordline
+pulses, CLK, CLKB, CAP and CAPB.
 
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
@@ -72,12 +81,13 @@ Redistributions of derived layouts must retain the applicable
 | Four 7.236 × 27.756 µm subarray boundaries with taps | 803.370 |
 | Four 8.316 × 27.756 µm boundaries including taps and column circuits | 923.276 |
 | Four abutted 8.316 × 36.396 µm banks with final row decode, drive and shared buses | 1,210.677 |
+| 36.450 × 36.396 µm including data registers, output collection and capture | 1,326.634 |
 | Two incumbent 256 × 64 LEF macros | 1,494.858 |
-| Remaining area to break even after row and column circuits | 284.182 |
+| Remaining area to break even after the data path | 168.224 |
 
-The remaining budget must cover predecode, bank selection, registers,
-control, output collection, remaining routing, spacing and any overhang beyond the
-drawn boundaries. No complete macro area is claimed.
+The remaining budget must cover address and enable registers, predecode,
+bank selection, clock and pulse generation, remaining routing, spacing
+and any overhang beyond the drawn boundaries. No complete macro area is claimed.
 
 On each serialized 64 × 64 GDS the checker traces the indexed pins,
 128 wordlines, four supply straps, 448 horizontal tracks and supply
@@ -90,8 +100,8 @@ follows the M4 pins through the decode gates to all 128 wordlines and
 compares the connections with the first bank of the generated schematic. The
 pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
 reported zero markers across 258 categories on all three versions and
-the four-bank layout. Its default
-off-grid check is disabled. These checks leave foundry DRC, LVS and
+the four-bank layouts with and without registered data ports. Its
+default off-grid check is disabled. These checks leave foundry DRC, LVS and
 parasitic extraction open.
 
 ### Electrical test scope
@@ -216,6 +226,8 @@ curl -fsSL "https://raw.githubusercontent.com/laurentc2/ASAP7_for_KLayout/$deck/
 "$R/env/bin/python" -B "$M/check_tile.py" --decoded --drc "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/bank_tests.py"
 "$R/env/bin/python" -B "$M/check_banks.py" --drc "$R/ref.lydrc"
+"$R/env/bin/python" -B "$M/port_tests.py"
+"$R/env/bin/python" -B "$M/check_ports.py" --drc "$R/ref.lydrc"
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
