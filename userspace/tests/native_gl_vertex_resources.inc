@@ -1441,6 +1441,8 @@ int main(int argc, char **argv)
         return public_es31_resource_limits(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--gles31-stage-interfaces"))
         return public_es31_stage_interfaces(argv[2], argv[3]);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-srgb-decode-draw"))
+        return public_es32_srgb_decode(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-cube-array-texture-fetch") ||
                                      !strcmp(argv[1], "--gles32-cube-array-draw")))
         return public_es_cube_array_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL,

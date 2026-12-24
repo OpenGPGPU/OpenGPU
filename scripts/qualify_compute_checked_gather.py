@@ -141,6 +141,7 @@ GLES_RENDERED_DEPTH = {
     for bits in (16, 24) for comparison in ('lequal', 'gequal')
 }
 GLES32_EXTENSION_DRAWS = {
+    '--gles32-srgb-decode-draw': 'two sampler objects decoding and skipping sRGB on the same texture',
     '--gles32-cube-array-draw': 'ESSL 3.10 sampling four cube layers with the OES geometry dependency',
     '--gles32-indexed-blend-draw': 'mixed EXT, OES and core indexed blend commands on four targets',
     '--gles32-android-gather-draw': 'ESSL 3.10 gather offsets enabled by the Android extension pack',

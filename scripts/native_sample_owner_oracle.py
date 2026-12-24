@@ -2142,6 +2142,46 @@ def verify_public_gles_sampler_array_draw(initial, returned, description, progra
     return command
 
 
+def verify_public_gles_srgb_decode_draw(initial, returned, description, programs, capture_data, observed_profile,
+                                       *, owner_profile):
+    command, space, job, get, vertex, writable, addr, root = public_gles_textured_job(
+        initial, description, programs, capture_data, observed_profile, owner_profile, height=1)
+    ident = GALLIUM_SAMPLE_IDENTITY
+    views = description['textures']
+    require(len(views) == 2 and views[0] == views[1], 'the two sRGB samplers lost the shared input')
+    require(root[:8] == (0x47585201, 128, 1, *ident, 1, 2) and
+            root[8:18] == (addr + 128, addr + 256, 0, addr + 256, addr + 512, 0, addr + 512, 0, addr + 640, 0) and
+            not any(root[18:]), 'wrong two-view sRGB table bounds')
+    texels = bytes((10, 0, 0, 17, 64, 0, 0, 81, 128, 0, 0, 129, 192, 0, 0, 239))
+    source, size = original_gem(initial, views[0]['allocation'])
+    offset = uint(views[0]['offset'])
+    require(views[0]['bytes'] == len(texels) and offset + len(texels) <= size and
+            all(end <= source or start >= source + size for start, end in writable),
+            'the sRGB views must use the read-only application allocation')
+    for slot, fmt in enumerate((8, 3)):
+        binding = struct.unpack('<16I', space.read(root[8] + 64 * slot, 64))
+        image = struct.unpack('<32I', space.read(root[11] + 128 * slot, 128))
+        sampler = struct.unpack('<16I', space.read(root[14] + 64 * slot, 64))
+        require(binding == (0x47584201, 64, 1, *ident, 1, slot, slot, slot, 0, 0, 0, 0, 0, 0) and
+                sampler[:12] == (0x47585301, 64, 1, *ident, slot, 0, 0, 1, 1, 0) and not any(sampler[14:]) and
+                image[:15] == (0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0, 4, 1, 1, 1),
+                f'wrong sRGB sampler or format at slot {slot}')
+        base = image[15]
+        level = struct.unpack('<32I', space.read(image[19], 128))
+        require(image[16:18] == (base + 16, 0) and level[:19] ==
+                (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 16, 0, base, 4, 1, 1, 1, 16, 0) and
+                level[24] == 4 and space.physical(base, 16) == source + offset and space.read(base, 16) == texels,
+                f'wrong sRGB storage at slot {slot}')
+    expected = bytearray()
+    for red, _, _, alpha in struct.iter_unpack('4B', texels):
+        c = red / 255
+        linear = c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+        expected.extend((round(linear * 255), red, alpha, alpha))
+    verify_public_gles_textured_pixels(initial, returned, description, command, space, job, get, vertex, writable,
+                                       bytes(expected), height=1)
+    return command
+
+
 def verify_public_gles_runtime_gather_draw(initial, returned, description, programs, capture_data, observed_profile,
                                            *, owner_profile):
     height = 1
