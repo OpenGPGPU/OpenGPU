@@ -867,6 +867,29 @@ class VertexFeedbackTests(unittest.TestCase):
 
 
 class SampleControllerGuardTests(unittest.TestCase):
+    def test_public_extension_draw_profiles_and_readback(self):
+        args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
+                '--bridge-command', 'bridge', '--joint-verilator-rtl', 'rtl']
+        gather = controller.verify_public_gles_runtime_gather_draw
+        blend = controller.verify_public_gles31_four_attachments_independent_blend_draw
+        for mode, verify, profile in (
+                ('31-runtime-gather', gather, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
+                ('31-four-attachments-independent-blend-draw', blend, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
+                ('32-android-gather-draw', gather, controller.SAMPLE_JOINT_RESOURCE_PROFILE),
+                ('32-indexed-blend-draw', blend, controller.SAMPLE_JOINT_RESOURCE_PROFILE)):
+            with self.subTest(mode=mode), patch.object(controller, 'run') as run, redirect_stdout(StringIO()):
+                controller.main([*args, f'--public-gles{mode}'])
+                run.assert_called_once()
+                selected = run.call_args.kwargs
+                self.assertEqual(selected['owner_profile'], profile)
+                self.assertEqual(selected['verify_case'].keywords['owner_profile'], profile)
+                self.assertIs(selected['verify_case'].func, verify)
+                self.assertTrue(selected['gl_color_readback'])
+        with patch.object(controller, 'run_public_geometry_live') as run, redirect_stdout(StringIO()):
+            controller.main([*args, '--public-gles32-bounding-box-draw'])
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs, dict(es32=True, uniforms='box'))
+
     def test_patch_entry_hold_requires_a_reset_path(self):
         args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
                 '--bridge-command', 'bridge', '--joint-verilator-rtl', 'rtl', '--hold-patch-fetch', 'fs']
