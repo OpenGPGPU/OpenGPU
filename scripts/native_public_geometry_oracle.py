@@ -11,14 +11,14 @@ POSITIONS = struct.pack('<12f', -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1)
 RANGED_OFFSETS = struct.pack('<8f', 16, 32, -44, 99, 4, 8, -11, 77)
 
 
-def vertex_line(initial, satp, draw, allocation, writable):
+def vertex_line(initial, satp, draw, allocation, writable, *, bounded=True):
     """Resolve a real, in-range position fetch before arming a read error."""
     allocation = uint(allocation, 64)
     base = draw[185]
     require(draw[0] == 0x474e4401 and draw[35:38] == (1, 0, 4) and draw[42:45] == (1, 0, 0) and
             draw[186:190] == (0, base + len(POSITIONS), 0, 16) and draw[311:314] == (3, 0, 0) and
-            draw[317] == draw[322] == 0 and draw[325:328] == (1, 0, 0x82),
-            'bounded PATCHES lost its three original float positions or exact vertex range')
+            draw[317] == draw[322] == 0 and draw[325:328] == (1, 0, 0x82 if bounded else 2),
+            'PATCHES lost its three original float positions or exact vertex range')
     line = physical(initial, satp, base, 64, 3)
     require(line == allocation and line and not line & 4095 and
             any(start == line and end == line + 4096 for start, end, _ in initial.ranges) and
@@ -124,7 +124,7 @@ def shader_fetch_line(programs, writable, stage):
 
 
 def public_patch(initial, regs, context, row, code, writable, allocation, *,
-                 selector=None, uniform_source=None, full_range=False, selector_stage=None,
+                 bounded=True, selector=None, uniform_source=None, full_range=False, selector_stage=None,
                  fetch_stage=None, fragment_ubo=False):
     satp = regs[0x14c]
 
@@ -189,7 +189,7 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
                 physical(initial, satp, frame[offset], 1024, 7) == image['allocation'] and
                 any(start <= image['allocation'] and image['allocation'] + 1024 <= end for start, end in writable),
                 'public patch lost an original four-sample attachment')
-    vertex = vertex_line(initial, satp, draw, allocation, writable) if allocation is not None else None
+    vertex = vertex_line(initial, satp, draw, allocation, writable, bounded=bounded) if allocation is not None else None
     return vertex, target
 
 

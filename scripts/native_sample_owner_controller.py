@@ -834,6 +834,10 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     count = 2 if recovery or uniforms else 1
     timed_out = fault in ('watchdog', 'scheduler')
     cancel = fault == 'admin' or timed_out
+    hold_stage = getattr(args, 'hold_patch_fetch', None)
+    if hold_stage:
+        require(cancel, 'shader response hold requires cancellation')
+        fetch_stage = 4 if hold_stage == 'fs' else PATCH_FETCHES[hold_stage]
     robust = recovery or uniforms is not None or fault == 'scheduler'
     generation = strict_json(regular(qualification.parent / 'generation.json'))
     bounds = generation.get('resource_bounds', False)
@@ -917,8 +921,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     identities[path] = joint_digest(path)
                 code = [path.read_bytes() for path in code_paths]
                 description = strict_json(layout)
-                allocation = description.pop('vertexAllocation', None) if robust else None
-                require(not robust or allocation is not None, 'missing original robust vertex allocation')
+                allocation = description.pop('vertexAllocation', None) if robust or cancel else None
+                require(not (robust or cancel) or allocation is not None, 'missing original vertex allocation')
                 uniform_source = description.pop('uniformAllocation', None) if ranged or fragment_ubo else None
                 require(not (ranged or fragment_ubo) or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
@@ -934,7 +938,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     satp = regs[0x14c]
                     selector = 1 if ranged else 1 - index if uniforms else None
                     vertex, target = public_patch(initial, regs, context, row, code, writable, allocation,
-                                                 selector=selector, uniform_source=uniform_source,
+                                                 bounded=robust, selector=selector, uniform_source=uniform_source,
                                                  full_range=ubo_fault, selector_stage=selector_stage,
                                                  fetch_stage=4 if fragment_fetch else fetch_stage, fragment_ubo=fragment_ubo)
                     fault_line = (vertex if fault == 'vertex' and fetch_stage is None else target) if inject else 0
@@ -963,7 +967,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                                                    start_new_session=True)
                     result = results / (stem + '.memory')
                     if cancel:
-                        line = physical(initial, satp, regs[0xf4], 64, 3)
+                        line = target if hold_stage else physical(initial, satp, regs[0xf4], 64, 3)
+                        require(line, 'missing selected reset response')
                         exchange_read_cancel(session, bridge, running, args.timeout, identities, command=command_id,
                                              index=index, satp=satp, read_line=line, previous=memory,
                                              result=result, verify=verify_cancelled_geometry)
@@ -1907,7 +1912,11 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--attachmentless-layers', type=int, default=1, choices=range(1, 257),
                         metavar='1..256', help='layer count expected from the original attachmentless draw')
+    parser.add_argument('--hold-patch-fetch', choices=(*PATCH_FETCHES, 'fs'))
     args = parser.parse_args(argv)
+    if args.hold_patch_fetch and args.public_gles_textures not in (
+            '3.2 reset draw', '3.2 timeout draw', '3.2 scheduler timeout draw'):
+        parser.error('--hold-patch-fetch requires a public GLES 3.2 reset draw')
     if args.attachmentless_layers != 1 and not args.public_gl_attachmentless:
         parser.error('--attachmentless-layers requires --public-gl-attachmentless')
     if (args.depth_texture_target or args.depth_texture_bits or args.shadow_compare or args.default_shadow_capability or

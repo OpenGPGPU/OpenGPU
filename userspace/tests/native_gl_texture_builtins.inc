@@ -2557,7 +2557,7 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         fputc('{', layout);
         if (uniform_source)
             fprintf(layout, "\"uniformAllocation\":%llu,", (unsigned long long)uniform_source);
-        if (bounded) {
+        if (bounded || public_geometry_mode != JOINT_CONTINUE_NORMAL) {
             const struct drm_opengpu_native_draw_plan *plans = (const void *)(uintptr_t)request->joint.draw_plans;
             uint64_t address, size;
             assert(request->joint.draw_count == 1 && !plans->bindings[0].offset &&

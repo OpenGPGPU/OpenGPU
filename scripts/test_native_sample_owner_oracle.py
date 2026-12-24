@@ -212,6 +212,11 @@ class PublicPatchTests(unittest.TestCase):
             return vertex_line(memory, 0x80400001, tuple(draw), allocation, writable)
 
         self.assertEqual(check(), 12288)
+        with self.assertRaises(ValueError):
+            vertex_line(memory, 0x80400001, tuple(draw), 12288, (), bounded=False)
+        draw[327] = 2
+        self.assertEqual(vertex_line(memory, 0x80400001, tuple(draw), 12288, (), bounded=False), 12288)
+        draw[327] = 0x82
         for index, value in ((187, 16384 + 47), (189, 12), (311, 2), (317, 2), (322, 20480), (327, 2)):
             original, draw[index] = draw[index], value
             with self.subTest(word=index), self.assertRaises(ValueError):
