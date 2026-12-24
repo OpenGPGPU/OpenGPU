@@ -158,6 +158,29 @@ static void check_output_limit(unsigned slots, bool layer, unsigned max_vertices
 
 int main(void){
     struct tokens b;struct opengpu_native_tess_input_map in=map(1),out=map(0);struct opengpu_native_geometry_program p;
+    /* Integer destinations use RTZ. The reverse conversions use RNE.
+     * Verify each actual source, scratch register and conversion pair. */
+    const struct { unsigned op, first, second; } conversions[] = {
+        {TGSI_OPCODE_F2I, 0xf0000053, 0xc0001053},
+        {TGSI_OPCODE_F2U, 0xf0000053, 0xc0101053},
+        {TGSI_OPCODE_I2F, 0xd0000053, 0xe0000053},
+        {TGSI_OPCODE_U2F, 0xd0100053, 0xe0000053},
+    };
+    for (unsigned k = 0; k < 4; ++k) {
+        build_program(&b, PIPE_PRIM_LINES, 1, 2, 0, 0, conversions[k].op, 1);
+        assert(!opengpu_native_geometry_compile(b.t, b.h->HeaderSize + b.h->BodySize, &in, &out, &p));
+        unsigned count = 0;
+        for (unsigned i = 0; i < p.words; ++i) {
+            if ((p.code[i] & 127) != 0x53) continue;
+            const unsigned r = 22 + count++;
+            assert(i + 1 < p.words && p.code[i] == (conversions[k].first | 26u << 15 | r << 7));
+            ++i;
+            assert(p.code[i] == (conversions[k].second | r << 15 | r << 7));
+        }
+        assert(count == 4);
+        build_program(&b, PIPE_PRIM_LINES, 1, 2, 0, 0, conversions[k].op, 2);
+        reject(&b, b.h->HeaderSize + b.h->BodySize, in, out);
+    }
     const unsigned fused[]={TGSI_OPCODE_MAD,TGSI_OPCODE_FMA};
     for(unsigned k=0;k<2;k++){
         build_program(&b,PIPE_PRIM_LINES,1,2,0,0,fused[k],3);
