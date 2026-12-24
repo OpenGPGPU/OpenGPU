@@ -785,6 +785,7 @@ def check_timeout_peer(packet, memory, context, satp, writable):
             require(not leaf & 1 or leaf >> 10 != root >> 12, 'active mapping aliases timeout peer')
 
 
+PATCH_FETCHES = {'vs': 0, 'tcs': 1, 'tes': 2, 'gs': 3}
 SELECTOR_STAGES = {'tcs': 4, 'tes': 5, 'gs': 3}
 
 
@@ -813,6 +814,9 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     joint_rtl = joint_rtl.resolve(strict=True)
     require(qualification == qualification.parent.resolve(strict=True) / 'executor.json',
             'wrong shared Verilator qualification')
+    fetch_stage = PATCH_FETCHES.get(fault.removesuffix('-fetch')) if fault and fault.endswith('-fetch') else None
+    if fetch_stage is not None:
+        fault = 'vertex'
     require(fault is None or (es32 and fault in ('admin', 'watchdog', 'scheduler', 'vertex', 'fragment-fetch', 'fragment-ubo', 'ubo', *SELECTOR_STAGES)),
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range')),
@@ -927,8 +931,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     vertex, target = public_patch(initial, regs, context, row, code, writable, allocation,
                                                  selector=selector, uniform_source=uniform_source,
                                                  full_range=ubo_fault, selector_stage=selector_stage,
-                                                 fragment_fetch=fragment_fetch, fragment_ubo=fragment_ubo)
-                    fault_line = (target if fragment_ubo or ubo_fault or fragment_fetch else vertex) if inject else 0
+                                                 fetch_stage=4 if fragment_fetch else fetch_stage, fragment_ubo=fragment_ubo)
+                    fault_line = (target if target is not None else vertex) if inject else 0
                     sources = (context, satp, vertex, code, uniform_source)
                     if index:
                         require(sources == original and command_id != first_command,
@@ -1808,6 +1812,10 @@ def main(argv=None):
     mode.add_argument('--public-gles32-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 timeout draw',
                       help='abort a live GLES 3.2 geometry draw with a modeled timeout and check both contexts')
+    for stage in PATCH_FETCHES:
+        mode.add_argument(f'--public-gles32-{stage}-fetch-fault-draw', dest='public_gles_textures',
+                          action='store_const', const=f'3.2 {stage} fetch fault draw',
+                          help=f'fault the {stage.upper()} entry instruction and retry without reset')
     for stage in SELECTOR_STAGES:
         mode.add_argument(f'--public-gles32-{stage}-selector-fault-draw', dest='public_gles_textures',
                           action='store_const', const=f'3.2 {stage} selector fault draw',
@@ -2037,6 +2045,11 @@ def main(argv=None):
             run_public_geometry_live(args, es32=True, fault='watchdog')
             print('Public GLES 3.2 held read, timeout abort, guilty and innocent resets and cleanup: PASS')
             return
+        for stage in PATCH_FETCHES:
+            if args.public_gles_textures == f'3.2 {stage} fetch fault draw':
+                run_public_geometry_live(args, es32=True, fault=f'{stage}-fetch')
+                print(f'Robust GLES 3.2 {stage.upper()} fetch fault, no reset and same-context redraw: PASS')
+                return
         for stage in SELECTOR_STAGES:
             if args.public_gles_textures == f'3.2 {stage} selector fault draw':
                 run_public_geometry_live(args, es32=True, fault=stage)

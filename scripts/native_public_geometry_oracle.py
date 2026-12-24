@@ -112,19 +112,20 @@ def fragment_uniform_line(initial, satp, words, address, identity, allocation, w
     return joint_uniform_line(initial, satp, start, excluded)
 
 
-def fragment_fetch_line(programs, writable):
-    """The first FS instruction must occupy an isolated executable line."""
-    require(len(programs) == 5, 'missing linked shader')
-    line = programs[-1][0]
-    require(line and not line & 63 and
-            all(end <= line or start >= line + 64 for start, end in (*programs[:-1], *writable)),
-            'fragment fetch aliases another shader or writable storage')
+def shader_fetch_line(programs, writable, stage):
+    """Require a private entry line in VS, TCS, TES, GS, FS order."""
+    require(len(programs) == 5 and type(stage) is int and 0 <= stage < 5, 'invalid linked shader selection')
+    line, end = programs[stage]
+    others = [span for i, span in enumerate(programs) if i != stage]
+    require(0 < line < end and not line & 63 and
+            all(stop <= line or start >= line + 64 for start, stop in (*others, *writable)),
+            'shader fetch aliases another shader or writable storage')
     return line
 
 
 def public_patch(initial, regs, context, row, code, writable, allocation, *,
                  selector=None, uniform_source=None, full_range=False, selector_stage=None,
-                 fragment_fetch=False, fragment_ubo=False):
+                 fetch_stage=None, fragment_ubo=False):
     satp = regs[0x14c]
 
     def words(address, count):
@@ -152,7 +153,7 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
-    require(sum((fragment_fetch, fragment_ubo, selector is not None)) <= 1,
+    require(sum((fetch_stage is not None, fragment_ubo, selector is not None)) <= 1,
             'conflicting uniform and fragment fault targets')
     target = None
     require(selector_stage is None or full_range, "selector fault requires full-range uniforms")
@@ -180,8 +181,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
     if fragment_ubo:
         target = fragment_uniform_line(initial, satp, words, state[119], (context, row['pass'], row['generation']),
                                        uniform_source, writable, programs)
-    if fragment_fetch:
-        target = fragment_fetch_line(programs, writable)
+    if fetch_stage is not None:
+        target = shader_fetch_line(programs, [*writable, (allocation, allocation + 4096)], fetch_stage)
     for i, image in enumerate(row['images']):
         offset = 210 + 12 * i
         require(frame[offset + 1:offset + 3] == (4, 4) and frame[offset + 6:offset + 9] == (256, 1, 1) and
