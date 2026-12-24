@@ -801,7 +801,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     from native_public_geometry_oracle import public_patch, verify_public_patch_images
     from native_joint_geometry_live_oracle import (FRAGMENT_READ_FAULT, FRAGMENT_FETCH_FAULT, VERTEX_READ_FAULT, capture, cleanup_checked, physical,
                                                     profile_words, receipt_words, retired_receipt)
-    from native_joint_geometry_mesa_oracle import mesa_records, verify_geometry_continuation
+    from native_joint_geometry_mesa_oracle import mesa_records, verify_geometry_continuation, verify_mesa_images
     from native_sample_graphics_controller import wait_cleanup
     from qualify_native_joint_geometry_live import (VERILATOR_LOCK, check_inputs, digest as joint_digest,
                                                     exchange_read_cancel, observe_es32_capabilities, observe_graphics_capabilities,
@@ -969,9 +969,19 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     if cancel:
                         line = target if hold_stage else physical(initial, satp, regs[0xf4], 64, 3)
                         require(line, 'missing selected reset response')
+
+                        def verify_reset(before, after):
+                            if hold_stage:
+                                # Shader fetches follow writes to private workspace.
+                                # Preserve all four original images and every byte
+                                # outside the kernel-authorized writable ranges.
+                                verify_mesa_images(before, after, (row,), row, writable, mode='cancel')
+                            else:
+                                verify_cancelled_geometry(before, after)
+
                         exchange_read_cancel(session, bridge, running, args.timeout, identities, command=command_id,
                                              index=index, satp=satp, read_line=line, previous=memory,
-                                             result=result, verify=verify_cancelled_geometry)
+                                             result=result, verify=verify_reset)
                         continue
                     if inject:
                         plan = session / (stem + '.uniform-fault.plan')

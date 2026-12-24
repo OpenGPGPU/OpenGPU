@@ -3039,7 +3039,10 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
     const bool recovery = joint_gl_recovery(mode);
     const bool timeout = joint_gl_timeout(mode);
     const bool cancel = timeout || mode == JOINT_CONTINUE_GL_CANCEL;
-    assert(!(cancel || recovery) || directory);
+    /* A fragment entry hold needs a nondegenerate primitive. Keep the
+     * ordinary clear-only control separate from all reset/fault draws. */
+    const bool draw_triangle = recovery || cancel;
+    assert(!draw_triangle || directory);
     public_geometry_mode = mode;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -3104,7 +3107,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "if(gl_InvocationID==2)p=gl_in[2].gl_Position;"
         "p.x+=shift[pick].x;gl_out[gl_InvocationID].gl_Position=p;"
         "gl_TessLevelOuter[gl_InvocationID]=1.0;"
-        "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}" : recovery ?
+        "if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0;barrier();}" : draw_triangle ?
         "#version 320 es\n"
         CHECK_TESS_OUTPUT_CONSTANTS
         "layout(vertices=3) out;"
@@ -3187,7 +3190,7 @@ static int public_es32_geometry_draw(const char *graphics_profile, const char *c
         "void main(){float dx=shift[pick].z;"
         "gl_Position=gl_in[0].gl_Position;gl_Position.x+=dx;EmitVertex();"
         "gl_Position=gl_in[1].gl_Position;gl_Position.x+=dx;EmitVertex();"
-        "gl_Position=gl_in[2].gl_Position;gl_Position.x+=dx;EmitVertex();EndPrimitive();}" : recovery ?
+        "gl_Position=gl_in[2].gl_Position;gl_Position.x+=dx;EmitVertex();EndPrimitive();}" : draw_triangle ?
         "#version 320 es\n"
         "layout(triangles) in; layout(triangle_strip, max_vertices=3) out;"
         "void main(){gl_Position=gl_in[0].gl_Position; EmitVertex();"
