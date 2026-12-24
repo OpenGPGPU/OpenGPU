@@ -109,6 +109,31 @@ static inline bool opengpu_native_linked_nir_map(nir_shader *nir, bool output,
 
         const bool per_vertex = nir_is_arrayed_io(var, stage);
         const struct glsl_type *type = per_vertex ? glsl_get_array_element(var->type) : var->type;
+        if (glsl_type_is_struct(type) && nir->info.separate_shader &&
+            ((stage == MESA_SHADER_GEOMETRY && output) || (stage == MESA_SHADER_FRAGMENT && !output))) {
+            if (location < VARYING_SLOT_VAR0 || location >= VARYING_SLOT_PATCH0)
+                return false;
+            unsigned index = location - VARYING_SLOT_VAR0;
+            unsigned first = var->data.driver_location;
+            for (unsigned i = 0; i < glsl_get_length(type); ++i) {
+                const struct glsl_type *field = glsl_get_struct_field(type, i);
+                if ((!glsl_type_is_vector_or_scalar(field) && !glsl_type_is_matrix(field)) ||
+                    result.count == ARRAY_SIZE(result.spans))
+                    return false;
+                const unsigned columns = glsl_get_matrix_columns(field);
+                if (index >= 16 || columns > 16 - index)
+                    return false;
+                struct opengpu_native_tess_input_span *span = &result.spans[result.count++];
+                span->first = first;
+                span->slots = columns;
+                span->semantic = TGSI_SEMANTIC_GENERIC;
+                span->index = index;
+                span->mask = (1u << glsl_get_vector_elements(field)) - 1;
+                first += columns;
+                index += columns;
+            }
+            continue;
+        }
         const unsigned components = var->data.compact ? glsl_get_length(type) :
             glsl_get_vector_elements(glsl_without_array_or_matrix(type));
         if (!components || components > 4)

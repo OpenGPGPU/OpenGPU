@@ -222,14 +222,28 @@ static bool capture_separate_interface(nir_shader *nir, struct opengpu_native_fi
                 return false;
             element = glsl_get_array_element(element);
         }
-        if (!glsl_type_is_vector_or_scalar(element) && !glsl_type_is_matrix(element))
+        const bool record = glsl_type_is_struct(element);
+        if (record && length)
             return false;
-        const enum glsl_base_type type = glsl_get_base_type(element);
-        if (type != GLSL_TYPE_FLOAT && type != GLSL_TYPE_INT && type != GLSL_TYPE_UINT)
-            return false;
-        if (!opengpu_stage_interface_add(&stage->interface, slot, type,
-                glsl_get_vector_elements(element), glsl_get_matrix_columns(element), length))
-            return false;
+        const unsigned fields = record ? glsl_get_length(element) : 1;
+        unsigned next = slot;
+        for (unsigned i = 0; i < fields; ++i) {
+            const struct glsl_type *field = record ? glsl_get_struct_field(element, i) : element;
+            if (!glsl_type_is_vector_or_scalar(field) && !glsl_type_is_matrix(field))
+                return false;
+            const enum glsl_base_type type = glsl_get_base_type(field);
+            if (type != GLSL_TYPE_FLOAT && type != GLSL_TYPE_INT && type != GLSL_TYPE_UINT)
+                return false;
+            const unsigned columns = glsl_get_matrix_columns(field);
+            if (!opengpu_stage_interface_add(&stage->interface, next, type,
+                    glsl_get_vector_elements(field), columns, length))
+                return false;
+            if (record) {
+                for (unsigned col = 0; col < columns; ++col)
+                    stage->interface.records[next + col] = element;
+                next += columns;
+            }
+        }
         if (!var->data.explicit_location) {
             if (!var->name || !var->name[0])
                 return false;
