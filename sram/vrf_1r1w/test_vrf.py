@@ -3,8 +3,8 @@ from collections import Counter
 import unittest
 
 from probe import (address_deck, address_measures, check, deck, inventory, measures, OPS,
-                   idle_deck, idle_levels, idle_power, read_measurements,
-                   standby, standby_deck, TRANSITIONS)
+                   idle_deck, idle_levels, idle_power, input_loads, input_sweep,
+                   read_measurements, standby, standby_deck, TRANSITIONS, VoltageError)
 from vrf_array import array, phases, ports
 
 
@@ -101,6 +101,84 @@ class Netlist(unittest.TestCase):
         self.assertEqual(old[-1].split()[1:3], ['t5', 't36'])
         netlist = list(deck('* test', 'TT', 4))
         self.assertEqual(netlist[netlist.index(generated[0]):][:len(generated)], generated)
+
+
+class InputTiming(unittest.TestCase):
+    def test_fixture(self):
+        source = list(address_deck('* model', 'TT', window=(64, 32), step_ps=1))
+        self.assertIn('.tran 1p 12200p', source)
+        wave, = [line for line in source if line.startswith('Va0 ')]
+        self.assertIn('50p 0.0 224p 0.0 236p 0.7 332p 0.7 344p 0.0 1035p 0.0', wave)
+        for window in [(238, 50), (0, 0), (16, -17), (32, 723)]:
+            with self.subTest(window=window), self.assertRaisesRegex(ValueError, 'overlap'):
+                list(address_deck('* model', 'TT', window=window))
+        self.assertEqual(sum(s.endswith(' vctrl vss posedge') for s in source), 7)
+        self.assertIn('Cclkb clkb vss 78f', source)
+        self.assertIn('Xren ra0 clk clkb req vctrl vss posedge', source)
+        self.assertIn('Xwen ra1 clk clkb weq vctrl vss posedge', source)
+        self.assertIn('Xdata0 ra0 clk clkb d0 vctrl vss posedge', source)
+        self.assertIn('Xdinb0 d0 d0b vctrl vss inv f=4', source)
+        self.assertEqual(Counter(s.split()[1] for s in source if s.startswith('Xload')),
+                         {'d0': 4, 'd0b': 4})
+        queries = list(address_measures(inputs=True))
+        self.assertEqual(len({key for key, _, _ in queries}), 120)
+        self.assertIn(('m0_d0', 'min v(xaddr.d0) from=450p to=1150p', 1), queries)
+        self.assertIn(('m0_d0b', 'max v(xaddr.d0b) from=450p to=1150p', 0), queries)
+        for cycle, (_, value) in enumerate(TRANSITIONS):
+            levels = {key: target for key, _, target in queries}
+            self.assertEqual(levels[f'm{cycle}_rp0_{value}q'], 0)
+            self.assertEqual(levels[f'm{cycle}_req'], value & 1)
+            self.assertEqual(levels[f'm{cycle}_weq'], value >> 1)
+            self.assertEqual(levels[f'm{cycle}_d0'], value & 1)
+            self.assertEqual(levels[f'm{cycle}_d0b'], 1 - (value & 1))
+            self.assertEqual(levels[f'm{cycle}_gate'], int(value == 0))
+
+    def test_macro_loads(self):
+        nets = 'clk clkb t1 req weq ra0 ra0b ra1 ra1b re we din63 DIN[63] DINB[63]'.split()
+        nets.extend(f'rp0_{i}{suffix}' for i in range(4) for suffix in 'dqab')
+        buses = {name: i + 1 for i, name in enumerate(nets)}
+        loads = list(input_loads(buses, 63))
+        self.assertEqual(len({line.split()[0].lower() for line in loads}), 30)
+        self.assertIn('Cbus_clkb clkb vss 2f', loads)
+        self.assertIn('Cbus_DIN[63] d0 vss 13f', loads)
+        self.assertIn('Cbus_DINB[63] d0b vss 14f', loads)
+        source = list(address_deck('* model', 'SS', window=(168, 50), loads=loads))
+        self.assertEqual([s for s in source if s.startswith('Cbus_')], loads)
+        for key, value in [('clkb', 0), ('rp0_3q', float('nan')), ('DINB[63]', -1)]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'routing load'):
+                list(input_loads({**buses, key: value}, 63))
+        with self.assertRaisesRegex(ValueError, 'routing load'):
+            list(input_loads(buses, 0))
+
+    def test_sweep(self):
+        calls = []
+
+        def sample(setup, hold):
+            calls.append((setup, hold))
+            if setup < 27 or hold < -5:
+                raise VoltageError('incorrect output')
+
+        self.assertEqual(input_sweep(sample), {'setup': (26, 28), 'hold': (-6, -4)})
+        self.assertEqual(calls[0], (168, 50))
+        self.assertEqual(len(calls), len(set(calls)))
+        self.assertTrue(all(s == 168 or h == 50 for s, h in calls))
+        for pair in ((26, 50), (28, 50), (168, -6), (168, -4)):
+            self.assertIn(pair, calls)
+
+    def test_sweep_errors(self):
+        with self.assertRaisesRegex(ValueError, 'No failing setup'):
+            input_sweep(lambda s, h: None)
+        queries = [('m0_data', 'unused', 1)]
+        with self.assertRaises(VoltageError):
+            input_sweep(lambda s, h: read_measurements('m0_data = 0', .7, queries))
+        for log in ('', 'm0_data = nan', 'warning: failed', 'm0_data = 0\nm0_data = 0'):
+            def sample(setup, hold):
+                if setup != 168:
+                    read_measurements(log, .7, queries)
+
+            with self.subTest(log=log), self.assertRaises(ValueError) as result:
+                input_sweep(sample)
+            self.assertNotIsInstance(result.exception, VoltageError)
 
 
 class Measurements(unittest.TestCase):
