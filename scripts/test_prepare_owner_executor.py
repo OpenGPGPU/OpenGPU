@@ -536,6 +536,14 @@ class ExecutorTests(unittest.TestCase):
         patch.object(q.builder, 'ADAPTER', source / 'scripts/flashsim_native').start()
         return self.fixture(kind, q.SAMPLE_PROFILE)
 
+    def test_public_graphics_producer_binds_all_mesa_gles_patches(self):
+        import apply_mesa_gles_uniform_patch as mesa
+        files = q.checker_files('native-sample', q.SAMPLE_INTERPOLATION_PROFILE)
+        patches = {str(path.relative_to(q.ROOT)) for path in vars(mesa).values()
+                   if isinstance(path, Path) and path.suffix == '.patch'}
+        self.assertIn('scripts/patches/mesa-22.3.6-es-extension-gates.patch', patches)
+        self.assertEqual(patches.difference(files), set())
+
     def test_public_graphics_producer_binds_fragment_buffer_sources(self):
         files = q.checker_files('native-sample', q.SAMPLE_INTERPOLATION_PROFILE)
         self.assertIn('userspace/tests/native_gl_fragment_buffers.inc', files)
