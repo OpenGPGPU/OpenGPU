@@ -24,7 +24,7 @@ from native_public_geometry_oracle import (shader_fetch_line, fragment_uniform_l
                                            joint_uniform_source,
                                            joint_uniforms, selector_line,
                                            vertex_line, verify_public_patch_images)
-from native_joint_geometry_mesa_oracle import expected_image, mesa_records
+from native_joint_geometry_mesa_oracle import expected_image, mesa_records, verify_mesa_images
 import native_sample_owner_oracle as oracle
 from native_sample_owner_protocol import profile_bytes
 from test_native_sample_owner import profile
@@ -344,6 +344,28 @@ class ReplayCleanupTests(unittest.TestCase):
         after.ranges = before.ranges[:-1]
         with self.assertRaisesRegex(ValueError, 'allocation map'):
             controller.verify_cancelled_geometry(before, after)
+
+    def test_shader_hold_permits_workspace_but_preserves_each_image_and_guard(self):
+        images = [dict(allocation=i * 4096, allocationBytes=4096, imageOffset=0, imageBytes=1024)
+                  for i in range(1, 5)]
+        row = dict(record=0, images=images, **images[0])
+        ranges = [(i * 4096, (i + 1) * 4096, 0) for i in range(1, 6)]
+        writable = [(base, base + 1024) for base, _, _ in ranges]
+        before, after = Mock(ranges=ranges), Mock(ranges=ranges)
+        memory = bytearray(6 * 4096)
+        before.read.side_effect = lambda start, size: bytes(size)
+        after.read.side_effect = lambda start, size: memory[start:start + size]
+        memory[5 * 4096] = 1
+        verify_mesa_images(before, after, (row,), row, writable, mode='cancel')
+        with self.assertRaisesRegex(ValueError, 'protected memory'):
+            controller.verify_cancelled_geometry(before, after)
+        guards = [end for _, end in writable]
+        last_image_bytes = [end - 1 for _, end in writable[:-1]]
+        for address in guards + last_image_bytes:
+            memory[address] ^= 1
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                verify_mesa_images(before, after, (row,), row, writable, mode='cancel')
+            memory[address] ^= 1
 
     def test_only_proven_exit_releases_ipc(self):
         for failure in (None, 'executor', 'bridge', 'container'):
@@ -845,6 +867,20 @@ class VertexFeedbackTests(unittest.TestCase):
 
 
 class SampleControllerGuardTests(unittest.TestCase):
+    def test_patch_entry_hold_requires_a_reset_path(self):
+        args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
+                '--bridge-command', 'bridge', '--joint-verilator-rtl', 'rtl', '--hold-patch-fetch', 'fs']
+        with patch.object(controller, 'run_public_geometry_live') as run, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            for mode in ('geometry', 'vertex-fault', 'fragment-fetch-fault'):
+                with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                    controller.main([*args, f'--public-gles32-{mode}-draw'])
+            run.assert_not_called()
+            for mode, fault in (('reset', 'admin'), ('timeout', 'watchdog'), ('scheduler-timeout', 'scheduler')):
+                controller.main([*args, f'--public-gles32-{mode}-draw'])
+                self.assertEqual(run.call_args.args[0].hold_patch_fetch, 'fs')
+                self.assertEqual(run.call_args.kwargs, dict(es32=True, fault=fault))
+                run.reset_mock()
+
     def test_gles_dither_controller_selects_gss7_for_both_variants(self):
         args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
                 '--bridge-command', 'bridge', '--public-gles-multisample-dither']
