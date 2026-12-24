@@ -1118,6 +1118,35 @@ for suite in native_sample_owner_oracle native_joint_geometry_live_oracle native
 done
 ```
 
+### Pre-raster instruction fetch errors
+
+Four dual-CU robust GLES 3.2 draws injected one physical read error at
+the first instruction of the selected program. Each replay compared all
+five RX mappings with the linked code and excluded the other executables,
+vertex allocation and writable ranges from the selected 64-byte line.
+The observed physical line identifies the stage. GNZ3 alone cannot
+distinguish a TCS fetch from a TES or GS fetch or a range data failure.
+
+| Entry | GNZ3 stage | Status | Fault cycles | Retry cycles |
+| --- | --- | --- | --- | --- |
+| VS | 5 | 2 | 8,185 | 43,939 |
+| TCS | 5 | 1 | 8,763 | 43,939 |
+| TES | 5 | 1 | 15,495 | 43,939 |
+| GS | 5 | 1 | 24,131 | 43,939 |
+
+No failed draw retired a range or published patch or frame output.
+Linux attributed EIO to the submitting owner. All three reset queries
+per case returned GL_NO_ERROR. The original context, page tables,
+vertex allocation and linked code were reused with fresh attachments.
+All four 4×4 multisample targets and guards passed.
+
+```sh
+for stage in vs tcs tes gs fragment; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 1800 --public-gles32-"$stage"-fetch-fault-draw || exit
+done
+```
+
 ### Fragment instruction fetch error
 
 The robust public GLES 3.2 PATCHES draw on two CUs used four 4×4
