@@ -2273,7 +2273,36 @@ static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
     bind(pipeline);
     stages(pipeline, GL_VERTEX_SHADER_BIT | GL_TESS_CONTROL_SHADER_BIT |
            GL_TESS_EVALUATION_SHADER_BIT | GL_GEOMETRY_SHADER_BIT, program);
-    stages(pipeline, GL_FRAGMENT_SHADER_BIT, fragment);
+    if (patch_struct) {
+        const PFNGLVALIDATEPROGRAMPIPELINEPROC validate =
+            (PFNGLVALIDATEPROGRAMPIPELINEPROC)_glapi_get_proc_address("glValidateProgramPipeline");
+        assert(validate);
+        const GLuint bad_fs = compile_gl_shader(GL_FRAGMENT_SHADER,
+            "#version 320 es\n"
+            "struct Payload { highp uvec2 rg; highp float renamed; };"
+            "layout(location=2) flat in Payload received;"
+            "layout(location=0) out highp uvec4 color;"
+            "void main(){color=uvec4(received.rg.yx,0u,uint(received.renamed));}");
+        const GLuint bad = glCreateProgram();
+        glProgramParameteri(bad, GL_PROGRAM_SEPARABLE, GL_TRUE);
+        glAttachShader(bad, bad_fs);
+        glLinkProgram(bad);
+        glGetProgramiv(bad, GL_LINK_STATUS, &linked);
+        assert(linked);
+        stages(pipeline, GL_FRAGMENT_SHADER_BIT, bad);
+        validate(pipeline);
+        GLint valid;
+        get(pipeline, GL_VALIDATE_STATUS, &valid);
+        assert(!valid && glGetError() == GL_NO_ERROR);
+        glDeleteShader(bad_fs);
+        glDeleteProgram(bad);
+        stages(pipeline, GL_FRAGMENT_SHADER_BIT, fragment);
+        validate(pipeline);
+        get(pipeline, GL_VALIDATE_STATUS, &valid);
+        assert(valid && glGetError() == GL_NO_ERROR);
+    } else {
+        stages(pipeline, GL_FRAGMENT_SHADER_BIT, fragment);
+    }
     gl_require_integer(GL_CURRENT_PROGRAM, 0);
     gl_require_integer(GL_PROGRAM_PIPELINE_BINDING, pipeline);
     const GLenum types[] = {GL_VERTEX_SHADER, GL_TESS_CONTROL_SHADER, GL_TESS_EVALUATION_SHADER,
