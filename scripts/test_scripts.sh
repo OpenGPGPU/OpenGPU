@@ -73,6 +73,7 @@ python3 scripts/test_analyze_shared_graphics_trace.py
 python3 scripts/test_yosys_hierarchy.py
 python3 scripts/test_extract_emitted_rtl.py
 python3 scripts/test_report_ppa_sram_inventory.py
+python3 -B sram/vrf_1r1w/test_vrf.py
 python3 scripts/test_verify_yosys_opt_equivalence.py
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 from pathlib import Path
