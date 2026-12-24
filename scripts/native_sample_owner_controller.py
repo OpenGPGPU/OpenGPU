@@ -922,6 +922,9 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None, cap
                     wait_file(path, bridge, running, args.timeout)
                     identities[path] = joint_digest(path)
                 code = [path.read_bytes() for path in code_paths]
+                if capacity:
+                    print(f'Public {capacity} VS/TCS/TES/GS/FS words: ' +
+                          '/'.join(str(len(program) // 4) for program in code), flush=True)
                 description = strict_json(layout)
                 blocks = description.pop('uniformBlocks', None) if capacity else None
                 textures = description.pop('textureAllocations', None) if capacity else None

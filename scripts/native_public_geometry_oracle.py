@@ -250,8 +250,8 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
             'published GND lost the original patch identity')
     geometry = words(job[37] + 64, 256)
     gng = words(geometry[12], 256)
-    require(sum((fetch_stage is not None, fragment_ubo, selector is not None)) <= 1,
-            'conflicting uniform and fragment fault targets')
+    require(sum((fetch_stage is not None, fragment_ubo, selector is not None, capacity is not None)) <= 1,
+            'conflicting public patch targets')
     target = None
     require(selector_stage is None or full_range, "selector fault requires full-range uniforms")
     require(not full_range or uniform_source is not None, 'fault retry requires the full original UBO')
@@ -260,12 +260,12 @@ def public_patch(initial, regs, context, row, code, writable, allocation, *,
         joint_uniform_source(initial, uniform_source, writable)
     if selector is not None:
         size = 32 if full_range else 16 * row['pass'] if uniform_source is not None else None
-        blocks, selectors = joint_uniforms(
+        ranges, selectors = joint_uniforms(
             words, (sequence[500], sequence[505], gng[24]),
             (context, row['pass'], row['generation']), selector, range_bytes=size)
         if full_range:
-            target = (joint_uniform_line(initial, satp, blocks[0], writable) if selector_stage is None else
-                      selector_line(initial, satp, blocks, selectors, selector_stage, writable))
+            target = (joint_uniform_line(initial, satp, ranges[0], writable) if selector_stage is None else
+                      selector_line(initial, satp, ranges, selectors, selector_stage, writable))
     frame = words(job[21], 512)
     state = words(frame[292], 128)
     if capacity is not None:

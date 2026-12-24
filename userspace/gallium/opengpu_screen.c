@@ -589,6 +589,9 @@ static int screen_get_shader_param(struct pipe_screen *screen,
         }
         case PIPE_SHADER_CAP_MAX_CONST_BUFFERS: return 13;
         case PIPE_SHADER_CAP_MAX_CONST_BUFFER0_SIZE: return 4096;
+        case PIPE_SHADER_CAP_INDIRECT_INPUT_ADDR:
+            /* Keep per-vertex indexing intact for the checked patch reader. */
+            return shader == PIPE_SHADER_TESS_CTRL || shader == PIPE_SHADER_TESS_EVAL;
         case PIPE_SHADER_CAP_INDIRECT_CONST_ADDR: return raster_stage && sample;
         case PIPE_SHADER_CAP_MAX_INPUTS:
         case PIPE_SHADER_CAP_MAX_OUTPUTS:
