@@ -234,6 +234,30 @@ Under these biases, one 8T cell consumes 55.7–65.1% of the standby power
 of two modeled 6T cells. This comparison excludes peripheral circuits,
 actual standby biasing in the incumbent macro and switching energy.
 
+### Alternative compiler
+
+[OpenFinRAM](https://github.com/shao-chien-lu/OpenFinRAM/tree/751afff49d7f6ea6071c366732fbbe80c5f4c2e6)
+targets ASAP7. Its [dual-port controller](https://github.com/shao-chien-lu/OpenFinRAM/blob/751afff49d7f6ea6071c366732fbbe80c5f4c2e6/tech/verilog_dp/sram_control.v)
+can assign port A to writes and port B to reads. The optional Verilator
+test drives the original eight-bit addresses through that controller.
+Each configuration passed 58,113 cycles, including all 57,344 legal
+cross-warp pairs, with zero-delay buffers.
+
+| Slices | Rows per half | Column mux | Concurrent accesses selecting the same physical row |
+|---:|---:|---:|---:|
+| 1 | 32 | 4 | 768 |
+| 4 | 8 | 4 | 0 |
+
+With one slice, two warp bits select the column. With four slices the
+three warp bits select the slice and half. Sharing a row on different
+columns would need a transistor-level disturb check. The test exercises
+control signals only. It measures neither data integrity nor PPA.
+
+The pinned [command parser](https://github.com/shao-chien-lu/OpenFinRAM/blob/751afff49d7f6ea6071c366732fbbe80c5f4c2e6/src/main_config_helpers.cpp#L143-L147)
+forces single-port mode for Yosys or OpenROAD. The [layout generator](https://github.com/shao-chien-lu/OpenFinRAM/blob/751afff49d7f6ea6071c366732fbbe80c5f4c2e6/src/layout_generator.cpp#L15-L58)
+loads a 6T bitcell. A corresponding dual-port physical macro with
+characterized timing and energy remains unverified.
+
 ## Reproduction
 
 Run from the repository root with Bash, Python 3.10+ and the pinned
@@ -252,6 +276,25 @@ iverilog -g2012 -DRANDOMIZE_REG_INIT -DRANDOMIZE_DELAY=0 -s vrf_1r1w_tb \
   -o "$R/test.vvp" "$M"/{vrf256x64_model,vrf_1r1w_tb}.sv \
   "$DUT/rtl"/{VectorOperandStore,L2SramArray_32,NativeFourEngineSramModels}.sv
 vvp "$R/test.vvp"
+```
+
+For the optional OpenFinRAM comparison, use Verilator 5.050. The
+one-slice upstream RTL references address bit 8 in both inactive branches
+of the slice selectors. Keep the two SELRANGE warnings visible for this
+case. The four-slice build uses the default fatal warning policy.
+
+```bash
+fin=751afff49d7f6ea6071c366732fbbe80c5f4c2e6
+for src in delay_cell.v sram_control.v; do
+  curl -fsSL "https://raw.githubusercontent.com/shao-chien-lu/OpenFinRAM/$fin/tech/verilog_dp/$src" -o "$R/$src"
+done
+for n in 1 4; do
+  opts=()
+  if test "$n" = 1; then opts=(-Wno-fatal); fi
+  verilator --binary --timing -j 2 --top-module openfinram_decode_tb "${opts[@]}" -GSLICES=$n \
+    --Mdir "$R/model$n" "$M/openfinram_decode_tb.sv" "$R/delay_cell.v" "$R/sram_control.v"
+  "$R/model$n/Vopenfinram_decode_tb"
+done
 ```
 
 The GDS tests used gdstk 1.0.3 and KLayout 0.30.1. Omit `--drc` to run
