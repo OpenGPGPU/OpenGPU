@@ -2654,7 +2654,7 @@ def main():
     peers.add_argument('--implicit-fragment-program', dest='reset_peer', action='store_const',
                        const='--implicit-fragment-program',
                        help='match two implicit varyings declared in opposite orders across separate programs')
-    for shape in ('array', 'matrix', 'matrix-array'):
+    for shape in ('array', 'matrix', 'matrix-array', 'struct'):
         option = f'--{shape}-fragment-program'
         peers.add_argument(option, dest='reset_peer', action='store_const', const=option,
                            help=f'pass a geometry {shape} to a separate fragment program across vertex fault and retry')
@@ -2671,7 +2671,7 @@ def main():
                        help='poll a shared peer on a second client thread before the patch worker returns')
     args = parser.parse_args()
     peer_modes = ['--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw']
-    if args.reset_peer in ('--matrix-array-fragment-program', '--implicit-fragment-program', '--varying-fragment-program', '--array-fragment-program', '--matrix-fragment-program'):
+    if args.reset_peer in ('--struct-fragment-program', '--matrix-array-fragment-program', '--implicit-fragment-program', '--varying-fragment-program', '--array-fragment-program', '--matrix-fragment-program'):
         peer_modes = ['--gles32-vertex-fault-draw']
     elif args.reset_peer == '--separate-fragment-program':
         peer_modes.append('--gles32-vertex-fault-draw')
