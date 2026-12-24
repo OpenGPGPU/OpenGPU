@@ -69,6 +69,36 @@ class OptEquivalenceTests(unittest.TestCase):
             with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'exact module name'):
                 q.compare(self.rtl, 'Top', 'unused', self.rtl, 1, pre_opt=selector)
 
+    def test_reference_requires_distinct_inputs_and_compatible_outputs(self):
+        reference = self.rtl / 'reference'
+        reference.mkdir()
+        self.source('Top', 'module Top(input a, output y); assign y=a; endmodule')
+        with self.assertRaisesRegex(ValueError, 'different RTL'):
+            q.compare_rtl(self.rtl, self.rtl, 'Top', 'unused', self.rtl, 1)
+        for header in ('input a, output [1:0] y', 'input a, output z', 'input a'):
+            (reference / 'Top.sv').write_text(f'module Top({header}); endmodule')
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'matching top ports'):
+                q.compare_rtl(reference, self.rtl, 'Top', 'unused', self.rtl, 1)
+
+    def test_mutation_in_either_emission_rejects_the_pair(self):
+        roots = [self.rtl / side for side in ('before', 'after')]
+        for root in roots:
+            (root / 'verification').mkdir(parents=True)
+            (root / 'Top.sv').write_text('module Top(input a, output y); assign y=a; endmodule')
+        for changed in roots:
+            def run(image, rtl, work, commands, timeout):
+                if 'equiv_status' in commands:
+                    (changed / 'verification/Top.sv').write_text('// layer added during proof')
+                    return 0, ('Equivalence successfully proven!\nFound 1 $equiv cells in equiv:\n'
+                               'Of those cells 1 are proven and 0 are unproven.')
+                return 0, 'Executing FSM pass\nExecuting OPT_DFF pass'
+
+            with self.subTest(changed=changed), patch.object(q, 'pin_image', return_value='image'), \
+                 patch.object(q, 'run_yosys', side_effect=run):
+                with self.assertRaisesRegex(RuntimeError, 'assertion layers changed'):
+                    q.compare_rtl(*roots, 'Top', 'image', self.rtl, 1)
+            self.assertEqual(list(self.rtl.glob('opt-*')), [])
+
     def test_scoped_rounds_exclude_local_and_initial_optimization(self):
         opt = 'Executing OPT_DFF pass\n'
         fsm = 'Executing FSM pass\n'
@@ -157,6 +187,32 @@ if __name__ == '__main__':
                 with self.assertRaisesRegex(RuntimeError, 'Unproven|unproven'):
                     q.run_yosys(args.image, self.rtl, self.rtl,
                                 q.equivalence_commands(), 60)
+
+            def test_actual_reference_with_split_enable_and_changed_child(self):
+                reference = self.rtl / 'reference'
+                candidate = self.rtl / 'candidate'
+                for root in (reference, candidate):
+                    root.mkdir()
+                    (root / 'Top.sv').write_text('''module Top(input clock, enable, reset, d, output [1:0] y);
+                        Leaf child(.clock(clock), .enable(enable), .reset(reset), .d(d), .q(y)); endmodule''')
+                header = 'module Leaf(input clock, enable, reset, d, output reg [1:0] q); '
+                (reference / 'Leaf.sv').write_text(header + '''
+                    always @(posedge clock) if(enable) q <= reset ? 2'b10 : {1'b0, d}; endmodule''')
+                split = header + '''always @(posedge clock) if(enable) begin
+                    q[1] <= reset;
+                    q[0] <= reset ? 1'b0 : d;
+                end endmodule'''
+                leaf = candidate / 'Leaf.sv'
+                leaf.write_text(split)
+                result = q.compare_rtl(reference, candidate, 'Top', args.image, self.rtl, 60)
+                self.assertGreater(result['equivalence_points'], 0)
+                for name in ('reference', 'candidate'):
+                    self.assertEqual(result[name]['physical_instances'], 2)
+                    self.assertGreater(result[name]['post_fsm_rounds'], 0)
+                leaf.write_text(split.replace(' : d;', ' : ~d;'))
+                with self.assertRaisesRegex(RuntimeError, 'Unproven|unproven'):
+                    q.compare_rtl(reference, candidate, 'Top', args.image, self.rtl, 60)
+                self.assertEqual(list(self.rtl.glob('opt-*')), [])
 
             def test_actual_scoped_child_and_changed_transition(self):
                 self.source('Parent', '''module Parent(input clock, enable, data, output a, b);

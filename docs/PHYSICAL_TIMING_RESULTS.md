@@ -102,6 +102,54 @@ for seed in '-DRANDOM=0' '-DRANDOM=-1' '-DRANDOM=$random'; do
 done
 ```
 
+### Shared L2 response directory
+
+The dual-CU host has 16,466 requester IDs. Each L2 bank can issue four load
+miss IDs, eight store IDs, one blocking ID and two uncached read IDs. A bank
+retains its local ID until the corresponding response reaches that bank.
+Both the request queue and the response queue hold transactions that already
+own a route. Four banks therefore need at most 60 routes. The directory
+continues to allocate the lowest free ID and checks the full incoming ID
+before indexing a row. The slice retains the original requester ID.
+
+| State | Before | Compact |
+|---|---:|---:|
+| Bank number | 16,466 × 2 | 60 × 2 |
+| Local ID | 16,466 × 15 | 60 × 4 |
+| Live bitmap | 16,466 | 60 |
+| Total bits | 296,388 | 420 |
+
+The two tables use asynchronous reads and map to logic. They do not
+contribute to the 1,430 physical SRAM macros above. With the two table
+modules alone, Yosys reported 279,922 and 360 enabled register bits
+respectively after memory mapping and full optimization. The 2:1 read muxes
+select 279,905 and 354 bits respectively. These counts exclude the
+bitmap, arbitration and the rest of the cache. They establish neither
+standard-cell area nor timing.
+
+The 89 focused L2 and AXI tests passed. They cover held requests,
+reordered responses across four banks, reuse of the lowest free ID,
+both uncached reads with all eight store slots occupied and rejection of
+a high response ID whose low bits match a live route.
+
+Use the joint resource-bounds RTL at `80408fad5` for `BEFORE` and the
+updated RTL for `AFTER`. Set `PINNED_YOSYS_IMAGE` to the hierarchy image.
+Run the table comparison in Bash with absolute paths to both RTL directories.
+
+```sh
+for table in "$BEFORE"/lower{Owner_16466x2,OriginalId_16466x15}.sv \
+             "$AFTER"/lower{Owner_60x2,OriginalId_60x4}.sv; do
+  name=$(basename "$table" .sv)
+  docker run --rm --pull=never --network none --cpus 1 --memory 3g --memory-swap 3g \
+    -v "$table:/table.sv:ro" --entrypoint /OpenROAD-flow-scripts/tools/install/yosys/bin/yosys \
+    "$PINNED_YOSYS_IMAGE" -p "read_verilog -sv /table.sv; hierarchy -check -top $name; \
+      synth -noabc -run :fine; memory_map; opt -full; check -assert; stat -width"
+done
+sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.core.memory.SharedL2CacheSpec opengpu.core.memory.L2*Spec opengpu.system.ComputeMemoryAxiMasterSpec'
+```
+
 ### Whole-host checks
 
 The packed 1RW host passed the distinct-block [public five-stage draw](MOBILE_GPU_RESOURCE_LIMITS.md#public-five-stage-resource-draws)

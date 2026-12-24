@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Yosys OPT schedules on byte-identical emitted component closures.
+"""Compare Yosys OPT schedules or two emitted implementations of a component.
 
 This diagnoses optimization strategy, not mapped timing or whole-host synthesis.
 All temporary RTLIL and logs are removed on success and failure.
@@ -15,7 +15,10 @@ import time
 import uuid
 
 from extract_emitted_rtl import children, code_only, expanded_counts, MACRO
+from joint_emitted_components import ports
 
+COARSE = ('proc; check; flatten; opt_expr; opt_clean; check; '
+          'opt -nodffe -nosdff; fsm; opt')
 YOSYS = '/OpenROAD-flow-scripts/tools/install/yosys/bin/yosys'
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_$]*\Z')
 
@@ -83,15 +86,20 @@ def equivalence_commands():
             'equiv_simple; equiv_induct -seq 4; equiv_status -assert')
 
 
-def scoped_equivalence_commands():
+def scoped_equivalence_commands(*, different_rtl=False):
     # Keep the hierarchy for the timed runs. Remove the markers on both
     # results and expand the complete designs before comparing their logic.
     prepare = ('setattr -mod -unset keep_hierarchy; flatten; memory_map; '
                'opt_clean; check -assert; ')
-    return ('read_rtlil /work/ordinary.il; ' + prepare + 'rename -top gold; design -stash A; '
-            'read_rtlil /work/scoped.il; ' + prepare + 'rename -top gate; design -copy-from A gold; '
+    left, right = ('reference', 'candidate') if different_rtl else ('ordinary', 'scoped')
+    # A vector enabled FF with synchronous reset can also be emitted as
+    # separate bits with constant data folded into their reset muxes.
+    normalize = ('dffunmap -srst-only; simplemap t:$mux t:$dffe; opt_expr t:$_MUX_; opt_merge; opt_clean; '
+                 if different_rtl else '')
+    return (f'read_rtlil /work/{left}.il; ' + prepare + 'rename -top gold; design -stash A; '
+            f'read_rtlil /work/{right}.il; ' + prepare + 'rename -top gate; design -copy-from A gold; '
             'equiv_make gold gate equiv; hierarchy -check -top equiv; '
-            'opt_merge; opt_clean; equiv_status -assert')
+            'opt_merge; opt_clean; ' + normalize + 'equiv_status -assert')
 
 
 def post_fsm_rounds(log):
@@ -112,6 +120,14 @@ def proven_points(log):
     return int(counts[0])
 
 
+def pin_image(image):
+    image_id = subprocess.check_output(['docker', 'image', 'inspect', '--format',
+        '{{.Id}}', image], text=True).strip()
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+        raise ValueError('Docker image is not pinned')
+    return image_id
+
+
 def compare(rtl, top, image, temporary_root, timeout, *, pre_opt=None):
     if not IDENT.fullmatch(top):
         raise ValueError('Invalid module identifier')
@@ -123,10 +139,7 @@ def compare(rtl, top, image, temporary_root, timeout, *, pre_opt=None):
     files = sorted(modules[k][0].name for k in closure)
     if any(not IDENT.fullmatch(Path(f).stem) for f in files):
         raise ValueError('Unsupported emitted filename')
-    image_id = subprocess.check_output(['docker', 'image', 'inspect', '--format',
-        '{{.Id}}', image], text=True).strip()
-    if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
-        raise ValueError('Docker image is not pinned')
+    image_id = pin_image(image)
     temporary_root.mkdir(parents=True, exist_ok=True)
     try:
         with tempfile.TemporaryDirectory(prefix='opt-', dir=temporary_root) as name:
@@ -146,10 +159,8 @@ def compare(rtl, top, image, temporary_root, timeout, *, pre_opt=None):
                           'setattr -mod -set keep_hierarchy 1; write_rtlil /work/base.il')
                 # Pay for the selected module's fixed point inside the timed
                 # variant. Both runs still perform all ordinary global passes.
-                global_passes = ('proc; check; flatten; opt_expr; opt_clean; check; '
-                                 'opt -nodffe -nosdff; fsm; opt')
-                variants = {'ordinary': global_passes,
-                            'scoped': f'proc {pre_opt}; opt {pre_opt}; ' + global_passes}
+                variants = {'ordinary': COARSE,
+                            'scoped': f'proc {pre_opt}; opt {pre_opt}; ' + COARSE}
                 prove = scoped_equivalence_commands()
             base_elapsed, _ = run_yosys(image_id, rtl, work, prefix, timeout)
             elapsed = {}
@@ -178,19 +189,66 @@ def compare(rtl, top, image, temporary_root, timeout, *, pre_opt=None):
             raise RuntimeError('Input RTL or assertion layers changed during comparison')
 
 
+def compare_rtl(reference, candidate, top, image, temporary_root, timeout):
+    """Measure identical passes on two complete, independently emitted hierarchies."""
+    if not IDENT.fullmatch(top):
+        raise ValueError('Invalid module identifier')
+    roots = dict(reference=Path(reference).resolve(), candidate=Path(candidate).resolve())
+    if roots['reference'] == roots['candidate']:
+        raise ValueError('Expected two different RTL directories')
+    before = {name: snapshot(root) for name, root in roots.items()}
+    try:
+        if not __debug__:
+            raise RuntimeError('Port validation requires Python assertions')
+        interfaces = [ports(root / (top + '.sv')) for root in roots.values()]
+        if (interfaces[0] != interfaces[1] or
+                not any(direction == 'output' for direction, _ in interfaces[0].values())):
+            raise ValueError('Expected matching top ports and at least one output')
+        image_id = pin_image(image)
+        temporary_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='opt-', dir=temporary_root) as name:
+            work = Path(name)
+            (work / 'tmp').mkdir()
+            (work / 'home').mkdir()
+            results = {}
+            for variant, rtl in roots.items():
+                modules, closure = component_closure(rtl, top)
+                sources = ' '.join(f'/src/{module}.sv' for module in sorted(modules))
+                commands = (f'read_verilog -sv -DSYNTHESIS {sources}; hierarchy -check -top {top}; '
+                            f'setattr -mod -set keep_hierarchy 1; {COARSE}; check -assert; '
+                            f'write_rtlil /work/{variant}.il')
+                seconds, log = run_yosys(image_id, rtl, work, commands, timeout)
+                results[variant] = dict(definitions=len(modules), physical_instances=sum(closure.values()),
+                                        post_fsm_rounds=post_fsm_rounds(log), seconds=seconds)
+            commands = scoped_equivalence_commands(different_rtl=True)
+            _, proof = run_yosys(image_id, roots['candidate'], work, commands, timeout)
+            if 'Equivalence successfully proven!' not in proof:
+                raise RuntimeError('Missing successful equivalence receipt')
+            return dict(top=top, image_id=image_id, **results, equivalent=True,
+                        equivalence_points=proven_points(proof), mappedTiming=False, wholeHostQualified=False)
+    finally:
+        if any(snapshot(root) != before[name] for name, root in roots.items()):
+            raise RuntimeError('Input RTL or assertion layers changed during comparison')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('rtl', type=Path)
     parser.add_argument('--top', action='append', required=True)
-    parser.add_argument('--pre-opt', help='compare optimizing one reachable module before the full coarse passes')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--reference-rtl', type=Path,
+                      help='compare the supplied RTL with this reference using the same coarse passes')
+    mode.add_argument('--pre-opt', help='compare optimizing one reachable module before the full coarse passes')
     parser.add_argument('--image', required=True)
     parser.add_argument('--timeout', type=int, default=120)
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error('timeout must be positive')
     for top in args.top:
-        print(json.dumps(compare(args.rtl, top, args.image,
-                                 gpu_temporary_root(), args.timeout, pre_opt=args.pre_opt)), flush=True)
+        options = (top, args.image, gpu_temporary_root(), args.timeout)
+        result = (compare_rtl(args.reference_rtl, args.rtl, *options) if args.reference_rtl is not None
+                  else compare(args.rtl, *options, pre_opt=args.pre_opt))
+        print(json.dumps(result), flush=True)
 
 
 if __name__ == '__main__':
