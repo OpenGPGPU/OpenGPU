@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,7 +23,7 @@ DESIGN = f'{FLOW}/designs/asap7/{TOP}'
 
 def period_sdc(source, old, new):
     """Scale both clocks and every explicit I/O delay, preserving the port set."""
-    ports = joint.check_constraints(source, old, written=True)
+    ports = joint.check_constraints(source, old, writes=1)
     require(type(new) is int and new > 0, 'Expected a positive period in whole ps')
     require(all(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_$]*(?:\[\d+\])*', name) for name in ports),
             'Unsupported port name in linked SDC')
@@ -40,17 +41,28 @@ def period_sdc(source, old, new):
 def path_reports(log):
     """Retain the baseline path identities as well as their reported slacks."""
     paths = re.findall(r'(?ms)^Startpoint: .*?^\s*[-+]?\d+(?:\.\d+)?\s+slack\s+\((?:MET|VIOLATED)\)', log)
-    require(len(paths) == log.count('Startpoint:') == log.count('Path Group:') ==
+    require(len(paths) == log.count('Startpoint:') == log.count('Endpoint:') == log.count('Path Group:') ==
             ppa.synthesis_setup_gate(log)['reported_path_groups'], 'Incomplete linked path report')
-    require(set(re.findall(r'(?m)^Path Group:\s*(\S+)\s*$', log)) == {'core_clock', 'vclk_core_clock'}
-            and all(re.findall(r'(?m)^Path Type:\s*(\S+)\s*$', path) == ['max'] for path in paths),
-            'Expected both core and virtual I/O setup paths')
+    groups = set()
+    for path in paths:
+        group = re.findall(r'(?m)^Path Group:\s*(\S+)\s*$', path)
+        require(len(group) == 1 and re.search(r'(?m)^Endpoint: \S', path)
+                and re.findall(r'(?m)^Path Type:\s*(\S+)\s*$', path) == ['max'],
+                'Incomplete linked setup path')
+        groups.add(group[0])
+        slack = ppa.synthesis_setup_gate(path)['reported_setup_slacks_ps'][0]
+        # A violated path can print as -0.000 at three decimal places.
+        require(math.isfinite(slack) and (slack >= 0 if path.endswith('(MET)') else slack <= 0),
+                'Inconsistent linked slack and verdict')
+    require(groups == {'core_clock', 'vclk_core_clock'}, 'Expected both core and virtual I/O setup paths')
     return sorted(paths)
 
 
 def measure(odb, design, image, script, constraints, period, timeout, memory, *, baseline=False):
     """Each call loads a fresh database with only one set of clocks and delays."""
-    ports = joint.check_constraints(constraints, period, written=baseline)
+    # ORFS has already serialized the baseline once. The new trial is literal.
+    prior_writes = 1 if baseline else 0
+    ports = joint.check_constraints(constraints, period, writes=prior_writes)
     with tempfile.TemporaryDirectory(prefix='linked-period-', dir=ROOT / '.artifacts') as tmp:
         scratch = Path(tmp)
         (scratch / 'period.sdc').write_text(constraints)
@@ -67,7 +79,7 @@ def measure(odb, design, image, script, constraints, period, timeout, memory, *,
         require(coverage['passed'], 'Linked setup coverage failed: ' + (coverage['issues'] or report[-600:]))
         require(ppa.sram_macro_gate(report, code, MACROS)['passed'], 'Physical SRAM inventory differs')
         actual = (scratch / 'expanded.sdc').read_text()
-        joint.check_constraints(actual, period, written=True, expected_ports=ports)
+        joint.check_constraints(actual, period, writes=prior_writes + 1, expected_ports=ports)
         path_reports(report)
         return report
 
@@ -152,7 +164,7 @@ def verify_run(run, host):
     sdc = odb.with_suffix('.sdc')
     source = sdc.read_text()
     period = inputs['clock_period']
-    joint.check_constraints(source, period, written=True, expected_ports=host['ports'])
+    joint.check_constraints(source, period, writes=1, expected_ports=host['ports'])
     saved = flow / 'synthesis_sta.log'
     paths = path_reports(saved.read_text())
     files = [stats, saved, *mapped, *copied.values(), flow / 'synthesis_sta.tcl', run / 'manifest.json',
@@ -163,7 +175,46 @@ def verify_run(run, host):
             period, source, paths, stats.read_text(), {p: sha(p) for p in files})
 
 
-def recheck(dut, run, period, timeout, memory):
+def find_period(old, baseline, limit, probe):
+    """Relax a failing period on the same mapping, returning measured adjacent endpoints."""
+    require(int(old) == old and type(limit) is int and limit >= old,
+            'Search needs whole ps and a limit at least as large as the original period')
+
+    def setup(report):
+        path_reports(report)
+        gate = ppa.synthesis_setup_gate(report)
+        return gate['passed'], min(gate['reported_setup_slacks_ps'])
+
+    low, high = int(old), limit
+    passed, lo_slack = setup(baseline)
+    if passed:
+        return low, baseline, None
+    require(low < high, 'Original setup failed at the search limit')
+    passing = probe(high)
+    passed, hi_slack = setup(passing)
+    require(passed, 'Setup failed at the search limit')
+
+    # Interpolation only proposes a trial. A change of critical path can
+    # change the slope. Bisect after any step that discarded less than half.
+    bisect = False
+    while high - low > 1:
+        span = high - low
+        if bisect or hi_slack == lo_slack:
+            step = span // 2
+        else:
+            step = max(1, min(span - 1, math.ceil(-lo_slack * span / (hi_slack - lo_slack))))
+        trial = low + step
+        report = probe(trial)
+        passed, slack = setup(report)
+        if passed:
+            high, hi_slack, passing = trial, slack, report
+        else:
+            low, lo_slack = trial, slack
+        bisect = high - low > (span + 1) // 2
+    return high, passing, low
+
+
+def recheck(dut, run, period, timeout, memory, *, search=False):
     dut, run = dut.resolve(), run.resolve()
     require(run.is_relative_to(ROOT / '.artifacts') and not run.is_relative_to(dut),
             'Use the original mapping directory under .artifacts')
@@ -173,27 +224,40 @@ def recheck(dut, run, period, timeout, memory):
         require(dict(joint.inventory(dut / 'rtl', TOP)) == MACROS, 'Wrong joint host SRAM hierarchy')
         original = verify_run(run, host)
         config, old, source, saved, stats, _ = original
-        trial = period_sdc(source, old, period)
         baseline = measure(**config, constraints=source, period=old, timeout=timeout, memory=memory, baseline=True)
         require(path_reports(baseline) == saved, 'Original linked timing did not reproduce')
-        report = measure(**config, constraints=trial, period=period, timeout=timeout, memory=memory)
+
+        def probe(target):
+            trial = period_sdc(source, old, target)
+            return measure(**config, constraints=trial, period=target, timeout=timeout, memory=memory)
+
+        extra = {}
+        if search:
+            period, report, failed = find_period(old, baseline, period, probe)
+            extra['adjacent_failed_period_ps'] = failed
+        else:
+            report = probe(period)
         require(host == joint.host_inputs(dut) and original == verify_run(run, host),
                 'Host or mapping changed during period check')
         summary = joint.timing_summary(report, stats, period)
-        return dict(summary, mapping_period_ps=old, scope='Linked synthesis setup at a new period',
-                    physical_timing_qualified=False)
+        return dict(summary, mapping_period_ps=old, scope='Linked synthesis setup on the original mapping',
+                    physical_timing_qualified=False, **extra)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dut', type=Path, required=True)
     parser.add_argument('--run', type=Path, required=True, help='original joint host synthesis directory')
-    parser.add_argument('--period-ps', required=True, type=ppa.positive_integer)
-    parser.add_argument('--timeout', type=ppa.positive_integer, default=7200)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--period-ps', type=ppa.positive_integer, help='check one period in whole ps')
+    target.add_argument('--search-up-to-ps', type=ppa.positive_integer,
+                        help='keep a passing original period or relax a miss up to this limit in whole ps')
+    parser.add_argument('--timeout', type=ppa.positive_integer, default=7200, help='seconds per OpenROAD run')
     parser.add_argument('--memory-gib', type=ppa.positive_integer, default=24)
     args = parser.parse_args()
     sys.path.insert(0, os.environ.get('CHIPAGENT_DIR', str(ROOT.parent / 'chipagent')))
-    print(json.dumps(recheck(args.dut, args.run, args.period_ps, args.timeout, args.memory_gib), indent=2))
+    print(json.dumps(recheck(args.dut, args.run, args.period_ps or args.search_up_to_ps, args.timeout,
+                             args.memory_gib, search=args.search_up_to_ps is not None), indent=2))
 
 
 if __name__ == '__main__':
