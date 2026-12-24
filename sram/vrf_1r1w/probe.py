@@ -237,12 +237,20 @@ def measures(vdd):
     output = 0
     for t, (ra, wa, data) in enumerate(OPS):
         start = 200 + 1000 * t
+        held = output
         if ra is not None:
             output = memory[ra]
         if wa is not None:
             memory[wa] = data
         yield f'm{t}_out', f'find v(dout0) at={start + 900}p', output
+        if output != held:
+            threshold, edge = (.8, 'rise') if output else (.2, 'fall')
+            yield f'm{t}_valid', f'when v(dout0)={threshold * vdd} {edge}=1 td={start}p', None
         for port, address in zip('rw', (ra, wa)):
+            for other in range(BANKS):
+                if address is None or other != address // ROWS:
+                    yield (f'm{t}_{port}off{other}',
+                           f'max v(xdut.{port}{other}_sel) from={start}p to={start + 975}p', 0)
             if address is None:
                 continue
             bank, row = divmod(address, ROWS)
@@ -335,11 +343,18 @@ def check(log, corner):
     values = read_measurements(log, vdd, measures(vdd))
     errors = []
     latest = 0
+    latest_data = 0
     release = math.inf
     capture = math.inf
     for cycle, (ra, wa, _) in enumerate(OPS):
         def crossing(key):
             return values[f'm{cycle}_{key}'] * 1e12 - (200 + 1000 * cycle)
+
+        if f'm{cycle}_valid' in values:
+            valid = crossing('valid')
+            if not crossing('capup') < valid < 900:
+                errors.append(f'{cycle} data crossing at {valid:.2f} ps')
+            latest_data = max(latest_data, valid)
 
         for port, addr in zip('rw', (ra, wa)):
             if addr is not None:
@@ -364,6 +379,7 @@ def check(log, corner):
 
     lines = [f'{corner} passed {len(values)} measurements',
              f'Latest selected wordline at {latest:.1f} ps from start of rising clock edge',
+             f'Latest output transition to the 20% or 80% threshold at {latest_data:.1f} ps',
              f'Minimum margins to bitline release from wordline {release:.1f} ps and capture {capture:.1f} ps',
              'read write data     column fJ  controls fJ']
     for i, (ra, wa, data) in enumerate(OPS):

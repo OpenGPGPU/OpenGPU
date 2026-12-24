@@ -22,7 +22,9 @@ def phases():
         prev = 'clk' if i == 1 else f't{i-1}'
         yield f'Xt{i} {prev} t{i} vctrl vss inv f=3'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
-    yield 'Xfire t32 t48 fire vctrl vss and2 f=40 front=5'
+    # Tap 46 sets the leading edge for slow-corner read discharge.
+    # Tap 32 closes the wordline before the bitline circuits release.
+    yield 'Xfire t32 t46 fire vctrl vss and2 f=40 front=5'
     yield 'Xsample t5 t36 sample vctrl vss and2 f=8 front=3'
 
 
