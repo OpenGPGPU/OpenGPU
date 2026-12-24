@@ -1824,7 +1824,15 @@ class GpuHostSystemAxi(
       translationWalks := fabric.io.walkActive
     }
 
-    val memoryAxi = Module(new ComputeMemoryAxiMaster(gpuConfig, 64, systemTransactions, memoryAxiDataBytes))
+    val memoryAxi = Module(
+      new ComputeMemoryAxiMaster(
+        gpuConfig,
+        64,
+        systemTransactions,
+        memoryAxiDataBytes,
+        writeIdCount = Some(system.lowerMemoryIds)
+      )
+    )
     memoryAxi.io.request <> system.io.memoryRequest
     system.io.memoryResponse <> memoryAxi.io.response
     io.m_axi_awid := memoryAxi.io.m_axi_awid
