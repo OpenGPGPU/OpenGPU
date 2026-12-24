@@ -151,7 +151,7 @@ SOURCES = {
     ),
     "st_extensions.c": (
         "0aebe6ddfa8aa2f788ca7bd00dd896b536ddecec7862fdeeef5525759556a01f",
-        "f94d8a46becb4b260fd318fa01905106587b25bbef5bfce0ed55f29aceb64a0d",
+        "39930fcab7d8273917976cb591e84ee9f79debc8da515eab6ad604460225ea64",
     ),
 }
 ST_NIR_OBJECT = Path("src/mesa/state_tracker/st_glsl_to_nir.cpp")

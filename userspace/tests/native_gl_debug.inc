@@ -560,14 +560,13 @@ enum es_missing_feature {
     ES_CUBE_ARRAY, ES_BUFFER_TEXTURE, ES_FRAGMENT_STORAGE, ES_GEOMETRY, ES_TESSELLATION,
 };
 
-static void check_extension_program(const char *extension, bool supported)
+static void check_extension_program(const char *extension, const char *body, bool supported)
 {
     char source[384];
     int n = snprintf(source, sizeof(source),
         "#version 310 es\n#extension %s : require\n"
-        "layout(local_size_x=1) in; uniform highp usamplerBuffer src;"
-        "layout(std430,binding=0) buffer Result {highp uint word;};"
-        "void main(){word=texelFetch(src,0).x;}", extension);
+        "layout(local_size_x=1) in;"
+        "layout(std430,binding=0) buffer Result {highp uint word;};%s", extension, body);
     assert(n > 0 && (size_t)n < sizeof(source));
     GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
     const GLchar *text = source;
@@ -593,6 +592,17 @@ static void check_extension_program(const char *extension, bool supported)
     }
     glDeleteShader(shader);
     assert(glGetError() == GL_NO_ERROR);
+}
+
+static void check_es_stage(GLenum type, bool present)
+{
+    const GLuint shader = glCreateShader(type);
+    if (present) {
+        assert(shader && glGetError() == GL_NO_ERROR);
+        glDeleteShader(shader);
+    } else {
+        assert(!shader && glGetError() == GL_INVALID_ENUM);
+    }
 }
 
 static void check_es_extensions(enum es_missing_feature missing, const struct es_extension_list *full)
@@ -633,7 +643,9 @@ static void check_es_extensions(enum es_missing_feature missing, const struct es
     const bool pack = missing == ES_FULL || missing == ES_RESET;
     GLint removed = !pack;
     for (unsigned i = 0; i < ARRAY_SIZE(optional); ++i) {
-        const bool present = missing != optional[i].feature;
+        const enum es_missing_feature feature = optional[i].feature;
+        const bool needs_geometry = feature == ES_CUBE_ARRAY || feature == ES_TESSELLATION;
+        const bool present = missing != feature && !(needs_geometry && missing == ES_GEOMETRY);
         require_es_extension(current.names, optional[i].name, present);
         removed += !present;
     }
@@ -643,10 +655,25 @@ static void check_es_extensions(enum es_missing_feature missing, const struct es
      * every unrelated extension intact, independent of table ordering. */
     if (full)
         assert(current.count + removed == full->count);
-    check_extension_program("GL_ANDROID_extension_pack_es31a", pack);
+    const char *buffer = "uniform highp usamplerBuffer src;void main(){word=texelFetch(src,0).x;}";
+    check_extension_program("GL_ANDROID_extension_pack_es31a", buffer, pack);
     if (missing == ES_FULL || missing == ES_BUFFER_TEXTURE) {
-        check_extension_program("GL_OES_texture_buffer", missing == ES_FULL);
-        check_extension_program("GL_EXT_texture_buffer", missing == ES_FULL);
+        check_extension_program("GL_OES_texture_buffer", buffer, missing == ES_FULL);
+        check_extension_program("GL_EXT_texture_buffer", buffer, missing == ES_FULL);
+    }
+    if (missing == ES_FULL || missing == ES_GEOMETRY || missing == ES_TESSELLATION || missing == ES_CUBE_ARRAY) {
+        const bool geometry = missing != ES_GEOMETRY;
+        const bool tess = geometry && missing != ES_TESSELLATION;
+        const bool cubes = geometry && missing != ES_CUBE_ARRAY;
+        check_es_stage(GL_GEOMETRY_SHADER, geometry);
+        check_es_stage(GL_TESS_CONTROL_SHADER, tess);
+        check_es_stage(GL_TESS_EVALUATION_SHADER, tess);
+        const char *cube = "uniform highp usamplerCubeArray src;void main(){word=uint(textureSize(src,0).z);}";
+        check_extension_program("GL_OES_texture_cube_map_array", cube, cubes);
+        check_extension_program("GL_EXT_texture_cube_map_array", cube, cubes);
+        GLint binding = -1;
+        glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP_ARRAY_OES, &binding);
+        assert(glGetError() == (cubes ? GL_NO_ERROR : GL_INVALID_ENUM) && binding == (cubes ? 0 : -1));
     }
     if (missing == ES_BUFFER_TEXTURE) {
         GLint value = -1;

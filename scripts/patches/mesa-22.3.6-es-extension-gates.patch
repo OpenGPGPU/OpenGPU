@@ -24,7 +24,31 @@
 +
     extensions->EXT_framebuffer_sRGB =
           screen->get_param(screen, PIPE_CAP_DEST_SURFACE_SRGB_CONTROL) &&
-@@ -1908,6 +1927,12 @@
+@@ -1846,13 +1865,17 @@
+       extensions->EXT_shader_integer_mix;
+
++   /* The ES cube-array and tessellation extensions depend on geometry.
++    * The binding query also consults ARB_texture_cube_map_array. */
++   if (opengpu_gles) {
++      if (!extensions->OES_geometry_shader)
++         extensions->ARB_texture_cube_map_array = GL_FALSE;
++      if (!extensions->OES_geometry_shader || !extensions->ARB_gpu_shader5)
++         extensions->ARB_tessellation_shader = GL_FALSE;
++   }
++
+    extensions->OES_texture_cube_map_array =
+       (extensions->ARB_ES3_1_compatibility || ESSLVersion >= 310) &&
+-      /* OpenGPU's checked texture path implements cube-array storage and
+-       * sampling on ES 3.1 without geometry shaders; only the texture
+-       * extension is exposed, OES_geometry_shader itself stays disabled.
+-       * Other drivers keep the core rule.
+-       */
+       (extensions->OES_geometry_shader ||
+-       strcmp(screen->get_name(screen), "opengpu") == 0) &&
++       (!opengpu_gles && !strcmp(screen->get_name(screen), "opengpu"))) &&
+       extensions->ARB_texture_cube_map_array;
+
+@@ -1908,6 +1931,12 @@
     }
 
 +   /* The Android extension pack also raises all four fragment
