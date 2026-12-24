@@ -1440,7 +1440,10 @@ neighbors. The protected submission preflight used modeled retirement.
 The default desktop context negotiated OpenGL 2.1 with modeled GTX1, GTO1
 and counted visibility. The texture unit's 395-case RTL format and
 filtering test verified decoding before filtering. A complete device
-replay of the public sRGB draws remains pending.
+replay of these desktop draws remains pending. The separate
+[GLES 3.2 sampler test](MOBILE_GPU_RESOURCE_LIMITS.md#gles-extension-discovery-and-execution)
+verified simultaneous decode and skip-decode on the same 4×1 sRGB
+texture and unchanged alpha on both views.
 
 Use the pinned Mesa producer and checked profile above. The modeled
 OpenGL 2.1 configuration uses the GTX1 and GTO1 words from

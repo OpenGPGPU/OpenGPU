@@ -987,6 +987,45 @@ of 65,536 texels and 256-byte alignment, `glTexBufferRangeOES` bound
 it with four bytes at offset 512. The restored context still reported
 134,217,728 texels and four-byte alignment.
 
+The two-CU replays use the same capability tables as the automatic
+contexts. Each draw checks the original application data, device
+memory, retirement and cleanup. The first four also check GLES pixel
+readback. The patch pair compares every sample directly in device RAM.
+
+| Public entry | Result |
+|---|---|
+| ESSL 3.10 with only the Android pack enabled | A uniform offset and four independent offsets on a 2×2 integer texture returned RGBA8 `(40,46,40,26)` at all four pixels. |
+| Indexed blending on four 4×4 attachments | EXT enables and factors, OES disable and equations, and core masks produced `(192,96,48,255)`, `(128,32,48,255)`, `(48,32,8,255)` and `(192,128,0,255)` on the left half. The right half kept the clear color. Index 4 failed without changing the four valid slots. |
+| OES cube-array sampler | Four pixels selected the +X face of four distinct 2×2 cubes and returned red bytes 20, 80, 140 and 200. |
+| EXT sRGB decode | Two sampler objects read one 4×1 sRGB allocation. Red bytes 10, 64, 128 and 192 decoded to 1, 13, 55 and 134. Skip-decode preserved the original bytes. Both views preserved alpha. An invalid mode returned `GL_INVALID_ENUM` and left the selection intact. |
+| [Primitive bounding box](PRIMITIVE_BOUNDING_BOX.md#public-gles-bounding-box) | The same five-stage program retained the central 2×2 pixels at 4× MSAA on all four attachments with both the default and reduced hint. |
+
+Other pack prerequisites have separate public checks. Their linked
+results give the tested profile and command for each path.
+
+| Features | Coverage |
+|---|---|
+| Debug, advanced blending and image copies | [Filters and callbacks](CONTEXT_ROBUSTNESS.md#p31-api-acceptance), [two draws across a barrier](NATIVE_ADVANCED_BLEND_ABI.md#public-opengl-es-advanced-blending) and [copy followed by sampling](TEXTURE_IMAGE_REGION_COPY.md#gallium-and-gles-region-transfers) |
+| Sample shading, variables and multisample interpolation | [Minimum sample shading](SAMPLE_RATE_SHADING.md#public-gles-minimum-sample-shading) and [mixed interpolation](SAMPLE_RATE_SHADING.md#public-gles-mixed-interpolation) |
+| Geometry, tessellation, interface blocks and image atomics | [Runtime patch uniforms](CONTEXT_ROBUSTNESS.md#indexed-uniform-blocks-across-patch-stages), [linked blocks](FRAGMENT_FUSED_MULTIPLY_ADD.md#public-gles-32-signed-cancellation) and [compute atomics](COMPUTE_RESOURCES.md#public-compute-image-atomics) |
+| ASTC LDR, stencil, multisample arrays, buffer textures and border clamp | [Compressed views](TEXTURE_COMPRESSED_FETCH.md#native-astc-through-public-gles), [stencil](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-standalone-stencil-texture), [multisample and buffer fetches](TEXTURE_GATHER_ISA.md#public-gles-31-buffer-multisample-and-gather-textures) and [border colors](NATIVE_TEXTURE_BINDING_CAPACITY.md#public-gles-border-textures) |
+
+These checks cover the listed interactions. The enumeration count alone
+does not qualify the runtime behavior of all 109 names. Reproduce with
+the combined resource model. The ES 3.1 controls omit the full set of
+ES 3.2 discovery tables and stop after protected submission.
+
+```sh
+for mode in diagnostics-preflight android-gather-draw indexed-blend-draw cube-array-draw srgb-decode-draw bounding-box-draw; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+    --timeout 3600 "--public-gles32-$mode" || exit
+done
+for mode in resource-limits cube-array-texture-fetch runtime-gather four-attachments-independent-blend-draw; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 1800 "--public-gles31-$mode-preflight" || exit
+done
+```
+
 ### Combined shader output admission
 
 The combined GSS7/GJP6 profile reports 12 shader output resources. Default
