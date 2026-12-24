@@ -142,3 +142,81 @@ sbt -batch -Dopengpu.productQualification=0 -Dopengpu.simJobs=3 \
   'set Test / parallelExecution := false' \
   'testOnly opengpu.graphics.ClipFloatStreamingDividerSpec opengpu.graphics.ClipFloatWeightedComponentSpec'
 ```
+
+## Divider bypass significand
+
+The earlier post-FSM count only covers the first of two optimization
+loops. After width reduction and ALUMACC, the divider propagated 23
+constant zeros through a chain of enabled 24-bit significand registers.
+Only a canonical NaN has a nonzero bypass significand. Stage 27 now
+uses bit 1 of the delayed special-value class for its quiet bit. A malformed
+operand or operation clears that class before it enters the pipeline.
+Normal rounding and the extended-exponent range check retain priority.
+
+The two-CU resource-bounds runs used hierarchy-preserving
+`synth -noshare -flatten -noabc -run :fine` in the pinned image.
+Both emissions used the same passes. The first count covers `opt_dff`
+invocations between FSM and width reduction. The second covers those
+between ALUMACC and memory lowering.
+
+| Module | Post-FSM before → after | Post-ALUMACC before → after | Proven points |
+|---|---:|---:|---:|
+| `ClipFloatStreamingDivider` | 2 → 2 | 29 → 2 | 3,133 |
+| `ClipFloatStreamingDivider_1` | 2 → 2 | 29 → 2 | 3,138 |
+| `ClipFloatWeightedComponent` | 6 → 6 | 29 → 2 | 57,678 |
+| `ClipFloatWeightedComponent_1` | 6 → 6 | 29 → 2 | 59,128 |
+
+The proof compares the two emissions after coarse synthesis. It checks
+the top and selected divider port declarations, then makes the divider's
+private wire names anonymous before flattening. This lets the new logic
+reuse an existing state bit without imposing a separate correspondence
+on internal registers. All child logic and ports remain in the proof.
+The checker expands inferred memories, normalizes reset and enable logic,
+and requires `equiv_status -assert` with a nonempty set of proven points.
+A negative test changes each bit of a three-bit registered result in turn.
+All three changes fail both the direct and parent comparisons.
+
+Seven assertion-enabled simulations passed, including a mixed stream of
+128 ordinary, invalid and malformed requests with bubbles and stalls.
+Dense streams sustained one admission per cycle with divider and weighted
+component latencies of 29 and 64 cycles respectively.
+
+Both divider variants were also mapped separately with all 25 prefix
+adders, using ASAP7 TC/SLVT, a 1,000 ps period and 250 ps I/O delays.
+Mapping and constraint coverage passed in all four runs. With a 4-bit tag,
+area increased by 0.31% and core slack grew by 17.48 ps. With a 9-bit tag,
+area fell by 0.53% and core slack decreased by 7.12 ps.
+
+| Divider | Area before → after (µm²) | Core setup before → after (ps) | I/O setup before → after (ps) |
+|---|---:|---:|---:|
+| 4-bit tag | 1,822.33 → 1,827.94 | +293.016 → +310.496 | +451.776 → +451.800 |
+| 9-bit tag (`_1`) | 1,907.75 → 1,897.54 | +278.669 → +271.551 | +449.574 → +451.776 |
+
+These are synthesis results for the individual dividers. They do not
+establish whole-host runtime, area, clock or frame rate.
+
+To reproduce, set `BEFORE` to the resource-bounds RTL at `e7ce07acb`
+and `AFTER` to the revised emission. Use the hierarchy image above and
+a fresh `R` under `.artifacts/`. Run the two simulation suites as above.
+Set `CHIPAGENT_DIR` to the matching ChipAgent checkout.
+
+```sh
+mkdir -p "$R"
+python3 -B scripts/test_verify_yosys_opt_equivalence.py --image "$PINNED_YOSYS_IMAGE"
+export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
+for suffix in '' _1; do
+  top="ClipFloatStreamingDivider${suffix}"
+  python3 -B scripts/verify_yosys_opt_equivalence.py "$AFTER" --reference-rtl "$BEFORE" \
+    --full-coarse --module-ports "$top" --top "$top" --top "ClipFloatWeightedComponent${suffix}" \
+    --image "$PINNED_YOSYS_IMAGE" --timeout 120
+  for rtl in "$BEFORE" "$AFTER"; do
+    d=$(mktemp -d "$R/divider.XXXXXXXX")
+    mkdir "$d/rtl"
+    cp "$rtl/$top.sv" "$rtl/BlockPrefixAdder_153.sv" "$d/rtl/"
+    "$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_ppa.py "$d/rtl" "$top" \
+      --clock clock --period-ps 1000 --io-delay .25 --synthesis-engine yosys \
+      --yosys-preserve-hierarchy --docker-cpus 1 --docker-memory-gib 2 --coverage-memory-gib 2 \
+      --timeout 900 --output "$d/mapped"
+  done
+done
+```
