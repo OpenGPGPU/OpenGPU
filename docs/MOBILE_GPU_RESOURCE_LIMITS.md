@@ -852,11 +852,10 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
 
 With no version or extension override, a minimum ES 2.0 request on the
 combined GSS7/GJP6 resource model negotiated GLES 3.2 and ESSL 3.20.
-Ordinary, robust and subsequent ordinary contexts all passed. The indexed
-extension list included OES geometry, tessellation and image atomics,
-KHR robustness, debug, ASTC LDR and advanced blending. It excluded
-`GL_KHR_robust_buffer_access_behavior`. Querying the first invalid index
-returned `GL_INVALID_VALUE`.
+Ordinary, robust and subsequent ordinary contexts all passed. The
+[extension checks](#gles-extension-discovery-and-execution) cover both
+enumeration APIs, version fallback and ESSL directives. None of these
+contexts exposed `GL_KHR_robust_buffer_access_behavior`.
 
 Mesa 22.3.6 uses Gallium's independent blend enable, independent blend
 function and compressed/plain image copy capabilities. The public replay reads the indexed blend and texture format
@@ -909,11 +908,9 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
 With all four fragment storage limits set to zero, default 3.1 still
 reported zero for those four queries and retained four compute storage
 blocks, four images, eight counters and one counter buffer.
-Withholding independent blend enable, independent blend function, image
-copy, reset queries or image dimensions individually also gave automatic
-requests GLES 3.1 and ESSL 3.10 with four compute image uniforms. The
-original 3.2 context remained usable in all five cases. The 3.1 controls
-for exact compute and sampler minima omit the dimension query.
+Withholding image dimensions gave automatic requests GLES 3.1 and ESSL
+3.10 with four compute image uniforms. The ES 3.1 controls for exact
+compute and sampler minima omit the dimension query.
 
 `OPENGPU_ES32_VERSION=0` disables the 3.2 checks. Leaving it unset or
 setting it to `1` selects the same capability checks. Neither selection
@@ -953,6 +950,42 @@ The [combined context checks](CONTEXT_ROBUSTNESS.md#combined-resource-contexts)
 reproduce negotiation. Device replay also passed the
 [scheduler timeout](CONTEXT_ROBUSTNESS.md#scheduler-timeout-and-recoverable-vertex-fault)
 and [robust fragment storage draw](CONTEXT_ROBUSTNESS.md#robust-fragment-storage-draw).
+
+### GLES extension discovery and execution
+
+On the combined GSS7/GJP6 model, `glGetString(GL_EXTENSIONS)` and
+`glGetStringi` enumerated the same 109 distinct names. The test compares
+whole tokens in any order and checks for `GL_INVALID_VALUE` at the first
+invalid index. The full context supplies the reference set for each
+reduced screen. The test checks each omission and rejects extra names
+or missing unrelated names.
+
+The OpenGPU ES state tracker checks all four fragment storage minima
+for the [Android extension pack](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/ANDROID/ANDROID_extension_pack_es31a.txt).
+The public test checks its 20 prerequisites, the corresponding aliases
+and the pack itself. An ESSL 3.10 compute shader using `usamplerBuffer`
+linked with just the pack directive. With the pack hidden, compilation
+failed with the required extension in the diagnostic. The test also
+requests the EXT and OES buffer texture directives separately.
+
+| Independent reductions | Result on automatic fallback to GLES 3.1 and ESSL 3.10 |
+|---|---|
+| Independent enable/mask or function/equation support | Both [indexed blend](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/EXT/EXT_draw_buffers_indexed.txt) aliases and the pack disappeared. Indexed mask and factor queries returned `GL_INVALID_ENUM`. |
+| Image copy, advanced blending, sample shading or cube arrays | The affected extension names and the pack disappeared. |
+| No buffer texture support, 65,535 texels, or alignment of 0 or 512 bytes | Both buffer texture aliases and the pack disappeared. Size and alignment queries returned `GL_INVALID_ENUM` with untouched destinations. |
+| Fragment image uniforms below 4, storage blocks below 4, atomic counters below 8 or counter buffers below 1 | The pack disappeared while the individual extensions remained available. |
+| Reset queries or image dimensions | The pack stayed available. Losing reset queries removed both robustness aliases. |
+
+Each reduction also rejected an explicit 3.2 request and preserved the
+original context. The [joint stage checks](#joint-stage-discovery) cover
+the geometry and tessellation dependencies.
+
+At the [buffer texture limits](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/OES/OES_texture_buffer.txt)
+of 65,536 texels and 256-byte alignment, `glTexBufferRangeOES` bound
+65,536 R32UI texels at byte 256. An EXT bind at byte 252 returned
+`GL_INVALID_VALUE` and preserved the range. A valid EXT bind replaced
+it with four bytes at offset 512. The restored context still reported
+134,217,728 texels and four-byte alignment.
 
 ### Combined shader output admission
 
@@ -1053,8 +1086,11 @@ the combined count of 112.
 
 Four screen limits were reduced independently to 255 GS output vertices,
 1023 total GS output components, 31 GS invocations and 116 patch components.
-OpenGPU GLES checks the effective Mesa limits before enabling geometry or
-tessellation. The combined TCS output limit is fixed at 2048 components
+Of the 34 reductions, the 12 that removed UBOs or NIR support from
+an active stage also rejected ES 3.1. In the other 22 cases the test
+checks the ES 3.1 extension dependencies, shader creation, cube-array
+binding query and ESSL compilation against the full context.
+The combined TCS output limit is fixed at 2048 components
 and has no independent Gallium cap to reduce. Default ES 3.1 resource
 queries passed. The automatically negotiated ES 3.2 five-stage control preserved the
 four cleared attachments in 24,947 service cycles. The [vertex fault
