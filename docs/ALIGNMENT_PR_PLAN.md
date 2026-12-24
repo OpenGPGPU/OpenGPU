@@ -778,6 +778,9 @@ P31 的公开调试与复位检查区分三类行为。Mesa 的日志保存应�
 [计算派发错误](DEBUG_MESSAGE_LOG.md#compute-driver-errors)覆盖 Linux 拒绝、
 按 ID 过滤、退出调试组后恢复、关闭回调后入队和短读保留。同步派发错误附带计算程序名和当前标签，
 清除标签后只报告程序名，重命名和原上下文重试不改变已入队的错误。
+P31 双 CU 健壮 GLES 3.2 [光栅化前四阶段入口取指错误](CONTEXT_ROBUSTNESS.md#pre-raster-instruction-fetch-errors)
+均返回原提交方 EIO，未发布补丁或帧输出，原上下文重绘和复位查询通过。故障地址区分具体阶段，
+GNZ3 阶段 5 的状态 2 对应 VS，状态 1 由 TCS、TES、GS 共用。片元取指回归也通过。
 [PATCHES 绘制诊断](CONTEXT_ROBUSTNESS.md#patch-program-diagnostics)在单程序回调和日志中保留原程序名与标签。
 片元程序独立且无用户 varying 输入时，取消和顶点读取错误均未误报单一程序，原管线重绘通过。
 P32 独立片元程序还通过显式位置 2 的跨程序 flat uvec4 传递。双 CU 顶点故障后原管线重绘，
