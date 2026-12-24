@@ -789,7 +789,7 @@ PATCH_FETCHES = {'vs': 0, 'tcs': 1, 'tes': 2, 'gs': 3}
 SELECTOR_STAGES = {'tcs': 4, 'tes': 5, 'gs': 3}
 
 
-def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
+def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None, capacity=None):
     """Public-entrypoint GS draw replay through the joint exchange.
 
     The producer uses the default ES 3.1 or opt-in ES 3.2 context. Its modelled
@@ -825,6 +825,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             'invalid GLES geometry fault mode')
     require(uniforms is None or (es32 and fault is None and uniforms in ('index', 'range', 'box')),
             'invalid indexed UBO replay')
+    require(capacity is None or (es32 and fault is None and uniforms is None and capacity in ('distinct', 'shared')),
+            'invalid joint capacity replay')
     selector_stage = SELECTOR_STAGES.get(fault)
     ubo_fault = fault == 'ubo' or selector_stage is not None
     ranged = uniforms == 'range' or ubo_fault
@@ -841,7 +843,7 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
     robust = recovery or uniforms is not None or fault == 'scheduler'
     generation = strict_json(regular(qualification.parent / 'generation.json'))
     bounds = generation.get('resource_bounds', False)
-    require(not robust or bounds is True, 'robust geometry requires combined bounds')
+    require(not (robust or capacity) or bounds is True, 'selected geometry replay requires combined bounds')
     owner_profile = SAMPLE_JOINT_RESOURCE_PROFILE if bounds else SAMPLE_JOINT_GEOMETRY_PROFILE
     selected, identities, advanced_blend, sample_transport = verilator_qualification(
         qualification.parent, joint_rtl, ordered_dither=bounds, fragment_buffers=bounds, resource_bounds=bounds)
@@ -921,8 +923,11 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     identities[path] = joint_digest(path)
                 code = [path.read_bytes() for path in code_paths]
                 description = strict_json(layout)
-                allocation = description.pop('vertexAllocation', None) if robust or cancel else None
-                require(not (robust or cancel) or allocation is not None, 'missing original vertex allocation')
+                blocks = description.pop('uniformBlocks', None) if capacity else None
+                textures = description.pop('textureAllocations', None) if capacity else None
+                check_vertex = robust or cancel or capacity is not None
+                allocation = description.pop('vertexAllocation', None) if check_vertex else None
+                require(not check_vertex or allocation is not None, 'missing original vertex allocation')
                 uniform_source = description.pop('uniformAllocation', None) if ranged or fragment_ubo else None
                 require(not (ranged or fragment_ubo) or uniform_source is not None, 'missing original ranged uniform allocation')
                 inject = recovery and index == 0
@@ -938,7 +943,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     satp = regs[0x14c]
                     selector = 1 if ranged or uniforms == 'box' else 1 - index if uniforms else None
                     vertex, target = public_patch(initial, regs, context, row, code, writable, allocation,
-                                                 bounded=robust, selector=selector, uniform_source=uniform_source,
+                                                 bounded=robust, capacity=capacity, blocks=blocks, textures=textures,
+                                                 selector=selector, uniform_source=uniform_source,
                                                  full_range=ubo_fault, selector_stage=selector_stage,
                                                  fetch_stage=4 if fragment_fetch else fetch_stage, fragment_ubo=fragment_ubo)
                     fault_line = (vertex if fault == 'vertex' and fetch_stage is None else target) if inject else 0
@@ -1002,7 +1008,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
                     identities[result] = joint_digest(result)
                     with SparseMemory(result) as after:
                         verify_public_patch_images(initial, after, row, writable,
-                                                   rendered=uniforms is not None or bool(index),
+                                                   rendered=uniforms is not None or bool(index) or capacity is not None,
+                                                   capacity=capacity,
                                                    fragment_ubo=fragment_ubo, shifted=(uniforms in ('index', 'range') or ubo_fault) and index == 1,
                                                    previous=prior)
                     check_inputs(identities)
@@ -1026,7 +1033,8 @@ def run_public_geometry_live(args, es32=False, fault=None, *, uniforms=None):
             'scheduler': 'OpenGL ES 3.2 delivered the innocent reset before the guilty scheduler timeout.',
             'watchdog': 'OpenGL ES 3.2 delivered one guilty and one innocent reset after the timeout.',
             'admin': 'OpenGL ES 3.2 delivered the administrative reset once to each context.',
-            None: ('GLES 3.2 joint uniform range and redraw passed.' if ranged else
+            None: ('GLES 3.2 joint capacity draw completed with device readback.' if capacity else
+                   'GLES 3.2 joint uniform range and redraw passed.' if ranged else
                    'GLES 3.2 primitive bounding box and redraw passed.' if uniforms == 'box' else
                    'GLES 3.2 joint uniform selection and redraw passed.' if uniforms else
                    f'OpenGL ES 3.{2 if es32 else 1} geometry draw completed with device readback.'),
@@ -1871,6 +1879,12 @@ def main(argv=None):
     mode.add_argument('--public-gles32-scheduler-timeout-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 scheduler timeout draw',
                       help='time out a robust GLES 3.2 scheduler job and check independent reset causes')
+    mode.add_argument('--public-gles32-joint-capacity-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 joint capacity draw',
+                      help='verify five public graphics stages with 60 distinct full-size blocks and 80 textures')
+    mode.add_argument('--public-gles32-joint-shared-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 joint shared draw',
+                      help='verify a full-size block shared by all five stages alongside 55 others and 80 textures')
     mode.add_argument('--public-gles32-bounding-box-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 bounding box draw',
                       help='check identical patch results with default and reduced primitive bounding boxes')
@@ -2119,6 +2133,11 @@ def main(argv=None):
         if args.public_gles_textures == '3.2 scheduler timeout draw':
             run_public_geometry_live(args, es32=True, fault='scheduler')
             print('Robust GLES 3.2 scheduler timeout, idle peer then issuer reset delivery and cleanup: PASS')
+            return
+        if args.public_gles_textures in ('3.2 joint capacity draw', '3.2 joint shared draw'):
+            layout = 'shared' if args.public_gles_textures == '3.2 joint shared draw' else 'distinct'
+            run_public_geometry_live(args, es32=True, capacity=layout)
+            print(f'GLES 3.2 five-stage {layout} blocks, sampler arrays, multisample targets and cleanup: PASS')
             return
         if args.public_gles_textures == '3.2 bounding box draw':
             run_public_geometry_live(args, es32=True, uniforms='box')

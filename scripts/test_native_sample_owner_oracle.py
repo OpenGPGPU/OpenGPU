@@ -234,6 +234,37 @@ class PublicPatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'permissions'):
             check()
 
+    def test_capacity_matches_each_stage_and_rejects_a_wrong_shared_block_or_sample(self):
+        bases = [4096 * i for i in range(1, 5)]
+        cleared = b''.join(expected_image(i, pixel_mask=True, ordinary=True, rendered=False) for i in range(4))
+        output = bytearray(cleared)
+        ranges = [(base, base + 4096, 0) for base in bases]
+        writable = [(base, base + 1024) for base in bases]
+        before, after = Mock(ranges=ranges), Mock(ranges=ranges)
+        before.read.side_effect = lambda start, size: cleared[start-4096:start-4096+size]
+        after.read.side_effect = lambda start, size: output[start-4096:start-4096+size]
+        row = dict(images=[dict(allocation=base, allocationBytes=4096, imageOffset=0, imageBytes=1024)
+                           for base in bases])
+
+        row.update(row['images'][0])
+
+        def verify(layout):
+            verify_public_patch_images(before, after, row, writable, rendered=True, capacity=layout)
+
+        for layout, stages in (('distinct', (714, 1115, 1516, 1917, 2318)), ('shared', (714, 1103, 1492, 1881, 2270))):
+            for index, color in enumerate((stages[:4], (stages[4], *stages[:3]), stages[1:], (stages[4],) * 4)):
+                for pixel in (5, 6, 9, 10):
+                    start = index * 4096 + 64 * pixel
+                    output[start:start + 64] = struct.pack('<4I', *color) * 4
+            verify(layout)
+            with self.assertRaisesRegex(ValueError, 'wrong public patch'):
+                verify('shared' if layout == 'distinct' else 'distinct')
+            for offset in (0, 5 * 64, 4096 + 6 * 64, 8192 + 9 * 64 + 11, 12288 + 10 * 64 + 63, 16383):
+                output[offset] ^= 1
+                with self.subTest(offset=offset, layout=layout), self.assertRaises(ValueError):
+                    verify(layout)
+                output[offset] ^= 1
+
     def test_retry_requires_new_pass_and_all_four_multisample_targets(self):
         bases = [4096 * i for i in range(1, 5)]
         cleared = b''.join(expected_image(i, pixel_mask=True, ordinary=True, rendered=False) for i in range(4))
@@ -932,6 +963,11 @@ class SampleControllerGuardTests(unittest.TestCase):
             controller.main([*args, '--public-gles32-bounding-box-draw'])
             run.assert_called_once()
             self.assertEqual(run.call_args.kwargs, dict(es32=True, uniforms='box'))
+        for mode, layout in (('capacity', 'distinct'), ('shared', 'shared')):
+            with self.subTest(mode=mode), patch.object(controller, 'run_public_geometry_live') as run, redirect_stdout(StringIO()):
+                controller.main([*args, f'--public-gles32-joint-{mode}-draw'])
+                run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs, dict(es32=True, capacity=layout))
 
     def test_patch_entry_hold_requires_a_reset_path(self):
         args = ['--executor', 'executor', '--executor-qualification', 'executor.json',

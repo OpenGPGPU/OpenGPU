@@ -2188,7 +2188,7 @@ static struct pipe_context *public_geometry_pipe;
 static enum joint_continuation_mode public_geometry_mode;
 static enum { JOINT_NO_UNIFORMS, JOINT_INDEX, JOINT_RANGE, JOINT_BOUNDING_BOX } public_geometry_uniforms;
 static unsigned public_geometry_reset_queries;
-static bool public_geometry_capacity;
+static enum { NO_CAPACITY_DRAW, DISTINCT_BLOCKS, SHARED_BLOCK } public_geometry_capacity;
 static bool public_geometry_shared_peer, public_geometry_threaded;
 static const struct util_queue_monitoring *geometry_worker;
 static bool patch_array, patch_matrix, patch_implicit, patch_matrix_array, patch_struct, patch_mixed;
@@ -2513,6 +2513,60 @@ static uint64_t public_patch_uniform_source(const struct drm_opengpu_submit_tess
     return physical;
 }
 
+/* GL names do not survive the state tracker. Preserve the original GEM
+ * identities in stage/slot order for the independent Sv32 check. */
+static void public_capacity_inputs(const struct drm_opengpu_submit_tessellation_joint_geometry *request,
+                                   unsigned blocks[60], uint64_t texels[80])
+{
+    const struct drm_opengpu_submit_tessellation_joint *joint = &request->joint;
+    assert(joint->version == OPENGPU_TESS_JOINT_GEOMETRY_TEXTURE_VERSION &&
+           joint->draw_count == 1 && joint->range_count == 1 && joint->state_count == 1);
+    const struct drm_opengpu_native_draw_plan *draw = (const void *)(uintptr_t)joint->draw_plans;
+    const struct opengpu_protected_tessellation_joint_plan *plan = (const void *)(uintptr_t)joint->plans;
+    const struct opengpu_joint_geometry_plan *gs = (const void *)(uintptr_t)request->geometry_plans;
+    const struct opengpu_protected_tessellation_state_plan *fs = (const void *)(uintptr_t)joint->state_plans;
+    const struct drm_opengpu_native_uniform_stage *uniforms[] = {
+        &draw->vertex_uniforms, &plan->control_uniforms, &plan->evaluation_uniforms,
+        &gs->uniforms, &fs->fragment_uniforms
+    };
+    const unsigned handle = uniforms[0]->blocks[0].handle;
+    for (unsigned stage = 0; stage < ARRAY_SIZE(uniforms); ++stage) {
+        const struct drm_opengpu_native_uniform_stage *u = uniforms[stage];
+        assert(u->active_mask == 0xfff && u->defaults.handle && u->defaults.bytes == 4096);
+        /* Mesa assigns stage-local slots in linker order. Compare the
+         * binding set here, then follow that order through the GUR table. */
+        unsigned seen = 0;
+        for (unsigned slot = 0; slot < GL_BLOCKS_PER_STAGE; ++slot) {
+            const struct drm_opengpu_compute_uniform_view *view = &u->blocks[slot];
+            assert(handle && view->handle == handle && view->offset % UBO_BYTES == 0 &&
+                   view->offset < 60 * UBO_BYTES && view->bytes == UBO_BYTES);
+            const unsigned id = view->offset / UBO_BYTES, index = id % GL_BLOCKS_PER_STAGE;
+            const unsigned owner = public_geometry_capacity == SHARED_BLOCK && !index ? 0 : stage;
+            assert(id / GL_BLOCKS_PER_STAGE == owner && !(seen & (1u << index)));
+            seen |= 1u << index;
+            blocks[stage * GL_BLOCKS_PER_STAGE + slot] = id;
+        }
+    }
+    const struct drm_opengpu_joint_texture_bindings *list = (const void *)(uintptr_t)(
+        request->feedback_id | ((uint64_t)request->feedback_flags << 32));
+    assert(list && list->count == 80 && !list->version);
+    const struct drm_opengpu_joint_texture_binding *entries = (const void *)(uintptr_t)list->bindings;
+    const unsigned stages[] = {0, 4, 5, 3, 1};
+    for (unsigned i = 0; i < list->count; ++i) {
+        const struct drm_opengpu_joint_texture_binding *entry = &entries[i];
+        unsigned stage = 0;
+        while (stage < ARRAY_SIZE(stages) && stages[stage] != entry->stage)
+            ++stage;
+        assert(stage < ARRAY_SIZE(stages) && entry->unit < 16 && entry->view.width == 1 &&
+               entry->view.height == 1 && entry->view.format == OPENGPU_TEXTURE_FORMAT_RGBA8 &&
+               entry->view.level_count == 1 && entry->texels.bytes == 4 && !entry->texels.offset);
+        const unsigned index = 16 * stage + entry->unit;
+        uint64_t size;
+        assert(!texels[index] && !native_kernel_original_physical(session, entry->texels.handle,
+               &texels[index], &size) && size == 4096 && texels[index]);
+    }
+}
+
 static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
 {
     if (public_geometry_mode != JOINT_CONTINUE_NORMAL && ioctl == DRM_IOCTL_OPENGPU_CONTEXT_RESET) {
@@ -2548,6 +2602,10 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         assert(!native_kernel_original_physical(session, view->handle, &uniform_source, &bytes) &&
                uniform_source && bytes == 4096);
     }
+    unsigned blocks[60];
+    uint64_t texels[80] = {0};
+    if (public_geometry_capacity)
+        public_capacity_inputs(request, blocks, texels);
     if (sample_live_directory) {
         char path[4096];
         const int path_length = snprintf(path, sizeof(path), "%s/%s-inputs.json",
@@ -2558,6 +2616,15 @@ static int submit_public_es31_geometry_draw(unsigned long ioctl, void *argument)
         const struct opengpu_native_frame_resource *resources =
             (const void *)(uintptr_t)request->joint.resources;
         fputc('{', layout);
+        if (public_geometry_capacity) {
+            fputs("\"uniformBlocks\":[", layout);
+            for (unsigned i = 0; i < ARRAY_SIZE(blocks); ++i)
+                fprintf(layout, "%s%u", i ? "," : "", blocks[i]);
+            fputs("],\"textureAllocations\":[", layout);
+            for (unsigned i = 0; i < ARRAY_SIZE(texels); ++i)
+                fprintf(layout, "%s%llu", i ? "," : "", (unsigned long long)texels[i]);
+            fputs("],", layout);
+        }
         if (uniform_source)
             fprintf(layout, "\"uniformAllocation\":%llu,", (unsigned long long)uniform_source);
         if (bounded || public_geometry_capacity || public_geometry_mode != JOINT_CONTINUE_NORMAL) {
@@ -4019,8 +4086,8 @@ static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test, bo
 {
     static const char *inputs[] = {
         "layout(location=0) in vec4 a0; out highp uint vs;",
-        "layout(vertices=3) out; in highp uint vs[]; out highp uvec2 tc[];",
-        "layout(triangles) in; in highp uvec2 tc[]; out highp uvec3 te;",
+        "layout(vertices=3) out; in highp uint vs[]; patch out highp uvec2 tc;",
+        "layout(triangles) in; patch in highp uvec2 tc; out highp uvec3 te;",
         "layout(triangles) in; layout(triangle_strip,max_vertices=3) out;"
         "in highp uvec3 te[]; flat out highp uvec4 gs;",
         "flat in highp uvec4 gs; layout(location=0) out highp uvec4 c0;"
@@ -4031,10 +4098,11 @@ static GLuint compile_capacity_stage(unsigned stage, enum capacity_case test, bo
         "gl_Position=a0; vs=value;",
         "vec4 p=gl_in[0].gl_Position; if(gl_InvocationID==1)p=gl_in[1].gl_Position;"
         "if(gl_InvocationID==2)p=gl_in[2].gl_Position;"
-        "gl_out[gl_InvocationID].gl_Position=p; tc[gl_InvocationID]=uvec2(vs[0],value);"
-        "gl_TessLevelOuter[gl_InvocationID]=1.0; if(gl_InvocationID==0)gl_TessLevelInner[0]=1.0; barrier();",
+        "gl_out[gl_InvocationID].gl_Position=p;"
+        "if(gl_InvocationID==0){tc=uvec2(vs[0],value);gl_TessLevelInner[0]=1.0;"
+        "gl_TessLevelOuter[0]=1.0;gl_TessLevelOuter[1]=1.0;gl_TessLevelOuter[2]=1.0;} barrier();",
         "gl_Position=gl_in[0].gl_Position*gl_TessCoord.x+gl_in[1].gl_Position*gl_TessCoord.y+"
-        "gl_in[2].gl_Position*gl_TessCoord.z; te=uvec3(tc[1],value);",
+        "gl_in[2].gl_Position*gl_TessCoord.z; te=uvec3(tc,value);",
         "uvec4 payload=uvec4(te[2],value);"
         "gl_Position=gl_in[0].gl_Position; gs=payload; EmitVertex();"
         "gl_Position=gl_in[1].gl_Position; gs=payload; EmitVertex();"
@@ -4212,7 +4280,7 @@ static int public_es32_joint_capacity(const char *graphics_profile, const char *
                                       const char *directory, bool shared)
 {
     assert(!getenv("OPENGPU_ES32_VERSION"));
-    public_geometry_capacity = true;
+    public_geometry_capacity = shared ? SHARED_BLOCK : DISTINCT_BLOCKS;
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
     struct st_manager manager;
@@ -4224,6 +4292,7 @@ static int public_es32_joint_capacity(const char *graphics_profile, const char *
         native_sync_wait = wait_public_geometry;
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 2);
+    assert(!getenv("OPENGPU_ES32_VERSION"));
     gl_require_integer(GL_MAX_UNIFORM_BUFFER_BINDINGS, 72);
     gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 112);
     gl_require_integer(GL_MAX_UNIFORM_BLOCK_SIZE, UBO_BYTES);
