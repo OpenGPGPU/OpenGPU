@@ -227,16 +227,51 @@ buses, SS column 0 missed the +550 ps discharge limit (409.6 mV versus
 +975 ps precharge check. The new layout advances wordline activation
 and capture and moves two PMOS fingers from precharge to sense.
 
+All 863 checks passed per operating point with the macro bus loads.
+Runs with the optional read-stack guess reported a singular matrix
+during DC startup at SS column 63 and FF column 0. Those runs were
+rejected. Both passed without the guess, using the same devices,
+loads, stimulus and pass limits. The other four runs used the guess.
+
 Times below start at the rising clock edge. Output time is the latest
 first crossing of 80% on a rise or 20% on a fall. The two margins are
 the minimum intervals from wordline deassertion and read latch closure
 to release of the associated bitlines.
+
+| Corner | Column | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) |
+|---|---:|---:|---:|---:|---:|
+| TT | 0 | 267.3 | 605.3 | 73.7 | 110.2 |
+| TT | 63 | 276.8 | 605.3 | 73.0 | 97.1 |
+| SS | 0 | 379.9 | 659.0 | 104.1 | 153.9 |
+| SS | 63 | 389.2 | 659.0 | 100.7 | 140.3 |
+| FF | 0 | 208.8 | 576.3 | 57.5 | 86.5 |
+| FF | 63 | 217.3 | 576.3 | 57.7 | 73.8 |
+
+Across both SS columns, the discharged read bitline reached at most
+59.8 mV and the high sense output at least 604.4 mV at +550 ps.
+Capture reached at least 554.6 mV at +600 ps. The precharged bitline
+reached at least 620.6 mV at +975 ps. The wordline fall window has
+little margin. The earliest FF fall at +654.6 ps clears the lower
+limit by 4.6 ps. The latest SS fall at +807.6 ps clears the upper
+limit by 7.4 ps.
 
 Energy is rail voltage times integrated current for 1 ns starting
 50 ps before each edge. The column rail supplies 256 cells, their bitline
 circuits and the output latch. The control rail includes the pulse generator,
 row logic and one data register. Peak energy covers the seven concurrent
 operations. The second idle cycle holds all input signals except CLK steady.
+
+| Corner | Column | Peak column (fJ) | Peak controls (fJ) | Second idle controls (fJ) |
+|---|---:|---:|---:|---:|
+| TT | 0 | 8.184 | 458.659 | 64.570 |
+| TT | 63 | 8.228 | 458.662 | 64.570 |
+| SS | 0 | 5.726 | 354.190 | 54.409 |
+| SS | 63 | 5.952 | 354.176 | 54.409 |
+| FF | 0 | 10.619 | 602.439 | 79.707 |
+| FF | 63 | 10.781 | 602.437 | 79.707 |
+
+At TT column 0 the latest output moved from +622.2 to +605.3 ps and
+the peak control energy increased by 0.40% from 456.814 fJ.
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
