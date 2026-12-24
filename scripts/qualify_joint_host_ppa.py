@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import tempfile
 
 from compute_owner_protocol import strict_json
 from prepare_joint_geometry_verilator import SRAM, sram_models
@@ -15,7 +16,7 @@ from qualify_native_joint_geometry_live import (
 from qualify_native_owner_ppa import ROOT, retire_gate, tool_inputs
 import qualify_ppa as ppa
 from report_ppa_sram_inventory import inventory
-from verify_yosys_checkpoint import sha, verify_image
+from verify_yosys_checkpoint import check_inputs, sha, verify_image, verify_macro_collateral, verify_sources
 
 
 # The installed Yosys includes the two physical-flow fixes from the source
@@ -57,7 +58,7 @@ def host_inputs(dut):
 def check_constraints(sdc, period):
     """Check the actual expanded constraints saved alongside the linked ODB."""
     clocks = {}
-    delays = set()
+    ports = {}
     for line in sdc.splitlines():
         line = line.strip()
         if not line or line.startswith('#') or line == 'current_design ' + TOP:
@@ -69,11 +70,13 @@ def check_constraints(sdc, period):
             clocks[name] = port.strip()
             continue
         delay = re.fullmatch(r'set_(input|output)_delay ([\d.]+) -clock \[get_clocks \{vclk_core_clock\}\]'
-                             r' -add_delay \[get_ports \{[^}]+\}\]', line)
+                             r' -add_delay \[get_ports \{([^}]+)\}\]', line)
         require(delay and float(delay[2]) == period / 4, 'Unexpected I/O constraint or exception: ' + line)
-        delays.add(delay[1])
+        require(delay[3] not in ports and delay[3] != CLOCK, 'Duplicate delay or delay on clock port')
+        ports[delay[3]] = delay[1]
     require(clocks == {'core_clock': '[get_ports {' + CLOCK + '}]', 'vclk_core_clock': ''} and
-            delays == {'input', 'output'}, 'Missing host clock or I/O delays')
+            set(ports.values()) == {'input', 'output'}, 'Missing host clock or I/O delays')
+    return ports
 
 
 def timing_summary(report, stats, period):
@@ -83,7 +86,8 @@ def timing_summary(report, stats, period):
     slacks = {}
     for group, body in zip(groups[1::2], groups[2::2], strict=True):
         checks = ppa.synthesis_setup_gate(body)
-        require(checks['passed'], 'Setup failed for ' + group)
+        require(re.findall(r'(?m)^Path Type:\s*(\S+)', body) == ['max'] and
+                checks['passed'] and checks['reported_path_groups'] == 1, 'Setup failed for ' + group)
         slacks[group] = min(slacks.get(group, math.inf), *checks['reported_setup_slacks_ps'])
     areas = re.findall(r"(?m)^\s*Chip area for top module '\\"
                        + TOP + r"':\s*(\S+)\s*$", stats)
@@ -95,26 +99,32 @@ def timing_summary(report, stats, period):
                 fps_qualified=False)
 
 
-def checked_result(output, inputs, period):
+def checked_manifest(output, inputs):
     manifest = strict_json(output / 'manifest.json')
-    gate = strict_json(output / 'qualification.json')
     profile = manifest['hierarchy_profile']
-    require(profile['base_image_id'] == IMAGE and
-            verify_image(profile) == manifest['tool_image_id'] == gate['constraint_coverage']['image'],
+    require(profile['base_image_id'] == IMAGE and verify_image(profile) == manifest['tool_image_id'],
             'Wrong physical tool image')
     require(manifest['emitted_sha256'] == inputs['emitted'] and
             manifest['inputs']['rtl_files'] == inputs['rtl_files'] and
             manifest['excluded_simulation_models'] == [MODELS] and manifest['expected_sram_macros'] == MACROS,
             'Synthesis inputs differ from the qualified joint host')
+    return manifest
+
+
+def checked_result(output, inputs, period):
+    manifest = checked_manifest(output, inputs)
+    gate = strict_json(output / 'qualification.json')
     coverage = gate['constraint_coverage']
-    require(gate['passed'] is True and gate['mapping']['passed'] is True and coverage['passed'] is True and
+    require(coverage['image'] == manifest['tool_image_id'] and gate['passed'] is True and
+            gate['mapping']['passed'] is True and coverage['passed'] is True and
             coverage['sram_macros']['passed'] is True and coverage['sram_macros']['actual'] == MACROS,
             'Incomplete whole-host mapping, constraints or physical SRAM retention')
     work = output / 'flow/orfs-work'
     sdc = work / 'results/base/1_synth.sdc'
     sta = output / 'flow/synthesis_sta.log'
-    require(sha(sdc) == coverage['input_sha256']['sdc'] and sha(sta) == gate['report_sha256'],
-            'Saved constraints or timing report changed')
+    require(sha(sdc) == coverage['input_sha256']['sdc'] and sha(sta) == gate['report_sha256'] and
+            sha(sdc.with_suffix('.odb')) == coverage['input_sha256']['odb'],
+            'Saved database, constraints or timing report changed')
     check_constraints(sdc.read_text(), period)
     return timing_summary(sta.read_text(), (work / 'reports/base/synth_stat.txt').read_text(), period)
 

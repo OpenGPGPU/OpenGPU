@@ -38,6 +38,7 @@ def test_budget_uses_passing_period_even_with_core_headroom():
     SDC.replace('aclk', 'other_clock'), SDC.replace('1200', '1000', 1),
     SDC.replace('300.0', '250.0'), SDC.replace('vclk_core_clock', 'core_clock'),
     SDC.split('set_output_delay')[0], SDC + 'set_false_path -from [all_inputs]\n',
+    SDC + SDC.splitlines()[-1], SDC.replace('{valid}', '{io_s_axi_aclk}'),
 ])
 def test_wrong_sdc_is_rejected(sdc):
     with pytest.raises(RuntimeError):
@@ -47,6 +48,7 @@ def test_wrong_sdc_is_rejected(sdc):
 @pytest.mark.parametrize('report,stats', [
     (REPORT.replace('0.001 slack (MET)', '-0.001 slack (VIOLATED)'), STATS),
     (REPORT.split('Path Group: vclk')[0], STATS), (REPORT.rsplit('\n', 2)[0], STATS),
+    (REPORT.replace('Type: max', 'Type: min'), STATS),
     (REPORT, STATS.replace('GpuHostSystemAxi', 'Other')), (REPORT, STATS + STATS),
     (REPORT, STATS.replace('1234.56', 'nan')), (REPORT, STATS + 'Area for cell type unknown is unknown!\n'),
 ])
@@ -104,7 +106,7 @@ def test_frozen_macros_cannot_start_the_joint_flow(model, monkeypatch):
     assert not output.exists()
 
 
-@pytest.mark.parametrize('change', ['none', 'driver', 'behavioral', 'tool', 'image', 'macro', 'rtl', 'stale'])
+@pytest.mark.parametrize('change', ['none', 'driver', 'behavioral', 'tool', 'image', 'macro', 'rtl', 'stale', 'odb'])
 def test_pinned_flow_and_changed_inputs(model, change, monkeypatch):
     dut, output = model
     monkeypatch.setenv('CHIPAGENT_OPENROAD_IMAGE', 'previous')
@@ -129,7 +131,7 @@ def test_pinned_flow_and_changed_inputs(model, change, monkeypatch):
                         emitted_sha256=inputs['emitted'], excluded_simulation_models=[joint.MODELS],
                         inputs=dict(rtl_files=[] if change == 'rtl' else inputs['rtl_files']))
         (output / 'manifest.json').write_text(json.dumps(manifest))
-        coverage = dict(passed=True, image='image', input_sha256=dict(sdc='fixture'),
+        coverage = dict(passed=True, image='image', input_sha256=dict(sdc='fixture', odb='old' if change == 'odb' else 'fixture'),
                         sram_macros=dict(passed=True, actual={} if change == 'macro' else joint.MACROS))
         gate.write_text(json.dumps(dict(passed=True, mapping=dict(passed=True), constraint_coverage=coverage,
                                         report_sha256='old' if change == 'stale' else 'fixture')))
