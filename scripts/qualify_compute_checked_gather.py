@@ -139,6 +139,10 @@ GLES_RENDERED_DEPTH = {
     f'--gles31-rendered-d{bits}-{comparison}': (bits, comparison)
     for bits in (16, 24) for comparison in ('lequal', 'gequal')
 }
+GLES32_EXTENSION_DRAWS = {
+    '--gles32-indexed-blend-draw': 'mixed EXT, OES and core indexed blend commands on four targets',
+    '--gles32-android-gather-draw': 'ESSL 3.10 gather offsets enabled by the Android extension pack',
+}
 GLES_RESOURCE_DRAWS = {
     '--gles31-bounded-textures': 'bounded RGB32F vertex and fragment buffer fetches',
     '--gles32-robust-fragment-buffers': 'a robust fragment store at the end of a short SSBO view',
@@ -155,6 +159,7 @@ GLES_RESOURCE_DRAWS = {
     '--gles31-combined-outputs': 'four fragment images, four SSBOs and four integer colors in one draw',
     '--gles31-fragment-images': 'four fragment image units with level-one loads and stores',
     **GLES_BLEND_DRAWS,
+    **GLES32_EXTENSION_DRAWS,
     **GLES32_FRAGMENT_DRAWS,
     **{mode: f'D{bits} mip rendering followed by a linear {comparison.upper()} comparison'
        for mode, (bits, comparison) in GLES_RENDERED_DEPTH.items()},
@@ -2743,6 +2748,7 @@ def main():
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics',
             '--gles32-robust-image-signed-atomics', '--gles32-robust-image-float-exchange', '--gles32-resource-bounds', '--gles32-diagnostics',
+            *GLES32_EXTENSION_DRAWS,
             '--gles32-fragment-ubo-fault-draw', '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_PATCH_FETCHES, *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (

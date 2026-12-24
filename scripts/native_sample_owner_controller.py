@@ -1436,6 +1436,12 @@ def main(argv=None):
     mode.add_argument('--public-gles31-projective-draw', dest='public_gles_textures',
                       action='store_const', const='3.1 projective draw',
                       help='check implicit, explicit and gradient LOD after projection')
+    mode.add_argument('--public-gles32-indexed-blend-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 indexed-blend draw',
+                      help='check indexed blend state across EXT, OES and core entry points')
+    mode.add_argument('--public-gles32-android-gather-draw', dest='public_gles_textures',
+                      action='store_const', const='3.2 Android gather draw',
+                      help='check dynamic and independent gather offsets enabled by the Android extension pack')
     mode.add_argument('--public-gles32-typed-blit-draw', dest='public_gles_textures',
                       action='store_const', const='3.2 typed-blit draw',
                       help='sample three GLES 3.2 mip levels scaled from half-float framebuffers')
@@ -2052,7 +2058,8 @@ def main(argv=None):
         return
 
     if args.public_gles_textures:
-        if shared_profile and args.public_gles_textures == '3.1 bounded textures':
+        if shared_profile and args.public_gles_textures in (
+                '3.1 bounded textures', '3.2 indexed-blend draw', '3.2 Android gather draw'):
             shared_profile = SAMPLE_JOINT_RESOURCE_PROFILE
         dual_stage_msaa = args.public_gles_textures == '3.1 dual-stage-msaa draw'
         samples = 4 if dual_stage_msaa else 1
@@ -2126,6 +2133,10 @@ def main(argv=None):
                                           'the original sixteen-entry sampler array and its selector'),
             '3.1 runtime gather offsets': (verify_public_gles_runtime_gather_draw,
                                            'the original two-by-two gather view and its offsets'),
+            '3.2 Android gather draw': (verify_public_gles_runtime_gather_draw,
+                                        'the original two-by-two gather view and its offsets'),
+            '3.2 indexed-blend draw': (verify_public_gles31_four_attachments_independent_blend_draw,
+                                       'four indexed blend states and their original attachments'),
             '3.1 multisample texture fetch': (verify_public_gles31_multisample_draw,
                                               'the original read-only multisample texture'),
             '3.1 cube texture fetch': (verify_public_gles31_cube_draw,

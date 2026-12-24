@@ -1322,8 +1322,10 @@ int main(int argc, char **argv)
         return public_es31_four_attachments_blend_depth_stencil(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-blend-depth-scissor-draw"))
         return public_es31_four_attachments_blend_depth_scissor(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-four-attachments-independent-blend-draw"))
-        return public_es31_four_attachments_independent_blend(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-four-attachments-independent-blend-draw") ||
+                                    !strcmp(argv[1], "--gles32-indexed-blend-draw")))
+        return public_es_four_attachments_independent_blend(argv[2], argv[3], argc == 5 ? argv[4] : NULL,
+                                                           !strcmp(argv[1], "--gles32-indexed-blend-draw"));
     if ((argc == 4 || argc == 5) &&
         !strcmp(argv[1], "--gles31-four-attachments-independent-blend-depth-stencil-draw"))
         return public_es31_four_attachments_independent_blend_depth_stencil(argv[2], argv[3],
@@ -1457,8 +1459,10 @@ int main(int argc, char **argv)
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-robust-fragment-buffers")) {
         return public_fragment_buffers(argv[2], argv[3], argc == 5 ? argv[4] : NULL, true);
     }
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-runtime-gather"))
-        return public_es31_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-runtime-gather") ||
+                                    !strcmp(argv[1], "--gles32-android-gather-draw")))
+        return public_es_runtime_gather(argv[2], argv[3], argc == 5 ? argv[4] : NULL,
+                                        !strcmp(argv[1], "--gles32-android-gather-draw"));
     if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-compute-textures-image-atomics") ||
             !strcmp(argv[1], "--gles31-compute-textures-image-group-shared-mixed") ||
             !strcmp(argv[1], "--gles32-compute-textures-image-group-shared-mixed") ||
