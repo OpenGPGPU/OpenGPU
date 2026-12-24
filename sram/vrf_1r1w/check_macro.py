@@ -4,7 +4,17 @@ from collections import Counter
 
 from check_banks import check_gds, point
 from check_ports import verify_datapath
-from control_layout import BOUNDING_BOX, GAP, HIGH, LOW, MACRO, OFFSET, controller, place
+from control_layout import (
+    BOUNDING_BOX,
+    GAP,
+    HIGH,
+    LOW,
+    MACRO,
+    OFFSET,
+    PITCH,
+    controller,
+    place,
+)
 from extract_layout import Geometry
 from layout import (
     ACTIVE,
@@ -22,6 +32,7 @@ from layout import (
     V2,
     V3,
     V4,
+    X,
     Y,
     box,
 )
@@ -95,6 +106,9 @@ def check_pins(top, data):
         elif pin.text.endswith('!'):
             pins[pin.text, M4, LOW + 24, y] += 1
     signals = {f'{p}A[{i}]' for p in 'RW' for i in range(8)} | {'RE', 'WE', 'CLK'}
+    supplies = {
+        (name, bank, half) for name in ('vdd!', 'vctrl!', 'vss!') for bank in range(4) for half in range(2)
+    }
     (_, lo, _, hi) = BOUNDING_BOX
     for pin in top.labels:
         if pin.texttype != 251:
@@ -103,7 +117,15 @@ def check_pins(top, data):
             signals.remove(pin.text)
             y = lo + 24 if pin.text.startswith('W') else hi - 24
             pins[pin.text, M5, point(pin)[0], y] += 1
-    if signals or Counter((p.text, p.layer, *point(p)[:2]) for p in top.labels) != pins:
+        elif pin.layer == M5 and pin.text.endswith('!'):
+            x = point(pin)[0]
+            bank, local = divmod(x, PITCH)
+            key = pin.text, bank, local // (32 * X)
+            if key not in supplies or (x - LOW) % 48 != 12:
+                raise ValueError('Wrong supply stripe')
+            supplies.remove(key)
+            pins[pin.text, M5, x, 32 * Y] += 1
+    if signals or supplies or Counter((p.text, p.layer, *point(p)[:2]) for p in top.labels) != pins:
         raise ValueError('Missing, duplicated or misplaced macro pin')
     if {pin_net(p.text) for p in top.labels} != set(ports(64)):
         raise ValueError('Macro pins differ from SPICE interface')
@@ -170,7 +192,16 @@ def verify_controls(macro, data):
             continue
         wire = pin_net(label.text)
         bind(label.layer, x, y, wire)
-        if label.layer == M5:
+        if label.layer == M5 and label.text.endswith('!'):
+            # All crossings must be contacted, even when neighboring
+            # stripes would keep the rail connected after a missing via.
+            for pin in data.labels:
+                if pin.text == label.text:
+                    level = point(pin)[1]
+                    bind(M4, x, level, wire)
+                    bind(V4, x, level, wire)
+                    bind(M5, x, level, wire)
+        elif label.layer == M5:
             bind(M5, x, y + (23 if y > 0 else -23), wire)
 
     # Prevent a misplaced control or supply connection to a shared data bus.
