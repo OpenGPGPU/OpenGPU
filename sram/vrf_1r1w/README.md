@@ -39,6 +39,16 @@ inverter on the left. The right edge drives each differential pair with
 432 nm bit pitch. They expose 64 sense outputs and 128 data inputs on M2,
 with shared EVAL and WE on M3. The 128 wordlines still reach the top
 (read) and bottom (write) on M3.
+
+`--decoded` adds final row decode and drive to both edges. In each
+group of eight rows, the NAND4 gates use a common pulse and one term
+from each of three predecoded address pairs. The M4 pins `RPRE[4p+i]`
+and `WPRE[4p+i]` select value `i` of pair `p`, least significant pair
+first. RPULSE and WPULSE are independent, bank-qualified inputs. Each
+output inverter has four parallel fingers, with three fins per read
+finger and five per write finger. Both control-rail segments must be
+tied to the external control supply. Their ground connects to the
+array straps.
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
 
@@ -47,10 +57,11 @@ Redistributions of derived layouts must retain the applicable
 | 16,384 sites at 108 × 432 nm | 764.412 |
 | Four 7.236 × 27.756 µm subarray boundaries with taps | 803.370 |
 | Four 8.316 × 27.756 µm boundaries including taps and column circuits | 923.276 |
+| Four 8.316 × 36.396 µm boundaries also including final row decode and drive | 1,210.677 |
 | Two incumbent 256 × 64 LEF macros | 1,494.858 |
-| Remaining area to break even after column circuits | 571.583 |
+| Remaining area to break even after row and column circuits | 284.182 |
 
-The remaining budget must cover row decoding and drive, registers,
+The remaining budget must cover predecode, bank selection, registers,
 control, output collection, routing, spacing and any overhang beyond the
 drawn boundaries. No complete macro area is claimed.
 
@@ -59,9 +70,12 @@ On each serialized 64 × 64 GDS the checker traces the indexed pins,
 contacts. It compares transistor type, fin count, gate and unordered
 source/drain nets with `cells.sp`. It matches 32,768 cell channels and,
 with columns, 1,408 additional channels. Each precharge device uses
-four parallel fingers and each write NAND transistor uses two. The
+four parallel fingers and each write NAND transistor uses two. Final row
+decode and drive add 2,048 channels for a total of 36,224. The checker
+follows the M4 pins through the decode gates to all 128 wordlines and
+compares the connections with the first bank of the generated schematic. The
 pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
-reported zero markers across 258 categories on both versions. Its default
+reported zero markers across 258 categories on all three versions. Its default
 off-grid check is disabled. These checks leave foundry DRC, LVS and
 parasitic extraction open.
 
@@ -184,6 +198,7 @@ deck=ef77f080381cab3993428492a3dcb41044c3f518
 curl -fsSL "https://raw.githubusercontent.com/laurentc2/ASAP7_for_KLayout/$deck/drc/drc_ASAP7.lydrc" -o "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/check_tile.py" --drc "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/check_tile.py" --columns --drc "$R/ref.lydrc"
+"$R/env/bin/python" -B "$M/check_tile.py" --decoded --drc "$R/ref.lydrc"
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
