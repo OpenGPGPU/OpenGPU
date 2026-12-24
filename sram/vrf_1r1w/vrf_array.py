@@ -18,9 +18,9 @@ def ports(width):
 def phases():
     # Early and late taps lengthen the bitline window and shorten the wordline
     # pulse. The falling clock opens capture before the delayed clock closes it.
-    for i in range(1, 54):
-        prev = 'clk' if i == 1 else f't{i-1}'
-        yield f'Xt{i} {prev} t{i} vctrl vss inv f=3'
+    yield 'Xt1 re we clk clkb t1 vctrl vss phase_start'
+    for i in range(2, 54):
+        yield f'Xt{i} t{i-1} t{i} vctrl vss inv f=3'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
     # Tap 46 sets the leading edge for slow-corner read discharge.
     # Tap 32 closes the wordline before the bitline circuits release.

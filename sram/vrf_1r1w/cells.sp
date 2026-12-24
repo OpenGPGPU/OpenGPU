@@ -51,6 +51,18 @@ Nfn gated enb q vn nmos_rvt l=21n nfin=1
 Nfp gated en q vp pmos_rvt l=21n nfin=1
 .ends latch
 
+* Qualify the phase generator with a low-transparent latch. Keep input
+* flops clocked so an idle cycle can retire the previous enables.
+.subckt phase_start re we clk clkb t1 vp vn
+Npa idle re mid vp pmos_rvt l=21n nfin=4
+Npb mid we vp vp pmos_rvt l=21n nfin=4
+Nna idle re vn vn nmos_rvt l=21n nfin=2
+Nnb idle we vn vn nmos_rvt l=21n nfin=2
+Xany idle request vp vn inv
+Xarm request clkb clk active vp vn latch
+Xstart clk active t1 vp vn nand2 f=4
+.ends phase_start
+
 .subckt posedge d clk clkb q vp vn
 Xm d clkb clk m vp vn latch
 Xs m clk clkb q vp vn latch
