@@ -103,6 +103,8 @@ GLES_BLEND_DRAWS = {
     '--gles31-shared-edge-clip-cw-draw': 'clockwise clipped triangles sharing an edge at small W',
 }
 GLES32_UNIFORM_DRAWS = {
+    '--gles32-joint-capacity-draw': 'draw with 60 full blocks and 80 textures across five public graphics stages',
+    '--gles32-joint-shared-draw': 'share a full block across five public stages with 80 textures',
     '--gles32-bounding-box-draw': 'compare identical five-stage draws before and after shrinking the primitive bounding box',
     '--gles32-joint-uniforms': 'change a runtime uniform index across two public TCS, TES and GS draws',
     '--gles32-joint-uniform-range': 'expand one short UBO across public TCS, TES and GS without changing the index',
@@ -2665,7 +2667,7 @@ def main():
     for mode in GLES32_UNIFORM_DRAWS:
         cases.add_argument('--public-' + mode[2:] + '-preflight', dest='gles_preflight',
                            action='store_const', const=mode,
-                           help='submit the first GLES 3.2 patch with three dynamically indexed UBO reads')
+                           help='submit the first GLES 3.2 patch for this joint uniform layout')
     for mode, help_text in GLES32_JOINT_DRAWS.items():
         cases.add_argument('--public-' + mode[2:], dest='gles_resource_draw',
                            action='store_const', const=mode, help=help_text)
