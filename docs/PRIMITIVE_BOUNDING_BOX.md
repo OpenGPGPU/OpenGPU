@@ -1,9 +1,10 @@
 # Primitive bounding box state and conservative culling
 
-Status: standalone integrated component with directed tests on local main. It
-implements the `EXT_primitive_bounding_box`/GLES 3.2 state and a conservative
-clip-space cull hint. It is not wired into the geometry or raster command path
-and does not claim full §13.2 semantics.
+Mesa maintains the public GLES state. The
+[public draw check](#public-gles-bounding-box) covers the implementation
+that retains fragments outside the hint. Separate RTL components implement
+optional culling and projection. The following input validation rules
+apply to those components.
 
 ## Contract
 
@@ -62,9 +63,34 @@ box, a count outside 1..8, or valid bits above the count reject the request.
 200 random finite sets with infinities plus NaN/empty/malformed cases cover the
 union (`BOUNDING_BOX_UNION`).
 
-## Remaining work
+## Public GLES bounding box
 
-True clipping of the sixteen-vertex volume against `w>0` (edge intersections
-beyond the conservative full-viewport fallback), tessellation control
-`gl_BoundingBox` write linkage, component-limit accounting, command/API
-exposure and product qualification remain open.
+The public path stores the hint in Mesa. It leaves raster coverage to the
+ordinary clip, viewport and scissor rules. The standalone cull and
+projection units above are separate from this path. The
+[ES 3.2 rules in §13.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf)
+permit retaining fragments outside the hint.
+
+A robust GLES 3.2 context read the default eight floats with guard words
+on either side. `glPrimitiveBoundingBoxEXT` replaced them with
+`(-4,-3,-2,0.5)` to `(3,4,5,1.5)`. The core command restored the default
+for the first draw. The OES command set `(0.75,0.75,0,1)` to `(1,1,0.25,1)`
+for the second draw. Each update was queried before drawing.
+
+Both draws used the same five-stage program, vertices, UBO and selector
+on the two-CU GSS7/GJP6 model. The smaller box misses the central
+scissor. Each of the four fresh 4×4 RGBA32UI attachments retained the
+same 16 red samples in its central 2×2 region. The device check compared
+all 4096 bytes of each allocation, including untouched samples and padding,
+and verified distinct fences, retirement and cleanup.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" \
+  --timeout 3600 --public-gles32-bounding-box-draw
+```
+
+[TCS writes and reads](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tcs-primitive-bounding-box)
+and [linker accounting](MOBILE_GPU_RESOURCE_LIMITS.md#public-tessellation-and-geometry-output-limits)
+are tested separately. All eight built-in components count toward the
+120-component patch budget. Tighter clipping around nonpositive W and
+product qualification remain outside this result.

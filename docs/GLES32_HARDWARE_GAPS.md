@@ -29,7 +29,7 @@ rows also need software contracts; they do not all require dedicated hardware.
 | E32-04f | Precise arithmetic and explicit FMA | Partial | The [public fragment draw](FRAGMENT_FUSED_MULTIPLY_ADD.md#public-gles-32-signed-cancellation) checks signed FP32 cancellation through ESSL 3.20 and API readback. The [linked VS and FS draw](FRAGMENT_FUSED_MULTIPLY_ADD.md#linked-vertex-and-fragment-precision) checks propagation from precise consumers to the original products. [Five linked stages](FRAGMENT_FUSED_MULTIPLY_ADD.md#linked-five-stage-precision) preserve fused and separate rounding in all three tessellation domains. General invariance remains open. |
 | E32-04g | Gather with runtime and independent offsets | Partial | The mip-level sampler returns one component from each of the four 2x2 footprint taps, each with its own runtime texel offset, at the base level with texture swizzle and repeat, clamp, mirrored-repeat or clamp-to-border wrapping, in the three GLSL ES forms (`textureGather`, `textureGatherOffset` with one shared offset and `textureGatherOffsets` with one footprint per component); 5864 directed queries cover 2D, array, cube and cube-array targets, RGBA8/SNORM/integer formats, all four components in GLSL ES component order, interior and edge offsets, clamp-to-border taps with independent offsets that return the configured border color, depth-comparison gathers over all five depth formats with eight compare functions and independent offsets, and cube/cube-array gathers with seamless edge remap and per-tap shadow comparisons. Shader/ISA encoding uses texture function 28 with scalar/vector forms and all three gather modes, and the driver validator admits it with captured parameter tuples ([details](TEXTURE_GATHER_ISA.md)); 3D gather is not a GLES 3.2 form. The combined GLES 3.1 profile now exposes `GL_EXT_gpu_shader5` and the public `--gles31-runtime-gather` preflight submits a non-constant `textureGatherOffset` plus four independent `textureGatherOffsets`; the public live replay passes with exact pixels, API readback, retirement and cleanup. |
 | E32-04h | ASTC LDR decoding | Partial | [`TextureImageFormat`](../src/main/scala/opengpu/graphics/texture/TextureImageFormat.scala) now enumerates all 28 ASTC LDR IDs (14 footprints, linear and sRGB) as 16-byte blocked storage with generated footprint metadata; GTF1 reports 93 formats. Level views carry the non-4x4 footprints; typed fetch and normalized nearest/linear sampling admit ASTC and decode each tap through the general decoder (4x4, 4x4 sRGB and 12x12 void blocks directed). GXL level records now carry block width/height (words 28/29) and the address unit computes row/column counts and in-block coordinates for all 14 footprints, including invalid-footprint rejection. A weight-grid owner decodes the trit/quint/bit integer sequence for all twelve quantization methods and unquantizes to 0..64 (252 checks). A bounded block-mode front end decodes weight-grid size/range/dual-plane/quantization and rejects reserved or impossible modes (all 2048 modes checked across four footprints). A bounded ASTC LDR owner decodes void-extent constant-color blocks (UNORM16 A/B/G/R, reserved/LDR validation, opaque-magenta error color) with a directed case. Bounded owners cover all block modes, void-extent colors, weight-grid decoding/infill (252 + 6768 checks, 944 dual-plane checks), the ten LDR endpoint modes (120 checks) with dual-plane, sRGB and UNORM8 application (160 checks), partition patterns over all 1024 seeds (61,440 checks) the color-endpoint format selection (500 random blocks, dual-plane interpolation), per-partition endpoint assembly (6352 checks), and the color-integer sequence (1152 level checks, 400 random blocks). A general block decoder chains block mode, weight grid and infill, endpoint format/assembly, partitions and endpoint application to per-texel UNORM8 output; 320 directed single/multi/dual/sRGB/void blocks were checked against an independent pipeline oracle (209 fully decoded). Public GLES replay also verified general linear and sRGB ASTC blocks, including 2x2 dual-plane high-precision blocks, CEM 8 RGB direct-endpoint blocks, two-partition shared-format blocks, CEM 4 luminance+alpha blocks, CEM 0 and CEM 1 derived-endpoint luminance blocks, HDR CEM 9/13 blocks through the LDR endpoint unit, per-partition-format blocks, CEM 5 base/offset luminance+alpha blocks, CEM 6 scaled luminance blocks, CEM 10 scaled RGBA blocks and rejected-block magenta. API exposure and product qualification remain required. |
-| E32-04i | Submitted primitive bounds | Partial | [GLES 3.2 §13.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf) permits retaining fragments outside the hint. A [bounding-box owner](PRIMITIVE_BOUNDING_BOX.md) publishes the default/replacement eight-float state, validates finiteness and ordering, accepts a complete patch override, computes triangle clip bounds with NaN propagation, culls only definite X/Y/Z/W disjointness, and projects the sixteen box vertices into floored/ceiled window bounds with point/line expansion and reports an empty volume when every W is non-positive (2+2 directed cases). A primitive-box union combines up to eight tessellation boxes with NaN/empty/malformed rejection (200 directed sets). True `w>0` volume clipping beyond the conservative full-viewport fallback, complete tessellation `gl_BoundingBox` linkage, component-limit accounting and API exposure remain required. |
+| E32-04i | Submitted primitive bounds | Partial | [Public GLES state and two draws](PRIMITIVE_BOUNDING_BOX.md#public-gles-bounding-box) verified the retained-fragment policy. [TCS reads after a barrier and patch accounting](#primitive-bounds-implementation-choice) are covered separately. The standalone bounding-box units test optional clipping, projection and union. Product qualification remains open. |
 | E32-04j | Atomic image access | Partial | [Opt-in image atomics](SHADER_IMAGE_ATOMIC_SYSTEM.md) execute compute and fragment operations through real CUs and shared L2, including bare/Sv32 access, selected fault recovery and helper suppression. [CU operation cases](SHADER_IMAGE_ATOMIC_CU.md) cover additional atomic opcodes. The option is disabled by default; full operation and resource coverage, graphics admission, cross-domain ordering, API/compiler integration and physical qualification remain required. |
 | E32-04k | Linked shader interface blocks | Partial | The [hardware link validator](SHADER_INTERFACE_LINK.md) checks up to 16 locations. A [Mesa VS-to-FS block](FRAGMENT_FUSED_MULTIPLY_ADD.md#public-gles-32-signed-cancellation) passes smooth and flat inputs through clipping and rejects four incompatible declarations. Broader block layouts and other stage combinations remain open. |
 | E32-04l | Explicit interpolation locations | Partial | [`Fp32FragmentInterpolator`](../src/main/scala/opengpu/graphics/raster/Fp32FragmentInterpolator.scala) supports ordinary/centroid preparation. A [location owner](FRAGMENT_INTERPOLATION_LOCATIONS.md) selects center, programmed sample, lowest-covered-sample centroid and center+offset locations, with sample/coverage validation and clip-float offset arithmetic (directed). A default-off [native sample-plane source](SAMPLE_RATE_SHADING.md#default-off-native-layered-source-implementation) recomputes sample inputs but awaits complete caller/RTL qualification. Dynamic explicit varying evaluation, shader/ISA entry points and product qualification remain required. |
@@ -43,7 +43,7 @@ rows also need software contracts; they do not all require dedicated hardware.
 | E32-04t | Indexed drawing with vertex bias | Partial | [`VertexInputFetcher`](../src/main/scala/opengpu/graphics/vertex/VertexInputFetcher.scala) applies signed `baseVertex` after restart. The [GLES 3.1 draws](NATIVE_RASTER_CAPABILITIES.md#full-vertex-input-and-raster-boundaries) exercise `glDrawElementsInstancedBaseVertex` with 8-, 16- and 32-bit indices, negative bias down to INT32_MIN and four instances. General GLES 3.2 conformance and product limits remain open. |
 | E32-04u | Floating attachment rendering | Partial | [`TypedColorFormat`](../src/main/scala/opengpu/graphics/texture/TypedColorFormat.scala) includes half/full floats. Required renderability, composition and API format coverage remain unqualified. |
 | E32-04v | Robust access and context flags | Partial | The [reset and bounded getter checks](CONTEXT_ROBUSTNESS.md#gles-bounded-getters-and-reset-polling) cover desktop and explicit GLES 3.2, including short buffers and one notification per affected context. A live two-CU watchdog replay delivered guilty and innocent status, and administrative cancellation delivered unknown status. Private [compute](COMPUTE_RESOURCES.md#compute-buffer-bounds) and [graphics uniform](NATIVE_UNIFORM_DISCOVERY.md#optional-graphics-uniform-bounds) bounds controls are opt-in. The [combined profile](CONTEXT_ROBUSTNESS.md#combined-resource-contexts) admits robust contexts and reports the requested flag independently of the stronger buffer behavior extension. The [P31 resource checks](CONTEXT_ROBUSTNESS.md#resource-access-policies) and [reset paths](CONTEXT_ROBUSTNESS.md#reset-producers-and-owners) cover the supported views, both Linux notification producers and recoverable errors. Whole-profile conformance remains open. |
-| E32-04w | Multisample line-width reporting | Partial | Point/line rasterization clamps sizes to `[1,64]`. [GRI1 word 7](NATIVE_RASTER_CAPABILITIES.md) now publishes that integer min/max, granularity `1` and a multisample-same flag over AXI discovery; generated headers expose the field masks. The [public query checks](NATIVE_RASTER_CAPABILITIES.md#host-line-width-query-helper) bind GRI1 to the default ES 3.1 and opt-in ES 3.2 profiles. Product qualification remains pending. |
+| E32-04w | Multisample line-width reporting | Partial | Point/line rasterization clamps sizes to `[1,64]`. [GRI1 word 7](NATIVE_RASTER_CAPABILITIES.md) now publishes that integer min/max, granularity `1` and a multisample-same flag over AXI discovery; generated headers expose the field masks. The [public query checks](NATIVE_RASTER_CAPABILITIES.md#host-line-width-query-helper) bind GRI1 to the default ES 3.1 and ES 3.2 profiles. The [GSS7 patch pair](PRIMITIVE_BOUNDING_BOX.md#public-gles-bounding-box) also requires the observed range and step before drawing. Product qualification remains pending. |
 
 The arithmetic, indexing and gather rows expand F.1's shader-functionality
 entry. Geometry/tessellation interfaces and sample features have their own rows.
@@ -52,43 +52,17 @@ defined behavior of `KHR_robust_buffer_access`.
 
 ### Primitive-bounds implementation choice
 
-The primitive bounding box is an optimization hint, not a required scissor.
-An implementation that ignores its values must still produce every fragment
-required by the ordinary rasterization rules; it is permitted to retain
-fragments beyond the hint. This choice avoids adding a native bounds descriptor
-or patch-value storage solely for E32-04i. If bounds-based pruning is added
-later, its clip-space conversion and expanded window-space bounds must follow
-§13.2.
-
-The Mesa 22.3.6 checkout used by the [Gallium spike](GALLIUM_SPIKE.md), at
-`234055882d7a25f843369c1022a1f5ed149b90cd`, has front-end code to store and
-query the eight API values and a `NoPrimitiveBoundingBoxOutput` compiler path
-that discards the shader hint. The current OpenGPU Gallium screen reports ESSL
-1.00, so that source inspection is not evidence of an exposed GLES 3.2 API or
-a working tessellation compiler. Do not advertise the feature on this basis.
-The following read-only source audit checks the cited checkout and relevant
-files; it does not exercise an OpenGPU context:
-
-```sh
-test "$(git -C depends/mesa rev-parse HEAD)" = 234055882d7a25f843369c1022a1f5ed149b90cd
-git -C depends/mesa diff --exit-code HEAD -- src/mesa/main/bbox.c \
-  src/mesa/main/get_hash_params.py src/mesa/state_tracker/st_extensions.c \
-  src/compiler/glsl/builtin_variables.cpp
-rg -n 'PrimitiveBoundingBox|PRIMITIVE_BOUNDING_BOX' \
-  depends/mesa/src/mesa/main/bbox.c depends/mesa/src/mesa/main/get_hash_params.py
-rg -n 'NoPrimitiveBoundingBoxOutput|bbox_slot|gl_BoundingBox' \
-  depends/mesa/src/mesa/state_tracker/st_extensions.c \
-  depends/mesa/src/compiler/glsl/builtin_variables.cpp
-rg -n -A 2 'PIPE_CAP_ESSL_FEATURE_LEVEL' userspace/gallium/opengpu_screen.c
-```
-
-Before closing the row, test the default and updated API values through the
-actual OpenGPU context, and test `gl_BoundingBox` shader linkage and the
-statically assigned output's contribution to patch-component limits. With
-the ignore-hint implementation, bounded geometry and tessellation draws must
-retain their normal images for different hints, including hints smaller than
-the generated primitives. The [stage-resource contract](GLES32_STAGE_RESOURCE_LIMITS.md)
-still applies to component accounting.
+Mesa stores and queries the eight API values. The OpenGPU raster path
+uses ordinary coverage and retains fragments beyond the hint as allowed
+by [GLES 3.2 §13.2](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf).
+A [public GLES replay](PRIMITIVE_BOUNDING_BOX.md#public-gles-bounding-box)
+verified the default, EXT, core and OES state changes and identical
+multisample images when the smaller box missed the scissor. Separate
+[TCS draws](PROTECTED_TESSELLATION_JOINT_GEOMETRY.md#tcs-primitive-bounding-box)
+check writes and reads after a barrier in all three domains. The
+[public linker](MOBILE_GPU_RESOURCE_LIMITS.md#public-tessellation-and-geometry-output-limits)
+accepted 112 user patch components plus eight box components and
+rejected 113 plus eight. The standalone culling units remain separate.
 
 The [geometry/tessellation resource contract](GLES32_STAGE_RESOURCE_LIMITS.md)
 maps the stage limits, coupled output budgets and combined binding namespaces

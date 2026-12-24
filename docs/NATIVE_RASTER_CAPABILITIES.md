@@ -225,7 +225,8 @@ malformed records and a missing native query.
 The default GLES 3.1 context returns `[1, 64]` for both
 `GL_ALIASED_LINE_WIDTH_RANGE` and `GL_ALIASED_POINT_SIZE_RANGE`. It
 rejects both GLES 3.2 multisample queries with `GL_INVALID_ENUM` and
-leaves the destination untouched. The opt-in GLES 3.2 geometry draw
+leaves the destination untouched. The GLES 3.2 geometry draw,
+including the [two-CU bounding-box replay](PRIMITIVE_BOUNDING_BOX.md#public-gles-bounding-box),
 checks `GL_MULTISAMPLE_LINE_WIDTH_RANGE` and
 `GL_MULTISAMPLE_LINE_WIDTH_GRANULARITY` as integers and floats before
 drawing. The default ES 3.1 geometry draw also exercises the original
