@@ -217,7 +217,7 @@ def producer(gpu, source, directory, image, name, timeout, case, profile_wire, p
 
 
 def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=(), indirect_layouts=(),
-           public_gl_indirect=False, *, resource_bounds=False, reset_peer=None, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
+           public_gl_indirect=False, *, resource_bounds=False, reset_peer=None, hold_patch_fetch=None, gles_preflight=None, gles_resource_draw=None, gles_live=False, gles_compute=None,
            gles_sampler_array=False, gles_runtime_gather=False, gles_multisample_texture=False,
            gles_cube_texture=False, gles_cube_array_texture=False, gles_scissor_draw=False, gles_scissor_clamp_draw=False, gles_scissor_empty_draw=False, gles_scissor_outside_draw=False, gles_scissor_negative_origin_draw=False,
            gles_geometry_draw=False, gles_es32_geometry_draw=False, gles_viewport_draw=False, gles_viewport_negative_draw=False, gles_viewport_boundary_draw=False, gles_viewport_min_origin_draw=False, gles_viewport_clamp_draw=False,
@@ -512,7 +512,7 @@ def replay(gpu, source, directory, dut, image, timeout, cases, rendered_samples=
                                   '--gles31-scissor-negative-origin-draw' if gles_scissor_negative_origin_draw else
                                   '--gles31-combined-textures')
         replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut if gles_live else None,
-                           (executor, observed) if gles_compute else None, reset_peer=reset_peer)
+                           (executor, observed) if gles_compute else None, reset_peer=reset_peer, hold_patch_fetch=hold_patch_fetch)
         return
     if rendered_samples:
         replay_rendered(gpu, source, directory, image, timeout, executor, identities, sample_observed,
@@ -625,7 +625,7 @@ def replay_gallium_framebuffer(gpu, source, directory, dut, image, timeout, case
         remove_container(name)
 
 
-def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute, *, mrt_groups=(), reset_peer=None):
+def replay_public_gles(gpu, source, directory, image, timeout, identities, mode, dut, compute, *, mrt_groups=(), reset_peer=None, hold_patch_fetch=None):
     name = f'gpu-{directory.name}-gles'
     container = producer_container(gpu, source, directory, image, name, timeout, public_gl=True)
     try:
@@ -1096,6 +1096,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
                                if mode == '--gles31-scissor-negative-origin-draw' else
                                '--public-gles31-combined-textures')
             controller = [controller_mode]
+            if hold_patch_fetch:
+                controller.extend(['--hold-patch-fetch', hold_patch_fetch])
             if mode in GLES_RENDERED_DEPTH:
                 controller = ['--public-gl-depth-texture', '--gles-depth-texture', '--default-shadow-capability',
                               '--depth-texture-target', '2d', '--depth-texture-bits', str(bits),
@@ -2680,8 +2682,12 @@ def main():
     peers.add_argument('--concurrent-reset-peer', dest='reset_peer', action='store_const',
                        const='--concurrent-reset-peer',
                        help='poll a shared peer on a second client thread before the patch worker returns')
+    parser.add_argument('--hold-patch-fetch', choices=('vs', 'tcs', 'tes', 'gs', 'fs'),
+                        help='hold a shader entry response instead of the patch descriptor during reset')
     args = parser.parse_args()
     peer_modes = ['--gles32-reset-draw', '--gles32-timeout-draw', '--gles32-scheduler-timeout-draw']
+    if args.hold_patch_fetch and args.gles_resource_draw not in peer_modes:
+        parser.error('--hold-patch-fetch requires a GLES 3.2 patch cancellation or timeout')
     if args.reset_peer in ('--mixed-fragment-program', '--struct-fragment-program',
                            '--matrix-array-fragment-program', '--implicit-fragment-program',
                            '--varying-fragment-program', '--array-fragment-program', '--matrix-fragment-program'):
@@ -2966,7 +2972,8 @@ def main():
                                           '--multisample-dither-gles', dut, None)
             replay(gpu, source, directory, dut, image, args.timeout, cases, resource_bounds=args.resource_bounds,
                    rendered_samples=rendered, indirect_layouts=indirect, public_gl_indirect=args.public_gl_indirect,
-                   reset_peer=args.reset_peer, gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
+                   reset_peer=args.reset_peer, hold_patch_fetch=args.hold_patch_fetch,
+                   gles_preflight=args.gles_preflight, gles_resource_draw=args.gles_resource_draw,
                    gles_live=(args.public_gles31_textures or args.public_gles31_sampler_array or
                               args.public_gles31_runtime_gather or args.public_gles31_multisample_texture_fetch or
                               args.public_gles31_cube_texture_fetch or
