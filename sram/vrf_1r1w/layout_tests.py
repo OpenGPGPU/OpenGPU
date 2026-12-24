@@ -1,8 +1,9 @@
 """Optional GDS tests. Run with the gdstk environment described in README.md."""
+from io import StringIO
 import unittest
 
-from check_tile import verify_core, verify_tile
-from layout import build_cell, tile, rect, box, M2, M3, V2, FIN
+from check_tile import check_report, verify_core, verify_tile
+from layout import build_cell, terminate, tile, rect, box, M2, M3, V2, FIN, ACTIVE
 
 
 class Bitcell(unittest.TestCase):
@@ -17,7 +18,7 @@ class Bitcell(unittest.TestCase):
 
     def test_missing_read_contact(self):
         cell = build_cell()
-        via, = [p for p in cell.polygons if p.layer == V2 and box(p)[0] == 81]
+        via, = [p for p in cell.polygons if p.layer == V2 and box(p)[0] == 69]
         cell.remove(via)
         with self.assertRaisesRegex(ValueError, 'Unconnected terminal'):
             verify_tile(tile(cell, 4, 4))
@@ -36,6 +37,33 @@ class Bitcell(unittest.TestCase):
         cell.add(rect(M2, 1, 387, 107, 405))
         with self.assertRaisesRegex(ValueError, 'M2 horizontal'):
             verify_core(tile(cell, 64, 64))
+
+    def test_supply_contact(self):
+        tapped = terminate(tile(build_cell(), 4, 4), 4, 4).flatten()
+        self.assertEqual(verify_tile(tapped, tapped=True), 128)
+        via, = [p for p in tapped.polygons if p.layer == V2 and box(p)[:2] == (-99, 126)]
+        tapped.remove(via)
+        with self.assertRaisesRegex(ValueError, 'Expected one conductor'):
+            verify_tile(tapped, tapped=True)
+
+    def test_missing_tap(self):
+        tapped = terminate(tile(build_cell(), 4, 4), 4, 4).flatten()
+        tap, = [p for p in tapped.polygons if p.layer == ACTIVE and box(p)[:2] == (-116, 13.5)]
+        tapped.remove(tap)
+        with self.assertRaisesRegex(ValueError, 'Bad body tap'):
+            verify_tile(tapped, tapped=True)
+
+    def test_invalid_report(self):
+        rules = ''.join(f'<category><name>{i}</name></category>' for i in range(258))
+        report = (f'<report-database><description>ASAP7 DRC runset</description><top-cell>a</top-cell>'
+                  f'<cells><cell><name>a</name></cell></cells><categories>{rules}</categories>'
+                  '<items><item><category>1</category></item></items></report-database>')
+        with self.assertRaisesRegex(ValueError, '1 DRC markers'):
+            check_report(StringIO(report), 'a')
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            check_report(StringIO(report.replace(rules, '')), 'a')
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            check_report(StringIO(report), 'b')
 
 
 if __name__ == '__main__':
