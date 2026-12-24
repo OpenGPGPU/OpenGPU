@@ -605,7 +605,7 @@ static void check_texel_offsets(void)
 /* Only identical immediate parameters can survive between ordinary samples.
  * A later valid position write must not hide an invalid sampler or an
  * instruction overflow. */
-static void check_ordinary_texture_parameters(void)
+static void check_texture_parameters(bool joint)
 {
     enum { VALID, OFFSET, BELOW, ABOVE, BAD_INDEX, NON_LITERAL, UNDECLARED, TOO_LONG };
     for (unsigned mode = VALID; mode <= TOO_LONG; ++mode) {
@@ -614,7 +614,7 @@ static void check_ordinary_texture_parameters(void)
         *b.h = tgsi_build_header();
         struct tgsi_processor p = tgsi_build_processor(PIPE_SHADER_VERTEX, b.h);
         memcpy(b.t + 1, &p, sizeof(p));
-        property(&b, TGSI_PROPERTY_NEXT_SHADER, PIPE_SHADER_FRAGMENT);
+        property(&b, TGSI_PROPERTY_NEXT_SHADER, joint ? PIPE_SHADER_TESS_CTRL : PIPE_SHADER_FRAGMENT);
         declaration(&b, TGSI_FILE_OUTPUT, 0, TGSI_SEMANTIC_POSITION, 0);
         struct tgsi_full_declaration d = tgsi_default_full_declaration();
         d.Declaration.File = TGSI_FILE_TEMPORARY;
@@ -670,13 +670,20 @@ static void check_ordinary_texture_parameters(void)
         memset(&layout, 0x5a, sizeof(layout));
         saved = program;
         saved_layout = layout;
-        int result = opengpu_native_vertex_uniform_compile_direct_textures(b.t, 128, &layout, &program);
+        struct opengpu_native_tess_texture_link link = {.samplers = 0xffff};
+        for (unsigned i = 0; i < 16; ++i)
+            link.units[i] = 80 + i;
+        int result = joint ? opengpu_native_vertex_tess_compile_checked_texture(
+            b.t, b.h->HeaderSize + b.h->BodySize, 128, &link, &layout, &program) :
+            opengpu_native_vertex_uniform_compile_direct_textures(b.t, 128, &layout, &program);
         if (mode != VALID && mode != OFFSET) {
             assert(result && !memcmp(&program, &saved, sizeof(program)) &&
                    !memcmp(&layout, &saved_layout, sizeof(layout)));
             continue;
         }
-        assert(!result && program.samplers.used == 0x8001 && program.samplers.required == 0x8001);
+        assert(!result);
+        if (!joint)
+            assert(program.samplers.used == 0x8001 && program.samplers.required == 0x8001);
         unsigned samples = 0, pairs = 0;
         for (unsigned i = 0; i < program.words; ++i) {
             uint32_t word = program.code[i];
@@ -704,7 +711,8 @@ int main(void)
     check_fragment_face();
     check_ordinary_repeated_literals();
     check_texel_offsets();
-    check_ordinary_texture_parameters();
+    check_texture_parameters(false);
+    check_texture_parameters(true);
     check_tes_temporary_reuse();
     check_tes_compact_operands();
     check_linked_patch_slot_capacity();
