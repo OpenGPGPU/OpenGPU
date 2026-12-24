@@ -1087,9 +1087,26 @@ the combined count of 112.
 Four screen limits were reduced independently to 255 GS output vertices,
 1023 total GS output components, 31 GS invocations and 116 patch components.
 Of the 34 reductions, the 12 that removed UBOs or NIR support from
-an active stage also rejected ES 3.1. In the other 22 cases the test
-checks the ES 3.1 extension dependencies, shader creation, cube-array
-binding query and ESSL compilation against the full context.
+an active stage also rejected ES 3.1. The other 22 profiles created
+ES 3.1 contexts. Both extension APIs gave exactly the following subsets
+of the original 109 names.
+
+| Reduced feature | Profiles | Names retained | Names omitted |
+|---|---:|---:|---|
+| Geometry | 9 | 98 | EXT and OES geometry, tessellation, both point-size pairs, cube arrays and the Android pack |
+| Tessellation | 13 | 104 | EXT and OES tessellation, both tessellation point-size names and the Android pack |
+
+The [EXT](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/EXT/EXT_tessellation_shader.txt)
+and [OES](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/OES/OES_tessellation_shader.txt)
+tessellation extensions depend on geometry, as do
+[EXT cube arrays](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/EXT/EXT_texture_cube_map_array.txt)
+and [OES cube arrays](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/main/extensions/OES/OES_texture_cube_map_array.txt).
+`glCreateShader` rejected each absent stage with `GL_INVALID_ENUM`.
+The cube-array binding query and two independent ESSL 3.10
+`usamplerCubeArray` programs succeeded with tessellation alone missing.
+With geometry or cube arrays missing, the binding query preserved its
+destination and both required extension directives failed compilation.
+
 The combined TCS output limit is fixed at 2048 components
 and has no independent Gallium cap to reduce. Default ES 3.1 resource
 queries passed. The automatically negotiated ES 3.2 five-stage control preserved the
