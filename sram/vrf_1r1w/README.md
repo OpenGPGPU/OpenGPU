@@ -23,7 +23,9 @@ from 256 KiB. The 16-bit predicate shadow stays outside the array.
 - The single input clock drives a tapped inverter chain. The long pulse
   enables the bitline circuits, a shorter pulse selects the wordline and
   a falling-edge pulse times the output latch. Pulse placement depends
-  on device speed, fanout and clock duty cycle.
+  on device speed, fanout and clock duty cycle. A low-transparent latch
+  arms the chain when either port requests access. During idle the chain
+  stays quiet while the input flops continue to clock and retire enables.
 
 ### Layout and area budget
 
@@ -55,7 +57,7 @@ parasitic extraction open.
 
 ### Electrical test scope
 
-ngspice expands all 64 columns to 142,416 transistors, of which 131,072
+ngspice expands all 64 columns to 142,432 transistors, of which 131,072
 are in the bitcells. Transient simulation uses one full-depth column,
 all eight row decoders and all 512 wordline drivers. The other 63 columns
 are represented by lumped loads on shared controls. Extra loads include
@@ -64,45 +66,56 @@ The test uses a 1 ns clock, 50% duty cycle, 12 ps input edges, data stable
 168 ps before the rising edge, a 2 ps transient step and 20 aF numerical
 shunts. Storage starts from a specified pattern.
 
-The 11 cycles cover six concurrent cross-warp operations, writes, reads
-and idle. The probe monitors both storage nodes of the 251 unwritten
-cells for disturb, 72 inactive bank select intervals and seven output
-transitions. The checker samples sense and bitline levels at +550 ps,
+The 14 cycles cover seven concurrent cross-warp operations, writes, reads
+and two idle cycles followed by a concurrent access and readback. The probe
+checks all three phase pulses, both storage nodes of the 251 unwritten
+cells, 93 inactive bank select intervals and eight output transitions.
+The checker samples sense and bitline levels at +550 ps,
 capture at +600 ps, output at +900 ps and precharge at +975 ps. Its
 voltage tolerance is 20% of supply. At the 50% crossings, bitline enable
 must lead wordline assertion by at least 50 ps and remain asserted at
 least 25 ps after wordline release and read latch closure.
 
-All 758 measurements passed per corner. Times are measured from the
+All 863 measurements passed per corner. Times are measured from the
 start of the rising clock edge. Output time is the latest first crossing
 of 80% on a rise or 20% on a fall. The two margins are the minimum
 intervals from wordline deassertion and read latch closure to release
 of the associated bitlines. At SS, the worst discharged read bitline
-was 109.0 mV at +550 ps against a 126 mV limit.
+was 109.1 mV at +550 ps against a 126 mV limit.
 
 | Corner | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) |
 |---|---:|---:|---:|---:|
-| TT | 255.3 | 608.9 | 50.9 | 71.8 |
-| SS | 362.4 | 662.1 | 69.9 | 101.8 |
-| FF | 198.3 | 580.3 | 40.5 | 55.8 |
+| TT | 255.2 | 609.2 | 50.9 | 71.8 |
+| SS | 362.7 | 662.5 | 69.9 | 101.8 |
+| FF | 198.2 | 580.4 | 40.5 | 55.8 |
 
 An isolated input test exercises all 12 changes of one two-bit row
 predecoder. Both inputs settle 168 ps before the start of the rising
 clock edge and return to their previous values starting 50 ps after
 that edge starts. All four active-low registered terms matched at
-+150 and +850 ps for TT, SS and FF, for 96 checks per corner. The
-inverted clock load represents the 94 other input flops. This is a
-discrete operating point. Setup and hold limits still need to be characterized.
++150 and +850 ps for TT, SS and FF. The same two waveforms drive the
+isolated gate's read and write enables. The first stage maintained its
+expected level from +45 to +490 ps and returned high by +850 ps for
+120 checks per corner including the address checks. The inverted clock
+load represents the 94 other input flops. This is a discrete operating
+point. Setup and hold limits still need to be characterized.
 
-The energy ranges cover only the six concurrent operations. The control
-energy is shared across the column loads in the bench. The last column
-shows that the internal clock circuitry still switches on the idle cycle.
+The ranges below cover the seven concurrent operations. Idle entries
+measure the control rail only. The first idle cycle follows a read of
+row 255, with the address returning to zero. The comparison uses that
+same cycle at [the ungated revision](https://github.com/OpenGPGPU/OpenGPU/commit/9248488c6eb6b4e1b029e95f3db197962a194f17)
+with identical supply, loads and stimulus through that cycle. The next
+idle cycle holds the pins steady. All energies are in fJ.
 
-| Corner | Column (fJ) | Controls (fJ) | Idle controls (fJ) |
-|---|---:|---:|---:|
-| TT | 3.536–9.158 | 266.707–322.447 | 112.742 |
-| SS | 2.803–7.186 | 204.897–244.610 | 85.541 |
-| FF | 4.530–11.784 | 356.485–437.285 | 157.537 |
+| Corner | Column | Controls | First idle, ungated | First idle, gated | Reduction | Second idle, gated |
+|---|---:|---:|---:|---:|---:|---:|
+| TT | 3.536–9.158 | 264.650–322.559 | 112.742 | 87.534 | 22.4% | 34.624 |
+| SS | 2.689–7.186 | 203.711–244.704 | 85.541 | 67.611 | 21.0% | 30.241 |
+| FF | 4.530–11.784 | 353.261–437.462 | 157.537 | 120.965 | 23.2% | 42.962 |
+
+The gate adds 16 transistors. At SS, the latest output crossing moved
+from 662.1 to 662.5 ps. Peak TT control energy across the original six
+concurrent operations increased from 322.447 to 322.559 fJ.
 
 Energy is supply voltage times integrated current for 1 ns starting
 50 ps before each edge. The column rail supplies 256 cells, their bitline
