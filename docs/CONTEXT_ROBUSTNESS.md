@@ -5,8 +5,36 @@ The Linux transport also tracks ownership through fault retirement.
 [Protected submissions](NATIVE_PROTECTED_SUBMISSION.md#resource-isolation-and-recovery-coverage)
 exercise resource isolation and recovery on the two-CU models.
 
-`GraphicsContextRobustness` owns the context-level state behind
-`glGetGraphicsResetStatus` and `GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT`.
+The standalone `GraphicsContextRobustness` component models reset status
+and the robust-access bit. The public path uses the Linux context ioctl
+for reset status and Gallium capability checks for robust access.
+
+## P31 API acceptance
+
+P31 checks the public calls through Mesa 22.3.6, Gallium and the original
+Linux driver functions. It builds on [P12 resource coexistence](P12_RESOURCE_COEXISTENCE.md),
+[P29 isolation and recovery](NATIVE_PROTECTED_SUBMISSION.md#resource-isolation-and-recovery-coverage)
+and [P30 query and fence ordering](VISIBILITY_QUERIES.md#public-query-and-fence-ordering).
+
+| Public behavior | Checks and reproduction |
+| --- | --- |
+| Messages and callbacks | [Group pop restores ID filters](DEBUG_MESSAGE_LOG.md#public-debug-log). The FIFO retains order through overflow and short reads and accepts new entries after draining. [A queued EIO](DEBUG_MESSAGE_LOG.md#queued-device-error-across-retry) survives retry. |
+| Object diagnostics | [Deleted objects](DEBUG_LABELS_GROUPS.md#public-object-lifetimes) and [shared labels, deferred shader deletion and group limits](DEBUG_LABELS_GROUPS.md#shared-objects-and-context-local-groups) cover lifetime and context isolation. [Patch errors](#patch-program-diagnostics) retain the original program label in the queue and avoid false attribution on split pipelines. |
+| Driver origin | [Live GDF1 reads](DEBUG_MESSAGE_LOG.md#live-linux-reads-of-the-rtl-fault-log) and [labelled Mesa delivery](DEBUG_MESSAGE_LOG.md#compute-fault-details-in-mesa) check the command, status and device cycle against the submitting file and VM. Mesa owns the public log and labels. The [standalone RTL log](DEBUG_MESSAGE_LOG.md#transport-envelope) has separate tests. |
+| Bounded reads | Desktop GL and GLES check [client and PBO pixel spans](#clipped-pixel-pack-destinations) of 44, 52 and 76 bytes and [uniform reads](#gles-bounded-getters-and-reset-polling) of 16 and 24 bytes. A one-byte shortfall preserves the destination. Exact reads preserve padding and guards. |
+| Robust access | [Context creation](#combined-resource-contexts) requires all six bounds controls and rejects downgrades. [Buffer and texel checks](#resource-access-policies), [fragment storage](#robust-fragment-storage-draw), [fragment images](#robust-fragment-image-boundaries) and [compute images](#robust-compute-image-boundaries) check the original resource views. |
+| Reset and recovery | [Reset producers and owners](#reset-producers-and-owners) distinguish a lost context from a recoverable completion. [GLES and desktop polls](#gles-bounded-getters-and-reset-polling) check first cause, consumption, loss and no-notification behavior. |
+
+Set `DUT` to the [shared model](LOCAL_QUALIFICATION_ENVIRONMENT.md#shared-gss6gjp6-verilator-model)
+output built with `--resource-bounds`. The five API preflights passed in
+separate processes with one sanitized Mesa producer and one combined
+GSS7/GJP6 discovery. The linked device replays separately check RTL
+execution and reset drain.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --timeout 1800 \
+  --public-gles32-diagnostics-preflight
+```
 
 ## Contract
 
@@ -44,7 +72,7 @@ in the same cycle as an accepted query wins over the clear.
 sbt 'testOnly opengpu.graphics.GraphicsContextRobustnessSpec'
 ```
 
-## Remaining work
+## Resource access policies
 
 The opt-in [GSM1 storage table version 2](COMPUTE_STORAGE_COMMANDS.md#shader-storage-bounds)
 checks aligned compute shader storage words and storage atomics.
@@ -57,6 +85,7 @@ The [private Gallium control](COMPUTE_RESOURCES.md#gallium-compute-buffer-bounds
 applies that policy to a context's subsequent compute submissions, including
 after replacement of its internal compute context.
 [Graphics uniform block bounds](UNIFORM_BUFFER_RESOURCES.md#graphics-uniform-block-bounds)
+with [per-submission control](NATIVE_UNIFORM_DISCOVERY.md#optional-graphics-uniform-bounds)
 can be selected on an empty private snapshot and cover aligned word loads
 in VS, FS, GS, TCS and TES. The [Gallium draw control](NATIVE_UNIFORM_DISCOVERY.md#gallium-graphics-uniform-bounds)
 selects this policy per context and checks support at submission.
@@ -64,6 +93,8 @@ selects this policy per context and checks support at submission.
 use version 2 tables for aligned out-of-range words. A bounded task and
 a strict task ran concurrently on two CUs. [Private Gallium submissions](SHADER_IMAGE_EXECUTION.md#gallium-fragment-buffer-submission)
 select this independently of uniform and compute bounds.
+[Public fragment images](SHADER_IMAGE_EXECUTION.md#public-gles-fragment-images)
+check coordinates against the bound view independently of buffer policy.
 [Vertex input](NATIVE_DESCRIPTOR_PREFLIGHT.md#bounded-vertex-attributes)
 checks each component against its original view. The independent
 [compute](COMPUTE_RESOURCES.md#bounded-compute-texel-fetches) and
@@ -74,9 +105,36 @@ retain their error behavior. [Short uniform blocks](NATIVE_UNIFORM_DISCOVERY.md#
 keep their exact source ranges across the six shader stages in bounded
 mode. Defaults, missing bindings and invalid source windows remain strict.
 
-The protected bounds and reset tests do not guarantee zero reads and
-discarded writes for all out-of-range shader accesses. Public reset
-delivery from each fault source and product qualification remain open.
+The combined profile omits `GL_KHR_robust_buffer_access_behavior`. These
+results do not guarantee zero reads and discarded writes for every undefined
+access. API acceptance covers the listed paths on the pinned stack. Full
+conformance and product qualification are separate.
+
+## Reset producers and owners
+
+The unified driver publishes reset causes from two functions in
+[`opengpu_hw.c`](../driver/opengpu_hw.c). Both call
+`opengpu_hw_notify_context_reset_locked` before signalling the failed fences.
+The first cause stays with each VM until the calling file consumes it
+through [the context ioctl](#linux-reset-transport-and-context-ownership).
+
+| Producer or completion | Public outcome and coverage |
+| --- | --- |
+| `opengpu_timeout_work` | A known owner receives guilty and peers receive innocent. [Compute image responses](#live-compute-watchdog), [entry and page-table reads](#watchdog-during-compute-entry-fetch) and [graphics submissions](#concurrent-peer-reset-polling) exercise this path. |
+| `opengpu_hw_abort` | [Scheduler expiry](#scheduler-timeout-and-recoverable-vertex-fault) passes `-ETIMEDOUT` and uses the same owner rule. [Administrative cancellation](#reset-delivery-from-a-cancelled-patch) and resets without an attributable VM yield unknown. |
+| Recoverable completion | [Compute retries](DEBUG_MESSAGE_LOG.md#same-context-compute-recovery), [pre-raster fetches](#pre-raster-instruction-fetch-errors) and [fragment fetches](#fragment-instruction-fetch-error) retain the original EIO and permit reuse. Public polls return `GL_NO_ERROR`. |
+
+The recoverable path also covers [joint UBO reads](#in-range-joint-uniform-read-error),
+[per-stage selectors](#per-stage-selector-read-errors) and
+[short fragment blocks](#short-fragment-uniform-block-read-error).
+[Paired commands](#paired-command-reset-drain) retain the submitting VM
+across either retirement order. Gallium reconciles the primary and
+[private compute VM](#private-compute-reset-attribution) before retiring
+the private ID. [Direct](#shared-context-reset-delivery) and
+[GLThread](#glthread-reset-delivery) calls exercise shared contexts.
+[Concurrent polling](#concurrent-peer-reset-polling)
+consumes the peer's cause independently while the issuer is still waiting.
+The Linux fixture models timer expiry and workqueue dispatch.
 
 ## Host status mapping
 
@@ -310,7 +368,7 @@ vector as floats and as integers, requiring 16 bytes each. Each one-byte
 undersize raised `GL_INVALID_OPERATION` and preserved the entire
 destination. Exact-size calls returned the expected values and preserved
 padding and adjacent guard bytes. The uniform getters execute in Mesa on
-the CPU. These checks leave shader resource-level robust access open.
+the CPU. See [resource access policies](#resource-access-policies) for shader checks.
 
 Use the pinned Mesa producer and profile from the
 [public language preflight](SAMPLE_RATE_SHADING.md#public-shading-language-version-checks).
@@ -966,6 +1024,46 @@ for mode in reset timeout scheduler-timeout; do
   python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
     --timeout 900 "--public-gles32-$mode-draw" --concurrent-reset-peer || exit
 done
+```
+
+### Reset during shader entry fetch
+
+The public GLES 3.2 draw submits one triangle through five linked stages
+to four 4×4, four-sample RGBA32UI targets on the two-CU GSS7/GJP6 model.
+The controller translates the original executable addresses through Sv32
+and compares each program with its linked bytes. The selected 64-byte
+entry line must be disjoint from the other programs, the vertex buffer
+and all writable ranges. The executor requires an actual held AXI response
+at that line before Linux requests reset.
+
+| Held response | Linux path | Issuer / shared peer |
+| --- | --- | --- |
+| Job descriptor or TCS entry | Administrative cancellation | Unknown / unknown |
+| VS or FS entry | Watchdog | Guilty / innocent |
+| TES or GS entry | Scheduler timeout | Guilty / innocent |
+
+In each run the peer polled first while the issuer's GLThread worker
+was waiting. Both contexts consumed their cause once. The reset retained
+the VM until the withheld read drained and the executor checked interrupt
+retirement and cleanup. The descriptor control preserved every allocation
+byte. At shader entry, private workspace may already contain writes.
+The allocation map, all four complete attachment allocations including
+padding, the vertex buffer and every byte outside the kernel's writable
+ranges matched the original memory.
+
+Use the same model as the [API preflights](#p31-api-acceptance).
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 1800 --public-gles32-reset-draw --concurrent-reset-peer
+for spec in vs:timeout tcs:reset tes:scheduler-timeout gs:scheduler-timeout fs:timeout; do
+  python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+    --timeout 1800 "--public-gles32-${spec#*:}-draw" --concurrent-reset-peer \
+    --hold-patch-fetch "${spec%:*}" || exit
+done
+python3 -B scripts/test_native_sample_owner_oracle.py
+python3 -B scripts/test_native_joint_geometry_live_oracle.py
+python3 -B scripts/test_native_sample_owner.py
 ```
 
 ### Scheduler timeout and recoverable vertex fault
