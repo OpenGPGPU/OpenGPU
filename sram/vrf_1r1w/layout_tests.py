@@ -39,7 +39,10 @@ class Bitcell(unittest.TestCase):
             verify_core(tile(cell, 64, 64))
 
     def test_supply_contact(self):
-        tapped = terminate(tile(build_cell(), 4, 4), 4, 4).flatten()
+        # Flatten to remove just one via. Keep the opposite strap intact.
+        cell = build_cell()
+        cell.remove(*cell.labels)
+        tapped = terminate(tile(cell, 4, 4), 4, 4).flatten()
         self.assertEqual(verify_tile(tapped, tapped=True), 128)
         via, = [p for p in tapped.polygons if p.layer == V2 and box(p)[:2] == (-99, 126)]
         tapped.remove(via)
@@ -47,10 +50,24 @@ class Bitcell(unittest.TestCase):
             verify_tile(tapped, tapped=True)
 
     def test_missing_tap(self):
-        tapped = terminate(tile(build_cell(), 4, 4), 4, 4).flatten()
-        tap, = [p for p in tapped.polygons if p.layer == ACTIVE and box(p)[:2] == (-116, 13.5)]
-        tapped.remove(tap)
+        tapped = terminate(tile(build_cell(), 4, 4), 4, 4)
+        edge, = [c for c in tapped.dependencies(True) if c.name == 'gpu_vrf8t_edge']
+        tap, = [p for p in edge.polygons if p.layer == ACTIVE and box(p)[:2] == (-116, 13.5)]
+        edge.remove(tap)
         with self.assertRaisesRegex(ValueError, 'Bad body tap'):
+            verify_tile(tapped, tapped=True)
+
+    def test_mirror_pin_swap(self):
+        tapped = terminate(tile(build_cell(), 4, 4), 4, 4)
+        a, b = [label for label in tapped.labels if label.text in ('WBL[0]', 'WBL[1]')]
+        a.text, b.text = b.text, a.text
+        with self.assertRaisesRegex(ValueError, 'Wrong physical pin'):
+            verify_tile(tapped, tapped=True)
+
+    def test_missing_wordline_pin(self):
+        tapped = terminate(tile(build_cell(), 4, 4), 4, 4)
+        tapped.remove(next(label for label in tapped.labels if label.text == 'RWL[3]'))
+        with self.assertRaisesRegex(ValueError, 'Missing or duplicated'):
             verify_tile(tapped, tapped=True)
 
     def test_invalid_report(self):
