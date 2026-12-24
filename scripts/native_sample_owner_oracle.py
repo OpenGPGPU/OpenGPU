@@ -2168,10 +2168,13 @@ def verify_public_gles_srgb_decode_draw(initial, returned, description, programs
                 f'wrong sRGB sampler or format at slot {slot}')
         base = image[15]
         level = struct.unpack('<32I', space.read(image[19], 128))
+        # Both views inherit the sRGB allocation's 64-byte stride. The
+        # protected span ends at the last texel of the single row.
         require(image[16:18] == (base + 16, 0) and level[:19] ==
-                (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 16, 0, base, 4, 1, 1, 1, 16, 0) and
-                level[24] == 4 and space.physical(base, 16) == source + offset and space.read(base, 16) == texels,
-                f'wrong sRGB storage at slot {slot}')
+                (0x47584c01, 128, 1, *ident, 0, 0, 0, base, base + 16, 0, base, 4, 1, 1, 1, 64, 0) and
+                level[24] == 4, f'wrong sRGB layout at slot {slot}, got pitch {level[17]}')
+        require(space.physical(base, 16) == source + offset and space.read(base, 16) == texels,
+                f'wrong original sRGB texels at slot {slot}')
     expected = bytearray()
     for red, _, _, alpha in struct.iter_unpack('4B', texels):
         c = red / 255

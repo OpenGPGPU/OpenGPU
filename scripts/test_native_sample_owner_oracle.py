@@ -549,7 +549,7 @@ class SampleByteOracleTests(unittest.TestCase):
             struct.pack_into('<20I', data, 256 + slot * 128, 0x47584901, 128, 1, *ident, slot, 0, fmt, 0, 0,
                              4, 1, 1, 1, 1024, 1040, 0, 0, 640)
             struct.pack_into('<12I', data, 512 + slot * 64, 0x47585301, 64, 1, *ident, slot, 0, 0, 1, 1, 0)
-        struct.pack_into('<19I', data, 640, 0x47584c01, 128, 1, *ident, 0, 0, 0, 1024, 1040, 0, 1024, 4, 1, 1, 1, 16, 0)
+        struct.pack_into('<19I', data, 640, 0x47584c01, 128, 1, *ident, 0, 0, 0, 1024, 1040, 0, 1024, 4, 1, 1, 1, 64, 0)
         struct.pack_into('<I', data, 640 + 24 * 4, 4)
         data[1024:] = bytes((10, 0, 0, 17, 64, 0, 0, 81, 128, 0, 0, 129, 192, 0, 0, 239))
         view = dict(allocation=dict(physical=4096, bytes=64), offset=0, bytes=16)
