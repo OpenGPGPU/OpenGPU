@@ -2,9 +2,10 @@
 from collections import Counter
 import unittest
 
-from probe import (address_deck, address_measures, check, deck, inventory, measures, OPS,
-                   idle_deck, idle_levels, idle_power, input_loads, input_sweep,
-                   read_measurements, standby, standby_deck, TRANSITIONS, VoltageError)
+from probe import (address_deck, address_measures, check, clock_deck, clock_measures,
+                   clock_power, deck, idle_deck, idle_levels, idle_power, input_loads,
+                   input_sweep, inventory, measures, OPS, read_measurements, standby,
+                   standby_deck, TRANSITIONS, VoltageError)
 from vrf_array import array, phases, ports
 
 
@@ -104,6 +105,28 @@ class Netlist(unittest.TestCase):
 
 
 class InputTiming(unittest.TestCase):
+    def test_clock_driver(self):
+        source = list(clock_deck('* model', 'TT', .25))
+        self.assertIn('Xclkb clk clkb vctrl vss inv f=48', source)
+        self.assertIn('Xclkb clk clkb vctrl vss inv f=128', source)
+        self.assertIn('.tran 0.25p 2200p', source)
+        self.assertEqual(sum(s.endswith(' 142.14f') for s in source), 2)
+        samples = {}
+        for tag in ('reference', 'macro'):
+            for name, value in [('low', 0), ('high', .7), ('fall', 1231e-12), ('rise', 1732e-12),
+                                ('rail', -1e-13), ('pin', -1e-14)]:
+                samples[f'm_{tag}_{name}'] = value
+        self.assertEqual(set(samples), {key for key, _, _ in clock_measures(.7)})
+
+        def report(values):
+            return clock_power('\n'.join(f'{k} = {v}' for k, v in values.items()), 'TT')
+
+        self.assertEqual(report(samples).splitlines()[-1].split(), ['macro', '25.00', '26.00', '70.000', '10.000'])
+        for name, bad in [('reference_low', .2), ('macro_high', .4), ('macro_fall', 1e-9),
+                          ('reference_rise', 2e-9), ('macro_rail', 0), ('reference_pin', 1e-14)]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                report({**samples, 'm_' + name: bad})
+
     def test_fixture(self):
         source = list(address_deck('* model', 'TT', window=(64, 32), step_ps=1))
         self.assertIn('.tran 1p 12200p', source)
@@ -112,20 +135,21 @@ class InputTiming(unittest.TestCase):
         for window in [(238, 50), (0, 0), (16, -17), (32, 723)]:
             with self.subTest(window=window), self.assertRaisesRegex(ValueError, 'overlap'):
                 list(address_deck('* model', 'TT', window=window))
-        self.assertEqual(sum(s.endswith(' vctrl vss posedge') for s in source), 7)
+        self.assertEqual(sum(' vctrl vss posedge' in s for s in source), 7)
+        self.assertIn('Xclkb clk clkb vctrl vss inv f=128', source)
         self.assertIn('Cclkb clkb vss 78f', source)
         self.assertIn('Xren ra0 clk clkb req vctrl vss posedge', source)
         self.assertIn('Xwen ra1 clk clkb weq vctrl vss posedge', source)
-        self.assertIn('Xdata0 ra0 clk clkb d0 vctrl vss posedge', source)
-        self.assertIn('Xdinb0 d0 d0b vctrl vss inv f=4', source)
+        self.assertIn('Xdata0 ra0 clk clkb d0 vctrl vss posedge f=5', source)
+        self.assertIn('Xdinb0 d0 d0b vctrl vss inv f=5', source)
         self.assertEqual(Counter(s.split()[1] for s in source if s.startswith('Xload')),
                          {'d0': 4, 'd0b': 4})
         queries = list(address_measures(inputs=True))
-        self.assertEqual(len({key for key, _, _ in queries}), 120)
+        levels = {key: target for key, _, target in queries}
+        self.assertEqual(len(levels), 120)
         self.assertIn(('m0_d0', 'min v(xaddr.d0) from=450p to=1150p', 1), queries)
         self.assertIn(('m0_d0b', 'max v(xaddr.d0b) from=450p to=1150p', 0), queries)
         for cycle, (_, value) in enumerate(TRANSITIONS):
-            levels = {key: target for key, _, target in queries}
             self.assertEqual(levels[f'm{cycle}_rp0_{value}q'], 0)
             self.assertEqual(levels[f'm{cycle}_req'], value & 1)
             self.assertEqual(levels[f'm{cycle}_weq'], value >> 1)

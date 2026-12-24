@@ -19,9 +19,13 @@ def connect(cell, x, local, track, bottom):
     cell.add(rect(M1, x - 9, min(track, bottom) - 9, x + 9, max(track, bottom) + 9))
 
 
-def latch():
+def latch(*, drive_bus=False):
     """Low-to-high bit direction. D and Q abut directly on the same M2 track."""
-    cell = column_base('gpu_vrf8t_latch', LATCH, 216)
+    if drive_bus:
+        # Keep 27 nm of well enclosure around the five-fin output PMOS.
+        cell = column_base('gpu_vrf8t_bus_latch', LATCH, 229.5, well_start=40.5)
+    else:
+        cell = column_base('gpu_vrf8t_latch', LATCH, 216)
     for rail in (135, 360):
         cell.add(rect(M2, 0, rail - 9, LATCH, rail + 9))
     # Opposite gates in the two transmission pairs.
@@ -36,13 +40,14 @@ def latch():
         connect(cell, start, 135, 315, 297)
         connect(cell, start + 54, 135, 225, 297)
     # The two inverters in the retention path.
-    for start, fins, track in ((216, 2, 225), (378, 3, 270)):
-        diffusion(cell, start, start + 54, 94.5, fins)
-        diffusion(cell, start, start + 54, 283.5, fins)
+    for start, fins, track in ((216, 2, 225), (378, 5 if drive_bus else 3, 270)):
+        diffusion(cell, start, start + 54, 67.5 if fins == 5 else 94.5, fins)
+        diffusion(cell, start, start + 54, 256.5 if fins == 5 else 283.5, fins)
         reach(cell, start, 135, 135)
-        reach(cell, start, 333 if fins == 3 else 315, 360)
-        cell.add(rect(LIG, start, 216, start + 39, 234))
-        reach(cell, start + 9, 225, track)
+        reach(cell, start, 315 if fins == 2 else 333, 360)
+        gate = 229.5 if fins == 5 else 225
+        cell.add(rect(LIG, start, gate - 9, start + 39, gate + 9))
+        reach(cell, start + 9, gate, track)
         connect(cell, start + 54, 135, track + 45, 315)
     cell.add(rect(M2, 0, 306, 72, 324), rect(M2, 414, 306, LATCH, 324),
              rect(M2, 90, 216, 612, 234), rect(M2, 252, 261, 405, 279))
@@ -62,14 +67,14 @@ INPUT_WIDTH = GAP + REGISTER_WIDTH + SIDE
 
 
 def complement():
-    cell = column_base('gpu_vrf8t_dinb', COMP, 243)
-    diffusion(cell, 108, 162, 94.5, 4)
-    diffusion(cell, 108, 162, 283.5, 4)
+    cell = column_base('gpu_vrf8t_dinb', COMP, 229.5, well_start=40.5)
+    diffusion(cell, 108, 162, 67.5, 5)
+    diffusion(cell, 108, 162, 256.5, 5)
     reach(cell, 108, 135, 135)
     reach(cell, 108, 333, 360)
-    reach(cell, 117, 234, 234)
+    reach(cell, 117, 229.5, 234)
     connect(cell, 162, 135, 315, 333)
-    cell.add(rect(LIG, 108, 225, 147, 243),
+    cell.add(rect(LIG, 108, 220.5, 147, 238.5),
              rect(M2, 18, 225, 135, 243), rect(M2, 0, 306, 54, 324),
              rect(M2, 144, 306, 180, 324))
     for y in (135, 360):
@@ -79,7 +84,7 @@ def complement():
     return cell
 
 
-def taps(well_end=243):
+def taps(well_end, well_start=54):
     cell = gdstk.Cell(f'gpu_vrf8t_port_tap{well_end}')
     for y in range(0, Y + 1, 27):
         cell.add(rect(FIN, 0, y - 3.5, SIDE, y + 3.5))
@@ -87,9 +92,9 @@ def taps(well_end=243):
         cell.add(rect(GATE, x - 10, -8, x + 10, Y + 8))
     for y in (0, Y):
         cell.add(rect(CUT, 0, y - 9, SIDE, y + 9))
-    cell.add(rect(NWELL, 0, 54, SIDE, well_end), rect(PSEL, 0, 54, 54, well_end),
-             rect(NSEL, 0, 0, 54, 54), rect(NSEL, 0, well_end, 54, Y),
-             rect(PSEL, 54, 0, SIDE, 54), rect(NSEL, 54, 54, SIDE, well_end),
+    cell.add(rect(NWELL, 0, well_start, SIDE, well_end), rect(PSEL, 0, well_start, 54, well_end),
+             rect(NSEL, 0, 0, 54, well_start), rect(NSEL, 0, well_end, 54, Y),
+             rect(PSEL, 54, 0, SIDE, well_start), rect(NSEL, 54, well_start, SIDE, well_end),
              rect(PSEL, 54, well_end, SIDE, Y))
     for bottom, level, x in ((94.5, 135, 90), (310.5, 360, 126)):
         diffusion(cell, 108, 108, bottom, 3)
@@ -114,8 +119,10 @@ def isolation():
 def input_strip(size, latch_cell):
     cell = gdstk.Cell(f'gpu_vrf8t_input_{size}')
     edge = GAP + REGISTER_WIDTH
-    for device, dx in ((isolation(), 0), (latch_cell, GAP), (latch_cell, GAP + LATCH),
-                       (complement(), GAP + 2 * LATCH), (taps(), edge)):
+    # Extend the select implants below the first row of five-fin drivers.
+    cell.add(rect(NSEL, GAP + LATCH, -27, edge + 54, 0), rect(PSEL, edge + 54, -27, INPUT_WIDTH, 0))
+    for device, dx in ((isolation(), 0), (latch_cell, GAP), (latch(drive_bus=True), GAP + LATCH),
+                       (complement(), GAP + 2 * LATCH), (taps(229.5, 40.5), edge)):
         ref = gdstk.Reference(device, origin=(dx / 1000, 0))
         ref.repetition = gdstk.Repetition(columns=1, rows=size, spacing=(0, Y / 1000))
         cell.add(ref)

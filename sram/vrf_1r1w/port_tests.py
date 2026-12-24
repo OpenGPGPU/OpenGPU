@@ -3,7 +3,7 @@ import unittest
 
 from check_ports import verify_datapath
 from datapath import datapath
-from layout import CUT, M3, M4, V0, V2, V3, Y, box, rect
+from layout import CUT, FIN, M3, M4, V0, V2, V3, Y, box, rect
 
 
 class PortTests(unittest.TestCase):
@@ -16,6 +16,18 @@ class PortTests(unittest.TestCase):
 
     def test_registered_array(self):
         self.assertEqual(self.verify(), 4064)
+
+    def test_weakened_write_driver(self):
+        for cell in ('gpu_vrf8t_bus_latch', 'gpu_vrf8t_dinb'):
+            with self.subTest(cell=cell):
+                driver = self.cells[cell]
+                fin, = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == 77.5]
+                driver.remove(fin)
+                try:
+                    with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
+                        self.verify()
+                finally:
+                    driver.add(fin)
 
     def test_merged_transmission_gates(self):
         latch = self.cells['gpu_vrf8t_latch']

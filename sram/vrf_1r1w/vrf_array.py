@@ -5,7 +5,8 @@ from pathlib import Path
 ROWS = 64
 BANKS = 4
 BITS = 64
-CLOCK_DRIVER = 'Xclkb clk clkb vctrl vss inv f=48'
+# Limit the overlap of the master and slave gates on the falling edge.
+CLOCK_DRIVER = 'Xclkb clk clkb vctrl vss inv f=128'
 
 
 def ports(width):
@@ -84,6 +85,12 @@ def cells():
     return Path(__file__).with_name('cells.sp').read_text().rstrip()
 
 
+def data_register(bit):
+    # Both polarities drive the write NANDs in all four banks.
+    yield f'Xdata{bit} din{bit} clk clkb d{bit} vctrl vss posedge f=5'
+    yield f'Xdinb{bit} d{bit} d{bit}b vctrl vss inv f=5'
+
+
 def array(*, slice_view=False):
     width = 1 if slice_view else BITS
     yield cells()
@@ -95,8 +102,7 @@ def array(*, slice_view=False):
     for port in 'rw':
         yield from predecode(port)
     for bit in range(width):
-        yield f'Xdata{bit} din{bit} clk clkb d{bit} vctrl vss posedge'
-        yield f'Xdinb{bit} d{bit} d{bit}b vctrl vss inv f=4'
+        yield from data_register(bit)
         sense = ' '.join(f'sense{bank}_{bit}' for bank in range(BANKS))
         yield f'Xout{bit} {sense} cap capb dout{bit} vcore vss collect'
     for bank in range(BANKS):

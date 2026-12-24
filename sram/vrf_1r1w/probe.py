@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from vrf_array import array, BANKS, BITS, cells, CLOCK_DRIVER, phases, ports, predecode, ROWS
+from vrf_array import array, BANKS, BITS, cells, CLOCK_DRIVER, data_register, phases, ports, predecode, ROWS
 
 CORNERS = {
     'TT': (0.70, 25, '684708eec0f7d5960be1df6a045de811c8dd2d6b0e1ed7d0f805a3f697f262fc'),
@@ -212,6 +212,59 @@ def idle_power(log, corner, target):
     return '\n'.join(lines)
 
 
+def clock_measures(vdd):
+    # Measure the second period, after both drivers have switched once.
+    for tag in ('reference', 'macro'):
+        node = f'clkb_{tag}'
+        yield f'm_{tag}_low', f'max v({node}) from=1450p to=1690p', 0
+        yield f'm_{tag}_high', f'min v({node}) from=1950p to=2190p', 1
+        for edge, t in (('fall', 1200), ('rise', 1700)):
+            yield f'm_{tag}_{edge}', f'when v({node})={vdd / 2} {edge}=1 td={t}p', None
+        yield f'm_{tag}_rail', f'integ i(Vdd_{tag}) from=1150p to=2150p', None
+        # Charge supplied on the rising edge, excluding recovery on the falling edge.
+        yield f'm_{tag}_pin', f'integ i(Vclk_{tag}) from=1150p to=1650p', None
+
+
+def clock_deck(model_text, corner, step_ps):
+    vdd, temp, _ = CORNERS[corner]
+    yield f'VRF inverted clock load {corner}'
+    yield model_text
+    yield cells()
+    yield '.options method=gear maxord=2 reltol=0.003 num_threads=1 klu'
+    yield f'.temp {temp}'
+    for tag, driver in [('reference', 'Xclkb clk clkb vctrl vss inv f=48'), ('macro', CLOCK_DRIVER)]:
+        yield f'.subckt {tag} clk clkb vctrl vss'
+        yield driver
+        yield f'.ends {tag}'
+        yield f'Vdd_{tag} vdd_{tag} 0 {vdd}'
+        yield f'Vclk_{tag} clk_{tag} 0 PULSE(0 {vdd} 200p 12p 12p 488p 1n)'
+        yield f'X{tag} clk_{tag} clkb_{tag} vdd_{tag} 0 {tag}'
+        # 58.140 fF of CLKB metal plus 98 omitted flops at 54 fF per 63.
+        yield f'Cload_{tag} clkb_{tag} 0 142.14f'
+    yield f'.tran {step_ps:g}p 2200p'
+    for key, query, _ in clock_measures(vdd):
+        yield f'.measure tran {key} {query}'
+    yield '.control'
+    yield 'pre_osdi ./bsimcmg.osdi'
+    yield '.endc'
+    yield '.end'
+
+
+def clock_power(log, corner):
+    vdd = CORNERS[corner][0]
+    values = read_measurements(log, vdd, clock_measures(vdd))
+    lines = [f'{corner} CLKB      fall ps   rise ps   VDD fJ   CLK fC']
+    for tag in ('reference', 'macro'):
+        fall = values[f'm_{tag}_fall'] * 1e12 - 1206
+        rise = values[f'm_{tag}_rise'] * 1e12 - 1706
+        energy = -values[f'm_{tag}_rail'] * vdd * 1e15
+        charge = -values[f'm_{tag}_pin'] * 1e15
+        if not (0 < fall < 244 and 0 < rise < 244 and energy > 0 and charge > 0):
+            raise ValueError(f'Invalid clock measurement for {tag}')
+        lines.append(f'{tag:<10} {fall:8.2f} {rise:9.2f} {energy:8.3f} {charge:8.3f}')
+    return '\n'.join(lines)
+
+
 def address_measures(*, inputs=False):
     # Row predecode captures one active-low term. Both bits may change.
     for cycle, (_, new) in enumerate(TRANSITIONS):
@@ -296,8 +349,8 @@ def address_deck(model_text, corner, *, window=None, step_ps=2, loads=()):
             yield enable.replace(f' {port}e ', f' ra{bit} ')
             yield gate.replace(' window ', ' vss ')
         yield 'Xcap req vss cap vctrl vss and2 f=32 front=8'
-        yield 'Xdata0 ra0 clk clkb d0 vctrl vss posedge'
-        yield 'Xdinb0 d0 d0b vctrl vss inv f=4'
+        for line in data_register(0):
+            yield line.replace(' din0 ', ' ra0 ')
         for bank in range(BANKS):
             for node in ('d0', 'd0b'):
                 yield f'Xload{bank}{node} {node} vss load{bank}{node} vctrl vss nand2 f=6'
@@ -630,6 +683,7 @@ def main():
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
     mode.add_argument('--idle-power', choices=('phases', 'column'), help='compare idle DC power')
+    mode.add_argument('--clock-power', action='store_true', help='compare loaded inverted clock drivers')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--input-window', nargs=2, type=int, metavar=('SETUP_PS', 'HOLD_PS'),
@@ -647,8 +701,10 @@ def main():
     args = parser.parse_args()
     gds = args.bank_gds or args.macro_gds
     test_inputs = args.input_sweep or args.input_window is not None
-    if test_inputs and (args.inventory or args.standby or args.idle_power or args.address or args.bank_gds
-                        or args.bitline_ff is not None or args.guess_read_stack):
+    if args.clock_power and args.bitline_ff is not None:
+        parser.error('Clock driver comparison does not include bitlines')
+    if test_inputs and (args.inventory or args.standby or args.idle_power or args.clock_power or
+                        args.address or args.bank_gds or args.bitline_ff is not None or args.guess_read_stack):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
@@ -665,6 +721,8 @@ def main():
         lines = standby_deck(source, args.corner)
     elif args.idle_power:
         lines = idle_deck(source, args.corner, args.idle_power)
+    elif args.clock_power:
+        lines = clock_deck(source, args.corner, args.step_ps)
     elif test_inputs:
         loads = []
         if args.macro_gds:
@@ -710,6 +768,8 @@ def main():
         print(standby(log, args.corner))
     elif args.idle_power:
         print(idle_power(log, args.corner, args.idle_power))
+    elif args.clock_power:
+        print(clock_power(log, args.corner))
     elif args.address:
         values = read_measurements(log, CORNERS[args.corner][0], address_measures())
         print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')
