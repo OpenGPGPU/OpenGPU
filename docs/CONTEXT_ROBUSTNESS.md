@@ -794,7 +794,10 @@ Gallium can compare column count, array length and offset at each
 location. For implicit locations, Gallium retains NIR names and requires
 matching names and slots after Mesa sorts the declarations. It rejects
 mixed explicit and implicit pairs and does not remap slots.
-Structures, component packing and mixed separable and nonseparable stages are outside this path.
+For plain structs, Gallium keeps the Mesa struct type and assigns each
+member a span with its own component mask. Nested structs, array members,
+component packing and mixed separable and nonseparable stages are outside
+this path.
 
 GLES 3.2 reported the expected program for each of the five pipeline
 stages with GL_CURRENT_PROGRAM zero. Both administrative cancellation
@@ -828,6 +831,15 @@ guards in 47,713 service cycles after the 7,743-cycle vertex fault.
 Host checks rejected a `vec2[4]` with the same slot footprint in either
 direction.
 
+The struct case passed a flat `Payload` with a highp `uvec2 rg` and
+a highp `float alpha` at locations 2 and 3. A separate FS with only the
+member name changed from `alpha` to `renamed` linked successfully but
+failed `glValidateProgramPipeline`. Restoring the matching FS on the
+same pipeline passed validation. Both submissions used exactly XY at
+location 2 and X at location 3. After the vertex fault (7,743 service
+cycles), the dual-CU retry (44,925 cycles) swapped the color channels
+and converted alpha to unsigned, passing all four targets and guards.
+
 The implicit case declared two flat `uvec2` variables in opposite orders
 in GS and FS. Both submissions used only the first two components of
 slots 0 and 1. The vertex fault retired in 7,743 service cycles. The
@@ -850,6 +862,7 @@ run_patch_check --public-gles32-vertex-fault-draw --varying-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --array-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --matrix-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --matrix-array-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --struct-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --implicit-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
