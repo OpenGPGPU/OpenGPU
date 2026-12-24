@@ -493,19 +493,47 @@ static void check_base_texture_limits(struct st_manager *manager, const struct s
     original_shader_param = NULL;
 }
 
+struct es_extension_list {
+    const char *names;
+    GLint count;
+};
+
+static struct es_extension_list es_extension_list(void)
+{
+    struct es_extension_list list = {.names = (const char *)glGetString(GL_EXTENSIONS)};
+    glGetIntegerv(GL_NUM_EXTENSIONS, &list.count);
+    assert(list.names && list.count > 0 && glGetError() == GL_NO_ERROR);
+    return list;
+}
+
+static void require_es_extension(const char *list, const char *name, bool expected)
+{
+    const size_t n = strlen(name);
+    const char *p = list;
+    while ((p = strstr(p, name))) {
+        if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' '))
+            break;
+        p += n;
+    }
+    if (!!p != expected)
+        fprintf(stderr, "%s should be %s\n", name, expected ? "present" : "absent");
+    assert(!!p == expected);
+}
+
 /* The string is sorted by year. The indexed API uses Mesa's table order. */
-static void check_extension_lists(void)
+static void check_extension_lists(struct es_extension_list current, const struct es_extension_list *full)
 {
     const PFNGLGETSTRINGIPROC get_string = (PFNGLGETSTRINGIPROC)_glapi_get_proc_address("glGetStringi");
-    const char *list = (const char *)glGetString(GL_EXTENSIONS);
-    GLint count = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
-    assert(list && get_string && count > 0 && glGetError() == GL_NO_ERROR);
+    const char *list = current.names;
+    const GLint count = current.count;
+    assert(get_string);
     const char **names = calloc(count, sizeof(*names));
     assert(names);
     for (GLint i = 0; i < count; ++i) {
         names[i] = (const char *)get_string(GL_EXTENSIONS, i);
         assert(names[i] && !strncmp(names[i], "GL_", 3) && !strchr(names[i], ' '));
+        if (full)
+            require_es_extension(full->names, names[i], true);
         for (GLint j = 0; j < i; ++j)
             assert(strcmp(names[i], names[j]));
     }
@@ -525,22 +553,6 @@ static void check_extension_lists(void)
     }
     assert(matched == count);
     free(names);
-}
-
-static void require_es_extension(const char *name, bool expected)
-{
-    const char *list = (const char *)glGetString(GL_EXTENSIONS);
-    const size_t n = strlen(name);
-    assert(list && glGetError() == GL_NO_ERROR);
-    const char *p = list;
-    while ((p = strstr(p, name))) {
-        if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' '))
-            break;
-        p += n;
-    }
-    if (!!p != expected)
-        fprintf(stderr, "%s should be %s\n", name, expected ? "present" : "absent");
-    assert(!!p == expected);
 }
 
 enum es_missing_feature {
@@ -583,7 +595,7 @@ static void check_extension_program(const char *extension, bool supported)
     assert(glGetError() == GL_NO_ERROR);
 }
 
-static void check_es_extensions(enum es_missing_feature missing)
+static void check_es_extensions(enum es_missing_feature missing, const struct es_extension_list *full)
 {
     /* All 20 Android pack dependencies and the related ES entry points.
      * Only one capability is reduced per context. */
@@ -604,7 +616,9 @@ static void check_es_extensions(enum es_missing_feature missing)
         {"GL_EXT_copy_image", ES_COPY}, {"GL_OES_copy_image", ES_COPY},
         {"GL_EXT_draw_buffers_indexed", ES_INDEXED_BLEND}, {"GL_OES_draw_buffers_indexed", ES_INDEXED_BLEND},
         {"GL_EXT_geometry_shader", ES_GEOMETRY}, {"GL_OES_geometry_shader", ES_GEOMETRY},
+        {"GL_EXT_geometry_point_size", ES_GEOMETRY}, {"GL_OES_geometry_point_size", ES_GEOMETRY},
         {"GL_EXT_tessellation_shader", ES_TESSELLATION}, {"GL_OES_tessellation_shader", ES_TESSELLATION},
+        {"GL_EXT_tessellation_point_size", ES_TESSELLATION}, {"GL_OES_tessellation_point_size", ES_TESSELLATION},
         {"GL_EXT_texture_buffer", ES_BUFFER_TEXTURE}, {"GL_OES_texture_buffer", ES_BUFFER_TEXTURE},
         {"GL_EXT_texture_cube_map_array", ES_CUBE_ARRAY}, {"GL_OES_texture_cube_map_array", ES_CUBE_ARRAY},
         {"GL_OES_sample_shading", ES_SAMPLES}, {"GL_OES_sample_variables", ES_SAMPLES},
@@ -612,14 +626,23 @@ static void check_es_extensions(enum es_missing_feature missing)
         {"GL_KHR_blend_equation_advanced", ES_ADVANCED_BLEND},
         {"GL_KHR_robustness", ES_RESET}, {"GL_EXT_robustness", ES_RESET},
     };
-    check_extension_lists();
+    const struct es_extension_list current = es_extension_list();
+    check_extension_lists(current, full);
     for (unsigned i = 0; i < ARRAY_SIZE(common); ++i)
-        require_es_extension(common[i], true);
-    for (unsigned i = 0; i < ARRAY_SIZE(optional); ++i)
-        require_es_extension(optional[i].name, missing != optional[i].feature);
-    require_es_extension("GL_KHR_robust_buffer_access_behavior", false);
+        require_es_extension(current.names, common[i], true);
     const bool pack = missing == ES_FULL || missing == ES_RESET;
-    require_es_extension("GL_ANDROID_extension_pack_es31a", pack);
+    GLint removed = !pack;
+    for (unsigned i = 0; i < ARRAY_SIZE(optional); ++i) {
+        const bool present = missing != optional[i].feature;
+        require_es_extension(current.names, optional[i].name, present);
+        removed += !present;
+    }
+    require_es_extension(current.names, "GL_KHR_robust_buffer_access_behavior", false);
+    require_es_extension(current.names, "GL_ANDROID_extension_pack_es31a", pack);
+    /* A subset of the original list with exactly these omissions leaves
+     * every unrelated extension intact, independent of table ordering. */
+    if (full)
+        assert(current.count + removed == full->count);
     check_extension_program("GL_ANDROID_extension_pack_es31a", pack);
     if (missing == ES_FULL || missing == ES_BUFFER_TEXTURE) {
         check_extension_program("GL_OES_texture_buffer", missing == ES_FULL);
@@ -652,6 +675,7 @@ static int minimum_buffer_texture(struct pipe_screen *screen, enum pipe_cap cap)
 
 static void check_buffer_texture_minima(struct st_manager *manager, struct st_context_iface *original)
 {
+    const struct es_extension_list full = es_extension_list();
     struct pipe_screen *screen = manager->screen;
     screen->get_param = minimum_buffer_texture;
     const struct st_context_attribs automatic = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
@@ -661,7 +685,7 @@ static void check_buffer_texture_minima(struct st_manager *manager, struct st_co
     gl_require_integer(GL_MINOR_VERSION, 2);
     gl_require_integer(GL_MAX_TEXTURE_BUFFER_SIZE_OES, 65536);
     gl_require_integer(GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT_OES, 256);
-    check_es_extensions(ES_FULL);
+    check_es_extensions(ES_FULL, &full);
     const PFNGLTEXBUFFERRANGEOESPROC range =
         (PFNGLTEXBUFFERRANGEOESPROC)_glapi_get_proc_address("glTexBufferRangeOES");
     const PFNGLTEXBUFFERRANGEEXTPROC ext =
@@ -697,6 +721,7 @@ static void check_buffer_texture_minima(struct st_manager *manager, struct st_co
 static void check_texture_fallback(struct st_manager *manager, const struct st_context_attribs *request,
                                    struct st_context_iface *original)
 {
+    const struct es_extension_list full = es_extension_list();
     struct st_context_attribs attrs = *request;
     attrs.minor = 1;
     enum st_context_error error = ST_CONTEXT_SUCCESS;
@@ -705,7 +730,7 @@ static void check_texture_fallback(struct st_manager *manager, const struct st_c
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     gl_require_integer(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 111);
-    check_es_extensions(limited_stage == PIPE_SHADER_GEOMETRY ? ES_GEOMETRY : ES_TESSELLATION);
+    check_es_extensions(limited_stage == PIPE_SHADER_GEOMETRY ? ES_GEOMETRY : ES_TESSELLATION, &full);
     assert(st_api_make_current(original, NULL, NULL));
     ctx->destroy(ctx);
     gl_require_integer(GL_MINOR_VERSION, 2);
@@ -715,6 +740,7 @@ static void check_texture_fallback(struct st_manager *manager, const struct st_c
 static void check_automatic_es31_fallback(struct st_manager *manager, struct st_context_iface *original,
                                           enum es_missing_feature missing)
 {
+    const struct es_extension_list full = es_extension_list();
     assert(!getenv("OPENGPU_ES32_VERSION"));
     const struct st_context_attribs automatic = {.profile = ST_PROFILE_OPENGL_ES2, .major = 2};
     enum st_context_error error = ST_CONTEXT_SUCCESS;
@@ -723,7 +749,7 @@ static void check_automatic_es31_fallback(struct st_manager *manager, struct st_
     gl_require_integer(GL_MAJOR_VERSION, 3);
     gl_require_integer(GL_MINOR_VERSION, 1);
     gl_require_integer(GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4);
-    check_es_extensions(missing);
+    check_es_extensions(missing, &full);
     unsigned major, minor;
     assert(sscanf((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "OpenGL ES GLSL ES %u.%u",
                   &major, &minor) == 2 && major == 3 && minor == 10);
@@ -737,6 +763,7 @@ static void check_automatic_es31_fallback(struct st_manager *manager, struct st_
 static void check_es32_discovery(struct st_manager *manager, const struct st_context_attribs *request,
                                  struct st_context_iface *original)
 {
+    const struct es_extension_list full = es_extension_list();
     static const struct {
         enum pipe_cap cap;
         int value;
@@ -792,6 +819,8 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         case PIPE_CAP_MAX_GS_INVOCATIONS:
         case PIPE_CAP_MAX_SHADER_PATCH_VARYINGS:
             require_version_rejection(manager, request);
+            check_automatic_es31_fallback(manager, original,
+                limited_es32_cap == PIPE_CAP_MAX_SHADER_PATCH_VARYINGS ? ES_TESSELLATION : ES_GEOMETRY);
             break;
         default:
             require_base_rejection(manager, request);
@@ -844,11 +873,19 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
         assert(original_shader_param(screen, limited_stage, PIPE_SHADER_CAP_SUPPORTED_IRS) &
                (1 << PIPE_SHADER_IR_NIR));
         for (joint_limit = 0; joint_limit < ARRAY_SIZE(reduced_joint_caps); ++joint_limit) {
-            require_version_rejection(manager, request);
             enum pipe_shader_cap cap = reduced_joint_caps[joint_limit].cap;
+            if (cap == PIPE_SHADER_CAP_MAX_CONST_BUFFERS || cap == PIPE_SHADER_CAP_SUPPORTED_IRS) {
+                /* An active stage without 12 blocks or NIR loses UBO support. */
+                require_base_rejection(manager, request);
+                continue;
+            }
+            require_version_rejection(manager, request);
             if (cap == PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS || cap == PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS) {
                 assert(original_shader_param(screen, limited_stage, cap) == 16);
                 check_texture_fallback(manager, request, original);
+            } else {
+                check_automatic_es31_fallback(manager, original,
+                    limited_stage == PIPE_SHADER_GEOMETRY ? ES_GEOMETRY : ES_TESSELLATION);
             }
         }
     }
@@ -868,7 +905,7 @@ static void check_es32_discovery(struct st_manager *manager, const struct st_con
     gl_require_integer(GL_MAX_FRAGMENT_IMAGE_UNIFORMS, 0);
     gl_require_integer(GL_MAX_FRAGMENT_ATOMIC_COUNTERS, 0);
     gl_require_integer(GL_MAX_FRAGMENT_ATOMIC_COUNTER_BUFFERS, 0);
-    check_es_extensions(ES_FRAGMENT_STORAGE);
+    check_es_extensions(ES_FRAGMENT_STORAGE, &full);
     gl_require_integer(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, 4);
     gl_require_integer(GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4);
     gl_require_integer(GL_MAX_COMPUTE_ATOMIC_COUNTERS, 8);
@@ -1274,7 +1311,7 @@ static void check_default_es32_version(void)
            major == 3 && minor == 2);
     assert(sscanf((const char *)glGetString(GL_SHADING_LANGUAGE_VERSION), "OpenGL ES GLSL ES %u.%u",
                   &major, &minor) == 2 && major == 3 && minor == 20);
-    check_es_extensions(ES_FULL);
+    check_es_extensions(ES_FULL, NULL);
 }
 
 static void check_shared_debug_state(struct st_manager *manager, const struct st_context_attribs *attrs,
