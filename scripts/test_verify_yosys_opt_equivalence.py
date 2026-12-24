@@ -99,6 +99,33 @@ class OptEquivalenceTests(unittest.TestCase):
                     q.compare_rtl(*roots, 'Top', 'image', self.rtl, 1)
             self.assertEqual(list(self.rtl.glob('opt-*')), [])
 
+    def test_module_ports_requires_exact_reachable_matching_interfaces(self):
+        reference = self.rtl / 'reference'
+        reference.mkdir()
+        parent = 'module Top(input a, output y); Leaf l(.a(a),.y(y)); endmodule'
+        (reference / 'Top.sv').write_text(parent)
+        (reference / 'Leaf.sv').write_text('module Leaf(input a, output y); assign y=a; endmodule')
+        self.source('Top', 'module Top(input a, output y); assign y=a; endmodule')
+        self.source('Leaf', 'module Leaf(input [1:0] a, output y); assign y=a[1]; endmodule')
+        args = (reference, self.rtl, 'Top', 'unused', self.rtl, 1)
+        for selector in ('*', 'Top; delete *', 'Leaf', ''):
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'exact module name'):
+                q.compare_rtl(*args, module_ports=selector)
+        self.source('Top', parent)
+        with self.assertRaisesRegex(ValueError, 'matching Leaf ports'):
+            q.compare_rtl(*args, module_ports='Leaf')
+
+    def test_coarse_rounds_stop_at_pass_boundaries(self):
+        opt = 'Executing OPT_DFF pass\n'
+        fsm, width, alu, memory = (f'Executing {name} pass\n' for name in ('FSM', 'WREDUCE', 'ALUMACC', 'MEMORY'))
+        log = opt * 3 + fsm + opt * 2 + width + opt + alu + opt * 29 + memory + opt * 7
+        self.assertEqual(q.coarse_rounds(log), dict(post_fsm_rounds=2, post_alumacc_rounds=29))
+        for invalid in (log.replace(alu, ''), log + memory, log.replace(alu, width),
+                        fsm + width + alu + opt + memory, fsm + opt + width + alu + memory,
+                        fsm + opt + alu + opt + width + memory):
+            with self.assertRaises(RuntimeError):
+                q.coarse_rounds(invalid)
+
     def test_scoped_rounds_exclude_local_and_initial_optimization(self):
         opt = 'Executing OPT_DFF pass\n'
         fsm = 'Executing FSM pass\n'
@@ -212,6 +239,45 @@ if __name__ == '__main__':
                 leaf.write_text(split.replace(' : d;', ' : ~d;'))
                 with self.assertRaisesRegex(RuntimeError, 'Unproven|unproven'):
                     q.compare_rtl(reference, candidate, 'Top', args.image, self.rtl, 60)
+                self.assertEqual(list(self.rtl.glob('opt-*')), [])
+
+            def test_full_coarse_keeps_logic_behind_module_ports(self):
+                before, after = self.rtl / 'before', self.rtl / 'after'
+                for root in (before, after):
+                    root.mkdir()
+                    (root / 'Top.sv').write_text('''module Top(input clock, enable, d, output [2:0] y);
+                        Leaf l(.clock(clock),.enable(enable),.d(d),.q(y)); endmodule''')
+                header = '''module Leaf(input clock, enable, d, output [2:0] q);
+                    reg [2:0] value;
+                    assign q = value; '''
+                (before / 'Leaf.sv').write_text(header + '''reg [2:0] payload;
+                    always @(posedge clock) if(enable) begin
+                        payload <= {1'b0, d, 1'b0};
+                        value <= payload;
+                    end endmodule''')
+                split = header + '''reg bit_q;
+                    always @(posedge clock) if(enable) begin
+                        bit_q <= d;
+                        value <= {1'b0, bit_q, 1'b0};
+                    end endmodule'''
+                for top in ('Leaf', 'Top'):
+                    with self.subTest(top=top):
+                        args_ = (before, after, top, args.image, self.rtl, 60)
+                        leaf = after / 'Leaf.sv'
+                        leaf.write_text(split)
+                        result = q.compare_rtl(*args_, full_coarse=True, module_ports='Leaf')
+                        self.assertEqual(result['module_ports'], 'Leaf')
+                        # Both constant zeros can share one comparison point.
+                        self.assertGreater(result['equivalence_points'], 0)
+                        for side in ('reference', 'candidate'):
+                            self.assertGreater(result[side]['post_fsm_rounds'], 0)
+                            self.assertGreater(result[side]['post_alumacc_rounds'], 0)
+                        for bad in (split.replace('bit_q <= d;', 'bit_q <= ~d;'),
+                                    split.replace("{1'b0,", "{1'b1,"),
+                                    split.replace(", 1'b0}", ", 1'b1}")):
+                            leaf.write_text(bad)
+                            with self.assertRaisesRegex(RuntimeError, 'Unproven|unproven'):
+                                q.compare_rtl(*args_, full_coarse=True, module_ports='Leaf')
                 self.assertEqual(list(self.rtl.glob('opt-*')), [])
 
             def test_actual_scoped_child_and_changed_transition(self):
