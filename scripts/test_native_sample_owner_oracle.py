@@ -870,9 +870,12 @@ class SampleControllerGuardTests(unittest.TestCase):
     def test_public_extension_draw_profiles_and_readback(self):
         args = ['--executor', 'executor', '--executor-qualification', 'executor.json',
                 '--bridge-command', 'bridge', '--joint-verilator-rtl', 'rtl']
+        cube = controller.verify_public_gles31_cube_array_draw
         gather = controller.verify_public_gles_runtime_gather_draw
         blend = controller.verify_public_gles31_four_attachments_independent_blend_draw
         for mode, verify, profile in (
+                ('31-cube-array-texture-fetch', cube, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
+                ('32-cube-array-draw', cube, controller.SAMPLE_JOINT_RESOURCE_PROFILE),
                 ('31-runtime-gather', gather, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
                 ('31-four-attachments-independent-blend-draw', blend, controller.SAMPLE_JOINT_GEOMETRY_PROFILE),
                 ('32-android-gather-draw', gather, controller.SAMPLE_JOINT_RESOURCE_PROFILE),

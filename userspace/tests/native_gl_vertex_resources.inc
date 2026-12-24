@@ -613,6 +613,21 @@ static void check_lost_reset_dispatch(void)
     assert(glGetString(GL_VERSION) == NULL && glGetError() == GL_CONTEXT_LOST);
 }
 
+static void require_es_extension(const char *list, const char *name, bool expected)
+{
+    assert(list);
+    const size_t n = strlen(name);
+    const char *p = list;
+    while ((p = strstr(p, name))) {
+        if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' '))
+            break;
+        p += n;
+    }
+    if (!!p != expected)
+        fprintf(stderr, "%s should be %s\n", name, expected ? "present" : "absent");
+    assert(!!p == expected);
+}
+
 #include "native_gl_texture_builtins.inc"
 #ifdef OPENGPU_TEST_RENDERED_ATTACHMENT_COMPUTE
 #include "native_gl_compute_textures.inc"
@@ -1426,8 +1441,10 @@ int main(int argc, char **argv)
         return public_es31_resource_limits(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "--gles31-stage-interfaces"))
         return public_es31_stage_interfaces(argv[2], argv[3]);
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-cube-array-texture-fetch"))
-        return public_es31_cube_array_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && (!strcmp(argv[1], "--gles31-cube-array-texture-fetch") ||
+                                     !strcmp(argv[1], "--gles32-cube-array-draw")))
+        return public_es_cube_array_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL,
+                                             !strcmp(argv[1], "--gles32-cube-array-draw"));
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-multisample-texture-fetch"))
         return public_multisample_texture(argv[2], argv[3], argc == 5 ? argv[4] : NULL, false);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-multisample-copy-draw"))

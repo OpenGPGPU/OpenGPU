@@ -2043,8 +2043,8 @@ static int submit_public_es31_cube_array_texture(unsigned long ioctl, void *argu
     return submit_public_textured_draw(request);
 }
 
-static int public_es31_cube_array_texture(const char *graphics_profile, const char *compute_profile,
-    const char *directory)
+static int public_es_cube_array_texture(const char *graphics_profile, const char *compute_profile,
+    const char *directory, bool es32)
 {
     rendered_compute.host = native_rendered_compute_open(compute_profile);
     native_compute_ioctl = rendered_compute_request;
@@ -2052,9 +2052,11 @@ static int public_es31_cube_array_texture(const char *graphics_profile, const ch
     struct st_context_iface *context = public_texture_context(&manager, graphics_profile, directory,
                                                              submit_public_es31_cube_array_texture, false);
     gl_require_integer(GL_MAJOR_VERSION, 3);
-    gl_require_integer(GL_MINOR_VERSION, 1);
+    gl_require_integer(GL_MINOR_VERSION, es32 ? 2 : 1);
+    assert(!getenv("OPENGPU_ES32_VERSION"));
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
-    assert(extensions && strstr(extensions, "GL_OES_texture_cube_map_array "));
+    require_es_extension(extensions, "GL_OES_geometry_shader", true);
+    require_es_extension(extensions, "GL_OES_texture_cube_map_array", true);
 
     GLuint framebuffer, texture;
     glGenFramebuffers(1, &framebuffer);
@@ -2114,8 +2116,8 @@ static int public_es31_cube_array_texture(const char *graphics_profile, const ch
     glDeleteRenderbuffers(1, &color);
     close_public_texture_context(&manager, context);
     assert(!compute_host_destroy(rendered_compute.host));
-    puts(directory ? "Default OpenGL ES 3.1 cube array texture fetch completed with device readback." :
-                     "Default OpenGL ES 3.1 cube array texture fetch passed protected submission.");
+    printf("Default OpenGL ES %s %s.\n", es32 ? "3.2 cube-array draw" : "3.1 cube array texture fetch",
+           directory ? "completed with device readback" : "passed protected submission");
     return 0;
 }
 
@@ -16973,7 +16975,8 @@ static int public_es31_four_attachments_blend_depth_scissor(const char *graphics
 static void enable_es32_indexed_blend(void)
 {
     const char *list = (const char *)glGetString(GL_EXTENSIONS);
-    assert(list && strstr(list, "GL_EXT_draw_buffers_indexed ") && strstr(list, "GL_OES_draw_buffers_indexed "));
+    require_es_extension(list, "GL_EXT_draw_buffers_indexed", true);
+    require_es_extension(list, "GL_OES_draw_buffers_indexed", true);
     const PFNGLENABLEIEXTPROC enable = (PFNGLENABLEIEXTPROC)_glapi_get_proc_address("glEnableiEXT");
     const PFNGLDISABLEIOESPROC disable = (PFNGLDISABLEIOESPROC)_glapi_get_proc_address("glDisableiOES");
     const PFNGLISENABLEDIOESPROC enabled = (PFNGLISENABLEDIOESPROC)_glapi_get_proc_address("glIsEnablediOES");
@@ -22587,9 +22590,10 @@ static int public_es_runtime_gather(const char *graphics_profile, const char *co
     gl_require_integer(GL_MINOR_VERSION, android ? 2 : 1);
     assert(!getenv("OPENGPU_ES32_VERSION"));
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
-    assert(extensions && strstr(extensions, "GL_EXT_gpu_shader5 "));
     const char *extension = android ? "GL_ANDROID_extension_pack_es31a" : "GL_EXT_gpu_shader5";
-    assert(strstr(extensions, extension));
+    require_es_extension(extensions, extension, true);
+    if (android)
+        require_es_extension(extensions, "GL_EXT_gpu_shader5", true);
 
     char source[640];
     const int length = snprintf(source, sizeof(source),
