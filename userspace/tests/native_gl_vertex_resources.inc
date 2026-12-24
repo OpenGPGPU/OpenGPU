@@ -927,6 +927,10 @@ int main(int argc, char **argv)
         return public_es31_geometry_preflight(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles31-geometry-draw"))
         return public_es31_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--gles32-bounding-box-draw")) {
+        public_geometry_uniforms = JOINT_BOUNDING_BOX;
+        return public_es32_geometry_draw(argv[2], argv[3], argc == 5 ? argv[4] : NULL, JOINT_CONTINUE_NORMAL);
+    }
     if ((argc == 4 || argc == 5) &&
         (!strcmp(argv[1], "--gles32-joint-uniforms") || !strcmp(argv[1], "--gles32-joint-uniform-range"))) {
         public_geometry_uniforms = !strcmp(argv[1], "--gles32-joint-uniforms") ? JOINT_INDEX : JOINT_RANGE;
