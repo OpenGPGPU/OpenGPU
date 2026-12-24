@@ -506,20 +506,6 @@ static struct es_extension_list es_extension_list(void)
     return list;
 }
 
-static void require_es_extension(const char *list, const char *name, bool expected)
-{
-    const size_t n = strlen(name);
-    const char *p = list;
-    while ((p = strstr(p, name))) {
-        if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' '))
-            break;
-        p += n;
-    }
-    if (!!p != expected)
-        fprintf(stderr, "%s should be %s\n", name, expected ? "present" : "absent");
-    assert(!!p == expected);
-}
-
 /* The string is sorted by year. The indexed API uses Mesa's table order. */
 static void check_extension_lists(struct es_extension_list current, const struct es_extension_list *full)
 {
