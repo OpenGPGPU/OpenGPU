@@ -307,7 +307,7 @@ def receipt_words(value, phase, command, context, row, *, mode='normal', read_fa
     require(detail[:8] == detail_prefix(mode, context, row) and
             read and not read & 63 and status & 2 and not status & ~0x23,
             'GNZ3 does not describe the expected joint geometry retirement')
-    if mode in (VERTEX_READ_FAULT, *PATCH_REPLY_FAILURES):
+    if mode in ('read-fault', VERTEX_READ_FAULT, *PATCH_REPLY_FAILURES):
         require(not any(detail[8:16]), 'failed geometry published patch or frame output')
     if mode in (FRAGMENT_READ_FAULT, FRAGMENT_FETCH_FAULT):
         require(detail[8:10] == (1, 0) and not any(detail[12:16]),
