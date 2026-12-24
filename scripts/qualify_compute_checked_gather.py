@@ -110,7 +110,12 @@ GLES32_SELECTOR_FAULTS = {
     f'--gles32-{stage}-selector-fault-draw': f'fault the {stage.upper()} selector and retry without reset'
     for stage in ('tcs', 'tes', 'gs')
 }
+GLES32_PATCH_FETCHES = {
+    f'--gles32-{stage}-fetch-fault-draw': f'fault the {stage.upper()} entry instruction and retry without reset'
+    for stage in ('vs', 'tcs', 'tes', 'gs')
+}
 GLES32_JOINT_DRAWS = {
+    **GLES32_PATCH_FETCHES,
     **GLES32_SELECTOR_FAULTS,
     **GLES32_UNIFORM_DRAWS,
     '--gles32-reset-draw': 'cancel a live GLES 3.2 patch and check reset delivery on both submitting and idle contexts',
@@ -634,6 +639,8 @@ def replay_public_gles(gpu, source, directory, image, timeout, identities, mode,
         # Keep the linked program and original GL calls identical. Only the
         # controller selects which uniform line receives the physical error.
         producer_mode = '--gles32-ubo-fault-draw' if mode in GLES32_SELECTOR_FAULTS else mode
+        if mode in GLES32_PATCH_FETCHES:
+            producer_mode = '--gles32-vertex-fault-draw'
         # Only the AXI fault target changes. Keep the GLES workload identical.
         producer_mode = producer_mode.replace('-image-fetch-recovery', '-image-recovery')
         for suffix in ENTRY_WATCHDOGS:
@@ -2717,7 +2724,7 @@ def main():
             '--gles32-robust-combined-stores', '--gles31-combined-stores', '--gles31-combined-outputs', '--gles31-bounded-textures', '--gles32-robust-fragment-buffers', '--gles32-robust-fragment-images',
             '--gles32-robust-image-layers', '--gles32-robust-image-cube', '--gles32-robust-image-depth', '--gles32-robust-image-atomics',
             '--gles32-robust-image-signed-atomics', '--gles32-robust-image-float-exchange', '--gles32-resource-bounds',
-            '--gles32-fragment-ubo-fault-draw', '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_UNIFORM_DRAWS):
+            '--gles32-fragment-ubo-fault-draw', '--gles32-fragment-fetch-fault-draw', '--gles32-scheduler-timeout-draw', '--gles32-vertex-fault-draw', '--gles32-ubo-fault-draw', *GLES32_SELECTOR_FAULTS, *GLES32_PATCH_FETCHES, *GLES32_UNIFORM_DRAWS):
         args.resource_bounds = True
     elif args.resource_bounds and not (
             args.case or args.gles_resource_draw in GLES32_JOINT_DRAWS or args.public_gles32_geometry_draw or
