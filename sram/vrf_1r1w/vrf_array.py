@@ -1,0 +1,82 @@
+"""Generate the 256 x 64 VRF transistor array and its single-column test view."""
+from pathlib import Path
+
+
+ROWS = 64
+BANKS = 4
+BITS = 64
+
+
+def ports(width):
+    return (['clk', 'window', 'fire', 'sample', 're', 'we'] +
+            [f'{op}a{i}' for op in 'rw' for i in range(8)] +
+            [f'{op}{i}' for op in ('din', 'dout') for i in range(width)] +
+            ['vcore', 'vctrl', 'vss'])
+
+
+def predecode(port):
+    # Decode pairs before the edge, then capture the active-low one-hot codes.
+    for bit in range(8):
+        yield f'X{port}inv{bit} {port}a{bit} {port}a{bit}b vctrl vss inv f=3'
+    for pair in range(4):
+        for choice in range(4):
+            a, b = (f'{port}a{2 * pair + j}' + ('' if choice & (1 << j) else 'b') for j in range(2))
+            line = f'{port}p{pair}_{choice}'
+            yield f'X{line}decode {a} {b} {line}d vctrl vss nand2'
+            yield f'X{line}ff {line}d clk clkb {line}q vctrl vss posedge'
+            if pair == 3:
+                yield f'X{line} {line}q {line} vctrl vss inv f=5'
+            else:
+                yield f'X{line}a {line}q {line}a vctrl vss inv f=6'
+                yield f'X{line}b {line}a {line}b vctrl vss inv f=16'
+                yield f'X{line} {line}b {line} vctrl vss inv f=48'
+    yield f'X{port}en {port}e clk clkb {port}eq vctrl vss posedge'
+    yield f'X{port}win {port}eq window {port}win vctrl vss and2 f=10 front=4'
+
+
+def bank_lines(bank, port, drive):
+    # Both ports decode independently, including the upper two bank bits.
+    name = f'{port}{bank}_'
+    yield f'X{name}sel {port}win {port}p3_{bank} {name}sel vctrl vss and2 f=40 front=8'
+    yield f'X{name}pulse {name}sel fire {name}pulse vctrl vss and2 f=48 front=10'
+    for row in range(ROWS):
+        inputs = ' '.join(f'{port}p{pair}_{(row >> (2 * pair)) & 3}' for pair in range(3))
+        wl = f'{name}wl{row}'
+        yield f'X{wl} {inputs} {name}pulse {wl} vctrl vss word drive={drive}'
+
+
+def column(bank, bit):
+    tag = f'{bank}_{bit}'
+    lines = f'wbl{tag} wblb{tag} rbl{tag}'
+    yield (f'Xcol{tag} d{bit} d{bit}b w{bank}_sel r{bank}_sel {lines} '
+           f'sense{tag} vcore vss column')
+    for row in range(ROWS):
+        suffix = f'{tag}_{row}'
+        yield (f'Xbit{suffix} q{suffix} qb{suffix} {lines} w{bank}_wl{row} '
+               f'r{bank}_wl{row} vcore vss vrf8t')
+
+
+def array(*, slice_view=False):
+    width = 1 if slice_view else BITS
+    yield Path(__file__).with_name('cells.sp').read_text().rstrip()
+    yield '.subckt vrf256x64 ' + ' '.join(ports(width))
+    yield 'Xclkb clk clkb vctrl vss inv f=48'
+    yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
+    yield 'Xcapb cap capb vctrl vss inv f=24'
+    for port in 'rw':
+        yield from predecode(port)
+    for bit in range(width):
+        yield f'Xdata{bit} din{bit} clk clkb d{bit} vctrl vss posedge'
+        yield f'Xdinb{bit} d{bit} d{bit}b vctrl vss inv f=4'
+        sense = ' '.join(f'sense{bank}_{bit}' for bank in range(BANKS))
+        yield f'Xout{bit} {sense} cap capb dout{bit} vcore vss collect'
+    for bank in range(BANKS):
+        yield from bank_lines(bank, 'r', 12)
+        yield from bank_lines(bank, 'w', 20)
+        for bit in range(width):
+            yield from column(bank, bit)
+    yield '.ends vrf256x64'
+
+
+if __name__ == '__main__':
+    print('\n'.join(array()))
