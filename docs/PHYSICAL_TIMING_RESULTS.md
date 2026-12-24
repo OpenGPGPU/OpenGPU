@@ -130,6 +130,45 @@ docker run --rm --pull=never --network none \
   --dut "$DUT" --period-ps 1000 --output "$PPA_RUN"
 ```
 
+### Recheck a completed mapping at another period
+
+Use the same joint model, source files and original run while the mapping
+is still available. A missed setup constraint can leave a usable database.
+An incomplete synthesis or missing linked report cannot be replayed.
+
+```sh
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/recheck_joint_host_period.py \
+  --dut "$DUT" --run "$PPA_RUN" --period-ps 1200
+```
+
+The command checks the merged RTL, tool image, original timing inputs,
+SRAM libraries and the ORFS checksums for the canonical RTLIL, mapped
+netlist, database and SDC. It first reproduces the original setup paths.
+A separate OpenROAD run reads the same database with both clocks at the
+trial period and all port delays at one quarter of that period. Both
+runs require constraint readback, clean `check_setup` and the expected
+824 narrow and 606 wide SRAM blocks. A cycle budget is printed only when
+both core and virtual I/O setup pass. The original run is left intact.
+The trial period gives a synthesis operating point on a fixed mapping.
+Placement, routing, hold timing and frame rate remain separate checks.
+
+In the three-SRAM fixture, moving from 1,000 to 1,200 ps changed core
+setup slack from +702.901 to +852.902 ps and I/O slack from +625.381 to
++775.381 ps. The 100 ps trial was rejected with +27.902 ps core slack
+and −49.619 ps I/O slack. The product inventory check also rejected
+the small fixture. These measurements only validate the replay.
+
+Run the integration test with pytest available in the ChipAgent environment.
+
+```sh
+mkdir -p .artifacts
+period_tmp=$(mktemp -d "$PWD/.artifacts/period.XXXXXXXX")
+OPENGPU_PERIOD_INTEGRATION=1 "$CHIPAGENT_DIR/.venv/bin/python" -B -m pytest \
+  -q -p no:cacheprovider --basetemp="$period_tmp/cases" \
+  scripts/test_recheck_joint_host_period.py
+rm -r -- "$period_tmp"
+```
+
 ## Historical block results
 
 The following local ASAP7 TC/SLVT post-route runs used the

@@ -85,7 +85,8 @@ with tempfile.TemporaryDirectory(prefix='ppa-host-tests-', dir=temporary) as dir
     result = pytest.main(['-q', '-p', 'no:cacheprovider',
                           '--basetemp=' + str(Path(directory) / 'fixtures'),
                           'scripts/test_qualify_ppa.py', 'scripts/test_qualify_native_owner_ppa.py',
-                          'scripts/test_qualify_joint_host_ppa.py'])
+                          'scripts/test_qualify_joint_host_ppa.py',
+                          'scripts/test_recheck_joint_host_period.py'])
 raise SystemExit(result)
 PY
 python3 scripts/test_split_yosys_rtlil.py
