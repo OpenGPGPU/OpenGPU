@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare ordinary/fast OPT on byte-identical emitted component closures.
+"""Compare Yosys OPT schedules on byte-identical emitted component closures.
 
 This diagnoses optimization strategy, not mapped timing or whole-host synthesis.
 All temporary RTLIL and logs are removed on success and failure.
@@ -83,12 +83,43 @@ def equivalence_commands():
             'equiv_simple; equiv_induct -seq 4; equiv_status -assert')
 
 
-def compare(rtl, top, image, temporary_root, timeout):
+def scoped_equivalence_commands():
+    # Keep the hierarchy for the timed runs. Remove the markers on both
+    # results and expand the complete designs before comparing their logic.
+    prepare = ('setattr -mod -unset keep_hierarchy; flatten; memory_map; '
+               'opt_clean; check -assert; ')
+    return ('read_rtlil /work/ordinary.il; ' + prepare + 'rename -top gold; design -stash A; '
+            'read_rtlil /work/scoped.il; ' + prepare + 'rename -top gate; design -copy-from A gold; '
+            'equiv_make gold gate equiv; hierarchy -check -top equiv; '
+            'opt_merge; opt_clean; equiv_status -assert')
+
+
+def post_fsm_rounds(log):
+    parts = log.split('Executing FSM pass')
+    if len(parts) != 2:
+        raise RuntimeError('Expected a single FSM pass')
+    rounds = parts[1].count('Executing OPT_DFF pass')
+    if not rounds:
+        raise RuntimeError('Missing post-FSM optimization')
+    return rounds
+
+
+def proven_points(log):
+    counts = re.findall(r'Found (\d+) \$equiv cells in equiv:', log)
+    if (len(counts) != 1 or int(counts[0]) == 0 or
+            f'Of those cells {counts[0]} are proven and 0 are unproven.' not in log):
+        raise RuntimeError('Incomplete scoped equivalence proof')
+    return int(counts[0])
+
+
+def compare(rtl, top, image, temporary_root, timeout, *, pre_opt=None):
     if not IDENT.fullmatch(top):
         raise ValueError('Invalid module identifier')
     rtl = Path(rtl).resolve()
     before = snapshot(rtl)
     modules, closure = component_closure(rtl, top)
+    if pre_opt is not None and (not IDENT.fullmatch(pre_opt) or pre_opt not in closure):
+        raise ValueError('Select an exact module name in the requested component')
     files = sorted(modules[k][0].name for k in closure)
     if any(not IDENT.fullmatch(Path(f).stem) for f in files):
         raise ValueError('Unsupported emitted filename')
@@ -101,26 +132,43 @@ def compare(rtl, top, image, temporary_root, timeout):
         with tempfile.TemporaryDirectory(prefix='opt-', dir=temporary_root) as name:
             work = Path(name)
             (work / 'tmp').mkdir(); (work / 'home').mkdir()
-            # Same prefix as synth's first coarse OPT, followed by FSM. Mapping
-            # inferred memories here is common to both branches and permits SAT.
-            prefix = ('read_verilog -sv -formal ' + ' '.join('/src/' + f for f in files)
-                + f'; hierarchy -check -top {top}; proc; flatten; opt_expr; '
-                  'opt_clean; check; opt -nodffe -nosdff; fsm; memory_map; '
-                  'write_rtlil /work/base.il')
+            sources = ' '.join('/src/' + f for f in files)
+            if pre_opt is None:
+                # The ordinary and fast runs share the lowered, flat FSM
+                # checkpoint. Mapping inferred memories permits SAT.
+                prefix = (f'read_verilog -sv -formal {sources}; hierarchy -check -top {top}; '
+                          'proc; flatten; opt_expr; opt_clean; check; opt -nodffe -nosdff; '
+                          'fsm; memory_map; write_rtlil /work/base.il')
+                variants = {'ordinary': 'opt', 'fast': 'opt -fast'}
+                prove = equivalence_commands()
+            else:
+                prefix = (f'read_verilog -sv -DSYNTHESIS {sources}; hierarchy -check -top {top}; '
+                          'setattr -mod -set keep_hierarchy 1; write_rtlil /work/base.il')
+                # Pay for the selected module's fixed point inside the timed
+                # variant. Both runs still perform all ordinary global passes.
+                global_passes = ('proc; check; flatten; opt_expr; opt_clean; check; '
+                                 'opt -nodffe -nosdff; fsm; opt')
+                variants = {'ordinary': global_passes,
+                            'scoped': f'proc {pre_opt}; opt {pre_opt}; ' + global_passes}
+                prove = scoped_equivalence_commands()
             base_elapsed, _ = run_yosys(image_id, rtl, work, prefix, timeout)
             elapsed = {}
             sizes = {}
-            for variant, opt in [('ordinary', 'opt'), ('fast', 'opt -fast')]:
-                elapsed[variant], _ = run_yosys(image_id, rtl, work,
+            rounds = {}
+            for variant, opt in variants.items():
+                elapsed[variant], log = run_yosys(image_id, rtl, work,
                     f'read_rtlil /work/base.il; {opt}; check -assert; '
                     f'write_rtlil /work/{variant}.il', timeout)
+                if pre_opt is not None:
+                    rounds[variant] = post_fsm_rounds(log)
                 sizes[variant] = (work / (variant + '.il')).stat().st_size
-            proof_elapsed, proof = run_yosys(image_id, rtl, work,
-                                           equivalence_commands(), timeout)
+            proof_elapsed, proof = run_yosys(image_id, rtl, work, prove, timeout)
             if 'Equivalence successfully proven!' not in proof:
                 raise RuntimeError('Missing successful equivalence receipt')
+            extra = ({'pre_opt': pre_opt, 'post_fsm_rounds': rounds,
+                      'equivalence_points': proven_points(proof)} if pre_opt is not None else {})
             return dict(top=top, definitions=len(files), physical_instances=sum(closure.values()),
-                        ordinary_seconds=elapsed['ordinary'], fast_seconds=elapsed['fast'],
+                        **{k + '_seconds': v for k, v in elapsed.items()}, **extra,
                         rtlil_bytes=sizes, prefix_seconds=base_elapsed,
                         proof_seconds=proof_elapsed, equivalent=True,
                         image_id=image_id, verification_files_guarded=sum('verification/' in p for p in before),
@@ -134,6 +182,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('rtl', type=Path)
     parser.add_argument('--top', action='append', required=True)
+    parser.add_argument('--pre-opt', help='compare optimizing one reachable module before the full coarse passes')
     parser.add_argument('--image', required=True)
     parser.add_argument('--timeout', type=int, default=120)
     args = parser.parse_args()
@@ -141,7 +190,7 @@ def main():
         parser.error('timeout must be positive')
     for top in args.top:
         print(json.dumps(compare(args.rtl, top, args.image,
-                                 gpu_temporary_root(), args.timeout)), flush=True)
+                                 gpu_temporary_root(), args.timeout, pre_opt=args.pre_opt)), flush=True)
 
 
 if __name__ == '__main__':

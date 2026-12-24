@@ -62,6 +62,29 @@ class OptEquivalenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid module'):
             q.compare(self.rtl, 'Top; delete *', 'unused', self.rtl, 1)
 
+    def test_pre_opt_requires_one_reachable_module(self):
+        self.source('Top', 'module Top(input a, output y); assign y=a; endmodule')
+        self.source('Unrelated', 'module Unrelated(); endmodule')
+        for selector in ('*', 'Top; delete *', 'Unrelated', ''):
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'exact module name'):
+                q.compare(self.rtl, 'Top', 'unused', self.rtl, 1, pre_opt=selector)
+
+    def test_scoped_rounds_exclude_local_and_initial_optimization(self):
+        opt = 'Executing OPT_DFF pass\n'
+        fsm = 'Executing FSM pass\n'
+        self.assertEqual(q.post_fsm_rounds(opt * 15 + fsm + opt * 3), 3)
+        for log in (opt, opt + fsm, fsm + opt + fsm + opt):
+            with self.assertRaises(RuntimeError):
+                q.post_fsm_rounds(log)
+
+    def test_scoped_proof_requires_nonempty_complete_comparison(self):
+        proof = 'Found 6 $equiv cells in equiv:\nOf those cells 6 are proven and 0 are unproven.'
+        self.assertEqual(q.proven_points(proof), 6)
+        for log in ('', proof + proof, proof.replace('6', '0'), proof.replace('6 are', '5 are'),
+                    proof.replace('0 are unproven', '1 are unproven')):
+            with self.assertRaises(RuntimeError):
+                q.proven_points(log)
+
     def test_timeout_still_removes_owned_container(self):
         def run(args, **kwargs):
             if args[:2] == ['docker', 'run']:
@@ -134,6 +157,31 @@ if __name__ == '__main__':
                 with self.assertRaisesRegex(RuntimeError, 'Unproven|unproven'):
                     q.run_yosys(args.image, self.rtl, self.rtl,
                                 q.equivalence_commands(), 60)
+
+            def test_actual_scoped_child_and_changed_transition(self):
+                self.source('Parent', '''module Parent(input clock, enable, data, output a, b);
+                    Stage first(.clock(clock),.enable(enable),.d(data),.q(a));
+                    Stage second(.clock(clock),.enable(enable),.d(a),.q(b)); endmodule''')
+                child = self.source('Stage', '''module Stage(input clock, enable, d, output reg q);
+                    always @(posedge clock) if(enable) q<=d; endmodule''')
+                result = q.compare(self.rtl, 'Parent', args.image, self.rtl, 60, pre_opt='Stage')
+                self.assertEqual(result['physical_instances'], 3)
+                self.assertEqual(set(result['post_fsm_rounds']), {'ordinary', 'scoped'})
+                self.assertGreater(result['equivalence_points'], 0)
+                self.assertFalse(result['wholeHostQualified'])
+                self.assertFalse(result['mappedTiming'])
+                self.assertEqual(list(self.rtl.glob('opt-*')), [])
+                # Change a child only. A comparison that ignored the hierarchy
+                # would still see byte-identical Parent modules.
+                self.source('Broken', child.read_text().replace('q<=d', 'q<=~d'))
+                (self.rtl / 'tmp').mkdir()
+                (self.rtl / 'home').mkdir()
+                for name, variant in [('Stage', 'ordinary'), ('Broken', 'scoped')]:
+                    q.run_yosys(args.image, self.rtl, self.rtl,
+                        f'read_verilog -sv /src/Parent.sv /src/{name}.sv; hierarchy -check -top Parent; '
+                        f'setattr -mod -set keep_hierarchy 1; proc; opt; write_rtlil /work/{variant}.il', 60)
+                with self.assertRaisesRegex(RuntimeError, 'Unproven|unproven'):
+                    q.run_yosys(args.image, self.rtl, self.rtl, q.scoped_equivalence_commands(), 60)
 
         # Inherited tests have already run in their original class.
         for name in list(vars(OptEquivalenceTests)):
