@@ -212,12 +212,24 @@ def idle_power(log, corner, target):
     return '\n'.join(lines)
 
 
-def clock_measures(vdd):
+def clock_pulse(vdd, reference_ps, slew_ps):
+    """Keep both half-supply crossings fixed as the full linear ramp changes."""
+    # The last precharge test is at +975 ps. Even the next 60 ps ramp
+    # starts after it, at +976 ps. Keep data and all sample times fixed.
+    if not 0 < slew_ps <= 60:
+        raise ValueError('CLK ramp must be positive and at most 60 ps')
+    start = reference_ps + 6 - slew_ps / 2
+    return f'PULSE(0 {vdd} {start:g}p {slew_ps:g}p {slew_ps:g}p {500 - slew_ps:g}p 1n)'
+
+
+def clock_measures(vdd, slew_ps=12):
     # Measure the second period, after both drivers have switched once.
+    # Check the plateau until 10 ps before the next ramp begins.
+    end = 1706 - slew_ps / 2 - 10
     for tag in ('reference', 'macro'):
         node = f'clkb_{tag}'
-        yield f'm_{tag}_low', f'max v({node}) from=1450p to=1690p', 0
-        yield f'm_{tag}_high', f'min v({node}) from=1950p to=2190p', 1
+        yield f'm_{tag}_low', f'max v({node}) from=1450p to={end:g}p', 0
+        yield f'm_{tag}_high', f'min v({node}) from=1950p to={end + 500:g}p', 1
         for edge, t in (('fall', 1200), ('rise', 1700)):
             yield f'm_{tag}_{edge}', f'when v({node})={vdd / 2} {edge}=1 td={t}p', None
         yield f'm_{tag}_rail', f'integ i(Vdd_{tag}) from=1150p to=2150p', None
@@ -225,7 +237,7 @@ def clock_measures(vdd):
         yield f'm_{tag}_pin', f'integ i(Vclk_{tag}) from=1150p to=1650p', None
 
 
-def clock_deck(model_text, corner, step_ps):
+def clock_deck(model_text, corner, step_ps, *, slew_ps=12):
     vdd, temp, _ = CORNERS[corner]
     yield f'VRF inverted clock load {corner}'
     yield model_text
@@ -237,12 +249,12 @@ def clock_deck(model_text, corner, step_ps):
         yield driver
         yield f'.ends {tag}'
         yield f'Vdd_{tag} vdd_{tag} 0 {vdd}'
-        yield f'Vclk_{tag} clk_{tag} 0 PULSE(0 {vdd} 200p 12p 12p 488p 1n)'
+        yield f'Vclk_{tag} clk_{tag} 0 {clock_pulse(vdd, 200, slew_ps)}'
         yield f'X{tag} clk_{tag} clkb_{tag} vdd_{tag} 0 {tag}'
         # 58.140 fF of CLKB metal plus 98 omitted flops at 54 fF per 63.
         yield f'Cload_{tag} clkb_{tag} 0 142.14f'
     yield f'.tran {step_ps:g}p 2200p'
-    for key, query, _ in clock_measures(vdd):
+    for key, query, _ in clock_measures(vdd, slew_ps):
         yield f'.measure tran {key} {query}'
     yield '.control'
     yield 'pre_osdi ./bsimcmg.osdi'
@@ -250,9 +262,9 @@ def clock_deck(model_text, corner, step_ps):
     yield '.end'
 
 
-def clock_power(log, corner):
+def clock_power(log, corner, *, slew_ps=12):
     vdd = CORNERS[corner][0]
-    values = read_measurements(log, vdd, clock_measures(vdd))
+    values = read_measurements(log, vdd, clock_measures(vdd, slew_ps))
     lines = [f'{corner} CLKB      fall ps   rise ps   VDD fJ   CLK fC']
     for tag in ('reference', 'macro'):
         fall = values[f'm_{tag}_fall'] * 1e12 - 1206
@@ -306,7 +318,7 @@ def input_loads(buses, bit):
         yield f'Cbus_{label} {node} vss {ff:.8g}f'
 
 
-def address_deck(model_text, corner, *, window=None, step_ps=2, loads=()):
+def address_deck(model_text, corner, *, window=None, step_ps=2, loads=(), slew_ps=12):
     setup, hold = window if window is not None else (168, 50)
     if not (-250 < -setup - 12 < -setup < hold < hold + 12 < 735):
         raise ValueError('Input transitions overlap or leave the clock cycle')
@@ -318,7 +330,7 @@ def address_deck(model_text, corner, *, window=None, step_ps=2, loads=()):
     yield '.options klu'
     yield f'.temp {temp}'
     yield f'Vctrl vctrl 0 {vdd}'
-    yield f'Vclk clk 0 PULSE(0 {vdd} 300p 12p 12p 488p 1n)'
+    yield f'Vclk clk 0 {clock_pulse(vdd, 300, slew_ps)}'
     for bit in range(2):
         points = ['0 0']
         for cycle, (old, new) in enumerate(TRANSITIONS):
@@ -375,9 +387,9 @@ def address_deck(model_text, corner, *, window=None, step_ps=2, loads=()):
     yield '.end'
 
 
-def stimulus(vdd):
-    # Clock rising edges are at 200 ps, 1200 ps etc. All edges slew in 12 ps.
-    yield f'Vclk clk 0 PULSE(0 {vdd} 200p 12p 12p 488p 1n)'
+def stimulus(vdd, slew_ps=12):
+    # The data ramps stay at 12 ps. CLK crosses half supply at 206 ps, 1206 ps etc.
+    yield f'Vclk clk 0 {clock_pulse(vdd, 200, slew_ps)}'
 
     def wave(name, bits):
         values = [f'0 {bits[0] * vdd}']
@@ -499,7 +511,8 @@ def measures(vdd):
                 yield f'mguard{addr}_{node}', f'{op} v(xdut.{node}{suffix(addr)}) from=100p', value
 
 
-def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False):
+def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False,
+         slew_ps=12):
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -508,7 +521,7 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
     yield f'.temp {temp}'
     yield f'Vcore vcore 0 {vdd}'
     yield f'Vctrl vctrl 0 {vdd}'
-    yield from stimulus(vdd)
+    yield from stimulus(vdd, slew_ps)
     for line in array(slice_view=True) if routed is None else routed:
         if line == '.ends vrf256x64':
             if routed is None:
@@ -618,7 +631,7 @@ def check(log, corner):
                 if level == target and key.endswith('_' + node)]
 
     lines = [f'{corner} passed {len(values)} measurements',
-             f'Latest selected wordline at {max(rises):.1f} ps from start of rising clock edge',
+             f'Latest selected wordline at {max(rises):.1f} ps from 6 ps before the rising CLK midpoint',
              f'Latest output transition to the 20% or 80% threshold at {latest_data:.1f} ps',
              f'Minimum margins to bitline release from wordline {release:.1f} ps and capture {capture:.1f} ps',
              f'Earliest wordline {min(rises):.1f} ps, wordline falls {min(falls):.1f}..{max(falls):.1f} ps, '
@@ -690,10 +703,12 @@ def main():
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--input-window', nargs=2, type=int, metavar=('SETUP_PS', 'HOLD_PS'),
-                        help='test predecode, enables, data and clock gating about the start of CLK rise')
+                        help='test inputs relative to 6 ps before the rising CLK midpoint')
     inputs.add_argument('--input-sweep', action='store_true',
                         help='bracket setup with 50 ps hold, then hold with 168 ps setup')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
+    parser.add_argument('--clock-slew-ps', type=int,
+                        help='full CLK rise and fall time in ps (1..60, default 12), keeping midpoints fixed')
     mode.add_argument('--bank-gds', type=Path, help='measure the decoded GDS using the approximate layer RC model')
     mode.add_argument('--macro-gds', type=Path, help='also load the M3-M5 buses of the complete macro')
     parser.add_argument('--layer-rc', type=Path, help='ASAP7 setRC.tcl for the GDS test')
@@ -706,6 +721,11 @@ def main():
     args = parser.parse_args()
     gds = args.bank_gds or args.macro_gds
     test_inputs = args.input_sweep or args.input_window is not None
+    slew = args.clock_slew_ps
+    if slew is None:
+        slew = 12
+    elif args.inventory or args.standby or args.idle_power or not 1 <= slew <= 60:
+        parser.error('CLK slew requires a transient test and a ramp of 1..60 ps')
     if args.clock_power and args.bitline_ff is not None:
         parser.error('Clock driver comparison does not include bitlines')
     if test_inputs and (args.inventory or args.standby or args.idle_power or args.clock_power or
@@ -721,6 +741,8 @@ def main():
         parser.error('Bitline capacitance and step must be finite and positive')
     verified(args.osdi / 'bsimcmg.osdi', OSDI_SHA)
     source = models(args.models, args.corner)
+    if args.clock_slew_ps is not None:
+        print(f'CLK rise and fall {slew} ps, fixed 50% crossings', flush=True)
     if args.inventory:
         lines = inventory_deck(source)
     elif args.standby:
@@ -728,7 +750,7 @@ def main():
     elif args.idle_power:
         lines = idle_deck(source, args.corner, args.idle_power)
     elif args.clock_power:
-        lines = clock_deck(source, args.corner, args.step_ps)
+        lines = clock_deck(source, args.corner, args.step_ps, slew_ps=slew)
     elif test_inputs:
         loads = []
         if args.macro_gds:
@@ -738,7 +760,8 @@ def main():
             print(f'Column {args.column}: {len(loads)} M3-M5 input loads', flush=True)
 
         def sample(setup, hold):
-            lines = address_deck(source, args.corner, window=(setup, hold), step_ps=args.step_ps, loads=loads)
+            lines = address_deck(source, args.corner, window=(setup, hold), step_ps=args.step_ps,
+                                 loads=loads, slew_ps=slew)
             log = simulate(args, lines)
             label = f'{args.corner} setup {setup} ps hold {hold} ps'
             try:
@@ -755,7 +778,7 @@ def main():
             sample(*args.input_window)
         return
     elif args.address:
-        lines = address_deck(source, args.corner, step_ps=args.step_ps)
+        lines = address_deck(source, args.corner, step_ps=args.step_ps, slew_ps=slew)
     elif gds:
         from route_loads import column_with_rc, describe, read_routes
         routes, buses = read_routes(gds, args.layer_rc, macro=bool(args.macro_gds))
@@ -765,9 +788,9 @@ def main():
                 f'{name} {buses[name]:.3f}' for name in ('clk', 'clkb', 'fire', 'cap', 'capb')), flush=True)
         circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit,
-                     guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb)
+                     guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb, slew_ps=slew)
     else:
-        lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps)
+        lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps, slew_ps=slew)
     log = simulate(args, lines)
     if args.inventory:
         print(inventory(log))
@@ -776,7 +799,7 @@ def main():
     elif args.idle_power:
         print(idle_power(log, args.corner, args.idle_power))
     elif args.clock_power:
-        print(clock_power(log, args.corner))
+        print(clock_power(log, args.corner, slew_ps=slew))
     elif args.address:
         values = read_measurements(log, CORNERS[args.corner][0], address_measures())
         print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')
