@@ -49,6 +49,20 @@ output inverter has four parallel fingers, with three fins per read
 finger and five per write finger. Both control-rail segments must be
 tied to the external control supply. Their ground connects to the
 array straps.
+
+`check_banks.py` places four copies side by side. The 33.264 × 36.396 µm
+boundary holds 16,384 bits. Shared M4 tracks distribute DIN, DINB and
+the 24 predecode terms. Each bank exposes its own 64 sense results,
+EVAL, WE, RPULSE and WPULSE for connection to external logic. M4 straps
+join the cell supplies across banks. The control supply has separate
+straps above and below the array.
+
+The checker verifies one decoded bank, requires four identical copies
+in a single row at the expected pitch, and traces their connections.
+It checks that every write input reaches all
+four banks, each sense pin belongs to exactly one bank and each supply
+strap contacts both sides of every bank.
+
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
 
@@ -57,12 +71,12 @@ Redistributions of derived layouts must retain the applicable
 | 16,384 sites at 108 × 432 nm | 764.412 |
 | Four 7.236 × 27.756 µm subarray boundaries with taps | 803.370 |
 | Four 8.316 × 27.756 µm boundaries including taps and column circuits | 923.276 |
-| Four 8.316 × 36.396 µm boundaries also including final row decode and drive | 1,210.677 |
+| Four abutted 8.316 × 36.396 µm banks with final row decode, drive and shared buses | 1,210.677 |
 | Two incumbent 256 × 64 LEF macros | 1,494.858 |
 | Remaining area to break even after row and column circuits | 284.182 |
 
 The remaining budget must cover predecode, bank selection, registers,
-control, output collection, routing, spacing and any overhang beyond the
+control, output collection, remaining routing, spacing and any overhang beyond the
 drawn boundaries. No complete macro area is claimed.
 
 On each serialized 64 × 64 GDS the checker traces the indexed pins,
@@ -75,7 +89,8 @@ decode and drive add 2,048 channels for a total of 36,224. The checker
 follows the M4 pins through the decode gates to all 128 wordlines and
 compares the connections with the first bank of the generated schematic. The
 pinned [public KLayout deck](https://github.com/laurentc2/ASAP7_for_KLayout/blob/ef77f080381cab3993428492a3dcb41044c3f518/drc/drc_ASAP7.lydrc)
-reported zero markers across 258 categories on all three versions. Its default
+reported zero markers across 258 categories on all three versions and
+the four-bank layout. Its default
 off-grid check is disabled. These checks leave foundry DRC, LVS and
 parasitic extraction open.
 
@@ -199,6 +214,8 @@ curl -fsSL "https://raw.githubusercontent.com/laurentc2/ASAP7_for_KLayout/$deck/
 "$R/env/bin/python" -B "$M/check_tile.py" --drc "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/check_tile.py" --columns --drc "$R/ref.lydrc"
 "$R/env/bin/python" -B "$M/check_tile.py" --decoded --drc "$R/ref.lydrc"
+"$R/env/bin/python" -B "$M/bank_tests.py"
+"$R/env/bin/python" -B "$M/check_banks.py" --drc "$R/ref.lydrc"
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
