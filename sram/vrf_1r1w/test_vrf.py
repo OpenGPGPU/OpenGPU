@@ -142,10 +142,10 @@ class Measurements(unittest.TestCase):
         for name, _, target in measures(.7):
             if target is not None:
                 value = .7 * target
-            elif name.endswith(('up', 'dn')):
+            elif name.endswith(('up', 'dn', 'valid')):
                 start = int(name.split('_')[0][1:]) * 1000 + 200
                 edges = {'selup': 100, 'seldn': 810, 'capup': 545, 'capdn': 665,
-                         'up': 300, 'dn': 720}
+                         'up': 300, 'dn': 720, 'valid': 600}
                 value = (start + next(t for edge, t in edges.items() if name.endswith(edge))) * 1e-12
             else:
                 value = -1.e-15
@@ -163,7 +163,8 @@ class Measurements(unittest.TestCase):
                 check(log + extra, 'TT')
         for key, bad in [('m1_out', 0), ('m1_core', 'NaN'), ('m1_rup', 0), ('m1_pre', .3),
                          ('mguard1_qb', .3), ('m1_sense', .4), ('m1_rdn', 1.1e-9),
-                         ('m1_wseldn', 1.93e-9), ('m1_rselup', 1.49e-9), ('m1_capdn', 2e-9)]:
+                         ('m1_wseldn', 1.93e-9), ('m1_rselup', 1.49e-9), ('m1_capdn', 2e-9),
+                         ('m1_valid', 2.12e-9), ('m1_roff1', .2), ('m10_woff0', .7)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check(output({**values, key: bad}), 'TT')
         with self.assertRaises(ValueError):
