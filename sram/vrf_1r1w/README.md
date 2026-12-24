@@ -74,7 +74,9 @@ belongs to one bank and each supply strap contacts both sides of every bank.
 `check_ports.py` attaches a positive-edge data register and complement
 inverter per bit on the right, plus a four-input NOR, inverter and
 transmission-gate latch on the left. The two register stages switch on
-opposite clock phases. Control power feeds the input registers through
+opposite clock phases. The last inverter in the data slave latch and
+the complement inverter each use five fins per transistor. Both outputs
+drive the four banks. Control power feeds the input registers through
 an isolated well. The collectors use the cell supply. The checker compares
 these two strips against the generated SPICE instances and traces the
 shared buses across both seams. Each strip adds 1,152 transistor channels.
@@ -101,7 +103,7 @@ the control rows. It expands the control schematic independently, matches
 the terminals and total fins of parallel devices, and checks the well
 contacts. It checks that the LVT mask covers exactly the delay inverters,
 including their outer fins. The 1,120 logical control transistors use
-2,510 physical channels with 8,182 fins. The full layout has 149,710
+2,550 physical channels with 8,342 fins. The full layout has 149,750
 physical channels.
 
 Redistributions of derived layouts must retain the applicable
@@ -194,7 +196,68 @@ LVT inverter and the capture gate with the other input held low.
 The first stage maintained its expected level from +45 to +490 ps and
 returned high by +850 ps for 120 checks per corner including the
 address checks. The inverted clock load represents the 94 other input
-flops. Setup and hold limits still need to be characterized.
+flops.
+
+The extended test adds both enable flops, one data flop, its complement
+inverter and the four pairs of write NAND loads with write select low.
+It keeps 78 fF on CLKB for the 91 omitted flops. Column 0 adds 30 loads
+from M3–M5, including 58.140 fF on CLKB and 4.803/4.847 fF on the two
+write buses. The same pair of ideal waveforms drives the row predecoder
+and the enables. DIN follows the low address bit. The test checks the
+worst level of all eight registered or buffered outputs throughout
++150 to +850 ps and retains the two gate checks per transition.
+
+With the original 48-fin clock inverter, three-fin data output and
+four-fin complement inverter, 36 of the 120 SS checks failed at 168 ps
+setup and 50 ps hold. The selected predecode term could change after
+the falling edge, and data took too
+long to settle. The wider clock inverter fits in the existing control
+row. The five-fin data drivers fit in the original bit pitch.
+The revised circuit passed the same 120 checks at all three corners.
+
+The sweep varies one interval at a time on a 2 ps grid. Setup is the
+time from the end of the 12 ps input transition to the start of the
+clock rise. Hold runs from the same clock start to the start of the
+reverse transition. A sweep stops on a simulation error. Only complete
+transients with out-of-range voltages count as failing samples.
+
+| Corner | Setup fail / pass at 50 ps hold | Hold fail / pass at 168 ps setup |
+|---|---:|---:|
+| TT | 12 / 14 ps | 2 / 4 ps |
+| SS | 20 / 22 ps | 4 / 6 ps |
+| FF | 6 / 8 ps | 2 / 4 ps |
+
+Column 0 used a 2 ps transient step for TT and SS. The FF sweep used
+1 ps because 4 ps setup did not converge at the coarser step. With
+both intervals tightened together to 32 ps setup and 16 ps hold,
+columns 0 and 63 passed all 720 checks across TT, SS and FF at a
+1 ps step. The table brackets sampled transitions for this fixture.
+The measurements do not establish independent pin limits, arbitrary
+input skew, metastability margin or Liberty constraints. The checks use one
+row pair, correlated input transitions and an ideal clock source.
+
+### Inverted clock driver
+
+The isolated comparison uses 142.140 fF on each output, including
+58.140 fF of metal and 84 fF for 98 input flops. The measurement uses
+the second 1 ns cycle with 12 ps edges and a 0.25 ps step. Delays are
+measured between the 50% crossings of CLK and CLKB. Energy covers only
+the inverter supply. Input charge integrates the ideal CLK source over
+the rising half-cycle and excludes the rest of the clock tree.
+
+| Corner | Fins per device | CLKB fall (ps) | CLKB rise (ps) | Supply (fJ/cycle) | Input charge (fC) |
+|---|---:|---:|---:|---:|---:|
+| TT | 48 | 34.67 | 41.00 | 71.130 | 3.713 |
+| TT | 128 | 15.49 | 17.98 | 73.298 | 9.902 |
+| SS | 48 | 51.82 | 65.46 | 57.504 | 2.912 |
+| SS | 128 | 22.27 | 27.46 | 59.185 | 7.765 |
+| FF | 48 | 24.91 | 27.79 | 86.317 | 4.897 |
+| FF | 128 | 11.52 | 12.72 | 89.116 | 13.061 |
+
+The TT driver spends 3.05% more supply energy and needs 2.67 times the
+input charge. This extra clock load still needs an integrated clock
+tree and a slew sweep. The driver is already in the column simulation,
+so its supply energy cannot be added again.
 
 ### Interconnect sensitivity
 
@@ -228,10 +291,11 @@ buses, SS column 0 missed the +550 ps discharge limit (409.6 mV versus
 and capture and moves two PMOS fingers from precharge to sense.
 
 All 863 checks passed per operating point with the macro bus loads.
-Runs with the optional read-stack guess reported a singular matrix
-during DC startup at SS column 63 and FF column 0. Those runs were
-rejected. Both passed without the guess, using the same devices,
-loads, stimulus and pass limits. The other four runs used the guess.
+FF column 0 reported a singular matrix during DC startup both without
+a guess and with only the read-stack guess. Both runs were rejected.
+It required a high CLKB guess as well. SS column 63 used no guesses.
+The other four points used only the read-stack guess. These solver
+hints leave the devices, stimulus and pass limits unchanged.
 
 Times below start at the rising clock edge. Output time is the latest
 first crossing of 80% on a rise or 20% on a fall. The two margins are
@@ -240,8 +304,8 @@ to release of the associated bitlines.
 
 | Corner | Column | Latest wordline (ps) | Latest output (ps) | Wordline margin (ps) | Capture margin (ps) |
 |---|---:|---:|---:|---:|---:|
-| TT | 0 | 267.3 | 605.3 | 73.7 | 110.2 |
-| TT | 63 | 276.8 | 605.3 | 73.0 | 97.1 |
+| TT | 0 | 267.3 | 605.4 | 73.7 | 110.2 |
+| TT | 63 | 276.8 | 605.4 | 73.0 | 97.1 |
 | SS | 0 | 379.9 | 659.0 | 104.1 | 153.9 |
 | SS | 63 | 389.2 | 659.0 | 100.7 | 140.3 |
 | FF | 0 | 208.8 | 576.3 | 57.5 | 86.5 |
@@ -249,7 +313,7 @@ to release of the associated bitlines.
 
 Across both SS columns, the discharged read bitline reached at most
 59.8 mV and the high sense output at least 604.4 mV at +550 ps.
-Capture reached at least 554.6 mV at +600 ps. The precharged bitline
+Capture reached at least 554.5 mV at +600 ps. The precharged bitline
 reached at least 620.6 mV at +975 ps. The wordline fall window has
 little margin. The earliest FF fall at +654.6 ps clears the lower
 limit by 4.6 ps. The latest SS fall at +807.6 ps clears the upper
@@ -263,15 +327,18 @@ operations. The second idle cycle holds all input signals except CLK steady.
 
 | Corner | Column | Peak column (fJ) | Peak controls (fJ) | Second idle controls (fJ) |
 |---|---:|---:|---:|---:|
-| TT | 0 | 8.184 | 458.659 | 64.570 |
-| TT | 63 | 8.228 | 458.662 | 64.570 |
-| SS | 0 | 5.726 | 354.190 | 54.409 |
-| SS | 63 | 5.952 | 354.176 | 54.409 |
-| FF | 0 | 10.619 | 602.439 | 79.707 |
-| FF | 63 | 10.781 | 602.437 | 79.707 |
+| TT | 0 | 8.183 | 456.609 | 66.246 |
+| TT | 63 | 8.228 | 456.615 | 66.246 |
+| SS | 0 | 5.725 | 352.976 | 55.871 |
+| SS | 63 | 5.954 | 352.978 | 55.871 |
+| FF | 0 | 10.617 | 599.095 | 81.604 |
+| FF | 63 | 10.780 | 599.095 | 81.604 |
 
-At TT column 0 the latest output moved from +622.2 to +605.3 ps and
-the peak control energy increased by 0.40% from 456.814 fJ.
+At TT column 0, compared with the [48-fin clock driver and smaller
+write drivers](https://github.com/OpenGPGPU/OpenGPU/blob/e7ce07acb4be5221ddd8bdf21bc226ed2b232811/sram/vrf_1r1w/README.md#interconnect-sensitivity),
+the latest output moved from +605.3 to +605.4 ps. Peak control energy
+fell 0.45% from 458.659 fJ. Second idle control energy rose 2.60% from
+64.570 fJ. This comparison excludes the energy required to drive CLK.
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
@@ -433,6 +500,8 @@ done
 curl -fsSL https://github.com/dwarning/VA-Models/releases/download/v2.2/VA-Models-osdilibs.tar.gz -o "$R/models.tgz"
 echo "79b4f34ee931bd64cffb7f0be46c48d331988981f6f20b783f9ee75ecac42487  $R/models.tgz" | sha256sum -c -
 tar -xzf "$R/models.tgz" -C "$R" osdilibs/bsimcmg.osdi
+# Limit OpenMP even on installations whose spinit sets more threads.
+export OMP_THREAD_LIMIT=1
 probe=(python3 -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs")
 "${probe[@]}" --corner TT --inventory
 for corner in TT SS FF; do
@@ -440,13 +509,15 @@ for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --idle-power phases
   "${probe[@]}" --corner "$corner" --idle-power column
   "${probe[@]}" --corner "$corner" --address
+  "${probe[@]}" --corner "$corner" --clock-power --step-ps 0.25
 done
 ```
 
 The interconnect tests also use the gdstk environment and the verified
 GDS from the layout tests. The optional `--guess-read-stack` adds a
-zero-volt DC solver guess at each read-stack midpoint. It changes no
-storage values, transient stimuli or pass limits.
+zero-volt DC solver guess at each read-stack midpoint. `--guess-clkb`
+starts CLKB at the supply voltage for the DC solve while CLK is low.
+Neither hint forces a transient voltage or changes the stored bits.
 
 ```bash
 docker run --rm --network none --entrypoint cat opengpgpu/yosys-physical:ebf2d34fabe1 \
@@ -456,10 +527,15 @@ docker run --rm --network none --entrypoint cat opengpgpu/yosys-physical:ebf2d34
   --macro-gds "$R/vrf.gds" --layer-rc "$R/setRC.tcl"
 rcprobe=("$R/env/bin/python" -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs" --layer-rc "$R/setRC.tcl")
 for corner in TT SS FF; do
+  step=2
+  if test "$corner" = FF; then step=1; fi
+  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner "$corner" --column 0 --input-sweep --step-ps "$step"
   for bit in 0 63; do
     opts=(--corner "$corner" --column "$bit")
+    "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --input-window 32 16 --step-ps 1
     case "$corner$bit" in
-      SS63|FF0) ;;
+      SS63) ;;
+      FF0) opts+=(--guess-read-stack --guess-clkb) ;;
       *) opts+=(--guess-read-stack) ;;
     esac
     "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}"

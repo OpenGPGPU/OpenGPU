@@ -499,7 +499,7 @@ def measures(vdd):
                 yield f'mguard{addr}_{node}', f'{op} v(xdut.{node}{suffix(addr)}) from=100p', value
 
 
-def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False):
+def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False):
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -525,6 +525,9 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
     for address, bit in enumerate(INITIAL):
         s = suffix(address)
         yield f'.ic v(xdut.q{s})={bit * vdd} v(xdut.qb{s})={(1 - bit) * vdd}'
+    if guess_clkb:
+        # CLK starts at zero. Release the DC hint before the transient.
+        yield f'.nodeset v(xdut.clkb)={vdd}'
     if guess_read_stack:
         # Help the initial DC solve on the distributed netlist. A nodeset
         # is released before convergence and does not drive the transient.
@@ -697,6 +700,8 @@ def main():
     parser.add_argument('--column', type=int, choices=range(BITS), help='physical bit position for the GDS test')
     parser.add_argument('--guess-read-stack', action='store_true',
                         help='start the GDS DC solve with a zero guess on each read-stack midpoint')
+    parser.add_argument('--guess-clkb', action='store_true',
+                        help='start the GDS DC solve with CLKB high while CLK is low')
     parser.add_argument('--bitline-ff', type=float, help='extra lumped capacitance per bitline (default 4 fF)')
     args = parser.parse_args()
     gds = args.bank_gds or args.macro_gds
@@ -704,13 +709,14 @@ def main():
     if args.clock_power and args.bitline_ff is not None:
         parser.error('Clock driver comparison does not include bitlines')
     if test_inputs and (args.inventory or args.standby or args.idle_power or args.clock_power or
-                        args.address or args.bank_gds or args.bitline_ff is not None or args.guess_read_stack):
+                        args.address or args.bank_gds or args.bitline_ff is not None or
+                        args.guess_read_stack or args.guess_clkb):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
             parser.error('GDS tests need --layer-rc and --column and replace --bitline-ff')
-    elif args.layer_rc or args.column is not None or args.guess_read_stack:
-        parser.error('The physical column, layer coefficients and read-stack guess require a GDS input')
+    elif args.layer_rc or args.column is not None or args.guess_read_stack or args.guess_clkb:
+        parser.error('The physical column, layer coefficients and DC guesses require a GDS input')
     if not all(math.isfinite(x) and x > 0 for x in (args.bitline_ff, args.step_ps) if x is not None):
         parser.error('Bitline capacitance and step must be finite and positive')
     verified(args.osdi / 'bsimcmg.osdi', OSDI_SHA)
@@ -758,7 +764,8 @@ def main():
             print('Additional M3-M5 load in fF, ' + ', '.join(
                 f'{name} {buses[name]:.3f}' for name in ('clk', 'clkb', 'fire', 'cap', 'capb')), flush=True)
         circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
-        lines = deck(source, args.corner, None, args.step_ps, routed=circuit, guess_read_stack=args.guess_read_stack)
+        lines = deck(source, args.corner, None, args.step_ps, routed=circuit,
+                     guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb)
     else:
         lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps)
     log = simulate(args, lines)
