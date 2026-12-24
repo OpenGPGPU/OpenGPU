@@ -2292,7 +2292,7 @@ static GLuint bind_patch_pipeline(GLuint program, GLuint fs)
     if (patch_struct || patch_mixed) {
         const PFNGLVALIDATEPROGRAMPIPELINEPROC validate =
             (PFNGLVALIDATEPROGRAMPIPELINEPROC)_glapi_get_proc_address(
-            patch_mixed ? "glValidateProgramPipelineEXT" : "glValidateProgramPipeline");
+                patch_mixed ? "glValidateProgramPipelineEXT" : "glValidateProgramPipeline");
         assert(validate);
 #define MIXED_FS(first, middle) "#version 320 es\n" first " flat in highp uvec2 first;" \
         middle " flat in highp uint green;flat in highp uint last;" \

@@ -840,6 +840,24 @@ location 2 and X at location 3. After the vertex fault (7,743 service
 cycles), the dual-CU retry (44,925 cycles) swapped the color channels
 and converted alpha to unsigned, passing all four targets and guards.
 
+In the mixed case, indexed extension enumeration returned
+`GL_EXT_separate_shader_objects` exactly once. The EXT entry points
+generated and bound the pipeline, installed its stages and validated it.
+Core queries checked the validation status and stage bindings. Two FS
+programs linked independently but failed pipeline validation. One moved
+the explicit GS variable from location 1 to 3 while retaining its name.
+The other made an implicit variable explicit only on the FS side.
+
+Restoring the valid FS allowed different names at location 1. Mesa
+assigned the two implicit variables to slots 0 and 2 despite opposite
+declaration order. Both submissions used mask `0x113`. Four distinct
+input values produced red on all four guarded targets after a 7,743-cycle
+vertex fault and a 45,571-cycle retry. Mesa 22.3.6 canonicalizes separable
+I/O in `gl_nir_link_varyings.c` and checks explicit locations and implicit
+names in `shader_query.cpp`. This case required no driver remapping.
+It does not establish support for other linkers assigning different
+slots to matched implicit names.
+
 The implicit case declared two flat `uvec2` variables in opposite orders
 in GS and FS. Both submissions used only the first two components of
 slots 0 and 1. The vertex fault retired in 7,743 service cycles. The
@@ -863,6 +881,7 @@ run_patch_check --public-gles32-vertex-fault-draw --array-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --matrix-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --matrix-array-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --struct-fragment-program &&
+run_patch_check --public-gles32-vertex-fault-draw --mixed-fragment-program &&
 run_patch_check --public-gles32-vertex-fault-draw --implicit-fragment-program &&
 run_patch_check --public-gles32-compute-image-debug
 ```
