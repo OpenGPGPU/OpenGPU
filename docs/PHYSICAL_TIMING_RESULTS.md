@@ -104,6 +104,17 @@ done
 
 ### Whole-host checks
 
+The packed 1RW host passed the distinct-block [public five-stage draw](MOBILE_GPU_RESOURCE_LIMITS.md#public-five-stage-resource-draws)
+in 520,196 service cycles, matching the original count. With two CUs,
+60 uniform blocks and 80 textures, all 256 samples across four 4×4
+multisampled attachments matched. The guard and context cleanup checks
+passed. This is a functional check and establishes no clock frequency.
+
+```sh
+python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bounds \
+  --timeout 14400 --public-gles32-joint-capacity-draw
+```
+
 Use a matching joint model in `$DUT` and an unused path under `.artifacts/`
 for `$PPA_RUN`. The input check and macro diagnostic run independently of
 the complete synthesis command.
