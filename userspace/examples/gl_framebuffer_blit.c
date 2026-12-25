@@ -341,6 +341,7 @@ int main(void)
     const EGLint context_attrs[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
     const EGLint es2_attrs[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     int capability_only=getenv("OPENGPU_GL_COMPUTE_CAPS_ONLY")!=NULL;
+    int smoke=getenv("OPENGPU_GL_BLIT_SMOKE")!=NULL;
     const char *device=getenv("OPENGPU_DRM_DEVICE"), *renderer;
     int software=getenv("OPENGPU_GL_SURFACELESS")!=NULL, fd=-1;
     EGLDisplay display; EGLSurface surface; EGLContext context;
@@ -348,9 +349,12 @@ int main(void)
     struct gbm_device *gbm=NULL; struct gbm_surface *window=NULL;
     GLuint src, dst, src_tex, dst_tex; uint8_t source[4][4][4];
 
-    if (capability_only && (software || getenv("MESA_GL_VERSION_OVERRIDE") ||
+    if (smoke && (capability_only || getenv("OPENGPU_GL_DEPTH_BLIT_ONLY") ||
+                  getenv("OPENGPU_GL_LINEAR_BLIT_ONLY") || getenv("OPENGPU_GL_ALLOW_SOFTWARE")))
+        fail("conflicting framebuffer smoke options");
+    if ((capability_only || smoke) && (software || getenv("MESA_GL_VERSION_OVERRIDE") ||
         getenv("MESA_GLES_VERSION_OVERRIDE") || getenv("MESA_EXTENSION_OVERRIDE")))
-        fail("compute capability check requires OpenGPU with default Mesa capabilities");
+        fail("requires OpenGPU with default Mesa capabilities");
     if (software) {
         if (!getenv("OPENGPU_GL_ALLOW_SOFTWARE")) fail("software oracle not enabled");
         display=eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,EGL_DEFAULT_DISPLAY,NULL);
@@ -377,6 +381,13 @@ int main(void)
         !eglMakeCurrent(display,surface,surface,context)) fail("create GLES context");
     renderer=(const char *)glGetString(GL_RENDERER);
     if (!renderer || (!strstr(renderer,"opengpu") && !software)) fail("unexpected renderer");
+    if (smoke) {
+        GLint major_version=0;
+        glGetIntegerv(GL_MAJOR_VERSION,&major_version);
+        if (strcmp(renderer,"opengpu") || major_version<3 || glGetError()!=GL_NO_ERROR)
+            fail("expected an OpenGPU GLES 3 context");
+        puts("gl_framebuffer_blit: requested OpenGL ES 3.0");
+    }
     printf("gl_framebuffer_blit: renderer %s, version %s\n",renderer,glGetString(GL_VERSION));
 
     if (capability_only) {
@@ -405,7 +416,12 @@ int main(void)
         source[y][x][0]=255; source[y][x][1]=0;
         source[y][x][2]=255; source[y][x][3]=255;
     }
-    if (!getenv("OPENGPU_GL_DEPTH_BLIT_ONLY")) {
+    if (smoke) {
+        /* Downsample four distinct taps per pixel. Only the first row of
+         * the 2x2 destination survives the scissor. Check all 62 guards. */
+        const struct test_case small={"scissored linear downscale",0,0,4,4,1,1,3,3,1,1,1,2,1};
+        check_linear_case(&small,source,src,dst);
+    } else if (!getenv("OPENGPU_GL_DEPTH_BLIT_ONLY")) {
         if (!getenv("OPENGPU_GL_LINEAR_BLIT_ONLY"))
             for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++)
                 check_case(&cases[i],source,src,dst);
@@ -414,7 +430,7 @@ int main(void)
     }
     glDeleteFramebuffers(1,&src); glDeleteFramebuffers(1,&dst);
     glDeleteTextures(1,&src_tex); glDeleteTextures(1,&dst_tex);
-    if (!getenv("OPENGPU_GL_LINEAR_BLIT_ONLY"))
+    if (!smoke && !getenv("OPENGPU_GL_LINEAR_BLIT_ONLY"))
         check_depth_stencil_blits();
 cleanup:
     eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
@@ -422,6 +438,9 @@ cleanup:
     if (window) gbm_surface_destroy(window);
     if (gbm) gbm_device_destroy(gbm);
     if (fd>=0) close(fd);
-    puts(capability_only ? "OpenGPU EGL/GL compute capabilities PASS" : "gl_framebuffer_blit: all cases PASS");
+    if (smoke)
+        puts("gl_framebuffer_blit: smoke readback PASS");
+    else
+        puts(capability_only ? "OpenGPU EGL/GL compute capabilities PASS" : "gl_framebuffer_blit: all cases PASS");
     return 0;
 }

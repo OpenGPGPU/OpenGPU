@@ -77,3 +77,57 @@ checks](GTK_COVERAGE.md#reusing-the-gtk-enabled-image). A DRM pass, a Weston
 desktop or a passing subset establishes only its tested scope. Keep focused
 component and model tests for development. Full system acceptance stays
 separate from routine PR checks and the six-scene frame-rate qualification.
+
+### ARTI guest GLES 3.0 scissored linear blit
+
+The two-CU GSS7/GJP6 resource host passed this offscreen case on Debian
+12.15 AArch64 with Linux 7.2.0, OpenGPU DRM 1.9.0 and Mesa 22.3.6.
+The client requested GLES 3.0 over EGL/GBM and reported renderer
+`opengpu` and `OpenGL ES 3.0 Mesa 22.3.6` with default capabilities.
+The RTL build was from `d3b3052f39c6cc987a258080afb45830709b608b`,
+with ARTI generator `d54cf693ab918e41b39bb934ffb600ba2da64990`
+and a local ARTI-enabled QEMU 11.1.50 build.
+
+The client downsamples a 4×4 RGBA source to a 2×2 rectangle with
+`GL_LINEAR`. A scissor leaves two pixels in one row. The test reads
+all 64 pixels of the 8×8 destination, allows three units of rounding
+error for filtered RGB, and checks alpha and the 62 guard pixels exactly.
+The driver reports a 2×1 compute grid only after the barrier and private
+context teardown succeed. Both the completion trace and the pixel checks
+are required. Scanout, the full blit suite, other GLES features and
+desktop sessions remain separate.
+
+Use the [local tools and pinned Mesa source](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and a prepared [Debian image](GTK_COVERAGE.md#reusing-the-gtk-enabled-image).
+Set `ARTI_DIR`, `ARTI_WORK`, `LINUX_BUILD`, `QEMU_BUILD`, `QEMU_FW_DIR`
+and `FIRTOOL` to the corresponding local paths. The QEMU build needs
+working Ninja device compile and link commands. Use a private Mesa checkout,
+GNU patch and the AArch64 cross dependencies for the guest build.
+
+```sh
+export ARTI_DIR ARTI_WORK LINUX_BUILD
+HOST="$PWD/.artifacts/joint-resources"
+MODEL="$PWD/.artifacts/arti-joint"
+export DRIVER_OUTPUT="$PWD/.artifacts/arti-guest"
+python3 -B scripts/prepare_joint_geometry_verilator.py --resource-bounds \
+  --output "$HOST" --firtool "$FIRTOOL" --jobs 8 --build-memory-mib 32768
+python3 -B scripts/build_arti_joint_host.py --host "$HOST" --arti "$ARTI_DIR" \
+  --qemu-build "$QEMU_BUILD" --firmware "$QEMU_FW_DIR" \
+  --dtc "$LINUX_BUILD/scripts/dtc/dtc" --output "$MODEL"
+bash scripts/build_arti_guest_driver.sh "$DRIVER_OUTPUT"
+bash scripts/build_mesa_opengpu.sh
+python3 -B scripts/run_arti_joint_blit.py --arti "$ARTI_DIR" \
+  --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
+  --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
+```
+
+The builder can reuse a matching resource build. It links a private device
+and adapter, matches the guest DTB to 640×480 with a 2560-byte stride and
+checks 121 discovery registers through paused QEMU. The 8 ms host polling
+interval and four idle cycles of MMIO settling are simulator scheduling
+settings. They cannot establish GPU frequency or application performance.
+The runner boots a disposable copy of the offline disk with 2 GiB RAM,
+checks the staged binaries in the guest, and requires observed AXI reads
+and writes, guest power-down and successful QEMU exit. The CPU checks in
+`python3 -B scripts/test_arti_joint_host.py` exercise the adapter and
+rejection paths without booting Debian.
