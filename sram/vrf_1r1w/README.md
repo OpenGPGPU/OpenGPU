@@ -492,6 +492,60 @@ This experiment measures an idealized data pattern. It cannot establish
 post-layout energy, a workload average, a clock rating or power savings
 over the paired 1RW implementation.
 
+### Switching with lumped metal capacitance
+
+The same uniform data test can include the capacitance of the verified
+GDS while keeping all wire resistance at zero. The four banks each
+contribute 348 routes. The 730 upper-level wire loads exclude metal
+already counted in those banks. The model includes 24 internal gate
+nodes, such as the inverter input of each bank pulse driver.
+
+The deck sums the capacitances of private bitlines and data buses
+across all 64 bits. It counts each shared wire once per physical
+occurrence. All 813 resulting loads sum to 5,793.423 fF, including
+58.882 fF on CLK and 58.141 fF on CLKB. The electrical loads of all 64
+columns still come from the transistor model. The output load remains
+2 fF per bit. The test excludes external pin driver energy.
+
+At a 12 ps clock ramp and 2 ps maximum step, all three 14-cycle
+transients passed all 863 checks. Times in ps span 19 active pulses.
+Energy in fJ uses the same two rails and cycle definitions as the
+ideal-wire test.
+
+| Corner | Wordline rise (ps) | Wordline fall (ps) | Peak (fJ) | Mean (fJ) | Second idle (fJ) |
+|---|---:|---:|---:|---:|---:|
+| TT | 247.00–251.90 | 696.00–702.54 | 1,134.992 | 640.110 | 46.228 |
+| SS | 346.87–356.38 | 775.49–783.14 | 851.766 | 492.641 | 41.870 |
+| FF | 193.12–196.50 | 653.20–659.78 | 1,501.689 | 856.861 | 59.044 |
+
+The 2 ps step hides early edges at FF. A shorter run keeps the same
+stimulus, load and fixed clock midpoints. It measures the write in the
+first cycle and the read and write in the second cycle. Each range in
+the table is an assertion and release time in ps for one wordline.
+The limits remain 190 ≤ rise < 530 ps and 650 ≤ fall < 815 ps.
+
+| CLK ramp (ps) | Max step (ps) | Cycle 1 write | Cycle 2 read | Cycle 2 write | Failed pulses |
+|---:|---:|---:|---:|---:|---:|
+| 12 | 2 | 196.22–655.10 | 194.25–659.45 | 196.36–655.40 | 0/3 |
+| 6 | 2 | 195.02–653.81 | 193.08–658.07 | 195.22–654.03 | 0/3 |
+| 12 | 0.5 | 190.33–650.89 | 188.00–655.16 | 190.47–651.08 | 1/3 |
+| 6 | 0.5 | 189.15–649.54 | 186.81–653.81 | 189.28–649.74 | 3/3 |
+| 6 | 0.25 | 188.35–649.00 | 185.95–653.26 | 188.48–649.19 | 3/3 |
+
+At a fixed 12 ps ramp, reducing the step from 2 to 0.5 ps advances the
+read assertion by 6.25 ps. At a fixed 0.5 ps step, reducing the ramp
+from 12 to 6 ps advances it by another 1.19 ps. The 0.25 ps step
+reproduces all three failures. The earliest read assertion precedes the
+lower limit by 4.05 ps and the earliest write release by 1.00 ps.
+The short runs cover only the three pulses. The FF energy row describes the 2 ps run
+and cannot establish energy at a qualified operating point.
+
+The summed private capacitances give each equivalent column the mean
+metal load. This approximation loses the differences between physical
+bit positions. It omits distributed resistance, coupling, via parasitics,
+device variation and supply drop. A clock rating and power comparison
+still require extraction and characterization.
+
 ### Idle power of the changed circuits
 
 The isolated pulse generator test holds both enables and CLK low and
@@ -722,6 +776,12 @@ docker run --rm --network none --entrypoint cat opengpgpu/yosys-physical:ebf2d34
 "$R/env/bin/python" -B "$M/check_tile.py" --decoded --output "$R/rows64.gds"
 "$R/env/bin/python" -B "$M/route_loads.py" --bank-gds "$R/rows64.gds" \
   --macro-gds "$R/vrf.gds" --layer-rc "$R/setRC.tcl"
+metal=("$R/env/bin/python" -B "$M/uniform.py" --models "$R" --osdi "$R/osdilibs"
+       --macro-gds "$R/vrf.gds" --layer-rc "$R/setRC.tcl" --timeout 7000)
+for corner in TT SS FF; do
+  "${metal[@]}" --corner "$corner"
+done
+"${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 2 --wordline-cycles 2
 rcprobe=("$R/env/bin/python" -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs" --layer-rc "$R/setRC.tcl")
 for corner in TT SS FF; do
   step=2
@@ -753,6 +813,16 @@ done
   --step-ps 0.25 --wordline-cycles 7 --timeout 9100
 "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 0 --clock-slew-ps 6 \
   --step-ps 0.25 --wordline-cycles 6 --guess-clkb --timeout 9100
+```
+
+Run each of these short FF checks separately to reproduce the timing
+failures with lumped metal loads. Each reports all three pulses and
+returns a nonzero status when an edge misses the window.
+
+```bash
+"${metal[@]}" --corner FF --clock-slew-ps 12 --step-ps 0.5 --wordline-cycles 2
+"${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 0.5 --wordline-cycles 2
+"${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 0.25 --wordline-cycles 2
 ```
 
 For the 60 ps boundary use both `--column 0` and `--column 63` in
