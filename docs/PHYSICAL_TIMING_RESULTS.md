@@ -34,14 +34,18 @@ connectivity in OpenROAD. Integrated timing, power and routability still
 need qualification. The host implementation and results here use the
 paired banks.
 
-With estimated bus loads the [input fixture](../sram/vrf_1r1w/README.md#input-timing)
-exposed a falling-edge address change and late write data at the slow
-corner. A stronger inverted clock driver and five-fin write drivers fit
-the same boundary. The fixture passed 32 ps setup with 16 ps hold on
-both end columns at three corners. It uses ideal sources and correlated
-stimuli. At TT the isolated driver uses 3.05% more supply energy and
-draws 2.67 times the input charge from CLK. Full clock distribution and
-workload power remain open.
+The [loaded input fixture](../sram/vrf_1r1w/README.md#clock-slew-and-the-complementary-write-bus)
+exposed late write data at SS with 48 ps clock ramps. Moving one fin
+from the complement PMOS to the NMOS reduced the worst low from
+152.2 to 94.0 mV against a 126 mV limit. The footprint stayed fixed.
+With 32 ps setup and 16 ps hold both end columns passed at TT, SS and
+FF for 6, 12, 24 and 48 ps ramps. At SS with 60 ps ramps, 16 ps hold
+failed and 32 ps passed. The fixture uses ideal, correlated inputs.
+The complement inverter's static power rises with its input low and
+falls with its input high. The earlier change to the inverted clock
+driver costs 3.05% more supply energy and 2.67 times the CLK input
+charge at TT with 12 ps edges. Full clock distribution and workload
+power remain open.
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports
