@@ -1,11 +1,16 @@
 #pragma once
 #define OPENGPU_FLASHSIM_NATIVE 1
-// FlashSim-to-Verilator driver interface. Bound checks require a model
+// Common native and ARTI driver interface. Bound checks require a model
 // generated with FlashSim's --assertions option and separate qualification.
 #include "dut.h"
 #include "verilated.h"
 #include <cstdint>
-class VGpuHostSystemAxi : public GpuHostSystemAxiDut {
+#ifdef OPENGPU_FLASHSIM_ARTI
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#endif
+class FlashSimHostAdapter : public GpuHostSystemAxiDut {
   uint8_t last_clock = 0;
   template<class T>
   static auto drive_model_clock(T &dut, uint8_t value, int)
@@ -34,7 +39,7 @@ public:
   uint8_t io_s_axi_aclk = 0;
   uint32_t io_m_axi_rdata[8] = {};
   uint32_t io_m_axi_wdata[8] = {};
-  explicit VGpuHostSystemAxi(VerilatedContext *) {}
+  explicit FlashSimHostAdapter(VerilatedContext *, const char * = nullptr) {}
   // Evaluate lazy monitoring outputs without advancing the clock.
   template<class T = GpuHostSystemAxiDut>
   void sample_performance() {
@@ -56,7 +61,24 @@ public:
     dut.eval_io_jointPatchReplies_replyAccepted();
     dut.eval_io_jointPatchReplies_inputSealed();
   }
-  void eval() {
+  void final() {}
+#ifdef OPENGPU_FLASHSIM_ARTI
+  // ARTI enters the C++ model through QEMU's C callbacks. Preserve the
+  // failing assertion without unwinding through the C event loop.
+  void eval() noexcept {
+    try {
+      evaluate();
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "FlashSim ARTI evaluation failed: %s\n", error.what());
+      std::fflush(stderr);
+      std::abort();
+    }
+  }
+#else
+  void eval() { evaluate(); }
+#endif
+private:
+  void evaluate() {
     static_assert(sizeof(GpuHostSystemAxiDut::io_m_axi_rdata) == 32, "H6 read width");
     static_assert(sizeof(GpuHostSystemAxiDut::io_m_axi_wdata) == 32, "H6 write width");
     drive_model_clock(static_cast<GpuHostSystemAxiDut &>(*this), io_s_axi_aclk, 0);
@@ -101,5 +123,6 @@ public:
       io_m_axi_wdata[2*i+1] = uint32_t(GpuHostSystemAxiDut::io_m_axi_wdata[i] >> 32);
     }
   }
-  void final() {}
 };
+// ARTI's generated bridge and the native driver share this source-level API.
+using VGpuHostSystemAxi = FlashSimHostAdapter;
