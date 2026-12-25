@@ -14,12 +14,10 @@ module vrf_1r1w_tb;
     .clock(clk), .io_read(re), .io_readAddress(ra), .io_readData(actual),
     .io_write(we), .io_writeAddress(wa), .io_writeData(din)
   );
-  for (genvar k = 0; k < 8; k = k + 1) begin : slice
-    vrf256x64_model mem (
-      .clk(clk), .re(re), .ra(ra), .we(we), .wa(wa),
-      .din(din[64*k +: 64]), .dout(candidate[64*k +: 64])
-    );
-  end
+  VectorOperandStore1R1W native_store (
+    .clock(clk), .io_read(re), .io_readAddress(ra), .io_readData(candidate),
+    .io_write(we), .io_writeAddress(wa), .io_writeData(din)
+  );
 
   task automatic step(input ren, input [7:0] r, input wen, input [7:0] w);
     integer word;
