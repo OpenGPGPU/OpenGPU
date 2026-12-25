@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import time
+from arti_flashsim import check_environment, require_flashsim
+from build_arti_compute_flashsim import build_environment, check_bridge
 from set_arti_guest_extent import patch_extent
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,29 +30,15 @@ def sha(path):
 def commands(args):
     out = args.output
     rtl, model = out / 'rtl', out / 'model'
-    wrapper = out / 'generated/embedded'
-    include = args.verilator_root / 'include'
-    common = ['c++', '-std=gnu++17', '-O1', '-fPIC', '-I'+str(model), '-I'+str(wrapper),
-              '-I'+str(include), '-I'+str(include/'vltstd')]
     result = {
         'emit': ['sbt', '-J-Xmx3G', '-J-XX:ActiveProcessorCount=2', '-J-XX:+ExitOnOutOfMemoryError',
                  'set Test / sources := (Test / sources).value.filter(_.getName == "EmitNativeLinuxResourceGuest.scala")',
                  f'Test/runMain opengpu.system.EmitNativeLinuxResourceGuest {rtl}'],
         'generate_wrapper': [sys.executable, '-m', 'arti.cli', 'generate', str(out / 'arti.yaml'),
                              '--output', str(out / 'generated')],
-        'verilate': ['verilator', '--cc', '--no-timing', '--assert', '--threads', '1',
-                     '--hierarchical', '--hierarchical-threads', '1', '-Wno-UNOPTFLAT', '-Wno-fatal',
-                     '--output-groups', '0', '--output-split', '10000', '--output-split-cfuncs', '200',
-                     '-CFLAGS', '-fPIC',
-                     '--top-module', 'GpuHostSystemAxi', '--Mdir', str(model), '-f', 'filelist.f',
-                     str(out / 'hierarchy.vlt'),
-                     *[str(args.sram / 'generated/verilog' / f) for f in SRAM_FILES]],
-        'make': [args.make, '-C', str(model), '-f', 'VGpuHostSystemAxi.mk', '-j1',
-                 'CXX=c++ -std=gnu++17', 'OPT_FAST=-O1', 'OPT_SLOW=-O0', 'VGpuHostSystemAxi__ALL.a'],
-        'compile-wrapper': common + ['-DARTI_MODEL_IDLE_GRACE=64', '-c', str(wrapper/'arti_rtl_model.cpp'),
-                                      '-o', str(model/'arti_rtl_model.o')],
-        'archive': ['ar', 'rcs', str(model/'libarti_rtl_model.a'), str(model/'arti_rtl_model.o'),
-                    *[str(model/(f+'.o')) for f in ('verilated', 'verilated_threads', 'verilated_dpi')]],
+        'generate_model': [sys.executable, '-B', '-m', 'flashsim', 'arti-model', str(rtl/'GpuHostSystemAxi.sv'),
+                           '--frontend', 'circt', '--assertions', '--top', 'GpuHostSystemAxi', '-o', str(model)],
+        'compile_model': ['bash', str(model / 'build_embedded.sh')],
         'link_qemu': [sys.executable, str(ROOT / 'scripts/link_arti_model.py'),
                       str(model / 'libarti_rtl_model.a'), str(out / 'qemu-system-aarch64'),
                       '--qemu-build', str(args.qemu_build)],
@@ -61,8 +49,6 @@ def commands(args):
                          str(out / 'original.dtb'), str(out / 'guest.dtb'),
                          '--width', '16', '--height', '16', '--stride', '64', '--dtc', str(args.dtc)],
     }
-    for f in ('verilated', 'verilated_threads', 'verilated_dpi'):
-        result['compile-'+f] = common + ['-c', str(include/(f+'.cpp')), '-o', str(model/(f+'.o'))]
     return result
 
 
@@ -158,7 +144,21 @@ def check_guest_dtb(decoded, ram_mib=2048):
     return memory
 
 
+def prepare_observer(wrapper, model):
+    check_bridge(wrapper / 'arti_rtl_model.h', model / 'arti_rtl_model.h')
+    # Use the generator's address/data handshake points observed by the
+    # memory proof, with the native FlashSim adapter in place of a runtime.
+    for name in ('VGpuHostSystemAxi.h', 'verilated.h'):
+        shutil.copyfile(ROOT / 'scripts/flashsim_native' / name, model / name)
+    shutil.copyfile(ROOT / 'scripts/qualification/guest_memory_observer.h', model / 'guest_memory_observer.h')
+    source = observed_wrapper((wrapper / 'arti_rtl_model.cpp').read_text())
+    flags = ('#define OPENGPU_FLASHSIM_ARTI 1\n#define OPENGPU_FLASHSIM_ARTI_OBSERVER 1\n'
+             '#define ARTI_MODEL_IDLE_GRACE 64\n')
+    (model / 'arti_rtl_model.cpp').write_text(flags + source)
+
+
 def build(args):
+    check_environment()
     if os.environ.get('OPENGPU_NATIVE_LINUX_RESOURCE_QUALIFICATION') != '1':
         raise ValueError('--run requires OPENGPU_NATIVE_LINUX_RESOURCE_QUALIFICATION=1')
     if args.output.exists():
@@ -166,7 +166,7 @@ def build(args):
     sram_head = subprocess.check_output(['git', '-C', str(args.sram), 'rev-parse', 'HEAD'], text=True).strip()
     if sram_head != SRAM_COMMIT:
         raise ValueError('SRAM source does not match the GPU submodule pin')
-    for p in [args.qemu_build / 'build.ninja', args.firmware / 'efi-virtio.rom', args.dtc,
+    for p in [args.flashsim / 'flashsim/arti_model.py', args.qemu_build / 'build.ninja', args.firmware / 'efi-virtio.rom', args.dtc,
               *[args.sram / 'generated/verilog' / f for f in SRAM_FILES]]:
         if not p.is_file():
             raise FileNotFoundError(p)
@@ -185,9 +185,11 @@ def build(args):
         if event['exit_code']:
             raise RuntimeError(label + ' failed; see its log')
     source_files = subprocess.check_output(['git','-C',str(ROOT),'ls-files','src/main','build.sbt','project'],text=True).splitlines()
-    # Include the new, not-yet-committed emitter in the source pin too.
     source_files = sorted(set(source_files + ['src/test/scala/opengpu/system/EmitNativeLinuxResourceGuest.scala',
                                                'scripts/build_arti_native_compute_model.py',
+                                               'scripts/build_arti_compute_flashsim.py', 'scripts/arti_flashsim.py',
+                                               'scripts/flashsim_native/VGpuHostSystemAxi.h',
+                                               'scripts/flashsim_native/verilated.h',
                                                'scripts/link_arti_model.py', 'scripts/set_arti_guest_extent.py',
                                                'scripts/qualification/guest_memory_observer.h',
                                                'scripts/qualification/guest_memory_observer_adapter.inc']))
@@ -197,8 +199,14 @@ def build(args):
     state['arti_source_sha256']={f:sha(args.arti/f) for f in arti_files}
     state['sram_sha256']={f:sha(args.sram/'generated/verilog'/f) for f in SRAM_FILES}
     state['sram_head']=sram_head;save()
-    run('emit', cmd['emit']) # This JVM exits before Verilator/native compilation.
+    run('emit', cmd['emit'])
     rtl=args.output/'rtl';model=args.output/'model'
+    macros = rtl / 'NativeGuestSramModels.sv'
+    with macros.open('xb') as stream:
+        for f in SRAM_FILES:
+            stream.write((args.sram / 'generated/verilog' / f).read_bytes() + b'\n')
+    with (rtl / 'filelist.f').open('a') as listing:
+        listing.write(macros.name + '\n')
     sv=sorted(rtl.rglob('*.sv'))
     if not (rtl/'GpuHostSystemAxi.sv').is_file() or not sv:
         raise ValueError('expected the actual host emission')
@@ -207,21 +215,14 @@ def build(args):
     env={**os.environ,'PYTHONPATH':str(args.arti/'src')}
     run('generate-wrapper',cmd['generate_wrapper'],env=env)
     wrapper=args.output/'generated/embedded'
-    original=(wrapper/'arti_rtl_model.cpp').read_text()
-    (wrapper/'arti_rtl_model.original.cpp').write_text(original)
-    shutil.copyfile(ROOT/'scripts/qualification/guest_memory_observer.h', wrapper/'guest_memory_observer.h')
-    (wrapper/'arti_rtl_model.cpp').write_text(observed_wrapper(original))
-    state['wrapper_sha256']={f.name:sha(f) for f in wrapper.iterdir() if f.is_file()};save()
-    (args.output/'hierarchy.vlt').write_text('`verilator_config\nhier_block -module "GpuComputeUnit"\n')
-    run('verilate',cmd['verilate'],cwd=rtl)
-    run('make',cmd['make'])
-    run('compile-wrapper',cmd['compile-wrapper'])
-    for f in ('verilated','verilated_threads','verilated_dpi'):
-        run('compile-'+f,cmd['compile-'+f])
-    # Verilator's __ALL.a target already merges VM_HIER_LIBS (verilated.mk).
-    shutil.copy2(model/'VGpuHostSystemAxi__ALL.a',model/'libarti_rtl_model.a')
-    run('archive',cmd['archive'])
-    run('link-qemu',cmd['link_qemu'])
+    run('generate-model', cmd['generate_model'], cwd=args.flashsim)
+    prepare_observer(wrapper, model)
+    state['wrapper_sha256'] = {f.name: sha(f) for f in model.glob('arti_rtl_model.*')}
+    with build_environment(model) as env:
+        env['FLASHSIM_COMPILE_JOBS'] = '1'
+        run('compile-model', cmd['compile_model'], cwd=model, env=env)
+    run('link-qemu', cmd['link_qemu'])
+    require_flashsim(args.output / 'qemu-system-aarch64')
     run('dump-dtb',cmd['dump_dtb'])
     run('match-extent',cmd['match_extent'])
     decoded=subprocess.check_output([str(args.dtc),'-I','dtb','-O','dts',str(args.output/'guest.dtb')],text=True)
@@ -246,16 +247,11 @@ def main():
     p.add_argument('--dtc',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--ram-mib',type=int,choices=(2048,3072),default=2048,
                    help='explicit private DTB RAM profile (default: 2048 MiB)')
-    p.add_argument('--verilator-root',type=Path,help='Verilator installation root (default: verilator -V)')
-    p.add_argument('--make',default=shutil.which('gmake') or shutil.which('make') or 'make')
+    p.add_argument('--flashsim', type=Path, default=os.getenv('FLASHSIM_DIR', ROOT.parent / 'FlashSim'))
     a=p.parse_args()
-    if not a.verilator_root:
-        version=subprocess.check_output(['verilator','-V'],text=True)
-        match=re.search(r'^\s*VERILATOR_ROOT\s*=\s*(.+)$',version,re.M)
-        if not match:p.error('cannot identify Verilator headers')
-        a.verilator_root=Path(match[1].strip())
-    a.verilator_root=a.verilator_root.resolve()
-    for k in ('qemu_build','arti','sram','firmware','dtc','output'):setattr(a,k,getattr(a,k).resolve())
+    check_environment()
+    for k in ('qemu_build','arti','sram','firmware','dtc','output','flashsim'):
+        setattr(a,k,getattr(a,k).resolve())
     if a.plan:
         print(json.dumps({'commands':commands(a),'run_guard':'OPENGPU_NATIVE_LINUX_RESOURCE_QUALIFICATION=1',
                           'heap_gib':3,'active_processors':2,'native_workers':1,'guest_ram_mib':a.ram_mib,

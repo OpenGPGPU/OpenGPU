@@ -115,6 +115,20 @@ private:
     eval_io_m_axi_rready();
     eval_io_m_axi_bready();
     eval_io_m_irq();
+#ifdef OPENGPU_FLASHSIM_ARTI_OBSERVER
+    // The Linux memory observer reads the full address attributes and
+    // completion state on the pre-edge sample. FlashSim outputs are lazy.
+    eval_io_m_axi_awcache();
+    eval_io_m_axi_awprot();
+    eval_io_m_axi_awlock();
+    eval_io_m_axi_awqos();
+    eval_io_m_axi_arcache();
+    eval_io_m_axi_arprot();
+    eval_io_m_axi_arlock();
+    eval_io_m_axi_arqos();
+    eval_io_s_axi_rlast();
+    eval_io_performance_activeComputeUnits();
+#endif
 #ifndef OPENGPU_FLASHSIM_ARTI
     // The ARTI bridge only samples the buses and IRQ. Keep the extra
     // lazy performance outputs for standalone simulations.

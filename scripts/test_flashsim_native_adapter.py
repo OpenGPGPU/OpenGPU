@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 
-def check_flashsim_native_adapter_clock_and_axi_words(tmp_path, *, assertions=False, monitoring=True, arti=False):
+def check_flashsim_native_adapter_clock_and_axi_words(
+        tmp_path, *, assertions=False, monitoring=True, arti=False, observe=False):
     compiler = shutil.which("c++")
     if not compiler:
         raise unittest.SkipTest("C++ compiler unavailable")
@@ -25,6 +26,10 @@ eval_io_performance_fragmentPhaseWorkerCycles_4 eval_io_performance_fragmentPhas
     progress_methods = """eval_io_performance_system_activeCuCycles
 eval_io_performance_stagingOutstandingCycles eval_io_performance_stagingBlockedCycles
 eval_io_performance_fragmentOutputBlockedCycles eval_io_performance_payloadSpills""".split()
+    if observe:
+        methods += [f"eval_io_m_axi_{channel}{field}" for channel in ("aw", "ar")
+                    for field in ("cache", "prot", "lock", "qos")]
+        methods += ["eval_io_s_axi_rlast", "eval_io_performance_activeComputeUnits"]
     expected = len(methods) + (len(monitor_methods) if monitoring and not arti else 0)
     if monitoring:
         methods += monitor_methods
@@ -97,12 +102,19 @@ int main() {
 """ if assertions else "") + "}\n")
     binary = tmp_path / "check"
     flags = ["-DOPENGPU_FLASHSIM_ARTI"] if arti else []
+    if observe:
+        flags.append("-DOPENGPU_FLASHSIM_ARTI_OBSERVER")
     subprocess.run([compiler, "-std=c++17", "-O1", *flags, "-I", str(tmp_path),
                     "-I", str(adapter), str(source), "-o", str(binary)], check=True)
     return subprocess.run([str(binary)], text=True, capture_output=arti, check=not arti)
 
 
 class FlashSimNativeAdapterTest(unittest.TestCase):
+    def test_arti_observer_samples_all_address_attributes_and_cu_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = check_flashsim_native_adapter_clock_and_axi_words(Path(directory), arti=True, observe=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_arti_bridge_stops_on_assertion_at_c_api_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
             result = check_flashsim_native_adapter_clock_and_axi_words(Path(directory), assertions=True, arti=True)
