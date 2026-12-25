@@ -95,6 +95,22 @@ the checkpoint's library definitions and direct child implementations. It also
 records the checkpoint, emission and partition hashes, plus the direct DUT
 children that a later partition mapping step would temporarily blackbox.
 
+For joint-host emissions the file list and hashes cover the complete split
+emission, including a file with both behavioral SRAM models. The verifier
+reconstructs the ordered synthesis inputs without that file and checks the
+recorded exclusions. Each behavioral cell must correspond to a reachable
+physical SRAM with a Liberty definition. Mixed DUT/model files, duplicate
+models and changed model bytes fail. The source worktree must contain the
+recorded SRAM collateral at the paths used by the run.
+
+Yosys marks input-only assertion monitors as black boxes when the synthesis
+preprocessor removes their entire body. The check accepts only a guarded
+assertion block whose canonical definition contains exactly the original
+input ports in order. It reports these definitions in
+`synthesis_empty_monitors`, keeps their instance counts and rejects them as
+mapping targets. Output-bearing or library-marked DUT black boxes still fail.
+The linked design must resolve all hardware and remove simulation monitors.
+
 For example, given the RTL and canonical checkpoint from the same frozen run:
 
 ```sh
