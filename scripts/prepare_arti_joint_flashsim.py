@@ -42,11 +42,14 @@ def generate(host, flashsim):
     command = ('from pathlib import Path; import sys; from flashsim.compile import compile_file; '
                'm = compile_file(Path(sys.argv[1]), Path(sys.argv[2]), frontend="circt", '
                'assertions=True, split=int(sys.argv[3])); '
-               'print("module", m.name, "checks", len(m.assertions))')
+               'print("module", m.name, "clocked observations", len(m.assertions))')
     subprocess.run([sys.executable, '-B', '-u', '-c', command, rtl / (TOP + '.sv'), dut / 'dut.h',
                     str(SHARDS)], cwd=flashsim, check=True)
     identity = model_identity(host)
     require(identity['rtl'] == inputs, 'RTL changed during FlashSim generation')
+    # The imported list can also contain clocked prints. Count assertions
+    # from the verified model header, which excludes those print actions.
+    print('Emitted assertions', identity['generated']['assertions'])
     write_json(dut / 'generation.json', identity)
 
 
