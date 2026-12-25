@@ -30,9 +30,9 @@ four banks, data registers, capture, address and pulse logic measures
 area of the pair this saves 3.88%, or 0.00371 mm² across 64 instances.
 The comparison excludes external routing, halos and changes to the
 manager. Two isolated placements passed signal routing and power-grid
-connectivity in OpenROAD. Integrated timing, power and routability still
-need qualification. The host implementation and results here use the
-paired banks.
+connectivity in OpenROAD. The [single-CU floorplan](../sram/vrf_1r1w/README.md#manager-placement-and-supply-access)
+checks the native manager separately. The host implementation and
+results here use the paired banks.
 
 On the previous design, the [loaded input fixture](../sram/vrf_1r1w/README.md#clock-slew-and-the-complementary-write-bus)
 exposed late write data at SS with 48 ps clock ramps. Moving one fin
@@ -102,6 +102,15 @@ the same manager with 32 native macros links at 47,489.96 µm², a further
 models passed 805 manager cycles in FlashSim. This comparison has no
 characterized 1R1W timing or power model. The paired macro LEF also
 exposes five unconnected `sdel` inputs absent from its RTL and Liberty.
+
+The native manager fits a 166.32 × 349.92 µm block boundary with
+83.19% core occupancy. All 768 M5 macro supply stripes have full-width
+connections to M6. Placement and grid connectivity passed. OpenROAD
+routed 14,789 nets with 4,704 SRAM signal pins and zero final router
+violations. The clock has 2,530 terminals without a clock tree.
+Timing, IR drop and physical signoff remain open. A comparison after
+routing needs a qualified paired layout. Its LEF marks VSS as a power
+pin while Liberty declares it as ground.
 
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.

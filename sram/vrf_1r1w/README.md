@@ -178,8 +178,11 @@ The link checks the clock, signal connections and slice count for each
 operand. All 147 signals of every native slice have connections. The
 reference LEF has five additional `sdel[0:4]` inputs per macro. They have
 no Verilog or Liberty ports and are unconnected here. Their physical
-configuration needs separate verification. The reference LEF also
-names an unknown `coreSite`.
+configuration needs separate verification. The reference LEF names an
+unknown `coreSite` and declares `VSS` as `USE POWER`. Its Liberty view
+declares `VSS` as `primary_ground`. OpenDB retained the POWER pin type
+on all 64 slices even when a global connection attached each pin to a
+GROUND net. Resolve that discrepancy before a physical comparison.
 
 This comparison intentionally omits both SRAM Liberty views and reports
 area only. It excludes placement, routing, power distribution, extracted
@@ -204,6 +207,34 @@ Aligning DIN to M4 and CLK to M5 at the second location reduced the
 signal via count from 750 to 470. Other pins still issue routing-grid
 warnings. Both runs omit timing, IR drop, electromigration, neighboring
 cells and checks on a merged die GDS.
+
+### Manager placement and supply access
+
+`route_manager.tcl` starts from the same mapped manager with 32 native
+slices. The four operand ports occupy separate columns. Each row holds
+the same pair of lanes across the four ports. The 41.04 × 43.20 µm pitch
+preserves the aligned DIN and CLK contacts at all locations. The
+166.32 × 349.92 µm block boundary encloses 0.05820 mm². The 32 macros
+and 12,181 standard cells occupy 83.19% of its 164.16 × 347.76 µm core.
+Only the native design uses this floorplan. The 6.32% reduction above
+applies to the sum of cell areas before placement.
+
+OpenROAD checked legal placement and connectivity on VDD, VSS and VCTRL.
+Each supply has eight M5 stripes per macro. For every stripe the test
+counts distinct M5/M6 via boxes on the same net, matching the stripe
+width and contained in its vertical span. Each VDD and VSS stripe had
+seven landings and each VCTRL stripe had six, for 5,120 across the 768
+stripes. Removing all six vias on one VCTRL stripe in a disposable
+database caused the check to reject that exact slice and stripe.
+
+OpenROAD routed all 14,789 nets including the clock, covering 4,704
+SRAM signal pins. The detailed router reported 260,754 µm of wire,
+148,871 signal vias and zero final violations. The check requires a
+routed design, an empty violation report and a wire on every signal
+net. Some pins still drew routing-grid warnings. The clock connects
+2,530 terminals directly. The nominal 1 ns constraint identifies it to
+the router. This run omits a clock tree, SRAM Liberty, extracted timing,
+IR drop, electromigration and foundry DRC and LVS on the assembled block.
 
 ### Electrical test scope
 
@@ -676,6 +707,19 @@ docker run --rm --pull=never --network none --cpus=1 --memory=3g \
     done'
 ```
 
+For placement and routing, use the same mapped netlist and native LEF.
+The two-CPU run uses the pinned physical image and a private container
+filesystem. It does not change the host RTL or the paired library.
+
+```bash
+docker run --rm --pull=never --network none --cpus=2 --memory=12g \
+  -v "$M:/src:ro" -v "$V:/manager.v:ro" -v "$R/vrf.lef:/native.lef:ro" \
+  -w /tmp opengpgpu/yosys-physical:ebf2d34fabe1 bash -lc 'set -e
+    source /OpenROAD-flow-scripts/env.sh >/dev/null
+    yosys -T -q -s /src/replace_operand_store.ys
+    openroad -no_init -no_splash -threads 2 -exit /src/route_manager.tcl'
+```
+
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
 and KLU, [VA-Models v2.2](https://github.com/dwarning/VA-Models/releases/tag/v2.2)
 and [ASAP7 model cards](https://github.com/The-OpenROAD-Project/asap7_pdk_r1p7/tree/58d72c9d291e186a77468586ab0c43d8a21eda6a/models/hspice).
@@ -755,7 +799,7 @@ For the 458.4 mV reading, regenerate the GDS on the parent of the
 commit that increases the sense PMOS from nine to twelve fins. Run
 the same SS column 0 command at a 2 ps step without a cycle limit.
 
-Remove the scratch directory once reproduction is complete. Integration
-requires integration-level pin access and power checks, extracted timing
-and energy, characterized Liberty views, and a new two-CU synthesis and
-functional comparison before the paired 1RW implementation can be replaced.
+Remove the scratch directory once reproduction is complete. Replacing
+the paired 1RW implementation requires full-chip routing and power checks,
+extracted timing and energy, characterized Liberty views, and a new
+two-CU synthesis and functional comparison.
