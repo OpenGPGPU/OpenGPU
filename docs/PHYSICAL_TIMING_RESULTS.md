@@ -318,20 +318,38 @@ python3 -B scripts/qualify_compute_checked_gather.py --dut "$DUT" --resource-bou
   --timeout 14400 --public-gles32-joint-capacity-draw
 ```
 
-Use a matching joint model in `$DUT` and an unused path under `.artifacts/`
-for `$PPA_RUN`. The input check and macro diagnostic run independently of
-the complete synthesis command.
+For a fresh two-CU mapping, start from a clean checkout with the pinned
+SRAM submodule. Use the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and three unused paths under `.artifacts/`. The preflight and synthesis
+each emit the assertion-enabled resource host with sbt and firtool.
+Neither requires a simulation build. The gate checks the physical
+file list, pinned simulation models, SRAM hierarchy and top-level
+delay ports. It rejects a changed checkout, tool or RTL tree.
+
+The host at `e4454e63f` with the revised L2 table passed this input
+check. It supplies 1,140 physical RTL files plus one behavioral SRAM
+file. The source hierarchy still instantiates 824 narrow and 606 wide
+macros. The delay interface still contains 463 input and 5,715 output
+bits. These counts cover the source side of the mapping comparison.
 
 ```sh
 export CHIPAGENT_DIR="$PWD/../chipagent"
-"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_joint_host_ppa.py --dut "$DUT" --check-inputs
+FIRTOOL="$HOME/Library/Caches/org.chipsalliance.llvm-firtool/1.158.0/bin/firtool"
+DUT="$PWD/.artifacts/joint-source"
+PPA_RUN="$PWD/.artifacts/joint-mapping"
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_joint_host_ppa.py \
+  --emit .artifacts/joint-preflight --firtool "$FIRTOOL" --check-inputs
 docker run --rm --pull=never --network none \
   -v "$PWD/depends/asap7_sram_0p0/generated:/sram:ro" \
   -v "$PWD/scripts/probe_joint_sram_power.tcl:/probe.tcl:ro" \
   opengpgpu/yosys-physical:ebf2d34fabe1 openroad -exit -no_init -no_splash /probe.tcl
 "$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_joint_host_ppa.py \
-  --dut "$DUT" --period-ps 1000 --output "$PPA_RUN"
+  --emit "$DUT" --firtool "$FIRTOOL" --period-ps 1000 --output "$PPA_RUN"
 ```
+
+The older executor-backed check remains available with `--dut "$DUT"`
+in place of the emission options. Only a finished mapping with checked
+macro counts and linked timing can establish a synthesis budget.
 
 ### Two-CU joint host synthesis limit
 
@@ -373,16 +391,19 @@ python3 -B scripts/split_yosys_rtlil.py "$DUT/rtl" \
 
 ### Recheck a completed mapping at another period
 
-Use the same joint model, source files and original run while the mapping
-is still available. A missed setup constraint can leave a usable database.
+Keep the original host, checkout and mapping available. For a source
+build, supply `--firtool` to regenerate the RTL in a temporary directory.
+The complete file tree must match the saved host byte for byte, and the
+mapping must come from the same clean revision. Omit `--firtool` only for
+the older executor-backed check. A missed setup constraint can leave a usable database.
 An incomplete synthesis or missing linked report cannot be replayed.
 Choose one trial period or supply an upper limit for an automatic search.
 
 ```sh
 "$CHIPAGENT_DIR/.venv/bin/python" -B scripts/recheck_joint_host_period.py \
-  --dut "$DUT" --run "$PPA_RUN" --period-ps 1200
+  --dut "$DUT" --firtool "$FIRTOOL" --run "$PPA_RUN" --period-ps 1200
 "$CHIPAGENT_DIR/.venv/bin/python" -B scripts/recheck_joint_host_period.py \
-  --dut "$DUT" --run "$PPA_RUN" --search-up-to-ps 4000
+  --dut "$DUT" --firtool "$FIRTOOL" --run "$PPA_RUN" --search-up-to-ps 4000
 ```
 
 The command checks the merged RTL, tool image, original timing inputs,
