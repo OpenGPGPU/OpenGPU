@@ -17,7 +17,7 @@ FlashSim。该流程中 Verilator 仅用于独立的速度对照，相关结果�
 逐项核对 Debian 客户机中的真实 GLES 调用、OpenGPU 驱动和目标 RTL 执行结果。
 开发阶段继续使用聚焦测试。[双 CU 客户机用例](FUNCTIONAL_QUALIFICATION.md#arti-guest-cases-on-the-joint-host)
 包括 GLES 3.0 裁剪线性缩放、GLES 3.1 跨页间接调度、GLES 3.2 三角形绘制、可见性查询和有界像素读回。
-这些用例仍需在 ARTI + FlashSim 中验收。已有组件和模型结果保留原验证范围。
+这些离屏用例已在 `343873b17` 的 RTL 上通过 ARTI + FlashSim 验证。后续 L2、纹理改动和桌面显示仍需另验。
 
 ## 当前总览
 

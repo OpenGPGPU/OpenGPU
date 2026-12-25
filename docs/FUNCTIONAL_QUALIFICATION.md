@@ -147,9 +147,19 @@ separate from routine PR checks and the six-scene frame-rate qualification.
 
 ### ARTI guest cases on the joint host
 
-The two-CU GSS7/GJP6 cases below require an offscreen run on ARTI with
-FlashSim. Guest acceptance is pending. Scanout and desktop sessions
-require separate tests.
+All three offscreen cases passed in one Debian 12.15 ARM64 guest
+running Linux 7.2.0. The two-CU GSS7/GJP6 resource host used the RTL
+from `343873b17`, ARTI `5db4e2419` and a local FlashSim build at
+`a1db0e3`. Both device trees matched all 121 discovery registers.
+The guest registered the 640×480 DRM device and verified the driver,
+clients and libraries. Each client reported `opengpu` and OpenGL ES
+3.2 Mesa 22.3.6 for its requested version below. Each produced a native
+completion trace, AXI reads and writes and a correct readback. QEMU
+exited cleanly after guest power-down.
+
+The results predate the L2 waiter and texture address changes. Recheck
+those revisions separately. Scanout, desktop sessions and the remaining
+GLES API surface still need their own coverage.
 
 ### ARTI guest GLES 3.0 scissored linear blit
 
@@ -198,13 +208,19 @@ Use the [local tools and pinned Mesa source](LOCAL_QUALIFICATION_ENVIRONMENT.md)
 and a prepared [Debian image](GTK_COVERAGE.md#reusing-the-gtk-enabled-image).
 Set `ARTI_DIR`, `ARTI_WORK`, `LINUX_BUILD`, `QEMU_BUILD`, `QEMU_FW_DIR`
 and `FIRTOOL` to the corresponding local paths. Set `FLASHSIM_DIR` to a
-FlashSim checkout with CIRCT assertion support, `comb.parity` lowering and
-support for deep Boolean expressions. The QEMU build needs
+FlashSim checkout with CIRCT assertion support, `comb.parity` lowering,
+deep Boolean expressions, signed wide comparisons, arithmetic shift
+sign fill and truncation of 64-bit slices from wider values. The QEMU build needs
 working Ninja device compile and link commands. Use a private Mesa checkout,
 GNU patch and the AArch64 cross dependencies for the guest build.
 
+The commands use the current RTL. To reproduce the measured revision
+in a disposable worktree with these scripts, first restore the RTL with
+`git restore --source=343873b17 -- src/main` in that clean worktree.
+
 ```sh
-export ARTI_DIR ARTI_WORK LINUX_BUILD GPU_SIM=flashsim
+export ARTI_DIR ARTI_WORK LINUX_BUILD GPU_SIM=flashsim ARTI_RTL_BACKEND=flashsim
+export FLASHSIM_MODULE_JOBS=2 FLASHSIM_PREFLATTEN_WIRES=1 FLASHSIM_GC_POLICY=defer
 HOST="$PWD/.artifacts/joint-resources"
 MODEL="$PWD/.artifacts/arti-joint"
 export DRIVER_OUTPUT="$PWD/.artifacts/arti-guest"
@@ -213,20 +229,22 @@ python3 -B scripts/prepare_arti_joint_flashsim.py --output "$HOST" \
 PYTHONPATH="$FLASHSIM_DIR" python3 -B -m flashsim.reshard create \
   --source "$HOST/flashsim-dut" --output "$HOST/resharded" \
   --max-mib 24 --commit-parts 32 --outline-invalidation-mib 24
+# The deepest shard exceeded the default 8 MiB stack with Apple Clang 16.
+set --
+if [ "$(uname -s)" = Darwin ]; then
+  ulimit -S -s "$(ulimit -H -s)"
+  set -- --link-flag=-Wl,-ld_classic --link-flag=-isysroot --link-flag="$(xcrun --show-sdk-path)"
+fi
 python3 -B scripts/build_native_flashsim.py --dut-dir "$HOST/resharded" \
-  --build-dir "$HOST/executor" --jobs 2 --shard-opt=-O1 \
-  --precompiled-header --conservative-alias
+  --build-dir "$HOST/executor" --jobs 2 --shard-opt=-O1 --commit-opt=-O1 \
+  --precompiled-header --conservative-alias "$@"
 python3 -B scripts/build_arti_joint_host.py --host "$HOST" --arti "$ARTI_DIR" \
   --reshard-tool "$FLASHSIM_DIR" \
   --qemu-build "$QEMU_BUILD" --firmware "$QEMU_FW_DIR" \
   --dtc "$LINUX_BUILD/scripts/dtc/dtc" --output "$MODEL"
 bash scripts/build_arti_guest_driver.sh "$DRIVER_OUTPUT"
 bash scripts/build_mesa_opengpu.sh
-python3 -B scripts/run_arti_joint_gles.py --case triangle --case blit \
-  --arti "$ARTI_DIR" \
-  --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
-  --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
-python3 -B scripts/run_arti_joint_gles.py --case indirect \
+python3 -B scripts/run_arti_joint_gles.py --case triangle --case blit --case indirect \
   --arti "$ARTI_DIR" \
   --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
   --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
