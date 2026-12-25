@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 
-def check_flashsim_native_adapter_clock_and_axi_words(tmp_path, *, assertions=False, monitoring=True):
+def check_flashsim_native_adapter_clock_and_axi_words(tmp_path, *, assertions=False, monitoring=True, arti=False):
     compiler = shutil.which("c++")
     if not compiler:
         raise unittest.SkipTest("C++ compiler unavailable")
@@ -46,11 +46,20 @@ struct GpuHostSystemAxiDut {
     source = tmp_path / "check.cpp"
     source.write_text("""#include "VGpuHostSystemAxi.h"
 #include <cassert>
+#include <csignal>
+#include <cstdlib>
 #include <cstdint>
 #include <string>
 int main() {
  VerilatedContext context;
+#ifdef OPENGPU_FLASHSIM_ARTI
+ const char *argv[] = {nullptr};
+ context.commandArgs(0, argv);
+ VGpuHostSystemAxi d(&context, "ARTI_RTL");
+ std::signal(SIGABRT, [](int) { std::_Exit(42); });
+#else
  VGpuHostSystemAxi d(&context);
+#endif
  for (unsigned i=0;i<8;i++) d.io_m_axi_rdata[i] = 0x10203040u+i;
  for (unsigned i=0;i<4;i++) d.GpuHostSystemAxiDut::io_m_axi_wdata[i] =
      uint64_t(0x88776650u+2*i) | (uint64_t(0x88776651u+2*i)<<32);
@@ -86,12 +95,24 @@ int main() {
  assert(caught && d.ticks==2);
 """ if assertions else "") + "}\n")
     binary = tmp_path / "check"
-    subprocess.run([compiler, "-std=c++17", "-O1", "-I", str(tmp_path),
+    flags = ["-DOPENGPU_FLASHSIM_ARTI"] if arti else []
+    subprocess.run([compiler, "-std=c++17", "-O1", *flags, "-I", str(tmp_path),
                     "-I", str(adapter), str(source), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    return subprocess.run([str(binary)], text=True, capture_output=arti, check=not arti)
 
 
 class FlashSimNativeAdapterTest(unittest.TestCase):
+    def test_arti_bridge_stops_on_assertion_at_c_api_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = check_flashsim_native_adapter_clock_and_axi_words(Path(directory), assertions=True, arti=True)
+            self.assertEqual(result.returncode, 42)
+            self.assertIn("FlashSim ARTI evaluation failed: FlashSim assertion bound.check: before NBA", result.stderr)
+
+    def test_arti_bridge_with_implicit_clock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = check_flashsim_native_adapter_clock_and_axi_words(Path(directory), arti=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_clock_and_axi_words(self):
         with tempfile.TemporaryDirectory() as directory:
             check_flashsim_native_adapter_clock_and_axi_words(Path(directory))
