@@ -342,6 +342,13 @@ The 204 library definitions include the two SRAM cells, instantiated
 retained the full `L2MshrTable` and the libraries. No specific block
 has been established as the cause of the memory failure.
 
+The [revised L2 miss table](L2_MSHR_ELABORATION.md) preserves all
+32,850 transaction IDs per entry. Its standalone mapping reports
+130,123.79 µm², +49.981 ps in the core group and +35.320 ps in the
+output group with a 1,000 ps period and 25% I/O delays. These are
+synthesis estimates for the newer hierarchy. The earlier whole-host
+checkpoint predates this RTL.
+
 After the synthesis command above, use the same clean source checkout
 and ChipAgent revision and run the following from the updated tools
 checkout. Set `SOURCE` to the original worktree and `SCRATCH` to an
