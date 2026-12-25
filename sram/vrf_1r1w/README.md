@@ -74,9 +74,9 @@ belongs to one bank and each supply strap contacts both sides of every bank.
 `check_ports.py` attaches a positive-edge data register and complement
 inverter per bit on the right, plus a four-input NOR, inverter and
 transmission-gate latch on the left. The two register stages switch on
-opposite clock phases. The last inverter in the data slave latch and
-the complement inverter each use five fins per transistor. Both outputs
-drive the four banks. Control power feeds the input registers through
+opposite clock phases. The slave latch output uses five fins per
+transistor. The complement inverter uses a four-fin PMOS and a six-fin
+NMOS. Both outputs drive the four banks. Control power feeds the registers through
 an isolated well. The collectors use the cell supply. The checker compares
 these two strips against the generated SPICE instances and traces the
 shared buses across both seams. Each strip adds 1,152 transistor channels.
@@ -170,7 +170,7 @@ are represented by lumped loads on shared controls. Extra loads include
 26/72 fF on the read/write selects and 2 fF at the output. The omitted
 columns retain their original read-select budget even with smaller
 precharge gates. The simulated column uses the new transistor sizes.
-The test uses a 1 ns clock, 50% duty cycle, 12 ps input edges, data stable
+The default test uses a 1 ns clock, 50% duty cycle, 12 ps input edges, data stable
 168 ps before the rising edge, a 2 ps transient step and 20 aF numerical
 shunts. Storage starts from a specified pattern.
 
@@ -213,9 +213,10 @@ setup and 50 ps hold. The selected predecode term could change after
 the falling edge, and data took too
 long to settle. The wider clock inverter fits in the existing control
 row. The five-fin data drivers fit in the original bit pitch.
-The revised circuit passed the same 120 checks at all three corners.
+The symmetric five-fin circuit passed the same 120 checks at all three corners.
 
-The sweep varies one interval at a time on a 2 ps grid. Setup is the
+With the default 12 ps ramps the sweep varies one interval at a time
+on a 2 ps grid. Setup is the
 time from the end of the 12 ps input transition to the start of the
 clock rise. Hold runs from the same clock start to the start of the
 reverse transition. A sweep stops on a simulation error. Only complete
@@ -236,6 +237,39 @@ The measurements do not establish independent pin limits, arbitrary
 input skew, metastability margin or Liberty constraints. The checks use one
 row pair, correlated input transitions and an ideal clock source.
 
+### Clock slew and the complementary write bus
+
+`--clock-slew-ps` sets the duration of each full linear CLK ramp.
+The rising and falling 50% crossings stay 500 ps apart. The reference for
+all existing sample times, setup and hold stays 6 ps before the rising
+midpoint, where the original 12 ps ramp starts. Data ramps stay at 12 ps.
+At the longest supported ramp of 60 ps the next edge starts at +976 ps,
+after the +975 ps precharge sample.
+
+At SS with 32 ps setup, 16 ps hold and a 48 ps clock ramp, the
+five-fin PMOS and five-fin NMOS left DINB above its 126 mV low limit
+on five transitions at each end of the array. Changing the split to
+four and six fins keeps ten fins per inverter, the same contacts and
+the same macro outline. The top row needs another 27 nm of NSELECT
+above the driver, inside that outline.
+
+| SS column | Original DINB low max (mV) | Revised low max (mV) | Revised high min (mV) |
+|---|---:|---:|---:|
+| 0 | 152.2 | 93.99 | 541.19 |
+| 63 | 151.6 | 93.54 | 541.84 |
+
+The high level must reach at least 504 mV. The smallest observed margins
+are 32.01 mV low and 37.19 mV high. These levels cover +150 to +850 ps
+in the loaded input fixture with the write selects low. At 32 ps setup
+and 16 ps hold both columns passed 120 checks each for 6, 12, 24 and
+48 ps ramps at TT, SS and FF (2,880 checks).
+
+At 60 ps CLK slew and the same 32 ps setup, a 16 ps hold failed
+16 of 120 checks per SS column, including the read and write enables.
+At 32 ps hold both SS columns passed. In this case DINB reached at
+most 97.33 mV low and at least 537.67 mV high. These are sampled
+operating points with correlated inputs.
+
 ### Inverted clock driver
 
 The isolated comparison uses 142.140 fF on each output, including
@@ -255,9 +289,11 @@ the rising half-cycle and excludes the rest of the clock tree.
 | FF | 128 | 11.52 | 12.72 | 89.116 | 13.061 |
 
 The TT driver spends 3.05% more supply energy and needs 2.67 times the
-input charge. This extra clock load still needs an integrated clock
-tree and a slew sweep. The driver is already in the column simulation,
-so its supply energy cannot be added again.
+input charge at 12 ps. Lengthening the ramp to 48 ps delays both
+CLKB crossings by about 9 ps. The isolated TT driver then uses
+72.670 fJ per cycle and draws 9.902 fC on the rising input. An integrated
+clock tree still needs evaluation. The column simulation already
+includes the inverter supply energy.
 
 ### Interconnect sensitivity
 
@@ -290,7 +326,10 @@ buses, SS column 0 missed the +550 ps discharge limit (409.6 mV versus
 +975 ps precharge check. The new layout advances wordline activation
 and capture and moves two PMOS fingers from precharge to sense.
 
-All 863 checks passed per operating point with the macro bus loads.
+The following full-column results use the [symmetric five-fin
+complement driver](https://github.com/OpenGPGPU/OpenGPU/blob/ff91be36da8bb7a2bd4e8d1cf23c2ee6294e96c7/sram/vrf_1r1w/README.md#interconnect-sensitivity)
+and 12 ps CLK ramps. All 863 checks passed per operating point with
+the macro bus loads.
 FF column 0 reported a singular matrix during DC startup both without
 a guess and with only the read-stack guess. Both runs were rejected.
 It required a high CLKB guess as well. SS column 63 used no guesses.
@@ -342,8 +381,8 @@ fell 0.45% from 458.659 fJ. Second idle control energy rose 2.60% from
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
-drop. Full-width switching, extracted timing and energy, slew and load
-sweeps, variation, retention, macro leakage and workload power remain
+drop. Full-width switching, extracted timing and energy, independent
+slew and load sweeps, variation, retention, macro leakage and workload power remain
 unqualified. The 1 ns stimulus does not establish a clock rating.
 
 ### Idle power of the changed circuits
@@ -373,6 +412,17 @@ The estimate adds one pulse generator change and 256 times the larger
 column change per macro. It compares two revisions of the 1R1W circuit
 under static bias. Other circuitry, running clocks and the production
 1RW pair are outside this comparison.
+
+The DINB test isolates the write complement inverter. It ties the input
+to ground or to the measured supply, checks the opposite output level
+and includes the high input clamp current. The two states move in
+opposite directions. Workload power depends on data occupancy and switching.
+
+| Corner | D=0, 5/5 → 4/6 fins (nW) | D=1, 5/5 → 4/6 fins (nW) |
+|---|---:|---:|
+| TT | 0.0547 → 0.0653 | 0.0581 → 0.0473 |
+| SS | 0.4054 → 0.4859 | 1.2390 → 0.9920 |
+| FF | 0.0597 → 0.0713 | 0.0215 → 0.0183 |
 
 ### Cell standby comparison
 
@@ -508,8 +558,11 @@ for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --standby
   "${probe[@]}" --corner "$corner" --idle-power phases
   "${probe[@]}" --corner "$corner" --idle-power column
+  "${probe[@]}" --corner "$corner" --idle-power dinb
   "${probe[@]}" --corner "$corner" --address
-  "${probe[@]}" --corner "$corner" --clock-power --step-ps 0.25
+  for slew in 6 12 24 48; do
+    "${probe[@]}" --corner "$corner" --clock-power --step-ps 0.25 --clock-slew-ps "$slew"
+  done
 done
 ```
 
@@ -532,7 +585,9 @@ for corner in TT SS FF; do
   "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner "$corner" --column 0 --input-sweep --step-ps "$step"
   for bit in 0 63; do
     opts=(--corner "$corner" --column "$bit")
-    "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --input-window 32 16 --step-ps 1
+    for slew in 6 12 24 48; do
+      "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --input-window 32 16 --step-ps 1 --clock-slew-ps "$slew"
+    done
     case "$corner$bit" in
       SS63) ;;
       FF0) opts+=(--guess-read-stack --guess-clkb) ;;
@@ -542,6 +597,13 @@ for corner in TT SS FF; do
   done
 done
 ```
+
+For the 60 ps boundary use both `--column 0` and `--column 63` in
+the input command with `--corner SS --clock-slew-ps 60 --step-ps 1`.
+Expect a voltage failure with `--input-window 32 16` and a pass with
+`--input-window 32 32`. The parent of the driver change contains the
+same clock option with the original five-fin complement devices.
+Regenerate its GDS before repeating the 48 ps comparison.
 
 Remove the scratch directory once reproduction is complete. Integration
 requires integration-level pin access and power checks, extracted timing
