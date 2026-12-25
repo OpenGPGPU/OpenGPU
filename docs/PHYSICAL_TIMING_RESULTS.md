@@ -389,6 +389,59 @@ python3 -B scripts/split_yosys_rtlil.py "$DUT/rtl" \
   GpuHostSystemAxi "$SCRATCH/l2" --module L2MshrTable
 ```
 
+### Mapping individual modules
+
+`--all` reads the emitted hierarchy and indexes the canonical checkpoint
+once. It creates one input per reachable hardware definition, including
+the direct children and Liberty cells for that definition. The four
+input-only assertion monitors remain in their parents' inputs. They have
+no synthesized implementation. The shared inventory records the complete
+source and file list, while the per-module inputs record the expected
+direct instances and the children to treat as external during mapping.
+The tool rechecks every slice, the checkpoint and the original files
+before writing any manifests.
+
+With the revised L2 RTL from `e4454e63f`, the 1,000 ps canonical checkpoint
+passed the source, clock, image, hierarchy and SRAM collateral checks.
+The 1,140 reachable definitions produced 1,136 hardware partitions and
+four monitors. The checkpoint includes 204 Liberty definitions. Its
+expanded hierarchy contains 824 narrow and 606 wide SRAMs. The largest
+partition input, `SharedL2Cache`, was about 79 MiB. This is an input-size
+measurement. Full mapping, linkage and timing are still required.
+
+The two arithmetic fixtures reproduced the original linked setup and
+passed equivalence. The unused-output case removed 70 instances during
+linking. Missing children, missing constraints and a changed arithmetic
+constant were rejected.
+
+On the joint host's packed `VectorOperandStore`, the unsplit two-level
+baseline reported 12,296.15 µm² including 11,958.87 µm² of SRAM. It used
+the 1,000 ps clock and 25% I/O delays. Mapping the store and its
+`L2SramArray_32` child separately and linking both definitions reproduced
+the +401.787 ps core and +600.544 ps virtual I/O setup slacks. OpenDB
+retained all 16 wide 1RW macros across the two child instances. An
+eight-macro expectation failed. This control checks structure, physical
+macro counts and linked setup. It does not prove vector-store equivalence
+or whole-host timing.
+
+Use the verified checkpoint and a fresh scratch directory. The three
+integration checks also run independently of the full checkpoint.
+For the checkpoint check alone, the synthesis invocation above used
+`--docker-cpus 3 --docker-memory-gib 16 --timeout 1200`. The first stage
+finishes before mapping and leaves its RTLIL available for verification.
+
+```sh
+python3 -B scripts/split_yosys_rtlil.py "$DUT/rtl" \
+  "$PPA_RUN/flow/orfs-work/results/base/1_1_yosys_canonicalize.rtlil" \
+  GpuHostSystemAxi "$SCRATCH/slices" --all
+py="$CHIPAGENT_DIR/.venv/bin/python"
+export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
+"$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/arith"
+"$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/dead" \
+  --rtl timing/tests/partition_dead_output --expect-dead-logic
+"$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/vrf" --vrf-rtl "$DUT/rtl"
+```
+
 ### Recheck a completed mapping at another period
 
 Keep the original host, checkout and mapping available. For a source
