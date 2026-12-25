@@ -1,6 +1,8 @@
 """CPU controls for the joint host, linked setup, SRAM and area checks."""
 import json
 import os
+import shutil
+import sys
 
 import pytest
 
@@ -123,6 +125,109 @@ def model(tmp_path, monkeypatch):
 
     monkeypatch.setattr(joint, 'verilator_qualification', verify)
     return dut, dut.parent / 'output'
+
+
+@pytest.fixture
+def source(model, monkeypatch):
+    template, output = model
+    fresh = template.parent / 'fresh'
+    firtool = template.parent / 'firtool'
+    firtool.write_text('tool')
+    firtool.chmod(0o755)
+    monkeypatch.setattr(joint, 'git', lambda *args: b'rev\n')
+    monkeypatch.setattr(joint.shutil, 'which', lambda name: sys.executable if name == 'sbt' else None)
+    monkeypatch.setattr(joint, 'clean_checkout', lambda root, head: None)
+    monkeypatch.setattr(joint, 'host_inputs', lambda *_: pytest.fail('unexpected executor dependency'))
+
+    def emit(out, tool, models, profile, *, advanced_blend):
+        assert tool == firtool and models == b'models'
+        assert profile == '--joint-geometry-resource-bounds' and advanced_blend
+        assert not out.exists()
+        return shutil.copytree(template / 'rtl', out / 'rtl')
+
+    monkeypatch.setattr(joint, 'emit_joint_rtl', emit)
+    return fresh, output, firtool
+
+
+def test_source_only_preflight_and_replay(source):
+    dut, _, tool = source
+    check = joint.qualify(dut, None, 1000, [], firtool=tool)
+    assert check['physical_rtl_files'] == 1 and not check['synthesis_run']
+    with pytest.raises(RuntimeError, match='host directory'):
+        joint.qualify(dut, None, 1000, [], firtool=tool)
+    with joint.input_reader(dut, tool, replay=True) as inspect:
+        inputs = inspect()
+        assert inputs['rtl_files'] == [str(dut / 'rtl' / (joint.TOP + '.sv'))]
+        assert inputs['files']['source'] == 'rev'
+        assert 'filelist.f' in inputs['files']['rtl']
+    assert not list(dut.parent.glob('joint-replay-*'))
+    (dut / 'rtl/filelist.f').write_text('stale')
+    with joint.input_reader(dut, tool, replay=True) as inspect:
+        with pytest.raises(RuntimeError, match='fresh emission'):
+            inspect()
+    assert (dut / 'rtl/filelist.f').read_text() == 'stale'
+
+
+@pytest.mark.parametrize('head,dirty', [('other', False), ('rev', True)])
+def test_source_rejects_mismatched_mapping_revision(source, head, dirty):
+    dut, output, tool = source
+    with joint.input_reader(dut, tool) as inspect:
+        output.mkdir()
+        (output / 'manifest.json').write_text(json.dumps(dict(commit=head, dirty=dirty)))
+        with pytest.raises(RuntimeError, match='clean emission revision'):
+            joint.checked_manifest(output, inspect())
+
+
+@pytest.mark.parametrize('change', ['additional', 'filelist', 'symlink', 'source', 'firtool'])
+def test_source_mapping_invalidates_changed_inputs(source, change, monkeypatch):
+    dut, output, tool = source
+    gate = output / 'qualification.json'
+
+    def fail_checkout(root, revision):
+        assert root == joint.ROOT and revision == 'rev'
+        raise ValueError('dirty checkout')
+
+    def flow(args):
+        assert args[0] == str(dut / 'rtl')
+        output.mkdir()
+        gate.write_text('{"passed":true}')
+        if change == 'additional':
+            (dut / 'rtl/extra.sv').touch()
+        elif change == 'filelist':
+            (dut / 'rtl/filelist.f').write_text('stale')
+        elif change == 'symlink':
+            (dut / 'rtl/subdir').symlink_to(dut.parent)
+        elif change == 'source':
+            monkeypatch.setattr(joint, 'clean_checkout', fail_checkout)
+        else:
+            monkeypatch.setattr(joint, 'sha', lambda path: 'changed' if path == tool else 'fixture')
+
+    monkeypatch.setattr(joint.ppa, 'main', flow)
+    with pytest.raises((ValueError, RuntimeError), match='fresh emission|symbolic link|dirty checkout|tools changed'):
+        joint.qualify(dut, output, 1000, [], firtool=tool)
+    assert not gate.exists()
+
+
+def test_source_rejects_dirty_checkout_and_nested_output(source, monkeypatch):
+    dut, output, tool = source
+    with pytest.raises(RuntimeError, match='outside the model'):
+        joint.qualify(output / 'host', output, 1000, [], firtool=tool)
+
+    def dirty(root, revision):
+        raise ValueError('dirty checkout')
+
+    monkeypatch.setattr(joint, 'clean_checkout', dirty)
+    with pytest.raises(ValueError, match='dirty checkout'):
+        joint.qualify(dut, output, 1000, [], firtool=tool)
+    assert not dut.exists() and not output.exists()
+
+
+@pytest.mark.parametrize('args', [('--emit', 'host'), ('--dut', 'dut', '--firtool', 'tool')])
+def test_cli_pairs_emission_and_firtool(args, monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['qualify', *args, '--check-inputs'])
+    with pytest.raises(SystemExit) as error:
+        joint.main()
+    assert error.value.code == 2
 
 
 def test_input_check_is_separate_from_mapping(model, monkeypatch):

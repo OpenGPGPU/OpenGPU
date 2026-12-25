@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check another clock period on a completed two-CU synthesis database."""
 import argparse
-import fcntl
 import hashlib
 import json
 import math
@@ -214,13 +213,13 @@ def find_period(old, baseline, limit, probe):
     return high, passing, low
 
 
-def recheck(dut, run, period, timeout, memory, *, search=False):
+def recheck(dut, run, period, timeout, memory, *, search=False, firtool=None):
+    require(firtool is None or not dut.is_symlink(), 'Use a direct host directory')
     dut, run = dut.resolve(), run.resolve()
     require(run.is_relative_to(ROOT / '.artifacts') and not run.is_relative_to(dut),
             'Use the original mapping directory under .artifacts')
-    with (dut / 'verilator' / joint.VERILATOR_LOCK).open('rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        host = joint.host_inputs(dut)
+    with joint.input_reader(dut, firtool, replay=True) as inspect:
+        host = inspect()
         require(dict(joint.inventory(dut / 'rtl', TOP)) == MACROS, 'Wrong joint host SRAM hierarchy')
         original = verify_run(run, host)
         config, old, source, saved, stats, _ = original
@@ -237,7 +236,7 @@ def recheck(dut, run, period, timeout, memory, *, search=False):
             extra['adjacent_failed_period_ps'] = failed
         else:
             report = probe(period)
-        require(host == joint.host_inputs(dut) and original == verify_run(run, host),
+        require(host == inspect() and original == verify_run(run, host),
                 'Host or mapping changed during period check')
         summary = joint.timing_summary(report, stats, period)
         return dict(summary, mapping_period_ps=old, scope='Linked synthesis setup on the original mapping',
@@ -247,6 +246,7 @@ def recheck(dut, run, period, timeout, memory, *, search=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dut', type=Path, required=True)
+    parser.add_argument('--firtool', type=Path, help='regenerate and match the original --emit host from source')
     parser.add_argument('--run', type=Path, required=True, help='original joint host synthesis directory')
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument('--period-ps', type=ppa.positive_integer, help='check one period in whole ps')
@@ -257,7 +257,7 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, os.environ.get('CHIPAGENT_DIR', str(ROOT.parent / 'chipagent')))
     print(json.dumps(recheck(args.dut, args.run, args.period_ps or args.search_up_to_ps, args.timeout,
-                             args.memory_gib, search=args.search_up_to_ps is not None), indent=2))
+                             args.memory_gib, search=args.search_up_to_ps is not None, firtool=args.firtool), indent=2))
 
 
 if __name__ == '__main__':

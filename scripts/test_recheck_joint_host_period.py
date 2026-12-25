@@ -102,6 +102,26 @@ def test_replay_first_then_budget_for_passing_period(inputs, monkeypatch):
     assert not list(run.iterdir())
 
 
+def test_recheck_from_source_compares_again_after_probe(inputs, monkeypatch):
+    dut, run, _ = inputs
+    tool = dut.parent / 'firtool'
+    calls = []
+
+    def emit(directory, firtool, *, replay):
+        assert directory == dut and firtool == tool and replay
+        return lambda: {'measurements': len(calls)}
+
+    def measure(*, period, **kwargs):
+        calls.append(period)
+        return FAIL_IO if period == 1200 else REPORT
+
+    monkeypatch.setattr(replay.joint, 'emit_for_mapping', emit)
+    monkeypatch.setattr(replay, 'measure', measure)
+    with pytest.raises(RuntimeError, match='Host or mapping changed'):
+        replay.recheck(dut, run, 1500, 30, 1, firtool=tool)
+    assert calls == [1200, 1500]
+
+
 def test_reject_changed_baseline(inputs, monkeypatch):
     dut, run, _ = inputs
     monkeypatch.setattr(replay, 'measure', lambda **kwargs: FAIL_IO.replace('ff', 'other'))
