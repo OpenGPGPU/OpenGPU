@@ -80,6 +80,9 @@ class Netlist(unittest.TestCase):
         source = list(deck('* test', 'SS', 4))
         self.assertEqual([line.split()[0] for line in source if 'PULSE(' in line], ['Vclk'])
         self.assertEqual(sum(line.startswith('Xbit') for line in source), 256)
+        for bank in range(4):
+            self.assertIn(f'Xr{bank}_pulse r{bank}_sel fire r{bank}_pulse vctrl vss read_pulse', source)
+            self.assertIn(f'Xw{bank}_pulse w{bank}_sel fire w{bank}_pulse vctrl vss and2 f=48 front=10', source)
         self.assertEqual(sum(' vctrl vss word drive=' in line for line in source), 512)
         self.assertEqual(sum(line.startswith('.ic v(xdut.q') for line in source), 256)
         self.assertEqual(sum(line.startswith('.measure') for line in source), len(list(measures(.63))))

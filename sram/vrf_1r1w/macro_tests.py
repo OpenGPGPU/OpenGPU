@@ -26,6 +26,13 @@ class MacroTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
             verify_macro(self.block)
 
+    def test_read_pulse_pull_down(self):
+        driver = self.cells['gpu_vrf_read_pulse_inv']
+        (fin,) = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == 320.5]
+        driver.remove(fin)
+        with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
+            verify_macro(self.block)
+
     def test_incomplete_delay_threshold(self):
         gate = self.cells['gpu_vrf_delay_inv4']
         (marker,) = [p for p in gate.polygons if p.layer == LVT]

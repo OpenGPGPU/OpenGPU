@@ -65,7 +65,8 @@ def bank_lines(bank, port, drive):
     # Both ports decode independently, including the upper two bank bits.
     name = f'{port}{bank}_'
     yield f'X{name}sel {port}win {port}p3_{bank} {name}sel vctrl vss and2 f=40 front=8'
-    yield f'X{name}pulse {name}sel fire {name}pulse vctrl vss and2 f=48 front=10'
+    gate = 'read_pulse' if port == 'r' else 'and2 f=48 front=10'
+    yield f'X{name}pulse {name}sel fire {name}pulse vctrl vss {gate}'
     for row in range(ROWS):
         inputs = ' '.join(f'{port}p{pair}_{(row >> (2 * pair)) & 3}' for pair in range(3))
         wl = f'{name}wl{row}'

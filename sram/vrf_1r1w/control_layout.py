@@ -56,11 +56,12 @@ def expand(line):
 
     if kind in ('inv', 'delay_inv', 'nand2'):
         return [gate('', kind, params.get('f', 2), *nodes)]
-    if kind == 'and2':
+    if kind in ('and2', 'read_pulse'):
         a, b, y = nodes
+        read = kind == 'read_pulse'
         return [
-            gate('_Xand', 'nand2', params['front'], a, b, name + '_yb'),
-            gate('_Xbuf', 'inv', params['f'], name + '_yb', y),
+            gate('_Xand', 'nand2', 10 if read else params['front'], a, b, name + '_yb'),
+            gate('_Xbuf', 'read_pulse_inv' if read else 'inv', 0 if read else params['f'], name + '_yb', y),
         ]
     if kind == 'posedge':
         d, clk, clkb, q = nodes

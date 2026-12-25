@@ -40,6 +40,14 @@ Xand a b yb vp vn nand2 f={front}
 Xbuf yb y vp vn inv f={f}
 .ends and2
 
+* Read wordlines have less gate load than write wordlines. Retain the
+* pull-up for evaluation and slow the falling edge at the bank input.
+.subckt read_pulse a b y vp vn
+Xand a b yb vp vn nand2 f=10
+Np y yb vp vp pmos_rvt l=21n nfin=48
+Nn y yb vn vn nmos_rvt l=21n nfin=24
+.ends read_pulse
+
 * Three predecoded pairs and a bank-qualified wordline pulse.
 .subckt word a b c en wl vp vn params: drive=12
 Npa y a vp vp pmos_rvt l=21n nfin=3
