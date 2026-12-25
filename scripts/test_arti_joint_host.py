@@ -70,10 +70,31 @@ class JointHostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 device_command(commands, Path('gen'), Path('out'))
 
-    def test_timer_change_is_limited_to_the_expected_generator(self):
-        source = '#define ARTI_IRQ_ACTIVE_NS 100000\n#define ARTI_IRQ_IDLE_NS 8000000\n'
-        self.assertEqual(poll_interval(source), source.replace('100000', '8000000'))
-        for changed in ('', source * 2, source.replace('100000', '200000')):
+    def test_boot_timer_preserves_mmio_wakeup_and_irq_polling(self):
+        source = """#define ARTI_IRQ_ACTIVE_NS 100000
+#define ARTI_IRQ_IDLE_NS 8000000
+    if (s->irq_poll_ns != ARTI_IRQ_ACTIVE_NS) {
+        s->irq_poll_ns = ARTI_IRQ_ACTIVE_NS;
+    }
+    arti_update_irqs(s);
+    if (before != UINT64_MAX && before == after)
+        s->irq_poll_ns = MIN(s->irq_poll_ns * 2, ARTI_IRQ_IDLE_NS);
+    else
+        s->irq_poll_ns = ARTI_IRQ_ACTIVE_NS;
+    arti_irq_wake(s);
+    arti_irq_wake(s);
+    s->irq_poll_ns = ARTI_IRQ_ACTIVE_NS;
+    s->irq_timer = timer_new_ns(QEMU_CLOCK_HOST, arti_irq_timer, s);
+"""
+        device = poll_interval(source)
+        self.assertIn('#define ARTI_IRQ_BOOT_NS 128000000\n#define ARTI_IRQ_ACTIVE_NS 8000000\n', device)
+        self.assertIn('s->irq_poll_ns = ARTI_IRQ_BOOT_NS;\n    s->irq_timer = timer_new_ns(', device)
+        self.assertIn('else if (s->irq_poll_ns != ARTI_IRQ_BOOT_NS)', device)
+        self.assertEqual(device.count('arti_irq_wake(s);'), 2)
+        self.assertIn('arti_update_irqs(s);', device)
+        self.assertEqual(device.count('s->irq_poll_ns = ARTI_IRQ_ACTIVE_NS;'), 2)
+        for changed in ('', source * 2, source.replace('100000', '200000'),
+                        source.replace('arti_irq_wake(s);', '', 1), source.replace('timer_new_ns', 'new_timer')):
             with self.assertRaises(ValueError):
                 poll_interval(changed)
 

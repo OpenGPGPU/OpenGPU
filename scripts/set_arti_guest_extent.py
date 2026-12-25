@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Match a private ARTI guest DTB to an already emitted model's viewport.
 
-Only the GPU width, height and stride properties may change. The complete
-decoded tree must survive a dtc round trip unchanged apart from those cells.
-This does not alter RTL capacities or the shared QEMU machine configuration.
+The CLI changes only width, height and stride. The joint host builder can
+also declare the two optional MMIO regions it has probed. The complete
+patched tree must survive a dtc round trip unchanged.
 """
 import argparse
 import hashlib
@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 
-def patch_extent(source, width, height, stride):
+def patch_extent(source, width, height, stride, *, joint_registers=None):
     if not all(0 < value <= 0xffffffff for value in (width, height, stride)) or stride < width * 4:
         raise ValueError("extent must be positive 32-bit cells with stride >= width * 4")
     nodes = list(re.finditer(r"(?ms)^\tarti-rtl@b000000\s*\{(.*?)^\t\};", source))
@@ -30,10 +30,22 @@ def patch_extent(source, width, height, stride):
             raise ValueError("expected one 32-bit GPU cell: " + name)
         changed[name] = dict(before=int(matches[0][2], 0), after=value)
         body = pattern.sub(lambda m: m[1] + hex(value) + m[3], body)
+    if joint_registers is not None:
+        from owner_resource_contract import SAMPLE_JOINT_RESOURCE_WORDS
+        profile = {word['address']: word['value'] for word in SAMPLE_JOINT_RESOURCE_WORDS}
+        for name, base in (('opengpu,gqv1', 0x240), ('opengpu,gci1', 0x340)):
+            # Linux needs a platform declaration before accessing either
+            # aperture. It still validates the record and its prerequisites.
+            if any(joint_registers.get(base + 4*i) != profile[base + 4*i] for i in range(8)):
+                raise ValueError("unverified joint MMIO block: " + name)
+            if name in body:
+                raise ValueError("unexpected existing GPU property: " + name)
+            body += f"\t\t{name};\n"
+            changed[name] = dict(before=None, after=True)
     return source[:node.start(1)] + body + source[node.end(1):], changed
 
 
-def build(source, output, width, height, stride, dtc):
+def build(source, output, width, height, stride, dtc, *, joint_registers=None):
     source, output = Path(source).resolve(), Path(output).resolve()
     metadata = output.with_name(output.name + ".json")
     if output.exists() or metadata.exists():
@@ -43,7 +55,7 @@ def build(source, output, width, height, stride, dtc):
     with tempfile.TemporaryDirectory(prefix=".arti-dtb-", dir=output.parent) as temp:
         temp = Path(temp)
         decoded = subprocess.check_output([dtc, "-I", "dtb", "-O", "dts", str(source)], text=True)
-        patched, changed = patch_extent(decoded, width, height, stride)
+        patched, changed = patch_extent(decoded, width, height, stride, joint_registers=joint_registers)
         (temp / "guest.dts").write_text(patched)
         subprocess.run([dtc, "-I", "dts", "-O", "dtb", "-o", str(temp / "guest.dtb"),
                         str(temp / "guest.dts")], check=True)
