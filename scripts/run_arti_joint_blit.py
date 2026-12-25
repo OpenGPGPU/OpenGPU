@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 
+from arti_flashsim import require_flashsim
 from compute_owner_protocol import strict_json
 from link_arti_model import digest
 from native_graphics_uniform_oracle import require
@@ -78,6 +79,7 @@ env -i PATH=/usr/bin:/bin HOME=/root LD_LIBRARY_PATH=/root LIBGL_DRIVERS_PATH=/r
 
 def boot(args, work):
     model = args.model
+    require_flashsim(model / 'qemu-system-aarch64')
     for name in ('qemu-system-aarch64', 'guest.dtb'):
         metadata = strict_json(model / (name + '.json'))
         require(digest(model / name) == metadata['output_sha256'], f'changed ARTI input: {name}')

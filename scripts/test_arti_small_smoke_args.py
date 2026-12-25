@@ -107,6 +107,16 @@ printf '%s\\n' "$DRIVER_MARKER" \\
             compiler.chmod(0o755)
             noop.chmod(0o755)
             env = os.environ.copy()
+            nm = root / "nm"
+            nm.write_text("""#!/bin/sh
+echo '00001 t GpuHostSystemAxiDut_tick'
+echo '00002 T arti_rtl_model_init'
+echo '00003 T arti_rtl_model_read'
+echo '00004 T arti_rtl_model_write'
+""")
+            nm.chmod(0o755)
+            (root / "qemu").chmod(0o755)
+            env["PATH"] = str(root) + os.pathsep + env["PATH"]
             env.update({"ARTI_DIR":str(root/"arti"), "ARTI_WORK":str(root),
                         "LINUX_SOURCE":str(root/"linux"), "LINUX_BUILD":str(root/"build"),
                         "LINUX_HEADERS":str(root/"headers"), "INTEGRATION_CONFIG":str(root/"config.yaml"),

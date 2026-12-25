@@ -5,6 +5,7 @@
 set -euo pipefail
 
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" --check-env
 ARTI_WORK="${ARTI_WORK:-$(cd "$GPU_DIR/.." && pwd)/arti-work}"
 INTEGRATION_CONFIG="${INTEGRATION_CONFIG:-$GPU_DIR/driver/gpu_integration_debian.yaml}"
 [ -f "$INTEGRATION_CONFIG" ] || {
@@ -26,7 +27,7 @@ export QEMU_BUILD="${QEMU_BUILD:-$GPU_DIR/qemu-build}"
 export DRIVER_OUTPUT="${DRIVER_OUTPUT:-$DISPLAY_WORK/opengpu-driver}"
 export GPU_RTL_DIR="${GPU_RTL_DIR:-$GPU_DIR/generated/debian-${GPU_MODE}${TILE_SUFFIX}}"
 export INTEGRATION_CONFIG
-export GPU_SIM="${GPU_SIM:-verilator}"
+export GPU_SIM=flashsim
 # Same defaults as run_arti_gpu.sh: both shader cores, unless the caller
 # turned them off. GPU_FRAG_CORE=0 implies no vertex core.
 export GPU_FRAG_CORE="${GPU_FRAG_CORE:-1}"
@@ -39,7 +40,6 @@ if [ -z "${GPU_VERT_CORE:-}" ]; then
 fi
 export GPU_VERT_CORE
 export GPU_TILE_BINNING
-export ARTI_VERILATOR_BUILD_JOBS="${ARTI_VERILATOR_BUILD_JOBS:-4}"
 # ARTI's setup looks under WORK_DIR by default. Reuse the existing Debian
 # image in ARTI_WORK; setup only checks that DEBIAN_QCOW2 exists at this step.
 export DEBIAN_BASE="${DEBIAN_BASE:-$ARTI_WORK/debian-arm64-base.qcow2}"

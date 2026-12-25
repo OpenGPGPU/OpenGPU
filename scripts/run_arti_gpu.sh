@@ -3,11 +3,7 @@
 # KMS test, then boot the end-to-end Linux test. The ARTI setup is incremental
 # after the first run, so this remains the normal development entry point.
 #
-# Verilator is the default simulator. Set GPU_SIM=flashsim to use FlashSim
-# (FLASHSIM_DIR defaults to ../FlashSim). QEMU, Linux and the driver stay the
-# same. There is no thread-count knob: Verilator picks its own runtime pool,
-# and the eval-region count it partitions to is chosen inside build_embedded.sh,
-# which also fails the build if codegen comes back single-threaded.
+# ARTI guests require FlashSim. FLASHSIM_DIR defaults to ../FlashSim.
 #
 # The fragment and vertex shader cores are on unless turned off
 # (GPU_FRAG_CORE=0 GPU_VERT_CORE=0). GPU_FRAG_CORE=0 alone keeps the vertex
@@ -15,9 +11,10 @@
 set -euo pipefail
 
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" --check-env
 ARTI_DIR="${ARTI_DIR:-$GPU_DIR/../arti}"
 FLASHSIM_DIR="${FLASHSIM_DIR:-$GPU_DIR/../FlashSim}"
-GPU_SIM="${GPU_SIM:-verilator}"
+GPU_SIM=flashsim
 INTEGRATION_CONFIG="${INTEGRATION_CONFIG:-$GPU_DIR/driver/gpu_integration.yaml}"
 # Durable cache next to gpu/arti/FlashSim. /tmp is reaped on macOS.
 ARTI_WORK="${ARTI_WORK:-$(cd "$GPU_DIR/.." && pwd)/arti-work}"
@@ -128,26 +125,7 @@ fail() {
 [ -f "$ARTI_DIR/examples/linux_arti_driver/setup_env.sh" ] || \
     fail "ARTI Linux setup script not found under $ARTI_DIR"
 command -v sbt >/dev/null 2>&1 || fail "sbt is required to emit GpuHostSystemAxi RTL"
-case "$GPU_SIM" in
-    verilator)
-        if [ -z "${VERILATOR_INC:-}" ]; then
-            command -v verilator >/dev/null 2>&1 || \
-                fail "verilator is required to build the embedded RTL model"
-            VERILATOR_BIN="$(command -v verilator)"
-            VERILATOR_INC="$(dirname "$(dirname "$VERILATOR_BIN")")/share/verilator/include"
-        fi
-        [ -f "$VERILATOR_INC/verilated.h" ] || \
-            fail "Verilator headers not found under VERILATOR_INC=$VERILATOR_INC"
-        ;;
-    flashsim)
-        [ -d "$FLASHSIM_DIR/flashsim" ] || \
-            fail "FlashSim not found at $FLASHSIM_DIR (set FLASHSIM_DIR)"
-        command -v python3 >/dev/null 2>&1 || fail "python3 is required for FlashSim"
-        ;;
-    *)
-        fail "GPU_SIM must be verilator or flashsim, got $GPU_SIM"
-        ;;
-esac
+[ -d "$FLASHSIM_DIR/flashsim" ] || fail "FlashSim not found at $FLASHSIM_DIR (set FLASHSIM_DIR)"
 echo "RTL sim     : $GPU_SIM"
 echo "GPU cores   : frag=$GPU_FRAG_CORE vert=$GPU_VERT_CORE"
 echo "Compute CUs : ${GPU_COMPUTE_UNITS:-emitter default}"
@@ -333,31 +311,6 @@ while IFS= read -r rtl_source; do
 done < "$GPU_RTL_DIR/filelist.f"
 [ -n "$ARTI_RTL_SOURCE_LIST" ] || fail "generated RTL file list is empty"
 
-# ARTI releases that narrow the generated AXI-Lite address temporary to eight
-# bits alias every register above 0xff.  The unified command block extends to
-# 0x130, so widen both generated read/write temporaries before the embedded
-# model is compiled.  Calling this once before and once after setup covers
-# both cached and newly generated models.
-patch_arti_model_address_width() {
-    local model="$ARTI_SETUP_WORK/arti-embedded-gen/generated/embedded/arti_rtl_model.cpp"
-
-    [ -f "$model" ] || return 1
-    grep -q 'uint8_t addr_val = (uint8_t)(addr & 0xffffffff);' "$model" || \
-        return 1
-    python3 - "$model" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-source = path.read_text()
-old = "uint8_t addr_val = (uint8_t)(addr & 0xffffffff);"
-new = "uint32_t addr_val = (uint32_t)(addr & 0xffffffff);"
-if source.count(old) != 2:
-    raise SystemExit("unexpected ARTI AXI-Lite address helper shape")
-path.write_text(source.replace(old, new))
-PY
-}
-
 # Keep the QEMU-side guest-memory write optimization reproducible even when
 # ARTI is checked out at an older revision.  The patch is intentionally
 # applied to the generator source before setup_env.sh emits arti-rtl.c; this
@@ -379,7 +332,6 @@ apply_qemu_guest_write_patch() {
         fail "Failed to apply QEMU optimization patch"
 }
 
-patch_arti_model_address_width || true
 apply_qemu_guest_write_patch
 
 echo "=== 2/4 Prepare ARTI, QEMU and Linux ($GPU_SIM) ==="
@@ -399,7 +351,6 @@ SLIRP_INSTALL="$SLIRP_INSTALL" \
 QEMU_TOOLS="$QEMU_TOOLS" \
 QEMU_SRC="$QEMU_SRC" \
 QEMU_BUILD="$QEMU_BUILD" \
-VERILATOR_INC="${VERILATOR_INC:-}" \
 WORK_DIR="$ARTI_SETUP_WORK" \
 ARTI_RTL_SOURCE_LIST="$ARTI_RTL_SOURCE_LIST" \
 DRIVER_KO= DRIVER_MANIFEST= \
@@ -425,12 +376,7 @@ if [ "${APPLY_QEMU_SCANOUT_PATCH:-1}" = "1" ] &&
     "${NINJA:-ninja}" -C "$QEMU_BUILD" qemu-system-aarch64
 fi
 
-if [ "$GPU_SIM" = "verilator" ] && patch_arti_model_address_width; then
-    echo "Rebuilding ARTI model after widening AXI-Lite register addresses"
-    QEMU_SRC="$QEMU_SRC" QEMU_BUILD="$QEMU_BUILD" \
-    VERILATOR_INC="$VERILATOR_INC" \
-        "$ARTI_SETUP_WORK/arti-embedded-gen/generated/embedded/build_embedded.sh"
-fi
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" "$QEMU_BUILD/qemu-system-aarch64" >/dev/null
 
 echo "=== 3/4 Build gpu_drv.ko for the QEMU kernel ==="
 DRIVER_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/opengpu-driver.XXXXXX")"
@@ -883,7 +829,11 @@ fi
 
 # Point ARTI's run_linux_test.sh at the QEMU we just built instead of its
 # default path under ARTI_WORK.
-QEMU="${QEMU:-$QEMU_BUILD/qemu-system-aarch64}"
+if [ -n "${QEMU:-}" ]; then
+    QEMU="$(python3 -B "$GPU_DIR/scripts/arti_flashsim.py" "$QEMU")"
+else
+    QEMU="$QEMU_BUILD/qemu-system-aarch64"
+fi
 export QEMU
 
 # Guest CPU/accelerator and the RTL progress budgets that track it. The IRQ

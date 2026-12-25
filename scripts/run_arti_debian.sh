@@ -11,13 +11,10 @@
 # after the dynamic-viewport RTL and matching driver have been rebuilt:
 #   ./scripts/build_arti_debian_display.sh
 # The 16x16 functional qualification binary stays separate.
-# Optional side-by-side installs (fallback when the main binary is another backend):
-#   $GPU_DIR/qemu-build/qemu-system-aarch64
+# ARTI accepts only a FlashSim-linked QEMU, including explicit QEMU overrides.
 #
 # Usage:
 #   ./scripts/run_arti_debian.sh
-#       # GPU_SIM defaults to the backend recorded in the display work tree
-#   GPU_SIM=verilator ./scripts/run_arti_debian.sh
 #   GPU_SIM=flashsim QEMU_DISPLAY=cocoa ./scripts/run_arti_debian.sh
 #   OPENGPU_AUTO_DISPLAY=0 ./scripts/run_arti_debian.sh
 #       # boot without the KMS desktop service for manual pipe_* runs
@@ -52,14 +49,10 @@
 set -euo pipefail
 
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" --check-env
 ARTI_DIR="${ARTI_DIR:-$GPU_DIR/../arti}"
 FLASHSIM_DIR="${FLASHSIM_DIR:-$GPU_DIR/../FlashSim}"
-# Leave this empty until the display work tree is known. An explicit GPU_SIM
-# still wins; otherwise boot the simulator recorded by
-# build_arti_debian_display.sh. Hard-coding flashsim here selects a
-# side-by-side binary that can predate GPU_CAP_NATIVE_PIXEL_FORMATS, and
-# Weston then dies in EGL.
-GPU_SIM="${GPU_SIM:-}"
+GPU_SIM=flashsim
 ARTI_WORK="${ARTI_WORK:-$(cd "$GPU_DIR/.." && pwd)/arti-work}"
 mkdir -p "$ARTI_WORK"
 export ARTI_WORK
@@ -122,23 +115,6 @@ fail() {
     exit 1
 }
 
-qemu_linked_backend() {
-    local bin="$1" syms
-    if ! command -v nm >/dev/null 2>&1; then
-        echo "unknown"
-        return 0
-    fi
-    # Capture nm output first: under `set -o pipefail`, `nm | grep -q` fails
-    # when grep closes early (nm gets SIGPIPE) even on a real match.
-    syms="$(nm "$bin" 2>/dev/null || true)"
-    # FlashSim emits C++ Dut methods; Verilator emits VGpuHostSystemAxi*.
-    case "$syms" in
-        *GpuHostSystemAxiDut*) echo "flashsim" ;;
-        *VGpuHostSystemAxi*)   echo "verilator" ;;
-        *)                     echo "unknown" ;;
-    esac
-}
-
 # The FlashSim model is a compiled artifact, and nothing in this flow rebuilds
 # it, so a QEMU binary can keep serving a model that predates the emitter by
 # months. That is silent and expensive: the model that shipped before the
@@ -188,99 +164,25 @@ recorded_display_backend() {
     done < "$DISPLAY_WORK/display-mode.txt"
 }
 
-# Weston loads the Gallium screen, which refuses a model without
-# GPU_CAP_NATIVE_PIXEL_FORMATS. Follow the display build unless the caller
-# named a simulator.
-resolve_gpu_sim() {
-    local recorded linked
-    recorded="$(recorded_display_backend)"
-    if [ -n "$GPU_SIM" ]; then
-        if [ -n "$recorded" ] && [ "$GPU_SIM" != "$recorded" ]; then
-            echo
-            echo "WARN: GPU_SIM=$GPU_SIM but the Debian display model was built as $recorded."
-            echo "  Record: $DISPLAY_WORK/display-mode.txt"
-            echo "  That mismatch boots a side-by-side QEMU whose capability word can omit"
-            echo "  native pixel formats. Weston then exits with:"
-            echo "    opengpu: native pixel format support required"
-            echo "  Use the display model: GPU_SIM=$recorded $0"
-            echo "  Or rebuild this simulator:"
-            echo "    GPU_SIM=$GPU_SIM ./scripts/build_arti_debian_display.sh"
-            echo
-        fi
-        return 0
-    fi
-    if [ -n "$recorded" ]; then
-        GPU_SIM="$recorded"
-        return 0
-    fi
-    if [ -x "$QEMU_BUILD/qemu-system-aarch64" ]; then
-        linked="$(qemu_linked_backend "$QEMU_BUILD/qemu-system-aarch64")"
-        if [ "$linked" != "unknown" ]; then
-            GPU_SIM="$linked"
-            return 0
-        fi
-    fi
-    GPU_SIM="verilator"
-}
-
 resolve_qemu() {
-    local cand linked
-    case "$GPU_SIM" in
-        flashsim|verilator) ;;
-        *) fail "GPU_SIM must be verilator or flashsim, got $GPU_SIM" ;;
-    esac
-
+    local recorded
+    recorded="$(recorded_display_backend)"
+    if [ -n "$recorded" ] && [ "$recorded" != flashsim ]; then
+        fail "Display model uses $recorded. Rebuild with scripts/build_arti_debian_display.sh for FlashSim."
+    fi
     if [ "$QEMU_FROM_ENV" = "1" ]; then
-        [ -x "$QEMU" ] || fail "QEMU not executable: $QEMU"
+        QEMU="$(python3 -B "$GPU_DIR/scripts/arti_flashsim.py" "$QEMU")"
     else
-        QEMU=""
-        for cand in \
-            "$QEMU_BUILD/qemu-system-aarch64" \
-            "$QEMU_BUILD/qemu-system-aarch64.$GPU_SIM"
-        do
-            if [ -x "$cand" ] && \
-               [ "$(qemu_linked_backend "$cand")" = "$GPU_SIM" ]; then
-                QEMU="$cand"
-                break
-            fi
-        done
-        [ -n "$QEMU" ] || fail \
-"No QEMU binary linked for GPU_SIM=$GPU_SIM under $QEMU_BUILD.
-Build it once (this script never recompiles):
-  GPU_SIM=$GPU_SIM ./scripts/build_arti_debian_display.sh
-Optional: keep side-by-side binaries as
-  $QEMU_BUILD/qemu-system-aarch64.flashsim
-  $QEMU_BUILD/qemu-system-aarch64.verilator"
-    fi
-
-    linked="$(qemu_linked_backend "$QEMU")"
-    if [ "$linked" = "unknown" ]; then
-        fail \
-"Cannot determine RTL backend linked into:
-  $QEMU
-Rebuild with: GPU_SIM=$GPU_SIM ./scripts/build_arti_debian_display.sh"
-    fi
-    if [ "$linked" != "$GPU_SIM" ]; then
-        fail \
-"GPU_SIM=$GPU_SIM but QEMU is linked as $linked:
-  $QEMU
-This script does not recompile. Either:
-  GPU_SIM=$linked ./scripts/run_arti_debian.sh
-or rebuild/switch the binary:
-  GPU_SIM=$GPU_SIM ./scripts/build_arti_debian_display.sh
-  # optional: cp $QEMU_BUILD/qemu-system-aarch64 \\
-  #             $QEMU_BUILD/qemu-system-aarch64.$GPU_SIM"
+        QEMU="$(python3 -B "$GPU_DIR/scripts/arti_flashsim.py" \
+            "$QEMU_BUILD/qemu-system-aarch64" "$QEMU_BUILD/qemu-system-aarch64.flashsim")"
     fi
 }
 
 [ -d "$ARTI_DIR/examples/linux_arti_driver" ] || \
     fail "ARTI repository not found at $ARTI_DIR (set ARTI_DIR)"
 [ -f "$INTEGRATION_CONFIG" ] || fail "integration profile not found: $INTEGRATION_CONFIG"
-resolve_gpu_sim
 resolve_qemu
-if [ "$GPU_SIM" = "flashsim" ]; then
-    warn_if_model_stale "$QEMU"
-fi
+warn_if_model_stale "$QEMU"
 [ -f "$KERNEL" ] || fail "kernel Image not found at $KERNEL"
 [ -f "$DRIVER_KO" ] || fail "driver not found at $DRIVER_KO — build with scripts/build_arti_debian_display.sh"
 [ -f "$ARTI_DIR/examples/linux_arti_driver/build_cloudinit.sh" ] || \

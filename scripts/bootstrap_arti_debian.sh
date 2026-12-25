@@ -20,6 +20,7 @@
 set -euo pipefail
 
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" --check-env
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -115,9 +116,7 @@ have python3 || missing_display+=("python3")
 have cc || missing_display+=("cc (host C compiler)")
 have curl || missing_display+=("curl")
 have ninja || missing_display+=("ninja")
-if [ "$GPU_SIM" = "verilator" ]; then
-    have verilator || missing_display+=("verilator (GPU_SIM=verilator)")
-fi
+have nm || missing_display+=("nm")
 
 have meson || missing_mesa+=("meson")
 have aarch64-linux-gnu-gcc || missing_mesa+=("aarch64-linux-gnu-gcc")
@@ -129,7 +128,7 @@ fi
 [ "${#missing_mesa[@]}" -gt 0 ] && \
     warn "Mesa stage needs: ${missing_mesa[*]} (stage will be skipped)"
 
-if [ "$GPU_SIM" = "flashsim" ] && [ ! -d "$FLASHSIM_DIR/flashsim" ]; then
+if [ ! -d "$FLASHSIM_DIR/flashsim" ]; then
     info "FlashSim not present yet; the siblings stage will fetch it"
 fi
 if [ "$MODE" = "check" ] && [ "${#missing_display[@]}" -gt 0 ]; then
@@ -198,7 +197,9 @@ fi
 # ---------------------------------------------------------------------------
 step "3/6 Display build ($GPU_MODE, $GPU_SIM)"
 if [ "$BOOTSTRAP_FORCE" != 1 ] && [ -f "$DISPLAY_WORK/display-mode.txt" ] \
-   && [ -x "$QEMU_BIN" ] && [ -f "$DRIVER_KO" ]; then
+   && [ -x "$QEMU_BIN" ] && [ -f "$DRIVER_KO" ] \
+   && grep -Eq '(^| )backend=flashsim( |$)' "$DISPLAY_WORK/display-mode.txt" \
+   && python3 -B "$GPU_DIR/scripts/arti_flashsim.py" "$QEMU_BIN" >/dev/null; then
     info "display build already present (reusing): $DISPLAY_WORK"
 elif [ "$BOOTSTRAP_DISPLAY" != "1" ]; then
     warn "display build missing and BOOTSTRAP_DISPLAY=0"
@@ -217,9 +218,7 @@ fi
 # 4. GTK-enabled Debian image
 # ---------------------------------------------------------------------------
 step "4/6 GTK Debian image"
-if [ "$GPU_SIM" != "flashsim" ]; then
-    warn "bake_gtk_debian_image.sh hardcodes GPU_SIM=flashsim; skipping GTK image"
-elif [ "$BOOTSTRAP_FORCE" != 1 ] && [ -s "$GTK_IMAGE" ] && [ -f "$GTK_IMAGE.gtk-ready" ]; then
+if [ "$BOOTSTRAP_FORCE" != 1 ] && [ -s "$GTK_IMAGE" ] && [ -f "$GTK_IMAGE.gtk-ready" ]; then
     info "GTK image already present (reusing): $GTK_IMAGE"
 elif [ "$BOOTSTRAP_GTK" != "1" ]; then
     warn "GTK image missing and BOOTSTRAP_GTK=0: $GTK_IMAGE"

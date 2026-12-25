@@ -5,6 +5,7 @@
 set -euo pipefail
 
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" --check-env
 ARTI_DIR="${ARTI_DIR:-$GPU_DIR/../arti}"
 FLASHSIM_DIR="${FLASHSIM_DIR:-$GPU_DIR/../FlashSim}"
 ARTI_WORK="${ARTI_WORK:-$GPU_DIR/../arti-work}"

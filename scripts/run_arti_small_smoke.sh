@@ -183,9 +183,9 @@ for file in "$qemu" "$linux_build/arch/arm64/boot/Image" \
             "$integration_config" "$arti_dir/examples/linux_arti_driver/run_linux_test.sh"; do
     [ -f "$file" ] || { echo "missing prerequisite: $file" >&2; exit 1; }
 done
+qemu="$(python3 -B "$repo_dir/scripts/arti_flashsim.py" "$qemu")"
 command -v "$cross_gcc" >/dev/null || { echo "missing compiler: $cross_gcc" >&2; exit 1; }
 if [ -n "$smoke_dtb" ]; then
-    qemu="$(cd "$(dirname "$qemu")" && pwd)/$(basename "$qemu")"
     [ -f "$smoke_dtb" ] || { echo "missing guest DTB: $smoke_dtb" >&2; exit 1; }
     smoke_dtb="$(cd "$(dirname "$smoke_dtb")" && pwd)/$(basename "$smoke_dtb")"
 fi
