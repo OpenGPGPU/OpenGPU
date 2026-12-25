@@ -517,6 +517,36 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
       )
     }
   }
+  it should "divide large image coordinates and round up extents for every legal block dimension" in {
+    simulate(new TextureImageAddressUnit(TextureImageAddressConfig(), true, true)) { d =>
+      initialize(d)
+      val requests = (1 to 12).flatMap { bw =>
+        val bh = 13 - bw
+        val width = 16383
+        val height = 16382
+        val pitch = ((width + bw - 1) / bw) * 16
+        val end = BigInt(pitch) * ((height + bh - 1) / bh)
+        val v = View(
+          base = 0, allocationBase = 0, allocationLimit = end, width = width, height = height,
+          rowPitch = pitch, bytes = 16, blockW = bw, blockH = bh
+        )
+        val x = (width / bw - 2) * bw
+        val y = (height / bh - 2) * bh
+        val legal = Vector(-1, 0, 1).map(delta => Request(v, x = x + delta, y = y - delta)) :+
+          Request(v, x = width - 1, y = height - 1)
+        val faults = Vector(
+          Request(v.copy(allocationLimit = end - 1)),
+          Request(v.copy(rowPitch = pitch - 1)),
+          Request(v, x = 0xffffffffL),
+          Request(v, y = 0xffffffffL)
+        )
+        assert(legal.forall(q => oracle(q).status == 0))
+        assert(faults.map(q => oracle(q).status) == Vector(3, 3, 2, 2))
+        legal ++ faults
+      }
+      sequential(d, requests)
+    }
+  }
   it should "address every ASTC block footprint and report the texel inside its block" in {
     simulate(new TextureImageAddressUnit()) { d =>
       initialize(d)
