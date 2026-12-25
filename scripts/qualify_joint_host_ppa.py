@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Map the full two-CU GSS7/GJP6 resource-bounds host and check linked setup."""
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager
 import fcntl
 import math
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import tempfile
 
 from compute_owner_protocol import strict_json
 from joint_emitted_components import ports as emitted_ports
@@ -72,31 +73,55 @@ def physical_inputs(rtl, revision, hashes, files):
                 rtl_files=[str(rtl / name) for name in names if name != MODELS])
 
 
-def emit_for_mapping(dut, firtool):
-    """Generate the resource host here. Never accept saved RTL as a source build."""
-    require(dut.is_relative_to(ROOT / '.artifacts') and not dut.exists(), 'Use a new host under .artifacts')
+def rtl_hashes(rtl):
+    require(rtl.is_dir() and not rtl.is_symlink() and not any(p.is_symlink() for p in rtl.rglob('*')),
+            'Joint emission missing or contains a symbolic link')
+    return tree_hashes(rtl)
+
+
+def emit_for_mapping(dut, firtool, *, replay=False):
+    """Only trust RTL we emit now. Rebuild separately when checking a saved mapping."""
+    require(dut.is_relative_to(ROOT / '.artifacts') and not dut.is_symlink() and
+            (dut.is_dir() if replay else not dut.exists()), 'Use the expected host directory under .artifacts')
     revision = git('rev-parse', 'HEAD').decode().strip()
-    firtool = firtool.resolve(strict=True)
+    firtool = firtool.absolute()
 
     def source():
         clean_checkout(ROOT, revision)
         sbt = shutil.which('sbt')
-        require(sbt and os.access(firtool, os.X_OK), 'Both sbt and firtool must be executable')
-        return {str(tool): sha(tool) for tool in (firtool, Path(sbt).resolve())}
+        require(sbt and firtool.is_file() and os.access(firtool, os.X_OK), 'Both sbt and firtool must be executable')
+        return {str(tool): sha(tool) for tool in (firtool.resolve(), Path(sbt).resolve())}
+
+    def generate(out):
+        emitted = emit_joint_rtl(out, firtool, sram_models(ROOT / SRAM, revision),
+                                 '--joint-geometry-resource-bounds', advanced_blend=True)
+        require(emitted == out / 'rtl', 'Unexpected joint emission path')
+        return rtl_hashes(emitted)
 
     before = source()
-    rtl = emit_joint_rtl(dut, firtool, sram_models(ROOT / SRAM, revision),
-                         '--joint-geometry-resource-bounds', advanced_blend=True)
-    require(rtl == dut / 'rtl' and source() == before, 'Joint emission inputs changed')
+    if replay:
+        with tempfile.TemporaryDirectory(prefix='joint-replay-', dir=ROOT / '.artifacts') as scratch:
+            hashes = generate(Path(scratch) / 'host')
+    else:
+        hashes = generate(dut)
+    rtl = dut / 'rtl'
 
     def inspect():
         require(source() == before, 'Joint emission tools changed')
-        require(not rtl.is_symlink() and not any(p.is_symlink() for p in rtl.rglob('*')),
-                'Joint emission contains a symbolic link')
-        hashes = tree_hashes(rtl)
+        require(not dut.is_symlink() and rtl_hashes(rtl) == hashes, 'Joint RTL differs from fresh emission')
         return physical_inputs(rtl, revision, hashes, dict(source=revision, tools=before, rtl=hashes))
 
     return inspect
+
+
+@contextmanager
+def input_reader(dut, firtool, *, replay=False):
+    if firtool is not None:
+        yield emit_for_mapping(dut, firtool, replay=replay)
+    else:
+        with (dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            yield lambda: host_inputs(dut)
 
 
 def written_ps(ps):
@@ -160,6 +185,9 @@ def timing_summary(report, stats, period):
 
 def checked_manifest(output, inputs):
     manifest = strict_json(output / 'manifest.json')
+    if 'source' in inputs['files']:
+        require(manifest['commit'] == inputs['files']['source'] and manifest['dirty'] is False,
+                'Mapping did not use the clean emission revision')
     profile = manifest['hierarchy_profile']
     require(profile['base_image_id'] == IMAGE and verify_image(profile) == manifest['tool_image_id'],
             'Wrong physical tool image')
@@ -189,23 +217,19 @@ def checked_result(output, inputs, period):
 
 
 def qualify(dut, output, period, resources, *, firtool=None):
+    require(firtool is None or not dut.is_symlink(), 'Use a direct host directory')
     dut = dut.resolve()
     if output is not None:
         output = output.resolve()
         require(output.is_relative_to(ROOT / '.artifacts') and not output.exists() and
-                not output.is_relative_to(dut), 'Use a new artifact directory outside the model')
-    with ExitStack() as stack:
-        if firtool is None:
-            lock = stack.enter_context((dut / 'verilator' / VERILATOR_LOCK).open('rb'))
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-
-            def inspect():
-                return host_inputs(dut)
-        else:
-            inspect = emit_for_mapping(dut, firtool)
+                not output.is_relative_to(dut) and not dut.is_relative_to(output),
+                'Use a new artifact directory outside the model')
+    with input_reader(dut, firtool) as inspect:
         inputs = inspect()
         require(dict(inventory(dut / 'rtl', TOP)) == MACROS, 'Wrong joint host SRAM hierarchy')
         if output is None:
+            if firtool is not None:
+                require(inspect() == inputs, 'Joint host or physical tools changed during inventory')
             return dict(profile=SAMPLE_JOINT_RESOURCE_PROFILE, source_sram=MACROS,
                         physical_rtl_files=len(inputs['rtl_files']), synthesis_run=False)
         previous = os.environ.get('CHIPAGENT_OPENROAD_IMAGE')
