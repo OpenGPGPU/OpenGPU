@@ -527,7 +527,16 @@ ARTI_SMOKE_TIMEOUT=7200 QEMU="$PRIVATE_QEMU" ARTI_SMOKE_DTB="$GCI1_DTB" \
   scripts/run_arti_small_smoke.sh uniform-counter-source
 ```
 
-One Linux7.2/AArch64 guest passes that complete sequence, normal power-down and
+The two-CU 16×16 [ARTI resource model](LINUX_NATIVE_RESOURCE_EXECUTION.md)
+passed this sequence using FlashSim and the Linux DRM interface. All eight
+GCI1 words at 0x340–0x35c matched the expected record before and after
+adding the device-tree property. The observer measured two active CUs
+at peak. Both healthy epochs checked 18,432 result words. Zero work,
+bounds rejection, the fault and reuse checks passed, followed by clean
+power-down. System-level GLES indirect dispatch requires separate
+[Debian guest validation](FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility).
+
+The earlier Linux7.2/AArch64 guest passed that complete sequence, normal power-down and
 QEMU exit zero, without a retry or new emission/model. Each healthy epoch
 checks18432 individual results, including all4096 shared words in each of two
 128-item groups. Both zero-axis submissions complete with prior results and

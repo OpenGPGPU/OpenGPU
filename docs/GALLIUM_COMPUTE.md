@@ -879,16 +879,16 @@ PYTHONPATH="$arti_root/src" OPENGPU_NATIVE_LINUX_RESOURCE_QUALIFICATION=1 \
   python3 scripts/build_arti_native_compute_model.py --run \
     --qemu-build "$qemu_build" --arti "$arti_root" \
     --sram "$sram_root" --firmware "$qemu_firmware" --dtc "$dtc" \
-    --output "$new_model_out" --make "$make_bin" \
-    --verilator-root "$verilator_root"
+    --output "$new_model_out" --flashsim "$FLASHSIM_DIR"
 ```
 
 Within an explicit guest window, retain the original process handle, enforce
 a 7200-second outer timeout and 8GiB aggregate task RSS cap, and run exactly once:
 
 ```sh
+qemu="$(python3 -B scripts/arti_flashsim.py "$new_model_out/qemu-system-aarch64")" || exit 1
 env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=C LC_ALL=C TZ=UTC \
-  ARTI_NATIVE_REQUIRE_TWO_CUS=1 "$new_model_out/qemu-system-aarch64" \
+  ARTI_NATIVE_REQUIRE_TWO_CUS=1 "$qemu" \
   -machine virt -accel tcg -cpu cortex-a53 -m2048M -L "$qemu_firmware" \
   -display none -monitor none -serial "file:$serial_log" \
   -kernel "$kernel_image" -initrd "$initramfs" -dtb "$new_model_out/guest.dtb" \
