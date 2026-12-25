@@ -1,7 +1,10 @@
 """Dependency-free structural and transient checker tests. No PDK required."""
 from collections import Counter
+from pathlib import Path
+import tempfile
 import unittest
 
+from manager_loads import read_manager
 from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
                    input_sweep, inventory, macro_idle_deck, macro_idle_power, macro_levels,
@@ -9,6 +12,73 @@ from probe import (address_deck, address_measures, check, check_wordlines, clock
                    standby_deck, TRANSITIONS, VoltageError)
 from uniform import compare_pair, transient
 from vrf_array import array, array_view, phases, ports
+
+
+class ManagerLoads(unittest.TestCase):
+    @staticmethod
+    def spef():
+        yield '*DESIGN "VectorRegisterManager"'
+        yield '*DESIGN_FLOW "NAME_SCOPE LOCAL" "PIN_CAP NONE"'
+        yield '*C_UNIT 1 PF\n*R_UNIT 1 OHM\n*DELIMITER :\n*NAME_MAP'
+        for i in range(32):
+            suffix = f'_{i // 8}' if i >= 8 else ''
+            yield rf'*{i+1} registerFile/port{suffix}/slice\[{i % 8}\]\.mem'
+        yield '*33 neighbor\n*34 enable'
+        for i in range(2048):
+            yield f'*{3000+i} output{i}\n*{6000+i} gate{i}\n*{9000+i} gated{i}'
+        yield '*PORTS\n*D_NET *34 0.02\n*CONN'
+        for i in range(2048):
+            yield f'*I *{6000+i}:B I *D AND2x2_ASAP7_75t_SL'
+        yield '*END'
+        for i in range(2048):
+            key = f'*{3000+i}'
+            source, sink = f'*{i//64+1}:DOUT[{i%64}]', f'*{6000+i}:A'
+            ff = 2 if i == 2047 else 1
+            yield f'*D_NET {key} {(ff+.75)/1000}\n*CONN'
+            yield f'*I {sink} I *D AND2x2_ASAP7_75t_SL\n*I {source} O *D gpu_vrf256x64'
+            yield f'*CAP\n1 {source} 0.0005\n2 {key}:12 {ff/1000}\n3 *33:D {sink} 0.00025'
+            yield f'*RES\n1 {source} {key}:12 5.5\n2 {key}:12 {sink} 3\n*END'
+            yield f'*D_NET *{9000+i} 0.001\n*CONN\n*I *{6000+i}:Y O *D AND2x2_ASAP7_75t_SL\n*END'
+
+    def test_routed_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'manager.spef'
+            file.write_text('\n'.join(self.spef()))
+            manager = read_manager(file)
+        self.assertEqual(len(manager.outputs), 2048)
+        self.assertEqual((manager.enable_ff, manager.gated_ff), (20, 2048))
+        self.assertAlmostEqual(manager.total_ff, 20 + 2048 + 1.75*2048 + 1)
+        load = manager.heaviest()
+        self.assertEqual((load.port, load.slice, load.bit, load.wire_ff), (3, 7, 63, 2.75))
+        self.assertEqual(manager.heaviest(0).wire_ff, 1.75)
+        self.assertEqual(load.caps, {'dout0': .5, 'wire2': 2, 'receiver': .25})
+        circuit = list(deck('', 'SS', 4, output_load=load))
+        self.assertIn('Rwire0 dout0 wire2 5.5', circuit)
+        self.assertIn('Rwire1 wire2 receiver 3', circuit)
+        self.assertIn('Creceiver receiver 0 0.482411f', circuit)
+        self.assertFalse(any(line.startswith('Cout ') for line in circuit))
+        self.assertIn('.measure tran m1_load find v(receiver) at=2100p', circuit)
+        self.assertEqual(sum('_arrival when v(receiver)' in line for line in circuit), 8)
+
+    def test_reject_incomplete_or_ambiguous_extraction(self):
+        data = '\n'.join(self.spef())
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'manager.spef'
+            for old, new in [('1 PF', '1 FF'), ('PIN_CAP NONE', 'PIN_CAP INCLUDED'),
+                             ('*6000:A I', '*6000:B I'), ('*6001:A I', '*6000:A I'),
+                             ('*3001 output1', '*3001 output0'), ('*6001 gate1', '*6001 gate0'),
+                             ('*6000:Y O', '*6000:Z O'),
+                             ('DOUT[1] O', 'DOUT[0] O'), ('0.0005', '-0.0005'),
+                             ('0.0005', 'nan'), ('0.0005', '0.0006'),
+                             ('*3000:12 *6000:A 3', '*3000:12 *3000:14 3'),
+                             ('5.5', '0'), ('*33:D', '*3000:12'), ('*END', '')]:
+                with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                    self.assertIn(old, data)
+                    file.write_text(data.replace(old, new, 1))
+                    read_manager(file)
+            with self.assertRaisesRegex(ValueError, '32 slices'):
+                file.write_text(data.rsplit('*D_NET', 2)[0])
+                read_manager(file)
 
 
 class Netlist(unittest.TestCase):
@@ -659,6 +729,16 @@ class Measurements(unittest.TestCase):
 
         log = output(values)
         summary = check(log, 'TT')
+        loaded = values.copy()
+        for key, _, state in measures(.7, receiver=True):
+            if key.endswith('_load'):
+                loaded[key] = .7 * state
+            elif key.endswith('_arrival'):
+                loaded[key] = values[key.replace('_arrival', '_valid')] + 40e-12
+        self.assertIn('Latest receiver threshold at 640.0 ps', check(output(loaded), 'TT', receiver=True))
+        for key, bad in [('m1_load', 0), ('m1_arrival', 1.75e-9), ('m1_arrival', 2.11e-9)]:
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                check(output(loaded | {key: bad}), 'TT', receiver=True)
         self.assertNotIn('combined rails', summary)
         varied = output(values | {'m0_ctrl': -5e-15, 'm1_core': -2e-15, 'm2_ctrl': -3e-15})
         self.assertIn('concurrent peak 2.800, mean 1.750, second idle 1.400',

@@ -236,6 +236,53 @@ net. Some pins still drew routing-grid warnings. The clock connects
 the router. This run omits a clock tree, SRAM Liberty, extracted timing,
 IR drop, electromigration and foundry DRC and LVS on the assembled block.
 
+### Routed output loads
+
+OpenRCX extracts the manager interconnect after the detailed routing
+checks. `manager_loads.py` reads the pinned OpenROAD SPEF format and
+requires a distinct net and receiving cell for each of the 2,048 DOUT
+pins. Each drives pin A of one `AND2x2_ASAP7_75t_SL`. The parser verifies
+resistive connectivity and checks the sum of the local capacitors
+against each net total. For a single switching output it treats
+coupled neighbors as quiet, with the full coupling at the local node.
+
+The SPEF excludes pin capacitance. Add the receiver's `capacitance` from
+`asap7sc7p5t_SIMPLE_SLVT_{corner}_nldm_211120` at the far end, 0.482411 fF
+at SS, 0.524236 fF at TT or 0.587184 fF at FF. With `--manager-spef`
+the column test replaces the default 2 fF capacitor with this receiver
+and the distributed RC network. It checks the output at both ends
+on every cycle, including idle and write-only holds. Each transition
+must reach the receiver's 20% or 80% threshold before +900 ps.
+
+With automatic placement of the standard cells, the median DOUT wire
+capacitance was 0.403 fF and the 95th percentile was 5.566 fF. Including
+the receiving pin, 571 outputs at SS, 585 at TT and 598 at FF exceeded
+the 2 fF load. Port 0, slice 7, bit 63 had the largest wire capacitance,
+13.0118 fF. Its SS load included seven series resistors and the 0.482411 fF
+receiver.
+
+At SS with a 48 ps clock ramp and a 2 ps maximum step, column 63 passed
+all 863 checks with 2 fF. Its latest output threshold was +672.3 ps.
+With the extracted network, all 885 checks passed, including 14 extra
+receiver samples and eight threshold crossings. The latest pin and
+receiver crossings were +806.7 ps and +831.3 ps. The receiver had
+68.7 ps left before the test limit. The column rail supplied 34.87 fJ
+with 2 fF and 53.18 fJ with the extracted load over all 14 cycles.
+These totals sum the column values in the probe output. They exclude
+the shared control rail and the other 63 data bits.
+
+The wire sums count each net once, including each shared enable.
+A coupling capacitor contributes to both of its endpoint nets. These
+sums compare routing loads under the quiet-neighbor assumption and
+cannot establish energy per access. OpenRCX reported loops at 19 DIN
+writeback nets on this layout. No DOUT nets had loop warnings. The
+writeback parasitics and the whole-manager sum need that qualification.
+
+The largest wire capacitance selects a stress case. It need not have
+the longest delay. These are external wires only. The GDS-derived
+column model below still approximates the internal loads. The tests
+omit receiver setup, clock skew, other switching wires and rail noise.
+
 ### Electrical test scope
 
 ngspice expands all 64 columns to 142,432 transistors, of which 131,072
@@ -707,17 +754,26 @@ docker run --rm --pull=never --network none --cpus=1 --memory=3g \
     done'
 ```
 
-For placement and routing, use the same mapped netlist and native LEF.
-The two-CPU run uses the pinned physical image and a private container
-filesystem. It does not change the host RTL or the paired library.
+For placement, routing and output wire extraction, use the same mapped
+netlist and native LEF. The two-CPU run uses the pinned physical image
+and exports the temporary SPEF to the scratch directory.
 
 ```bash
+mkdir "$R/physical"
+cat > "$R/physical/run.tcl" <<'TCL'
+source /src/route_manager.tcl
+set_extraction_rules_file $platform/rcx_patterns.rules
+define_process_corner -ext_model_index 0 X
+extract_parasitics -coupling_threshold 0.0
+write_spef /out/manager.spef
+TCL
 docker run --rm --pull=never --network none --cpus=2 --memory=12g \
   -v "$M:/src:ro" -v "$V:/manager.v:ro" -v "$R/vrf.lef:/native.lef:ro" \
-  -w /tmp opengpgpu/yosys-physical:ebf2d34fabe1 bash -lc 'set -e
+  -v "$R/physical:/out" -w /tmp opengpgpu/yosys-physical:ebf2d34fabe1 bash -lc 'set -e
     source /OpenROAD-flow-scripts/env.sh >/dev/null
     yosys -T -q -s /src/replace_operand_store.ys
-    openroad -no_init -no_splash -threads 2 -exit /src/route_manager.tcl'
+    openroad -no_init -no_splash -threads 2 -exit /out/run.tcl'
+python3 -B "$M/manager_loads.py" "$R/physical/manager.spef"
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
@@ -788,6 +844,7 @@ done
 for bit in 0 63; do
   "${ss[@]}" --column "$bit" --step-ps 2
 done
+"${ss[@]}" --manager-spef "$R/physical/manager.spef" --step-ps 2
 ```
 
 Use the [earlier commands](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#reproduction)
