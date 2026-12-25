@@ -145,6 +145,14 @@ class PartitionStructureTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Partition hash differs'):
                 check.check(partition, manifest, mapped)
 
+    def test_wide_header_keeps_escaped_names_and_rejects_bad_delimiters(self):
+        ports = ['data_' + str(i) for i in range(16000)]
+        header = ',\n  '.join(ports) + ', \\last.bit \n'
+        self.assertEqual(check.header_names(header), [*ports, 'last.bit'])
+        for malformed in ['a, \n', 'a, , b', 'a b', 'a, \\a \n']:
+            with self.subTest(header=malformed), self.assertRaises(ValueError):
+                check.header_names(malformed)
+
     def test_preserves_signed_offset_and_ascending_ranges(self):
         self.assertEqual(check.il_port('  wire width 4 offset 3 upto signed input 1 \\data\n'),
                          ('data', ('input', True, 3, 6), 1))
