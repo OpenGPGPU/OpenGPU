@@ -12,7 +12,8 @@ import os
 from pathlib import Path
 import re
 
-from split_yosys_rtlil import identity, index_checkpoint
+from extract_emitted_rtl import children, code_only
+from split_yosys_rtlil import assertion_monitor, identity, index_checkpoint
 
 IDENT = r'(?:\\[^\s]+|[A-Za-z_][A-Za-z0-9_$]*)'
 MODULE = re.compile(r'^module (' + IDENT + r')\(')
@@ -168,7 +169,25 @@ def mapped_design(path, children):
     return modules[0], header_names(header), ports, instances, digest.hexdigest()
 
 
-def check(partition_path, manifest_path, mapped_path):
+def omitted_monitors(checkpoint, manifest, rtl, missing):
+    """Revalidate each missing instance type against the split RTL and canonical block."""
+    if rtl is None:
+        return set()
+    sources = manifest.get('assertion_sources', {})
+    accepted = set()
+    for module in {kind for kind, _ in missing}:
+        if module not in sources:
+            continue
+        path = Path(rtl) / (module + '.sv')
+        require(path.is_file() and not path.is_symlink(), 'Missing emitted assertion monitor')
+        child_counts = children(code_only(path.read_text()))
+        require(assertion_monitor(checkpoint, module, (path, child_counts, sources[module])),
+                'Omitted child is not an empty assertion monitor: ' + module)
+        accepted.add(module)
+    return {instance for instance in missing if instance[0] in accepted}
+
+
+def check(partition_path, manifest_path, mapped_path, *, rtl=None):
     manifest_path = Path(manifest_path)
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
@@ -190,9 +209,12 @@ def check(partition_path, manifest_path, mapped_path):
             'Mapped port ordering differs')
     require(mapped_ports == {n: signature for n, (signature, _) in ports.items()},
             'Mapped port signatures differ')
-    require(set(mapped) == set(canonical), 'Mapped child instances differ')
+    monitors = omitted_monitors(checkpoint, manifest, rtl, canonical.keys() - mapped.keys())
+    require(set(mapped) == canonical.keys() - monitors, 'Mapped child instances differ')
     omitted = 0
     for instance, connections in canonical.items():
+        if instance in monitors:
+            continue
         actual = mapped[instance]
         require(not (actual.keys() - connections.keys()), 'Unexpected mapped child connection')
         for port, expression in connections.items():
@@ -205,6 +227,7 @@ def check(partition_path, manifest_path, mapped_path):
     require(manifest_path.read_bytes() == manifest_bytes, 'Partition manifest changed while checking')
     return dict(module=module, partition_sha256=checkpoint.sha256, mapped_sha256=mapped_hash,
                 port_count=len(ports), direct_instances=len(canonical), omitted_empty_outputs=omitted,
+                mapped_instances=len(mapped), omitted_assertion_instances=dict(Counter(k for k, _ in sorted(monitors))),
                 physical_qualified=False,
                 scope='Structural partition check only; equivalence and complete linked timing remain required')
 
@@ -214,9 +237,10 @@ def main():
     parser.add_argument('partition', type=Path)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('mapped', type=Path)
+    parser.add_argument('--rtl', type=Path, help='verify omitted assertion monitors against original RTL')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    result = check(args.partition, args.manifest, args.mapped)
+    result = check(args.partition, args.manifest, args.mapped, rtl=args.rtl)
     with args.output.open('x') as stream:
         json.dump(result, stream, indent=2)
         stream.write('\n')

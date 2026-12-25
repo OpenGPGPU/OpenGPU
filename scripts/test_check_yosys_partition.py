@@ -72,6 +72,46 @@ class PartitionStructureTest(unittest.TestCase):
             self.assertEqual((result['port_count'], result['direct_instances'], result['omitted_empty_outputs']), (3, 2, 1))
             self.assertFalse(result['physical_qualified'])
 
+    def test_missing_assertion_requires_both_matching_source_and_empty_canonical_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guard = ('module Macro(input clock, input [3:0] data);\n'
+                     '`ifndef SYNTHESIS\nalways @(posedge clock) begin\n'
+                     '  if (data > 12) begin\n    $error("bad data");\n    $fatal;\n  end\nend\n'
+                     '`endif\nendmodule\n')
+            source = root / 'Macro.sv'
+            source.write_text(guard)
+            mapped = VERILOG.split('  Macro ram')[0] + 'endmodule\n'
+            monitor = RTLIL.replace('attribute \\liberty_cell 1\n', '')
+            paths = self.fixture(root, monitor, mapped)
+            manifest = paths[1]
+            plan = json.loads(manifest.read_text())
+            with self.assertRaisesRegex(ValueError, 'instances differ'):
+                check.check(*paths, rtl=root)
+            plan['assertion_sources'] = {'Macro': hashlib.sha256(source.read_bytes()).hexdigest()}
+            manifest.write_text(json.dumps(plan))
+            with self.assertRaisesRegex(ValueError, 'instances differ'):
+                check.check(*paths)
+            result = check.check(*paths, rtl=root)
+            self.assertEqual(result['omitted_assertion_instances'], {'Macro': 1})
+            self.assertEqual((result['direct_instances'], result['mapped_instances']), (2, 1))
+            source.write_text(guard + '\n')
+            with self.assertRaisesRegex(ValueError, 'monitor changed'):
+                check.check(*paths, rtl=root)
+            source.write_text(guard.replace('ifndef SYNTHESIS', 'ifdef SYNTHESIS'))
+            manifest.write_text(json.dumps(dict(plan, assertion_sources={
+                'Macro': hashlib.sha256(source.read_bytes()).hexdigest()})))
+            with self.assertRaisesRegex(ValueError, 'not an empty assertion'):
+                check.check(*paths, rtl=root)
+            source.write_text(guard)
+            for invalid in (RTLIL, monitor.replace('input 2 \\data', 'output 2 \\data', 1)):
+                with self.subTest(invalid=invalid):
+                    paths = self.fixture(root, invalid, mapped)
+                    current = json.loads(manifest.read_text())
+                    manifest.write_text(json.dumps(dict(current, assertion_sources=plan['assertion_sources'])))
+                    with self.assertRaisesRegex(ValueError, 'not an empty assertion'):
+                        check.check(*paths, rtl=root)
+
     def test_rejects_changed_ports_missing_children_and_connections(self):
         mutations = (
             VERILOG.replace('input [3:0] data;', 'input [2:0] data;'),

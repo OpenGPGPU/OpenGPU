@@ -273,6 +273,7 @@ def prepare(rtl, checkpoint_path, top, module, output):
                                            directory / 'partition.rtlil')
         plans[name] = dict(module=name, partition_sha256=digest,
                            direct_dut_children_to_blackbox=children,
+                           assertion_sources={child: modules[child][2] for child in children if child in monitors},
                            direct_child_instances=dict(modules[name][1]))
     # A writer may have changed an early slice while a later one was copied.
     # Keep every manifest unpublished until the full set passes.
