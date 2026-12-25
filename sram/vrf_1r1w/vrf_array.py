@@ -27,8 +27,9 @@ def phases(*, reference=False):
         if reference:
             yield f'Xt{i} t{i-1} t{i} vctrl vss inv f=3'
         else:
-            # The five branch points also drive the longer M4 tap runs.
-            fins = 5 if i == 13 else 4 if i in (28, 34, 46, 53) else 3
+            # Keep the strong bitline driver at 13. One extra fin on
+            # each stage 29 device loads tap 28 and delays wordline release.
+            fins = 5 if i == 13 else 4 if i in (28, 29, 34, 46, 53) else 3
             yield f'Xt{i} t{i-1} t{i} vctrl vss delay_inv f={fins}'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
     if reference:
