@@ -17,7 +17,7 @@ class MacroTests(unittest.TestCase):
         self.pins = {label.text: label for label in self.block.labels}
 
     def test_complete_macro(self):
-        self.assertEqual(verify_macro(self.block), 149750)
+        self.assertEqual(verify_macro(self.block), 149734)
 
     def test_weakened_clock_driver(self):
         driver = self.cells['gpu_vrf_inv128']
