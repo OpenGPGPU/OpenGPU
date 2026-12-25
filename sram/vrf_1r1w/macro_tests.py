@@ -81,6 +81,13 @@ class MacroTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
             verify_macro(self.block)
 
+    def test_missing_write_pulse_threshold(self):
+        driver = self.cells['gpu_vrf_write_pulse_inv']
+        (marker,) = [p for p in driver.polygons if p.layer == LVT]
+        driver.remove(marker)
+        with self.assertRaisesRegex(ValueError, 'threshold coverage'):
+            verify_macro(self.block)
+
     def test_incomplete_delay_threshold(self):
         gate = self.cells['gpu_vrf_delay_inv4']
         (marker,) = [p for p in gate.polygons if p.layer == LVT]

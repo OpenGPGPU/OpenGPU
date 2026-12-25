@@ -10,7 +10,7 @@ Nrd0 rbl rwl mid vss nmos_sram l=21n nfin=3
 Nrd1 mid q vss vss nmos_sram l=21n nfin=3
 .ends vrf8t
 
-* Local gates use RVT except for the loaded clock delay line.
+* The loaded clock delay line and the final write pulse inverters use LVT.
 * Supplies are explicit for separate rail measurements.
 .subckt inv i o vp vn params: f=2
 Np o i vp vp pmos_rvt l=21n nfin={f}
@@ -47,10 +47,11 @@ Np y yb vp vp pmos_rvt l=21n nfin=25
 Nn y yb vn vn nmos_rvt l=21n nfin=20
 .ends read_pulse
 
-* Drive the write pulse with eight four-fin fingers per device.
+* Eight three-fin fingers per device limit write release delay at SS.
 .subckt write_pulse a b y vp vn
 Xand a b yb vp vn nand2 f=10
-Xbuf yb y vp vn inv f=32
+Np y yb vp vp pmos_lvt l=21n nfin=24
+Nn y yb vn vn nmos_lvt l=21n nfin=24
 .ends write_pulse
 
 * Three predecoded pairs and a bank-qualified wordline pulse.
