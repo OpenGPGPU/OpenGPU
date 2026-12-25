@@ -143,15 +143,29 @@ class TextureImageAddressUnit(
     incoming.blockWidth === 0.U && incoming.blockHeight === 0.U,
     Mux(blocked, blockDims, incoming.blockWidth === 0.U && incoming.blockHeight === 0.U)
   )
+  // For an n-bit unsigned value, rounding 2^(n+4)/d up adds less than
+  // 1/16 to the scaled product. The next integer is at least 1/d away
+  // for a non-integral quotient, so truncation is exact for 1 <= d <= 15.
+  // Zero dimensions are either bypassed or rejected by blockCanonical.
+  private def blockQuotient(value: UInt, divisor: UInt): UInt = {
+    require(divisor.getWidth == 4)
+    val shift = value.getWidth + 4
+    val scale = BigInt(1) << shift
+    val reciprocal = VecInit((0 until 16).map { d =>
+      val multiplier = if (d == 0) BigInt(0) else (scale + d - 1) / d
+      multiplier.U((shift + 1).W)
+    })(divisor)
+    (value * reciprocal)(shift + value.getWidth - 1, shift)
+  }
   private val columns = Mux(
     incoming.block4x4,
     (incoming.texWidth +& 3.U) >> 2,
-    Mux(blocked, (incoming.texWidth +& (blockW - 1.U)) / blockW, incoming.texWidth)
+    Mux(blocked, blockQuotient(incoming.texWidth +& (blockW - 1.U), blockW), incoming.texWidth)
   ).pad(14)
   private val rows = Mux(
     incoming.block4x4,
     (incoming.texHeight +& 3.U) >> 2,
-    Mux(blocked, (incoming.texHeight +& (blockH - 1.U)) / blockH, incoming.texHeight)
+    Mux(blocked, blockQuotient(incoming.texHeight +& (blockH - 1.U), blockH), incoming.texHeight)
   ).pad(14)
   private val cubeArrayPlanes = (incoming.layers.pad(19) * TextureImageTarget.cubeFaces.U)(18, 0)
   private val planes = Mux(
@@ -203,8 +217,12 @@ class TextureImageAddressUnit(
     Mux(squareCube, input.face >= TextureImageTarget.cubeFaces.U, input.face =/= 0.U)
   operands.request := input; operands.columns := columns; operands.rowsMinusOne := rows - 1.U
   operands.slicesMinusOne := slices - 1.U; operands.planesMinusOne := planes - 1.U
-  operands.column := Mux(blocked, (input.x / blockW)(13, 0), input.x(13, 0))
-  operands.row := Mux(blocked, (input.y / blockH)(13, 0), input.y(13, 0))
+  // Every successful y fits in texHeight, including buffers (height one).
+  // Retain the full x for buffers and compare both original coordinates above.
+  private val blockColumn = blockQuotient(input.x, blockW)
+  private val blockRow = blockQuotient(input.y(13, 0), blockH)
+  operands.column := Mux(blocked, blockColumn(13, 0), input.x(13, 0))
+  operands.row := Mux(blocked, blockRow, input.y(13, 0))
   operands.slice := Mux(volume, input.z(13, 0), 0.U)
   operands.layer := Mux(
     cubeArray,
@@ -241,8 +259,10 @@ class TextureImageAddressUnit(
   productFields(a).zip(pitchOperands).foreach { case (field, (coefficient, pitch)) =>
     field := (if (pipelineProducts) 0.U else coefficient * pitch)
   }
-  a.bytes := v.blockBytes; a.blockX := Mux(blocked, (q.x % blockW)(3, 0), 0.U);
-  a.blockY := Mux(blocked, (q.y % blockH)(3, 0), 0.U)
+  // The true remainder is less than 16, so subtraction modulo 16 suffices.
+  a.bytes := v.blockBytes
+  a.blockX := Mux(blocked, (q.x(3, 0) - blockColumn(3, 0) * blockW)(3, 0), 0.U)
+  a.blockY := Mux(blocked, (q.y(3, 0) - blockRow(3, 0) * blockH)(3, 0), 0.U)
   private val productInput = if (pipelineProducts) {
     // Use the existing cut for compressed rows, so target selection and the
     // compressor are separated from prefix finishing without another cycle.
