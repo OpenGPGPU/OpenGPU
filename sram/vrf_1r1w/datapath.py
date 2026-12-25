@@ -68,8 +68,9 @@ INPUT_WIDTH = GAP + REGISTER_WIDTH + SIDE
 
 def complement():
     cell = column_base('gpu_vrf8t_dinb', COMP, 229.5, well_start=40.5)
-    diffusion(cell, 108, 162, 67.5, 5)
-    diffusion(cell, 108, 162, 256.5, 5)
+    # Trade one PMOS fin for an NMOS fin, keeping the gate and contacts fixed.
+    diffusion(cell, 108, 162, 94.5, 4)
+    diffusion(cell, 108, 162, 256.5, 6)
     reach(cell, 108, 135, 135)
     reach(cell, 108, 333, 360)
     reach(cell, 117, 229.5, 234)
@@ -121,6 +122,8 @@ def input_strip(size, latch_cell):
     edge = GAP + REGISTER_WIDTH
     # Extend the select implants below the first row of five-fin drivers.
     cell.add(rect(NSEL, GAP + LATCH, -27, edge + 54, 0), rect(PSEL, edge + 54, -27, INPUT_WIDTH, 0))
+    # The last six-fin NMOS ends 13.5 nm below the top of the strip.
+    cell.add(rect(NSEL, edge - COMP, size * Y, edge, size * Y + 27))
     for device, dx in ((isolation(), 0), (latch_cell, GAP), (latch(drive_bus=True), GAP + LATCH),
                        (complement(), GAP + 2 * LATCH), (taps(229.5, 40.5), edge)):
         ref = gdstk.Reference(device, origin=(dx / 1000, 0))

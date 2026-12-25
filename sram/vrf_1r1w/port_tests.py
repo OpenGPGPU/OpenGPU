@@ -18,10 +18,11 @@ class PortTests(unittest.TestCase):
         self.assertEqual(self.verify(), 4064)
 
     def test_weakened_write_driver(self):
-        for cell in ('gpu_vrf8t_bus_latch', 'gpu_vrf8t_dinb'):
-            with self.subTest(cell=cell):
+        for cell, bottom in (('gpu_vrf8t_bus_latch', 77.5), ('gpu_vrf8t_dinb', 104.5),
+                             ('gpu_vrf8t_dinb', 401.5)):
+            with self.subTest(cell=cell, bottom=bottom):
                 driver = self.cells[cell]
-                fin, = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == 77.5]
+                fin, = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == bottom]
                 driver.remove(fin)
                 try:
                     with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):

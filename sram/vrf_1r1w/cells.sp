@@ -17,6 +17,12 @@ Np o i vp vp pmos_rvt l=21n nfin={f}
 Nn o i vn vn nmos_rvt l=21n nfin={f}
 .ends inv
 
+* Preserve the ten-fin budget while speeding up discharge of the write bus.
+.subckt dinb_inv i o vp vn
+Np o i vp vp pmos_rvt l=21n nfin=4
+Nn o i vn vn nmos_rvt l=21n nfin=6
+.ends dinb_inv
+
 .subckt delay_inv i o vp vn params: f=3
 Np o i vp vp pmos_lvt l=21n nfin={f}
 Nn o i vn vn nmos_lvt l=21n nfin={f}
