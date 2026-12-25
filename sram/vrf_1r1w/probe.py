@@ -738,7 +738,7 @@ def check(log, corner):
 def simulate(args, lines):
     netlist = '\n'.join(lines) + '\n'
     run = subprocess.run([args.ngspice, '-n', '-b'], cwd=args.osdi, text=True, input=netlist,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=args.timeout)
     if run.returncode:
         message = next((line for line in run.stdout.splitlines()
                         if re.search('error|trouble|abort|failed', line, re.I)), run.stdout[-200:])
@@ -784,6 +784,7 @@ def main():
     parser.add_argument('--models', type=Path, required=True, help='directory of 7nm_*_160803.pm files')
     parser.add_argument('--osdi', type=Path, required=True, help='directory containing bsimcmg.osdi')
     parser.add_argument('--ngspice', default='ngspice', help='ngspice binary on PATH or absolute path')
+    parser.add_argument('--timeout', type=int, default=3600, help='seconds per ngspice invocation (default 3600)')
     parser.add_argument('--corner', choices=CORNERS, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
@@ -811,6 +812,8 @@ def main():
                         help='start the GDS DC solve with CLKB high while CLK is low')
     parser.add_argument('--bitline-ff', type=float, help='extra lumped capacitance per bitline (default 4 fF)')
     args = parser.parse_args()
+    if args.timeout < 1:
+        parser.error('Timeout must be positive')
     gds = args.bank_gds or args.macro_gds
     test_inputs = args.input_sweep or args.input_window is not None
     if args.wordline_cycles and (args.inventory or args.standby or args.idle_power or
