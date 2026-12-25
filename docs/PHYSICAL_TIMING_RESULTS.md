@@ -431,11 +431,16 @@ eight-macro expectation failed. This control checks structure, physical
 macro counts and linked setup. It does not prove vector-store equivalence
 or whole-host timing.
 
-Use the verified checkpoint and a fresh scratch directory. The three
-integration checks also run independently of the full checkpoint.
-For the checkpoint check alone, the synthesis invocation above used
-`--docker-cpus 3 --docker-memory-gib 16 --timeout 1200`. The first stage
-finishes before mapping and leaves its RTLIL available for verification.
+With `--check-batch`, the batch driver reproduced the unsplit OpenDB
+and SDC files byte for byte on all three controls. Each control then
+applied a deliberately short 100 ps period to the same database and
+scaled both clocks and all external delays. The search measured failing
+and passing periods of 155 and 156 ps on both arithmetic fixtures and
+464 and 465 ps on the vector store. These are setup checks on isolated
+fixtures with ideal clocks. They exclude placement, routing and hold.
+
+Use a fresh scratch directory. The three controls run independently of
+the full checkpoint in a clean tools checkout with the pinned SRAM submodule.
 
 ```sh
 python3 -B scripts/split_yosys_rtlil.py "$DUT/rtl" \
@@ -443,10 +448,11 @@ python3 -B scripts/split_yosys_rtlil.py "$DUT/rtl" \
   GpuHostSystemAxi "$SCRATCH/slices" --all
 py="$CHIPAGENT_DIR/.venv/bin/python"
 export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
-"$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/arith"
-"$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/dead" \
+"$py" -B scripts/test_split_yosys_integration.py --check-batch --output "$SCRATCH/arith"
+"$py" -B scripts/test_split_yosys_integration.py --check-batch --output "$SCRATCH/dead" \
   --rtl timing/tests/partition_dead_output --expect-dead-logic
-"$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/vrf" --vrf-rtl "$DUT/rtl"
+"$py" -B scripts/test_split_yosys_integration.py --check-batch --output "$SCRATCH/vrf" \
+  --vrf-rtl "$DUT/rtl"
 ```
 
 For a mapped module, set `MODULE` to the module name and `MAPPED` to
@@ -457,6 +463,49 @@ part="$SCRATCH/slices/$MODULE"
 python3 -B scripts/check_yosys_partition.py "$part/partition.rtlil" \
   "$part/manifest.json" "$MAPPED" --rtl "$DUT/rtl" --output "$part/checked.json"
 ```
+
+### Batch mapping and linked setup
+
+For a checkpoint alone, the source emission command above used
+`--docker-cpus 3 --docker-memory-gib 16 --timeout 1200`. The monolithic
+run can time out after canonicalization and return a nonzero status.
+The batch driver requires its own complete verification of the saved
+RTLIL, successful first-stage log, hierarchy, libraries and source.
+
+In the tools checkout, use Bash and keep the original clean `SOURCE`
+checkout, `DUT` and `PPA_RUN` available. Each worker runs the pinned ORFS Yosys
+recipe with separate CPU, memory and time limits. Direct child designs
+are external during their parent's synthesis. Every hardware definition
+must have one implementation in the assembled Verilog. The driver checks
+port order, types and ranges, child instances, connected ports and the Yosys
+check report. It rechecks every completed module on `--resume`. Use this
+option only on an incomplete run with unchanged inputs. Reduce `--jobs`
+when increasing the memory limit per worker. At `5d6956345` the
+1,136-partition host exceeded 4 GiB in both `BankedShaderPayloadStore`
+and `Fp32PrimitiveRasterStage`. The latter also reached the 9 GiB
+limit during technology mapping. A full link remains unverified.
+
+```bash
+inputs=("$PPA_RUN" "$DUT/rtl" --source-worktree "$SOURCE" --chipagent-dir "$CHIPAGENT_DIR")
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --output "$SCRATCH/parts" \
+  --jobs 5 --memory-gib 4 --timeout 14400
+# Optional after a resource limit. Omit this command if assembly succeeded.
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --output "$SCRATCH/parts" \
+  --resume --jobs 1 --memory-gib 26 --timeout 14400
+# Run only after assembly succeeds.
+"$py" -B scripts/link_yosys_partitions.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --output "$SCRATCH/linked" --cpus 6 --memory-gib 26 --timeout 10800 --search-limit-ps 20000
+```
+
+OpenROAD links the assembled design with the original clock, SDC and
+SRAM views. The area includes retained SRAM and standard cells after
+unused logic removal. Every nonclock I/O bit needs a 25% delay. Both
+setup groups must pass with full endpoint coverage and the exact number
+of physical instances of each SRAM master. If setup fails, the optional
+period search reloads the same database in a fresh process for each
+trial. A passing result supplies a synthesis clock and a 60 Hz cycle
+budget. Whole-host RTL equivalence, physical closure and rendered frame
+rates remain separate checks.
 
 ### Recheck a completed mapping at another period
 
