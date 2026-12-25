@@ -99,10 +99,14 @@ def il_block(checkpoint, module, children=()):
 
 def header_names(text):
     result, index = [], 0
+    # Some generated headers have more than 15,000 ports. Never copy the
+    # entire remaining suffix when advancing by a single identifier.
+    identifier = re.compile(IDENT)
+    end = len(text.rstrip())
     while index < len(text):
         while index < len(text) and text[index].isspace(): index += 1
         if index == len(text): break
-        match = re.match(IDENT, text[index:])
+        match = identifier.match(text, index)
         require(match is not None, 'Unsupported mapped module header')
         token = match[0]
         index += len(token)
@@ -113,7 +117,7 @@ def header_names(text):
         if index < len(text):
             require(text[index] == ',', 'Unsupported mapped module header separator')
             index += 1
-            require(text[index:].strip(), 'Trailing mapped module header separator')
+            require(index < end, 'Trailing mapped module header separator')
     require(len(result) == len(set(result)), 'Duplicate mapped header port')
     return result
 
@@ -135,7 +139,7 @@ def mapped_design(path, children):
                 header = line[module.end():]
             elif collecting:
                 header += line
-            if collecting and ');' in header:
+            if collecting and ');' in line:
                 require(header.count(');') == 1 and not header.split(');', 1)[1].strip(),
                         'Unsupported mapped module header')
                 header = header.split(');', 1)[0]
