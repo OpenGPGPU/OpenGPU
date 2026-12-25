@@ -48,9 +48,14 @@ class ManagerLoads(unittest.TestCase):
         self.assertEqual(len(manager.outputs), 2048)
         self.assertEqual((manager.enable_ff, manager.gated_ff), (20, 2048))
         self.assertAlmostEqual(manager.total_ff, 20 + 2048 + 1.75*2048 + 1)
-        load = manager.heaviest()
+        load = manager.select()
         self.assertEqual((load.port, load.slice, load.bit, load.wire_ff), (3, 7, 63, 2.75))
-        self.assertEqual(manager.heaviest(0).wire_ff, 1.75)
+        self.assertEqual(manager.select(0).wire_ff, 1.75)
+        self.assertEqual(manager.select(63, [3, 6]).wire_ff, 1.75)
+        self.assertEqual(manager.select(63, [3, 7]), load)
+        for column, receiver in [(None, (2, 6)), (0, (1, 8)), (7, (4, 3))]:
+            with self.assertRaises(ValueError):
+                manager.select(column, receiver)
         self.assertEqual(load.caps, {'dout0': .5, 'wire2': 2, 'receiver': .25})
         circuit = list(deck('', 'SS', 4, output_load=load))
         self.assertIn('Rwire0 dout0 wire2 5.5', circuit)
@@ -59,6 +64,8 @@ class ManagerLoads(unittest.TestCase):
         self.assertFalse(any(line.startswith('Cout ') for line in circuit))
         self.assertIn('.measure tran m1_load find v(receiver) at=2100p', circuit)
         self.assertEqual(sum('_arrival when v(receiver)' in line for line in circuit), 8)
+        self.assertEqual(sum('_begin when v(receiver)' in line and 'rise=1' in line for line in circuit), 4)
+        self.assertEqual(sum('_end when v(receiver)' in line and 'fall=1' in line for line in circuit), 4)
 
     def test_reject_incomplete_or_ambiguous_extraction(self):
         data = '\n'.join(self.spef())
@@ -735,8 +742,15 @@ class Measurements(unittest.TestCase):
                 loaded[key] = .7 * state
             elif key.endswith('_arrival'):
                 loaded[key] = values[key.replace('_arrival', '_valid')] + 40e-12
-        self.assertIn('Latest receiver threshold at 640.0 ps', check(output(loaded), 'TT', receiver=True))
-        for key, bad in [('m1_load', 0), ('m1_arrival', 1.75e-9), ('m1_arrival', 2.11e-9)]:
+            elif key.endswith('_begin'):
+                loaded[key] = values[key.replace('_begin', '_valid')] - 20e-12
+            elif key.endswith('_end'):
+                loaded[key] = values[key.replace('_end', '_valid')] + 60e-12
+        routed = check(output(loaded), 'TT', receiver=True)
+        self.assertIn('Latest receiver threshold at 640.0 ps', routed)
+        self.assertIn('maximum receiver slew 80.0 ps', routed)
+        for key, bad in [('m1_load', 0), ('m1_arrival', 1.75e-9), ('m1_arrival', 2.11e-9),
+                         ('m1_begin', 1.85e-9), ('m1_end', 1.83e-9), ('m1_end', 2.11e-9)]:
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
                 check(output(loaded | {key: bad}), 'TT', receiver=True)
         self.assertNotIn('combined rails', summary)

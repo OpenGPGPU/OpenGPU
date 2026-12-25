@@ -233,7 +233,7 @@ SRAM signal pins. The detailed router reported 260,754 µm of wire,
 routed design, an empty violation report and a wire on every signal
 net. Some pins still drew routing-grid warnings. The clock connects
 2,530 terminals directly. The nominal 1 ns constraint identifies it to
-the router. This run omits a clock tree, SRAM Liberty, extracted timing,
+the router. This run omits a clock tree, SRAM Liberty, setup and hold closure,
 IR drop, electromigration and foundry DRC and LVS on the assembled block.
 
 ### Routed output loads
@@ -252,36 +252,103 @@ at SS, 0.524236 fF at TT or 0.587184 fF at FF. With `--manager-spef`
 the column test replaces the default 2 fF capacitor with this receiver
 and the distributed RC network. It checks the output at both ends
 on every cycle, including idle and write-only holds. Each transition
-must reach the receiver's 20% or 80% threshold before +900 ps.
+must reach the receiver's 20% or 80% threshold before +900 ps. The
+10–90% transition in either direction must complete within the cycle
+and meet the gate's 320 ps Liberty limit.
 
-With automatic placement of the standard cells, the median DOUT wire
-capacitance was 0.403 fF and the 95th percentile was 5.566 fF. Including
-the receiving pin, 571 outputs at SS, 585 at TT and 598 at FF exceeded
-the 2 fF load. Port 0, slice 7, bit 63 had the largest wire capacitance,
-13.0118 fF. Its SS load included seven series resistors and the 0.482411 fF
-receiver.
+`VRF_RECEIVERS=auto` leaves standard-cell placement to OpenROAD.
+`local` fixes each receiving gate in the row containing its M2 DOUT
+contact, leaving 972 nm to the macro, including the 540 nm halo. These
+two placements have identical logical netlists. The other two modes
+also buffer the surrounding logic. All four pass placement, supply
+connectivity and detailed routing with no final router violations.
+The global placer reverted to saved placements after divergence
+warnings. Some contacts still draw routing-grid warnings.
 
-At SS with a 48 ps clock ramp and a 2 ps maximum step, column 63 passed
-all 863 checks with 2 fF. Its latest output threshold was +672.3 ps.
-With the extracted network, all 885 checks passed, including 14 extra
-receiver samples and eight threshold crossings. The latest pin and
-receiver crossings were +806.7 ps and +831.3 ps. The receiver had
-68.7 ps left before the test limit. The column rail supplied 34.87 fJ
-with 2 fF and 53.18 fJ with the extracted load over all 14 cycles.
-These totals sum the column values in the probe output. They exclude
-the shared control rail and the other 63 data bits.
+| Mode | Standard cells | Total cell area (µm²) | Routed nets | Wire (µm) | Signal vias |
+|---|---:|---:|---:|---:|---:|
+| auto | 12,181 | 47,490 | 14,789 | 260,754 | 148,871 |
+| local | 12,181 | 47,490 | 14,789 | 257,592 | 144,870 |
+| buffered | 12,668 | 47,550 | 15,276 | 258,877 | 150,204 |
+| short | 13,201 | 47,610 | 15,809 | 264,431 | 156,352 |
 
-The wire sums count each net once, including each shared enable.
-A coupling capacitor contributes to both of its endpoint nets. These
-sums compare routing loads under the quiet-neighbor assumption and
-cannot establish energy per access. OpenRCX reported loops at 19 DIN
-writeback nets on this layout. No DOUT nets had loop warnings. The
-writeback parasitics and the whole-manager sum need that qualification.
+| Placement | DOUT wire median / p95 / max (fF) | Max with TT pin (fF) | Loads above 2 fF at SS / TT / FF |
+|---|---:|---:|---:|
+| auto | 0.4030 / 5.5656 / 13.0118 | 13.536 | 571 / 585 / 598 |
+| local | 0.1578 / 0.2224 / 0.3470 | 0.871 | 0 / 0 / 0 |
+| buffered | 0.1611 / 0.2240 / 0.3531 | 0.877 | 0 / 0 / 0 |
+| short | 0.1622 / 0.2292 / 0.3712 | 0.895 | 0 / 0 / 0 |
+
+| Wire capacitance (fF) | DOUT to A | Enables to B | Gated outputs Y | Whole manager |
+|---|---:|---:|---:|---:|
+| auto | 2,767.14 | 794.33 | 4,995.21 | 41,415.25 |
+| local | 335.71 | 907.91 | 5,348.93 | 41,346.44 |
+| buffered | 341.31 | 774.38 | 5,339.97 | 41,574.92 |
+| short | 343.38 | 748.65 | 5,179.73 | 42,666.32 |
+
+Relative to auto, buffered cuts DOUT wire capacitance by 87.7% while
+the whole-manager sum increases 0.39%. The A, B and Y columns include
+only the nets touching those pins. The whole-manager sum also includes
+upstream wires. Each sum counts a shared net once. Coupling contributes
+to both endpoint nets. OpenRCX warned of loops on 19 DIN nets in auto
+and 12 each in local and buffered. Short had no such warnings. No DOUT
+net had loop warnings. The DIN estimates affect the whole-manager sums,
+which cannot establish energy per access.
+
+At SS with a 48 ps clock ramp and a 2 ps maximum step, the probe
+compares the same physical output across layouts and also selects
+the largest wire capacitance in each layout. Times start 6 ps before
+the rising CLK midpoint. Each extracted case passed 901 measurements,
+including 14 receiver samples and three thresholds per transition.
+The last column sums the column rail over 14 cycles, excluding the
+shared controls and the other 63 data bits.
+
+| Load | Port / slice / bit | Latest DOUT (ps) | Latest A (ps) | Max A slew (ps) | Column (fJ) |
+|---|---|---:|---:|---:|---:|
+| Fixed 2 fF | bit 63 | 672.3 | — | — | 34.87 |
+| auto, largest | 0 / 7 / 63 | 806.7 | 831.3 | 221.5 | 53.18 |
+| local, same output | 0 / 7 / 63 | 655.4 | 655.5 | 13.5 | 32.72 |
+| local, largest | 3 / 0 / 13 | 658.1 | 658.2 | 16.5 | 32.97 |
+| buffered, largest | 2 / 4 / 58 | 658.9 | 659.0 | 17.4 | 33.17 |
+| short, largest | 1 / 4 / 54 | 659.1 | 659.3 | 17.7 | 33.17 |
 
 The largest wire capacitance selects a stress case. It need not have
 the longest delay. These are external wires only. The GDS-derived
 column model below still approximates the internal loads. The tests
 omit receiver setup, clock skew, other switching wires and rail noise.
+
+### Read enables and standard-cell limits
+
+`manager_slew.tcl` reloads the routed database and SPEF with each SLVT
+library corner. It applies 12 ps input transitions, a 1 ns ideal clock
+and 250 ps I/O delays. The middle columns count violations reported by
+OpenROAD on modeled pins. The last columns isolate the B inputs on the
+2,048 receivers. A smaller DOUT load can leave a shared enable too slow.
+
+| Placement | Slew failures SS / TT / FF | Capacitance failures SS / TT / FF | B inputs over 320 ps SS / TT / FF | Worst SS B slew (ps) |
+|---|---:|---:|---:|---:|
+| auto | 383 / 291 / 229 | 17 / 17 / 17 | 48 / 31 / 31 | 698.1 |
+| local | 471 / 328 / 264 | 15 / 16 / 16 | 70 / 54 / 41 | 991.5 |
+| buffered | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 142.3 |
+| short | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 125.8 |
+
+Both buffered modes run `repair_design` on placement estimates at TT,
+protecting the clock and DOUT nets. Use `buffered` for the lower area
+of the two. A 160 µm wire limit with 65% slew and 50% capacitance margins
+resizes 59 cells and adds 487 buffers on 203 nets. Use `short` to inspect
+writeback parasitics without loop warnings. Its 100 µm limit with 60%
+and 45% margins resizes 49 cells and adds 1,020 buffers on 663 nets.
+OpenROAD warns of higher wire delay below 144 µm.
+
+`manager_equiv.tcl` compares the surrounding logic at every external
+port, 32 macro instances and 2,497 flip-flops. The two DFF strengths
+share the same rising-edge function. With all state outputs free,
+Yosys proved equivalent outputs and state inputs. Rewiring one SRAM
+read enable to the clock in a scratch copy caused the proof to fail.
+The standard-cell checks omit SRAM timing arcs and macro input pin
+capacitances. Only the column transients drive the A inputs from an
+electrical SRAM model. These checks cannot qualify the block's clock
+frequency. Automatic placement remains the default.
 
 ### Electrical test scope
 
@@ -754,26 +821,47 @@ docker run --rm --pull=never --network none --cpus=1 --memory=3g \
     done'
 ```
 
-For placement, routing and output wire extraction, use the same mapped
-netlist and native LEF. The two-CPU run uses the pinned physical image
-and exports the temporary SPEF to the scratch directory.
+Use the same mapped netlist and native LEF for each placement. The
+two-CPU run exports the temporary netlist, database and SPEF. Each
+slew check loads the standard cells at a single corner. It checks
+annotation coverage, counts violations and rejects violations in
+either buffered mode.
 
 ```bash
-mkdir "$R/physical"
-cat > "$R/physical/run.tcl" <<'TCL'
+image=opengpgpu/yosys-physical:ebf2d34fabe1
+for mode in auto local buffered short; do
+  mkdir "$R/$mode"
+  cat > "$R/$mode/run.tcl" <<'TCL'
 source /src/route_manager.tcl
+write_verilog /out/manager.v
+write_db /out/manager.odb
 set_extraction_rules_file $platform/rcx_patterns.rules
 define_process_corner -ext_model_index 0 X
 extract_parasitics -coupling_threshold 0.0
 write_spef /out/manager.spef
 TCL
-docker run --rm --pull=never --network none --cpus=2 --memory=12g \
-  -v "$M:/src:ro" -v "$V:/manager.v:ro" -v "$R/vrf.lef:/native.lef:ro" \
-  -v "$R/physical:/out" -w /tmp opengpgpu/yosys-physical:ebf2d34fabe1 bash -lc 'set -e
-    source /OpenROAD-flow-scripts/env.sh >/dev/null
-    yosys -T -q -s /src/replace_operand_store.ys
-    openroad -no_init -no_splash -threads 2 -exit /out/run.tcl'
-python3 -B "$M/manager_loads.py" "$R/physical/manager.spef"
+  docker run --rm --pull=never --network none --cpus=2 --memory=12g \
+    -e VRF_RECEIVERS="$mode" -v "$M:/src:ro" -v "$V:/manager.v:ro" \
+    -v "$R/vrf.lef:/native.lef:ro" -v "$R/$mode:/out" -w /tmp "$image" bash -lc 'set -e
+      source /OpenROAD-flow-scripts/env.sh >/dev/null
+      yosys -T -q -s /src/replace_operand_store.ys
+      openroad -no_init -no_splash -threads 2 -exit /out/run.tcl'
+  python3 -B "$M/manager_loads.py" "$R/$mode/manager.spef"
+  for pvt in SS TT FF; do
+    docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+      -e PVT="$pvt" -e VRF_RECEIVERS="$mode" -v "$M:/src:ro" -v "$R/$mode:/out:ro" -w /tmp \
+      --entrypoint openroad "$image" -no_init -no_splash -threads 1 -exit /src/manager_slew.tcl
+  done
+done
+cmp "$R/auto/manager.v" "$R/local/manager.v"
+for mode in buffered short; do
+  docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+    -v "$M:/src:ro" -v "$R/local/manager.v:/out/local.v:ro" \
+    -v "$R/$mode/manager.v:/out/buffered.v:ro" \
+    -w /OpenROAD-flow-scripts/flow/platforms/asap7/lib/NLDM "$image" bash -lc 'set -e
+      source /OpenROAD-flow-scripts/env.sh >/dev/null
+      yosys -T -c /src/manager_equiv.tcl'
+done
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
@@ -844,7 +932,10 @@ done
 for bit in 0 63; do
   "${ss[@]}" --column "$bit" --step-ps 2
 done
-"${ss[@]}" --manager-spef "$R/physical/manager.spef" --step-ps 2
+for mode in auto local buffered short; do
+  "${ss[@]}" --manager-spef "$R/$mode/manager.spef" --step-ps 2
+done
+"${ss[@]}" --manager-spef "$R/local/manager.spef" --column 63 --receiver 0 7 --step-ps 2
 ```
 
 Use the [earlier commands](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#reproduction)

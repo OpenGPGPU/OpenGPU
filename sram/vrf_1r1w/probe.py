@@ -712,6 +712,10 @@ def measures(vdd, *, operations=OPS, receiver=False):
             yield f'm{t}_valid', f'when v(dout0)={threshold * vdd} {edge}=1 td={start}p', None
             if receiver:
                 yield f'm{t}_arrival', f'when v(receiver)={threshold * vdd} {edge}=1 td={start}p', None
+                # The receiving gate's SLVT Liberty measures slew at 10% and 90%.
+                begin, end = (.1, .9) if output else (.9, .1)
+                yield f'm{t}_begin', f'when v(receiver)={begin * vdd} {edge}=1 td={start}p', None
+                yield f'm{t}_end', f'when v(receiver)={end * vdd} {edge}=1 td={start}p', None
         for port, address in zip('rw', (ra, wa)):
             for other in range(BANKS):
                 if address is None or other != address // ROWS:
@@ -902,6 +906,7 @@ def check(log, corner, *, uniform=False, receiver=False):
     rises, falls, disables = [], [], []
     latest_data = 0
     arrivals = []
+    slews = []
     release = math.inf
     capture = math.inf
     for cycle, (ra, wa, _) in enumerate(OPS):
@@ -918,6 +923,10 @@ def check(log, corner, *, uniform=False, receiver=False):
                 if not valid <= arrival < 900:
                     errors.append(f'{cycle} receiver crossing at {arrival:.2f} ps after pin at {valid:.2f} ps')
                 arrivals.append((arrival, arrival - valid))
+                begin, end = crossing('begin'), crossing('end')
+                if not (crossing('capup') < begin < arrival < end < 1000 and end - begin <= 320):
+                    errors.append(f'{cycle} receiver slew {end - begin:.2f} ps over {begin:.2f}..{end:.2f} ps')
+                slews.append(end - begin)
 
         for port, addr in zip('rw', (ra, wa)):
             if addr is not None:
@@ -958,7 +967,8 @@ def check(log, corner, *, uniform=False, receiver=False):
              'read write data     ' + ('64 bits fJ' if uniform else 'column fJ') + '  controls fJ']
     if receiver:
         lines.insert(3, f'Latest receiver threshold at {max(t for t, _ in arrivals):.1f} ps, '
-                     f'maximum pin-to-receiver delay {max(d for _, d in arrivals):.1f} ps')
+                     f'maximum pin-to-receiver delay {max(d for _, d in arrivals):.1f} ps, '
+                     f'maximum receiver slew {max(slews):.1f} ps')
     for i, (ra, wa, data) in enumerate(OPS):
         lines.append(f'{str(ra):>4} {str(wa):>5} {data:4d} {energy(i, "core"):13.3f} {energy(i, "ctrl"):12.3f}')
     if uniform:
@@ -1051,6 +1061,8 @@ def main():
     parser.add_argument('--column', type=int, choices=range(BITS), help='physical bit position for the GDS test')
     parser.add_argument('--manager-spef', type=Path,
                         help='test the largest DOUT wire capacitance, optionally restricted to --column')
+    parser.add_argument('--receiver', type=int, nargs=2, metavar=('PORT', 'SLICE'),
+                        help='track a specific --column on this receiver across different layouts')
     parser.add_argument('--guess-read-stack', action='store_true',
                         help='start the GDS DC solve with a zero guess on each read-stack midpoint')
     parser.add_argument('--guess-clkb', action='store_true',
@@ -1080,11 +1092,14 @@ def main():
                         args.address or args.bank_gds or args.bitline_ff is not None or guesses):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
     output_load = None
+    if args.receiver and (not args.manager_spef or args.column is None or
+                          args.receiver[0] not in range(4) or args.receiver[1] not in range(8)):
+        parser.error('--receiver needs port 0..3, slice 0..7, --manager-spef and --column')
     if args.manager_spef:
         if not args.macro_gds or test_inputs or args.wordline_cycles:
             parser.error('--manager-spef requires a complete --macro-gds column transient')
         from manager_loads import read_manager
-        output_load = read_manager(args.manager_spef).heaviest(args.column)
+        output_load = read_manager(args.manager_spef).select(args.column, args.receiver)
         args.column = output_load.bit
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
