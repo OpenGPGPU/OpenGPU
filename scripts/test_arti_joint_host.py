@@ -2,13 +2,14 @@
 """CPU checks for the private ARTI resource host adapter."""
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 from build_arti_joint_host import (
     BASE, check_replies, device_command, device_config, poll_interval, register_map,
 )
-from run_arti_joint_gles import CASES, check_result, check_traffic
+from run_arti_joint_gles import CASES, check_result, check_traffic, client_command
 
 
 class JointHostTests(unittest.TestCase):
@@ -130,6 +131,33 @@ class JointHostTests(unittest.TestCase):
         check_result(output.replace('version OpenGL ES 3.0', 'version OpenGL ES 3.2'), CASES['blit'])
         with self.assertRaises(ValueError):
             check_result(output.replace('grid=2x1', 'grid=1x1'), CASES['blit'])
+        with self.assertRaises(ValueError):
+            check_result(output.replace('gl_framebuffer_blit: scissored', 'MAD TEMP[0].yygl_framebuffer_blit: scissored'),
+                         CASES['blit'])
+
+    def test_guest_serializes_diagnostics_and_preserves_client_status(self):
+        case = CASES['blit']
+        command = client_command(case).replace('/root/' + case.binary, './' + case.binary)
+        with tempfile.TemporaryDirectory() as tmp:
+            client = Path(tmp) / case.binary
+            for rc in (0, 17):
+                client.write_text(f"""#!/bin/sh
+printf 'MAD TEMP[0].yy' >&2
+echo 'gl_framebuffer_blit: scissored linear downscale PASS'
+echo 'yy' >&2
+echo 'opengpu: complete framebuffer blit grid=2x1' >&2
+exit {rc}
+""")
+                client.chmod(0o700)
+                result = subprocess.run(['/bin/sh', '-c', command], cwd=tmp, text=True,
+                                        capture_output=True, env={'TMPDIR': tmp, 'PATH': '/usr/bin:/bin'})
+                self.assertEqual(result.returncode, rc)
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(result.stdout.splitlines(), [
+                    'gl_framebuffer_blit: scissored linear downscale PASS', '',
+                    'MAD TEMP[0].yyyy', 'opengpu: complete framebuffer blit grid=2x1',
+                ])
+                self.assertEqual(list(Path(tmp).iterdir()), [client])
 
     def test_triangle_requires_query_pixels_and_single_native_primitive(self):
         output = self.check_client('triangle', [

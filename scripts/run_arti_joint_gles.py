@@ -68,6 +68,22 @@ def check_traffic(log, offset):
             'missing ARTI bus traffic or failed AXI write during GLES case')
 
 
+def client_command(case):
+    # SSH may interleave packets from stderr (including shader dumps) and
+    # stdout in the middle of a result line. Send both over one channel in
+    # sequence, preserving diagnostics and the actual client exit status.
+    return f"""set -eu
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+rc=0
+env -i PATH=/usr/bin:/bin HOME=/root LD_LIBRARY_PATH=/root LIBGL_DRIVERS_PATH=/root \\
+  OPENGPU_TRACE_DRAWS=1 OPENGPU_FENCE_TIMEOUT_MS=1800000 {case.options} /root/{case.binary} {case.args} 2>"$err" || rc=$?
+printf '\\n'
+cat "$err"
+exit "$rc"
+"""
+
+
 def guest_test(proc, port, guest, cases, log):
     def ssh(script, timeout):
         require(proc.poll() is None, 'QEMU exited before guest command')
@@ -107,9 +123,7 @@ test -c /dev/dri/renderD128
     for case in cases:
         offset = log.stat().st_size
         start = time.monotonic()
-        result = ssh(f"""env -i PATH=/usr/bin:/bin HOME=/root LD_LIBRARY_PATH=/root LIBGL_DRIVERS_PATH=/root \\
-  OPENGPU_TRACE_DRAWS=1 OPENGPU_FENCE_TIMEOUT_MS=1800000 {case.options} /root/{case.binary} {case.args}
-""", 3900)
+        result = ssh(client_command(case), 3900)
         print(result.stdout, flush=True)
         result.check_returncode()
         check_result(result.stdout, case)
