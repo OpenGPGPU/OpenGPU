@@ -426,7 +426,7 @@ def verilator_qualification(build, rtl, *, require_advanced_blend=False, ordered
     return executable, inputs, advanced_blend, sample_transport
 
 
-def link_verilator_program(build, directory, identities, *, name, source, extra=()):
+def verilator_link_inputs(build):
     model = build / 'model'
     root_lines = [line.split('=', 1)[1].strip() for line in regular(model / f'{PREFIX}.mk').read_text().splitlines()
                   if line.startswith('VERILATOR_ROOT =')]
@@ -435,6 +435,12 @@ def link_verilator_program(build, directory, identities, *, name, source, extra=
     regular(include / 'verilated.h')
     objects = [regular(model / name) for name in (f'{PREFIX}__ALL.a', 'verilated.o', 'verilated_dpi.o',
                                                   'verilated_threads.o')]
+    return include, objects
+
+
+def link_verilator_program(build, directory, identities, *, name, source, extra=()):
+    model = build / 'model'
+    include, objects = verilator_link_inputs(build)
     compile_inputs = {path: digest(regular(path)) for path in (source, *objects)}
     binary = directory / name
     flags = ['-Wl,-ld_classic'] if sys.platform == 'darwin' else []
