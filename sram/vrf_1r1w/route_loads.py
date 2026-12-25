@@ -3,13 +3,14 @@ import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import hashlib
+import math
 from pathlib import Path
 
 import gdstk
 
 from check_tile import verify_core, verify_tile
 from layout import M2, M3, M4, M5, X, Y
-from vrf_array import BANKS, BITS, ROWS, array
+from vrf_array import BANKS, BITS, ROWS, array, array_view
 
 RC_SHA = 'ce6e29fe23b648839009c53035901066653d5850f9419ba85169c715b2cebd14'
 SECTIONS = 4
@@ -110,18 +111,80 @@ def shared_nets(label):
             yield f'{port}{bank}_sel'
 
 
+def column_buses(bit):
+    buses = {f'DIN[{bit}]': 'd0', f'DINB[{bit}]': 'd0b', f'din{bit}': 'din0'}
+    buses.update({f'SENSE{i}[{bit}]': f'sense{i}_0' for i in range(BANKS)})
+    return buses
+
+
 def global_loads(global_ff, bit, drivers):
     """Map one physical bit onto bit 0 in the SPICE transient view."""
     nets = {name for line in array(slice_view=True) if line.startswith('X')
             for name in line.split()[1:] if '=' not in name}
-    buses = {f'DIN[{bit}]': 'd0', f'DINB[{bit}]': 'd0b', f'din{bit}': 'din0'}
-    buses.update({f'SENSE{i}[{bit}]': f'sense{i}_0' for i in range(BANKS)})
+    buses = column_buses(bit)
     for label, ff in sorted(global_ff.items()):
         name = buses.get(label, label)
         if label.startswith(('DIN', 'SENSE', 'din')) and label not in buses:
             continue
         if name in nets and ff > 1e-6:
             yield f'Cbus_{name} {drivers.get(name, name)} vss {ff:.8g}f'
+
+
+def folded_buses():
+    """Map physical bus labels onto nodes of the 64-way parallel-device view."""
+    buses = {}
+    for line in array_view(1, copies=BITS):
+        # Only unreplicated control instances drive shared wires.
+        if not line.startswith('X') or ' copies=' in line:
+            continue
+        name, *pins, cell = [token for token in line.split() if '=' not in token]
+        for pin in pins:
+            if pin not in ('vss', 'vctrl') and '_wl' not in pin:
+                buses[pin] = pin
+        # ngspice expands these local nets inside the named gate instance.
+        if cell in ('and2', 'read_pulse', 'write_pulse'):
+            buses[name[1:] + '_yb'] = name.lower() + '.yb'
+        elif cell == 'phase_start':
+            for node in ('active', 'idle', 'request'):
+                buses['t1_' + node] = 'xt1.' + node
+    for bit in range(BITS):
+        buses.update(column_buses(bit))
+    return buses
+
+
+def folded_loads(routes, global_ff):
+    """Short the metal and sum its capacitance, with no estimated extra gate loads."""
+    buses = folded_buses()
+    bank_nets = {(line, bit) for line in BITLINES for bit in range(BITS)}
+    bank_nets.update({('eval',), ('we',)})
+    for port in 'rw':
+        bank_nets.add(('pulse', port))
+        bank_nets.update(('pre', port, code) for code in range(12))
+        bank_nets.update((port + 'wl', row) for row in range(ROWS))
+    if buses.keys() != global_ff.keys() or bank_nets != routes.keys():
+        raise ValueError('Unexpected uniform macro bus inventory')
+    if any(not math.isfinite(c) or c <= 0 for c in global_ff.values()) or any(
+            not math.isfinite(r.capacitance) or r.capacitance <= 0 for r in routes.values()):
+        raise ValueError('Invalid uniform metal capacitance')
+    caps = Counter()
+    for name, node in buses.items():
+        caps[node] += global_ff[name]
+    # All private bitlines coincide on the representative column. The
+    # remaining lines drive every column and occur once per physical bank.
+    for line in BITLINES:
+        for bank in range(BANKS):
+            caps[f'{line}{bank}_0'] = math.fsum(routes[line, bit].capacitance for bit in range(BITS))
+    for port in 'rw':
+        for bank in range(BANKS):
+            for row in range(ROWS):
+                caps[f'{port}{bank}_wl{row}'] = routes[port + 'wl', row].capacitance
+    for label, route in routes.items():
+        for node in shared_nets(label):
+            caps[node] += route.capacitance
+    total = math.fsum(global_ff.values()) + BANKS * math.fsum(r.capacitance for r in routes.values())
+    if not math.isclose(math.fsum(caps.values()), total, rel_tol=1e-12):
+        raise ValueError('Uniform metal capacitance differs from physical sum')
+    return dict(caps)
 
 
 def ladder(name, route, load=0, probe=0):
@@ -208,6 +271,8 @@ def check_views(bank_gds, macro_gds, rc):
     full, extra = read_routes(macro_gds, rc, macro=True)
     if bank != full or len(full) != 348:
         raise ValueError('Bank and macro route inventories differ')
+    caps = folded_loads(full, extra)
+    print(f'{len(caps)} folded metal loads, {sum(caps.values()):.3f} fF')
     for bit in range(BITS):
         plain = list(column_with_rc(bank, bit))
         loaded = list(column_with_rc(full, bit, extra))

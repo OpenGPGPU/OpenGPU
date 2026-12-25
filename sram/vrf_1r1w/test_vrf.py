@@ -159,6 +159,28 @@ class UniformColumns(unittest.TestCase):
             self.assertIn('.tran 2p 3180p' if pair else '.tran 2p 14180p', lines)
             self.assertEqual(sum(line.startswith('.measure ') for line in lines), 589 if pair else 863)
 
+    def test_uniform_metal_changes_only_capacitors_inside_the_macro(self):
+        loads = {'xfire.yb': 0.143, 'r0_wl0': 4.5, 'd0': 96}
+        lines = list(transient('* test', 'TT', metal=loads))
+        end = lines.index('.ends vrf256x64')
+        self.assertEqual(lines[end - 3:end], [
+            'Cmetal0 d0 vss 96f', 'Cmetal1 r0_wl0 vss 4.5f', 'Cmetal2 xfire.yb vss 0.143f'])
+        self.assertEqual(lines[:end - 3] + lines[end:], list(transient('* test', 'TT')))
+        with self.assertRaisesRegex(ValueError, '64 columns'):
+            list(transient('* test', 'TT', pair=True, metal=loads))
+
+    def test_short_uniform_check_keeps_the_original_loads_and_accesses(self):
+        opts = dict(metal={'clk': 58, 'd0': 307}, step_ps=.5, slew_ps=6)
+        lines = list(transient('* test', 'FF', wordline_cycles=2, **opts))
+        full = list(transient('* test', 'FF', **opts))
+        self.assertIn('Vclk clk 0 PULSE(0 0.77 203p 6p 6p 494p 1n)', lines)
+        self.assertEqual(lines[:lines.index('.tran 0.5p 2100p')], full[:full.index('.tran 0.5p 14180p')])
+        keys = {line.split()[2] for line in lines if line.startswith('.measure ')}
+        self.assertEqual(keys, {f'm{i}{edge}' for i in ('0_w', '1_w', '1_r') for edge in ('up', 'dn')})
+        for invalid in [dict(step_ps=0), dict(step_ps=float('inf')), dict(slew_ps=61), dict(wordline_cycles=15)]:
+            with self.assertRaises(ValueError):
+                list(transient('* test', 'FF', **invalid))
+
     def test_two_column_comparison_keeps_timing_violations_visible(self):
         values = {name: 0.7 * state if state is not None else 1e-9
                   for name, _, state in measures(.7, operations=OPS[:3])}

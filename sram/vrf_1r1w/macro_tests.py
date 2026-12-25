@@ -8,6 +8,47 @@ from control_layout import controller
 from extract_layout import overlap
 from layout import BOUNDARY, FIN, LVT, M2, M4, M5, SLVT, V2, V4, box, rect
 from macro_lef import abstract, edges
+from route_loads import Route, folded_buses, folded_loads
+
+
+class UniformMetalTests(unittest.TestCase):
+    def setUp(self):
+        self.buses = dict.fromkeys(folded_buses(), 1.0)
+        self.routes = {(line, bit): Route(bit + 1, 0, 0, 1)
+                       for line in ('rbl', 'wbl', 'wblb', 'rwl', 'wwl') for bit in range(64)}
+        for port, select in (('r', 'eval'), ('w', 'we')):
+            self.routes[select,] = Route(2, 0, 0, 1)
+            self.routes['pulse', port] = Route(3, 0, 0, 1)
+            for code in range(12):
+                self.routes['pre', port, code] = Route(code + 1, 0, 0, 1)
+
+    def test_one_load_per_net_with_private_wires_summed_across_bits(self):
+        self.assertEqual(len(self.buses), 730)
+        self.buses.update({'DIN[63]': 2, 'SENSE1[17]': 7, 'fire_yb': 3, 't1_active': 9})
+        caps = folded_loads(self.routes, self.buses)
+        self.assertEqual(len(caps), 813)
+        self.assertEqual(sum(caps.values()), sum(self.buses.values()) +
+                         4 * sum(r.capacitance for r in self.routes.values()))
+        for name, value in {'clk': 1, 'd0': 65, 'd0b': 64, 'din0': 64, 'sense1_0': 70, 'sense0_0': 64,
+                            'xfire.yb': 3, 'xt1.active': 9, 'xr0_pulse.yb': 1, 'xw2_sel.yb': 1,
+                            'rbl2_0': 2080, 'wblb3_0': 2080, 'r0_wl63': 64, 'w2_wl0': 1,
+                            'r1_sel': 3, 'w2_pulse': 4, 'rp2_3': 49}.items():
+            self.assertEqual(caps[name], value, name)
+
+    def test_unmapped_missing_and_nonphysical_loads(self):
+        for bad in (self.buses | {'other': 1}, self.buses | {'DIN[3]': -0.1},
+                    self.buses | {'clk': float('nan')}, {k: v for k, v in self.buses.items() if k != 'clkb'}):
+            with self.assertRaises(ValueError):
+                folded_loads(self.routes, bad)
+        self.routes['rbl', 1] = Route(0, 0, 0, 1)
+        with self.assertRaises(ValueError):
+            folded_loads(self.routes, self.buses)
+        self.routes.pop(('rbl', 1))
+        with self.assertRaises(ValueError):
+            folded_loads(self.routes, self.buses)
+        self.routes['pre', 'r', 12] = Route(1, 0, 0, 1)
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            folded_loads(self.routes, self.buses)
 
 
 class MacroTests(unittest.TestCase):
