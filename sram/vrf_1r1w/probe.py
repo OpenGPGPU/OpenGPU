@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from vrf_array import (array, bank_pulse, BANKS, BITS, CAPTURE_GATE, CAPTURE_INVERTER, cells,
+from vrf_array import (array, array_view, bank_pulse, BANKS, BITS, CAPTURE_GATE, CAPTURE_INVERTER, cells,
                        CLOCK_DRIVER, data_register, phases, ports, predecode, ROWS)
 
 CORNERS = {
@@ -265,9 +265,10 @@ def latch_levels(path, state):
     yield f'v(xdut.{path}.qb)', 1 - state
 
 
-def ff_levels(path, state):
-    yield f'v(xdut.{path}.m)', state
-    yield from latch_levels(path + '.xm', state)
+def ff_levels(path, state, *, incoming=None):
+    master = state if incoming is None else incoming
+    yield f'v(xdut.{path}.m)', master
+    yield from latch_levels(path + '.xm', master)
     yield from latch_levels(path + '.xs', state)
 
 
@@ -297,13 +298,16 @@ def decoder_guesses(width):
                 yield f'v(xdut.xcol{bank}_{bit}.x{gate}.mid)', 0
 
 
-def idle_guesses(data):
-    yield from macro_levels(data, storage=False)
-    yield from latch_levels('xt1.xarm', 0)
+def idle_guesses(data, *, width=BITS, first_write=False):
+    # Before the first rising edge the master latches can already see
+    # the initial write request and all-ones data. The slaves still hold.
+    write = int(first_write)
+    yield from macro_levels(data, storage=False, width=width)
+    yield from latch_levels('xt1.xarm', write)
     for port in 'rw':
         for bit in range(8):
             yield f'v(xdut.{port}a{bit}b)', 1
-        yield from ff_levels(f'x{port}en', 0)
+        yield from ff_levels(f'x{port}en', 0, incoming=write if port == 'w' else 0)
         for pair in range(4):
             for index in range(4):
                 prefix = f'xdut.{port}p{pair}_{index}'
@@ -312,16 +316,14 @@ def idle_guesses(data):
                     yield f'v({prefix}a)', int(index == 0)
                     yield f'v({prefix}b)', int(index != 0)
                 yield from ff_levels(f'x{port}p{pair}_{index}ff', int(index != 0))
-    for bit in range(BITS):
-        yield from ff_levels(f'xdata{bit}', 0)
+    for bit in range(width):
+        yield from ff_levels(f'xdata{bit}', 0, incoming=write)
         for line in ('s0', 's1', 's2', 'yb'):
             yield f'v(xdut.xout{bit}.{line})', 1
         yield f'v(xdut.xout{bit}.y)', 0
         yield from latch_levels(f'xout{bit}.xhold', data)
-    # With both requests disabled the NOR stack starts high and the
-    # transparent arm latch drives the pulse generator inactive.
     for node in ('mid', 'idle', 'request', 'active'):
-        yield f'v(xdut.xt1.{node})', int(node in ('mid', 'idle'))
+        yield f'v(xdut.xt1.{node})', 1 - write if node in ('mid', 'idle') else write
 
 
 def storage_nodes(bank, bit):
@@ -330,7 +332,7 @@ def storage_nodes(bank, bit):
         yield f'xdut.q{pos}', f'xdut.qb{pos}'
 
 
-def macro_levels(data, *, storage=True):
+def macro_levels(data, *, storage=True, width=BITS):
     # CLK, DIN, addresses and requests are held low after an idle cycle.
     yield 'v(xdut.clkb)', 1
     yield from idle_levels('dut', None, 'phases')
@@ -348,7 +350,7 @@ def macro_levels(data, *, storage=True):
             yield f'v(xdut.{port}{bank}_sel)', 0
             for row in range(ROWS):
                 yield f'v(xdut.{port}{bank}_wl{row})', 0
-    for bit in range(BITS):
+    for bit in range(width):
         yield f'v(xdut.d{bit})', 0
         yield f'v(xdut.d{bit}b)', 1
         yield f'v(dout{bit})', data
@@ -362,41 +364,44 @@ def macro_levels(data, *, storage=True):
                     yield f'v({qb})', 1 - data
 
 
-def storage_startup(data):
+def storage_startup(data, width, copies):
     # One temporary DC guess initializes both sides of every latch. After
     # ngspice releases it, only Rinit drives seed. At zero volts the two
     # behavioral currents vanish regardless of storage or supply voltage.
-    cells = (pair for bit in range(BITS) for bank in range(BANKS)
+    cells = (pair for bit in range(width) for bank in range(BANKS)
              for pair in storage_nodes(bank, bit))
+    conductance = copies * 0.001
     for index, (q, qb) in enumerate(cells, start=1):
         high, low = (q, qb) if data else (qb, q)
-        yield f'Binit{index} {high} vcore I=V(seed)*V({high},vcore)*0.001'
-        yield f'BinitL{index} {low} 0 I=V(seed)*V({low})*0.001'
+        yield f'Binit{index} {high} vcore I=V(seed)*V({high},vcore)*{conductance:g}'
+        yield f'BinitL{index} {low} 0 I=V(seed)*V({low})*{conductance:g}'
     yield 'Rinit seed 0 1k'
     yield '.nodeset v(seed)=1'
 
 
-def macro_idle_deck(model_text, corner, data):
+def macro_idle_deck(model_text, corner, data, *, uniform=False):
     vdd, temp, _ = CORNERS[corner]
-    yield f'VRF full macro DC hold {corner} Q={data}'
+    width, copies = (1, BITS) if uniform else (BITS, 1)
+    label = 'uniform columns' if uniform else 'full macro'
+    yield f'VRF {label} DC hold {corner} Q={data}'
     yield model_text
     yield '.options abstol=1e-18 reltol=1e-6 gmin=1e-15 num_threads=1'
     yield '.options klu'
     yield f'.temp {temp}'
-    yield from array()
+    yield from array_view(width, copies=copies)
     yield f'Vcore vcore 0 {vdd}'
     yield f'Vctrl vctrl 0 {vdd}'
     pins = [pin if pin.startswith('dout') or pin in ('vcore', 'vctrl') else '0'
-            for pin in ports(BITS)]
+            for pin in ports(width)]
     yield 'Xdut ' + ' '.join(pins) + ' vrf256x64'
     # Internal latch, decoder and output stack guesses help the initial
     # solve. Test the settled DC voltages again after ngspice releases them.
-    levels = list(idle_guesses(data))
-    if corner != 'TT':
-        levels.extend(decoder_guesses(BITS))
+    levels = list(idle_guesses(data, width=width))
+    if uniform or corner != 'TT':
+        levels.extend(decoder_guesses(width))
     for i in range(0, len(levels), 6):
         yield '.nodeset ' + ' '.join(f'{name}={vdd * state:g}' for name, state in levels[i:i + 6])
-    yield from storage_startup(data)
+    yield from storage_startup(data, width, copies)
     yield '.control'
     yield 'pre_osdi ./bsimcmg.osdi'
     yield 'set numdgt=9'
@@ -405,7 +410,7 @@ def macro_idle_deck(model_text, corner, data):
     yield 'op'
     yield 'print v(seed)'
     yield 'print i(vcore) i(vctrl)'
-    levels = list(macro_levels(data))
+    levels = list(macro_levels(data, width=width))
     for i in range(0, len(levels), 96):
         yield 'print ' + ' '.join(name for name, _ in levels[i:i + 96])
     yield 'quit'
@@ -413,19 +418,20 @@ def macro_idle_deck(model_text, corner, data):
     yield '.end'
 
 
-def macro_idle_power(log, corner, data):
+def macro_idle_power(log, corner, data, *, uniform=False):
     values = read_dc(log)
     if values.pop('v(seed)', None) != 0:
         raise ValueError('Missing or unreleased storage initialization')
     vdd = CORNERS[corner][0]
-    for name, state in macro_levels(data):
+    for name, state in macro_levels(data, width=1 if uniform else BITS):
         if name not in values or abs(values.pop(name) / vdd - state) > .2:
             raise ValueError(f'Wrong or missing idle level for {name}')
     core = -values.pop('i(vcore)', 0) * vdd * 1e6
     ctrl = -values.pop('i(vctrl)', 0) * vdd * 1e6
     if values or min(core, ctrl) <= 0 or not math.isfinite(core + ctrl):
         raise ValueError('Invalid macro DC supply measurements')
-    return (f'{corner} full macro Q={data} idle power (uW) core {core:.6f}, '
+    label = 'uniform columns' if uniform else 'full macro'
+    return (f'{corner} {label} Q={data} idle power (uW) core {core:.6f}, '
             f'controls {ctrl:.6f}, total {core + ctrl:.6f}')
 
 
@@ -613,7 +619,7 @@ def address_deck(model_text, corner, *, window=None, step_ps=2, loads=(), slew_p
     yield '.end'
 
 
-def stimulus(vdd, slew_ps=12):
+def stimulus(vdd, slew_ps=12, *, operations=OPS):
     # The data ramps stay at 12 ps. CLK crosses half supply at 206 ps, 1206 ps etc.
     yield f'Vclk clk 0 {clock_pulse(vdd, 200, slew_ps)}'
 
@@ -626,10 +632,10 @@ def stimulus(vdd, slew_ps=12):
         return f'V{name} {name} 0 PWL({" ".join(values)})'
 
     for idx, port in enumerate('rw'):
-        yield wave(f'{port}e', [int(op[idx] is not None) for op in OPS])
+        yield wave(f'{port}e', [int(op[idx] is not None) for op in operations])
         for bit in range(8):
-            yield wave(f'{port}a{bit}', [((op[idx] or 0) >> bit) & 1 for op in OPS])
-    yield wave('din0', [data for _, _, data in OPS])
+            yield wave(f'{port}a{bit}', [((op[idx] or 0) >> bit) & 1 for op in operations])
+    yield wave('din0', [data for _, _, data in operations])
 
 
 def loads(bitline_ff):
@@ -645,8 +651,8 @@ def loads(bitline_ff):
         yield f'Cwsel{bank} w{bank}_sel vss 72f'
 
 
-def suffix(address):
-    return f'{address // ROWS}_0_{address % ROWS}'
+def suffix(address, bit=0):
+    return f'{address // ROWS}_{bit}_{address % ROWS}'
 
 
 def inventory_deck(model_text):
@@ -678,11 +684,11 @@ def inventory(log):
     return f'{len(names)} transistors including {cells} in the bitcells'
 
 
-def measures(vdd):
+def measures(vdd, *, operations=OPS):
     """Return ngspice statements and their expected voltage levels in VDD units."""
     memory = INITIAL.copy()
     output = 0
-    for t, (ra, wa, data) in enumerate(OPS):
+    for t, (ra, wa, data) in enumerate(operations):
         start = 200 + 1000 * t
         held = output
         if ra is not None:
@@ -729,7 +735,7 @@ def measures(vdd):
         for rail in ['core', 'ctrl']:
             yield f'm{t}_{rail}', f'integ i(V{rail}) from={start - 50}p to={start + 950}p', None
     # Check both storage nodes of every unselected neighbor for disturb.
-    written = {addr for _, addr, _ in OPS}
+    written = {addr for _, addr, _ in operations}
     for addr, initial in enumerate(INITIAL):
         if addr not in written:
             for node, value in [('q', initial), ('qb', 1 - initial)]:
@@ -746,6 +752,18 @@ def wordline_measures(vdd, cycles):
     if {q[0] for q in queries} != names:
         raise ValueError('Missing wordline query')
     return queries
+
+
+def initial_state(vdd, width=1):
+    for bit in range(1, width):
+        yield f'.ic v(dout{bit})=0 v(xdut.d{bit})=0'
+    yield '.ic v(dout0)=0 v(xdut.req)=0 v(xdut.weq)=0 v(xdut.d0)=0'
+    yield '.ic ' + ' '.join(f'v(xdut.{p}p{i}_{j}q)={int(j != 0) * vdd}'
+                           for p in 'rw' for i in range(4) for j in range(4))
+    for address, state in enumerate(INITIAL):
+        for bit in range(width):
+            s = suffix(address, bit)
+            yield f'.ic v(xdut.q{s})={state * vdd} v(xdut.qb{s})={(1 - state) * vdd}'
 
 
 def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False,
@@ -769,12 +787,7 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
         yield line
     yield 'Xdut ' + ' '.join(ports(1)[:-1] + ['0']) + ' vrf256x64'
     yield 'Cout dout0 0 2f'
-    yield '.ic v(dout0)=0 v(xdut.req)=0 v(xdut.weq)=0 v(xdut.d0)=0'
-    yield '.ic ' + ' '.join(f'v(xdut.{p}p{i}_{j}q)={int(j != 0) * vdd}'
-                         for p in 'rw' for i in range(4) for j in range(4))
-    for address, bit in enumerate(INITIAL):
-        s = suffix(address)
-        yield f'.ic v(xdut.q{s})={bit * vdd} v(xdut.qb{s})={(1 - bit) * vdd}'
+    yield from initial_state(vdd)
     if guess_clkb:
         # CLK starts at zero. Release the DC hint before the transient.
         yield f'.nodeset v(xdut.clkb)={vdd}'
@@ -853,7 +866,7 @@ def check_wordlines(log, corner, cycles):
     return f'{corner} wordline edges only, ' + ', '.join(results)
 
 
-def check(log, corner):
+def check(log, corner, *, uniform=False):
     vdd = CORNERS[corner][0]
     queries = list(measures(vdd))
     values = read_measurements(log, vdd, queries)
@@ -908,9 +921,17 @@ def check(log, corner):
              f"Discharged RBL max {max(millivolts('rbl', 0)):.1f} mV, "
              f"high sense min {min(millivolts('sense')):.1f} mV, "
              f"capture min {min(millivolts('cap')):.1f} mV, precharged RBL min {min(millivolts('pre')):.1f} mV",
-             'read write data     column fJ  controls fJ']
+             'read write data     ' + ('64 bits fJ' if uniform else 'column fJ') + '  controls fJ']
     for i, (ra, wa, data) in enumerate(OPS):
         lines.append(f'{str(ra):>4} {str(wa):>5} {data:4d} {energy(i, "core"):13.3f} {energy(i, "ctrl"):12.3f}')
+    if uniform:
+        # Sum rails within each cycle. Their individual peaks need not coincide.
+        totals = [energy(i, 'core') + energy(i, 'ctrl') for i in range(len(OPS))]
+        if not all(math.isfinite(total) and total > 0 for total in totals):
+            raise ValueError('Invalid combined rail energy')
+        peak = max(totals[i] for i, (r, w, _) in enumerate(OPS) if r is not None and w is not None)
+        lines.append(f'Uniform data, combined rails in fJ, concurrent peak {peak:.3f}, '
+                     f'mean {sum(totals) / len(OPS):.3f}, second idle {totals[11]:.3f}')
     return '\n'.join(lines)
 
 
@@ -958,13 +979,17 @@ def input_sweep(sample):
     return bounds
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def simulation_options(parser):
     parser.add_argument('--models', type=Path, required=True, help='directory of 7nm_*_160803.pm files')
     parser.add_argument('--osdi', type=Path, required=True, help='directory containing bsimcmg.osdi')
     parser.add_argument('--ngspice', default='ngspice', help='ngspice binary on PATH or absolute path')
     parser.add_argument('--timeout', type=int, default=3600, help='seconds per ngspice invocation (default 3600)')
     parser.add_argument('--corner', choices=CORNERS, required=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    simulation_options(parser)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
