@@ -61,6 +61,18 @@ The model represents one column with estimated loads for the others.
 It excludes the energy to drive CLK. These experiments cannot establish
 workload power savings over the paired 1RW banks.
 
+The [full transistor schematic](../sram/vrf_1r1w/README.md#full-width-standby-power)
+at TT, 0.7 V and 25 °C draws 1.041–1.065 µW with CLK low and uniform
+stored data, or 66.6–68.2 µW across 64 macros.
+Single-macro power reaches 6.187–6.409 µW at SS
+(0.63 V, 100 °C) and 1.593–1.618 µW at FF (0.77 V, 0 °C).
+
+With [identical switching columns](../sram/vrf_1r1w/README.md#switching-with-uniform-data)
+and ideal wires, the TT model draws 0.702 pJ in the busiest concurrent
+read/write cycle and averages 0.388 pJ over the 14-cycle sequence.
+The SS run also passes. At FF all 19 pulses start and end early in this
+model. The experiment excludes interconnect and external pin drivers.
+
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports
 4.291 mW deselected, 4.291 mW reading and 0.320 mW writing. At 500 MHz

@@ -413,9 +413,84 @@ stayed at 66.248 fJ. The energy excludes the cost of driving CLK.
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
-drop. Full-width switching, extracted timing and energy, independent
-slew and load sweeps, variation, retention, macro leakage and workload power remain
+drop. Arbitrary data, extracted timing and energy, independent
+slew and load sweeps, variation, retention and workload power remain
 unqualified. The 1 ns stimulus does not establish a clock rating.
+
+### Full-width standby power
+
+The 142,432-transistor schematic holds CLK, both enables, DIN and both
+addresses low. All 16,384 cells and the output latches hold the indicated
+value. A temporary voltage guess enables behavioral currents between
+each storage node and its intended rail during initialization. When
+ngspice releases the guess, a resistor returns the control node to zero.
+At SS and FF, extra guesses initialize the internal nodes of the
+decoder and pulse logic, including the series devices in disabled wordline
+gates. These guesses are also released before the measurements.
+The checker requires exactly zero control voltage, so all initialization
+currents vanish at the measured operating point.
+
+The probe checks 34,639 voltages against the 20% rail tolerance, including
+both nodes of every bitcell, all wordlines, bitlines, sense outputs and
+data outputs. Missing measurements, warnings or invalid supply currents
+fail the run. Power is in µW. The last column multiplies the two measured
+totals by the proposed 64 instances. It covers only the two uniform data
+patterns.
+
+| Corner | V | °C | Core Q=0 | Control Q=0 | Total Q=0 | Core Q=1 | Control Q=1 | Total Q=1 | 64 macros |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TT | 0.70 | 25 | 0.8528 | 0.1883 | 1.0411 | 0.8771 | 0.1883 | 1.0654 | 66.63–68.19 |
+| SS | 0.63 | 100 | 3.1163 | 3.0710 | 6.1874 | 3.3375 | 3.0710 | 6.4086 | 395.99–410.15 |
+| FF | 0.77 | 0 | 1.4726 | 0.1207 | 1.5933 | 1.4970 | 0.1207 | 1.6177 | 101.97–103.53 |
+
+The DC test excludes clock activity, external pin drivers, local variation
+and supply drop. The incumbent 1RW Liberty files declare zero leakage.
+A comparison needs equivalent transistor models and bias conditions.
+
+### Switching with uniform data
+
+With ideal wiring, identical columns see identical inputs, addresses
+and stored values at every row. `uniform.py` represents the 64 columns
+by one column with an ngspice device multiplier of 64. It scales the
+bitcells, bitline circuits, data flops, complement drivers, output
+latches and 2 fF output loads. The clock, row decode, pulse and capture
+drivers appear once. Their loads come from the actual transistor gates.
+This model omits the lumped loads for the 63 absent columns, wire RC,
+numerical shunts and external pin drivers. It assumes identical devices.
+
+For a direct check the first three operations drive two columns, once
+explicitly and once with multiplier two. The comparison includes 557
+voltages, 26 crossings and six integrated rail currents on the shared
+circuit and representative column. At each of TT, SS and FF, all
+589 readings matched at ngspice print precision.
+The two-column load is too small for macro timing qualification.
+At TT both versions expose the same read pulses at 188.05–650.31 ps and
+187.71–649.71 ps, outside the macro window. Five pulses were early
+at FF and none were outside the window at SS. Across the six static
+cases the largest difference between the estimated and fully expanded
+total power was 1 pW at the reported precision.
+
+The transient uses 12 ps clock ramps, a 2 ps maximum step and the
+same 14 operations as the loaded column. Energy in fJ sums both rails
+within each 1 ns interval. The peak covers simultaneous reads and
+writes. The mean includes all 14 cycles. The second idle cycle keeps
+CLK running. Only runs passing all 863 checks contribute energy results.
+
+| Corner | Wordline rise (ps) | Wordline fall (ps) | Peak (fJ) | Mean (fJ) | Second idle (fJ) |
+|---|---:|---:|---:|---:|---:|
+| TT | 193.29–198.43 | 654.37–661.08 | 702.395 | 387.804 | 15.111 |
+| SS | 261.87–269.70 | 710.50–718.23 | 521.654 | 288.026 | 16.812 |
+| FF | 156.52–160.90 | 624.42–631.29 | — | — | — |
+
+At FF all 19 active wordline pulses asserted before 190 ps and
+released before 650 ps. The checker rejects this run. The loaded
+single-column model passes at the same corner and clock slew. The two
+models differ in both interconnect and the loads on shared drivers.
+The disagreement calls for extracted timing over a range of loads.
+
+This experiment measures an idealized data pattern. It cannot establish
+post-layout energy, a workload average, a clock rating or power savings
+over the paired 1RW implementation.
 
 ### Idle power of the changed circuits
 
@@ -602,6 +677,9 @@ probe=(python3 -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs")
 "${probe[@]}" --corner TT --inventory
 for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --standby
+  for bit in 0 1; do
+    "${probe[@]}" --corner "$corner" --macro-standby "$bit" --timeout 7000
+  done
   "${probe[@]}" --corner "$corner" --idle-power phases
   "${probe[@]}" --corner "$corner" --idle-power column
   "${probe[@]}" --corner "$corner" --idle-power dinb
@@ -612,6 +690,24 @@ for corner in TT SS FF; do
     "${probe[@]}" --corner "$corner" --clock-power --step-ps 0.25 --clock-slew-ps "$slew"
   done
 done
+
+uniform=(python3 -B "$M/uniform.py" --models "$R" --osdi "$R/osdilibs" --timeout 7000)
+for corner in TT SS FF; do
+  for bit in 0 1; do
+    "${uniform[@]}" --corner "$corner" --standby "$bit"
+  done
+  "${uniform[@]}" --corner "$corner" --compare-pair
+done
+for corner in TT SS; do
+  "${uniform[@]}" --corner "$corner"
+done
+```
+
+To reproduce the early wordlines with ideal wires, run the following
+check separately. It exits with a timing error for all 19 active pulses.
+
+```bash
+"${uniform[@]}" --corner FF
 ```
 
 The interconnect tests also use the gdstk environment and the verified
