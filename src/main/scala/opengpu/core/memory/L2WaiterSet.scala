@@ -16,7 +16,6 @@ private[memory] class L2WaiterBlock(size: Int) extends Module {
     val insertMask = Input(UInt(size.W))
     val remove = Input(Bool())
     val removeMask = Input(UInt(size.W))
-    val replace = Input(Bool())
     val contains = Output(Bool())
     val present = Output(Bool())
     val first = Output(UInt(indexWidth.W))
@@ -26,9 +25,9 @@ private[memory] class L2WaiterBlock(size: Int) extends Module {
   private val bits = RegInit(0.U(size.W))
   private val added = Mux(io.insert, io.insertMask, 0.U)
   private val removed = Mux(io.remove, io.removeMask, 0.U)
-  private val retained = Mux(io.replace, 0.U, bits)
-  private val next = (retained | added) & ~removed
-  when(io.insert || io.remove || io.replace) {
+  // A retiring waiter clears its bit after any concurrent merge.
+  private val next = (bits | added) & ~removed
+  when(io.insert || io.remove) {
     bits := next
   }
   io.contains := (bits & io.lookup).orR
@@ -46,7 +45,6 @@ private[memory] class L2WaiterSet(capacity: Int) extends Module {
   @public val io = IO(new Bundle {
     val lookup = Input(UInt(idWidth.W))
     val allocate = Input(Bool())
-    val merge = Input(Bool())
     val allocationId = Input(UInt(idWidth.W))
     val retire = Input(Bool())
     val retirementId = Input(UInt(idWidth.W))
@@ -55,14 +53,13 @@ private[memory] class L2WaiterSet(capacity: Int) extends Module {
     val nextPresent = Output(Bool())
   })
 
-  // On a simultaneous retirement only a committed merge contributes a new bit. Clear the retiring ID last.
-  private val insert = io.allocate && (io.merge || !io.retire)
-  private val replace = io.allocate && !io.merge && !io.retire
   private val blockBits = 8
   private val blockSize = 1 << blockBits
-  // Share one low-ID decode across the ranges. Otherwise the retiring ID drives a decoder inside every block.
+  // Decode two more low bits than the block index needs. Each mask bit then drives at most 33 product blocks.
+  private val decodeBits = blockBits + 2
+  private val decodeSize = 1 << decodeBits
   private def mask(id: UInt): UInt =
-    UIntToOH(id(math.min(idWidth, blockBits) - 1, 0), math.min(capacity, blockSize))
+    UIntToOH(id(math.min(idWidth, decodeBits) - 1, 0), math.min(capacity, decodeSize))
   private val lookupMask = mask(io.lookup)
   private val insertMask = mask(io.allocationId)
   private val removeMask = mask(io.retirementId)
@@ -71,19 +68,19 @@ private[memory] class L2WaiterSet(capacity: Int) extends Module {
   private val occupied = Wire(Vec(ranges.size, Bool()))
   private val candidates = ranges.map { base =>
     val index = base / blockSize
+    val offset = base % decodeSize
     val size = math.min(capacity - base, blockSize)
     val block = Instantiate(new L2WaiterBlock(size)).io
     def selected(id: UInt): Bool = {
       val matches = if (idWidth <= blockBits) true.B else id(idWidth - 1, blockBits) === index.U
       if (size == blockSize) matches else matches && id < capacity.U
     }
-    block.lookup := lookupMask(size - 1, 0)
-    block.insert := insert && selected(io.allocationId)
-    block.insertMask := insertMask(size - 1, 0)
+    block.lookup := lookupMask(offset + size - 1, offset)
+    block.insert := io.allocate && selected(io.allocationId)
+    block.insertMask := insertMask(offset + size - 1, offset)
     block.remove := io.retire && selected(io.retirementId)
-    block.removeMask := removeMask(size - 1, 0)
-    block.replace := replace
-    hits(index) := selected(io.lookup) && block.contains
+    block.removeMask := removeMask(offset + size - 1, offset)
+    hits(index) := block.contains
     occupied(index) := block.nextPresent
     (block.present, base.U(idWidth.W) | block.first)
   }
@@ -98,7 +95,17 @@ private[memory] class L2WaiterSet(capacity: Int) extends Module {
       (lowValid || highValid, Mux(lowValid, lowId, highId))
     }
   }
-  io.contains := hits.asUInt.orR
+  // The lookup mask already selects an exact bit across four adjacent blocks, including the short final range.
+  // Only the upper ID bits need comparison after combining those hits.
+  private val matched = hits.toSeq
+    .grouped(decodeSize / blockSize)
+    .zipWithIndex
+    .map { case (group, index) =>
+      val selected = if (idWidth <= decodeBits) true.B else io.lookup(idWidth - 1, decodeBits) === index.U
+      selected && VecInit(group).asUInt.orR
+    }
+    .toSeq
+  io.contains := VecInit(matched).asUInt.orR
   io.first := first(candidates)._2
   io.nextPresent := occupied.asUInt.orR
 }
