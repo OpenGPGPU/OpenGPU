@@ -27,7 +27,9 @@ private[graphics] class ClipQuadEdge(g: GraphicsConfig) extends RawModule {
   private val uy = io.from.y -& io.origin.y
   private val vx = io.to.x -& io.origin.x
   private val vy = io.to.y -& io.origin.y
-  private val base = (ux * vy) -& (vx * uy)
+  // Bias the determinant once for strict positive or inclusive negative tests. Each sample then only needs a sign.
+  private val bias = (io.front =/= topLeft).asUInt.zext
+  private val base = (ux * vy) -& (vx * uy) -& bias
 
   private def offsets(coefficient: SInt): Seq[SInt] = {
     val step = coefficient << (g.subPixelBits - 1)
@@ -40,7 +42,7 @@ private[graphics] class ClipQuadEdge(g: GraphicsConfig) extends RawModule {
     val column = base +& x
     ys.map { y =>
       val value = column +& y
-      Mux(io.front, value > 0.S, value < 0.S) || (value === 0.S && topLeft)
+      io.front =/= value(value.getWidth - 1)
     }
   }
   private val samples = for (lane <- 0 until 4; sample <- 0 until g.maxSampleCount) yield {
