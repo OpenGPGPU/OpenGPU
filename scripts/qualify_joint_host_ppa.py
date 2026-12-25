@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 """Map the full two-CU GSS7/GJP6 resource-bounds host and check linked setup."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
-import tempfile
 
 from compute_owner_protocol import strict_json
 from joint_emitted_components import ports as emitted_ports
-from prepare_joint_geometry_verilator import SRAM, sram_models
+from prepare_joint_geometry_rtl import SRAM, emit_joint_rtl, git, sram_models
 from qualify_native_joint_geometry_live import (
     SAMPLE_JOINT_RESOURCE_PROFILE, TOP, VERILATOR_LOCK, verilator_qualification,
 )
 from qualify_native_owner_ppa import ROOT, retire_gate, tool_inputs
+from qualify_native_product_compiled import tree_hashes
 import qualify_ppa as ppa
 from report_ppa_sram_inventory import inventory
-from verify_yosys_checkpoint import check_inputs, sha, verify_image, verify_macro_collateral, verify_sources
+from verify_yosys_checkpoint import clean_checkout, sha, verify_image
 
 
 # The installed Yosys includes the two physical-flow fixes from the source
@@ -48,21 +50,53 @@ def host_inputs(dut):
         build, rtl, require_advanced_blend=True, ordered_dither=True, fragment_buffers=True,
         resource_bounds=True)
     generation = strict_json(build / 'generation.json')
-    require((rtl / MODELS).read_bytes() == sram_models(ROOT / SRAM, generation['head']),
+    return physical_inputs(rtl, generation['head'], generation['rtl_sha256'], files)
+
+
+def physical_inputs(rtl, revision, hashes, files):
+    require((rtl / MODELS).read_bytes() == sram_models(ROOT / SRAM, revision),
             'Unexpected behavioral SRAM models')
     names = [line.strip() for line in (rtl / 'filelist.f').read_text().splitlines()
              if line.strip() and not line.strip().startswith('verification/')]
-    emitted = {name: digest for name, digest in generation['rtl_sha256'].items()
+    emitted = {name: digest for name, digest in hashes.items()
                if name.endswith('.sv') and not name.startswith('verification/')}
     require(len(names) == len(emitted) and set(names) == emitted.keys() and MODELS in names and
             all(Path(name).name == name for name in names), 'Incomplete physical RTL inventory')
     tools = tool_inputs(ROOT)
-    for name in ('qualify_joint_host_ppa.py', 'joint_emitted_components.py', 'prepare_joint_geometry_verilator.py',
+    for name in ('qualify_joint_host_ppa.py', 'joint_emitted_components.py', 'prepare_joint_geometry_rtl.py',
+                 'prepare_joint_geometry_verilator.py', 'run_owner_bounded.py',
                  'qualify_native_joint_geometry_live.py', 'verify_yosys_checkpoint.py'):
         path = ROOT / 'scripts' / name
         tools[str(path)] = sha(path)
     return dict(files=files, tools=tools, emitted=emitted, ports=delay_ports(rtl / (TOP + '.sv')),
                 rtl_files=[str(rtl / name) for name in names if name != MODELS])
+
+
+def emit_for_mapping(dut, firtool):
+    """Generate the resource host here. Never accept saved RTL as a source build."""
+    require(dut.is_relative_to(ROOT / '.artifacts') and not dut.exists(), 'Use a new host under .artifacts')
+    revision = git('rev-parse', 'HEAD').decode().strip()
+    firtool = firtool.resolve(strict=True)
+
+    def source():
+        clean_checkout(ROOT, revision)
+        sbt = shutil.which('sbt')
+        require(sbt and os.access(firtool, os.X_OK), 'Both sbt and firtool must be executable')
+        return {str(tool): sha(tool) for tool in (firtool, Path(sbt).resolve())}
+
+    before = source()
+    rtl = emit_joint_rtl(dut, firtool, sram_models(ROOT / SRAM, revision),
+                         '--joint-geometry-resource-bounds', advanced_blend=True)
+    require(rtl == dut / 'rtl' and source() == before, 'Joint emission inputs changed')
+
+    def inspect():
+        require(source() == before, 'Joint emission tools changed')
+        require(not rtl.is_symlink() and not any(p.is_symlink() for p in rtl.rglob('*')),
+                'Joint emission contains a symbolic link')
+        hashes = tree_hashes(rtl)
+        return physical_inputs(rtl, revision, hashes, dict(source=revision, tools=before, rtl=hashes))
+
+    return inspect
 
 
 def written_ps(ps):
@@ -154,15 +188,22 @@ def checked_result(output, inputs, period):
     return timing_summary(sta.read_text(), (work / 'reports/base/synth_stat.txt').read_text(), period)
 
 
-def qualify(dut, output, period, resources):
+def qualify(dut, output, period, resources, *, firtool=None):
     dut = dut.resolve()
     if output is not None:
         output = output.resolve()
         require(output.is_relative_to(ROOT / '.artifacts') and not output.exists() and
                 not output.is_relative_to(dut), 'Use a new artifact directory outside the model')
-    with (dut / 'verilator' / VERILATOR_LOCK).open('rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        inputs = host_inputs(dut)
+    with ExitStack() as stack:
+        if firtool is None:
+            lock = stack.enter_context((dut / 'verilator' / VERILATOR_LOCK).open('rb'))
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+            def inspect():
+                return host_inputs(dut)
+        else:
+            inspect = emit_for_mapping(dut, firtool)
+        inputs = inspect()
         require(dict(inventory(dut / 'rtl', TOP)) == MACROS, 'Wrong joint host SRAM hierarchy')
         if output is None:
             return dict(profile=SAMPLE_JOINT_RESOURCE_PROFILE, source_sram=MACROS,
@@ -177,7 +218,7 @@ def qualify(dut, output, period, resources):
                           *[item for name, count in MACROS.items()
                             for item in ('--expected-sram-macro', f'{name}={count}')], *resources])
             finally:
-                require(host_inputs(dut) == inputs, 'Joint host or physical tools changed during synthesis')
+                require(inspect() == inputs, 'Joint host or physical tools changed during synthesis')
             return checked_result(output, inputs, period)
         except BaseException:
             retire_gate(output)
@@ -191,7 +232,10 @@ def qualify(dut, output, period, resources):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dut', type=Path, required=True)
+    model = parser.add_mutually_exclusive_group(required=True)
+    model.add_argument('--dut', type=Path, help='existing qualified joint executor directory')
+    model.add_argument('--emit', type=Path, help='fresh host directory for RTL-only emission from clean source')
+    parser.add_argument('--firtool', type=Path, help='firtool executable for --emit')
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--check-inputs', action='store_true')
     action.add_argument('--output', type=Path)
@@ -201,8 +245,10 @@ def main():
     for key, default in resources.items():
         parser.add_argument('--' + key, type=ppa.positive_integer, default=default)
     args = parser.parse_args()
+    if (args.emit is None) != (args.firtool is None):
+        parser.error('--emit and --firtool must be used together')
     options = [token for key in resources for token in ('--' + key, str(getattr(args, key.replace('-', '_'))))]
-    print(qualify(args.dut, args.output, args.period_ps, options))
+    print(qualify(args.dut or args.emit, args.output, args.period_ps, options, firtool=args.firtool))
 
 
 if __name__ == '__main__':
