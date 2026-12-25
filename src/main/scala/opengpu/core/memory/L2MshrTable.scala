@@ -102,7 +102,7 @@ class L2MshrTable(
   private val fillSent = RegInit(VecInit(Seq.fill(entries)(false.B)))
   private val fillInstalled = RegInit(VecInit(Seq.fill(entries)(false.B)))
   private val lineAddress = Reg(Vec(entries, UInt(config.xLen.W)))
-  private val waiters = RegInit(VecInit(Seq.fill(entries)(0.U(maxOutstanding.W))))
+  private val waiters = Seq.fill(entries)(Instantiate(new L2WaiterSet(maxOutstanding)).io)
   // Cache the nonempty predicate on the same edges as the waiter bitmap.
   // Response arbitration must not wait for a wide reduction of every entry.
   private val waiterPresent = RegInit(VecInit(Seq.fill(entries)(false.B)))
@@ -124,7 +124,8 @@ class L2MshrTable(
   // Test each entry in parallel so line matching does not feed the wide
   // waiter-array selection on the request-ready path.
   private val duplicateWaiter = VecInit((0 until entries).map { entry =>
-    lineMatch(entry) && waiters(entry)(io.request.bits.transactionId)
+    waiters(entry).lookup := io.request.bits.transactionId
+    lineMatch(entry) && waiters(entry).contains
   }).asUInt.orR
   private val victimConflict = VecInit((0 until entries).map { entry =>
     valid(entry) && victimSet(entry) === io.request.bits.victimSet &&
@@ -179,17 +180,6 @@ class L2MshrTable(
     }
     allocationValid := false.B
   }
-  // Keep each full-width bitmap's feedback local to its entry. Reading a
-  // dynamically selected bitmap before writing it back creates a wide
-  // entry-to-entry mux even though only one entry can change on this edge.
-  private val allocationWaiter = UIntToOH(allocationRequest.transactionId, maxOutstanding)
-  for (entry <- 0 until entries) {
-    when(io.allocation.fire && allocationEntry === entry.U) {
-      waiters(entry) := Mux(allocationMerged, waiters(entry) | allocationWaiter, allocationWaiter)
-      waiterPresent(entry) := allocationWaiter.orR ||
-        (allocationMerged && waiterPresent(entry))
-    }
-  }
 
   private val refillEntryValid = valid(io.refill.bits.entryId) &&
     !refilled(io.refill.bits.entryId)
@@ -231,8 +221,16 @@ class L2MshrTable(
 
   // Encode each registered waiter set before entry selection. This keeps
   // response-candidate selection off the wide encoder data path.
-  private val responseTransactions = VecInit(waiters.map(word => L2PriorityEncoder(word)))
+  private val responseTransactions = VecInit(waiters.map(_.first))
   private val responseTransaction = Mux(responseHeld, heldResponseTransaction, responseTransactions(responseEntry))
+  for ((set, entry) <- waiters.zipWithIndex) {
+    set.allocate := io.allocation.fire && allocationEntry === entry.U
+    set.merge := allocationMerged
+    set.allocationId := allocationRequest.transactionId
+    set.retire := io.response.fire && responseEntry === entry.U
+    set.retirementId := responseTransaction
+    waiterPresent(entry) := set.nextPresent
+  }
   // A newly captured merge owns this entry even if its last old waiter fires
   // on the same edge. Retain the entry for the registered allocation update.
   private val capturedMergeTargetsResponse = io.request.fire && hasMatch &&
@@ -253,19 +251,10 @@ class L2MshrTable(
     heldResponseTransaction := responseTransaction
   }
   when(io.response.fire) {
-    val simultaneousMerge = io.allocation.fire && allocationMerged &&
-      allocationEntry === responseEntry
-    val mergedWaiter = Mux(simultaneousMerge, UIntToOH(allocationRequest.transactionId, maxOutstanding), 0.U)
     responseHeld := false.B
     for (entry <- 0 until entries) {
       when(responseEntry === entry.U) {
-        val remaining = (waiters(entry) | mergedWaiter) &
-          ~UIntToOH(responseTransaction, maxOutstanding)
-        // Response retirement retains its original priority over allocation;
-        // a simultaneous committed merge contributes its waiter before clear.
-        waiters(entry) := remaining
-        waiterPresent(entry) := remaining.orR
-        when(!remaining.orR && !capturedMergeTargetsResponse) {
+        when(!waiters(entry).nextPresent && !capturedMergeTargetsResponse) {
           valid(entry) := false.B
           refilled(entry) := false.B
           fillSent(entry) := false.B
