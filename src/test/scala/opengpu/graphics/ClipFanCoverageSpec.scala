@@ -68,7 +68,8 @@ class ClipFanCoverageSpec extends AnyFlatSpec {
             dut.io.front.poke(front.B)
             for (lane <- 0 until 4) {
               val mask = reference(points, parts, front, x + (lane & 1), y + (lane >> 1), mode, bits)
-              dut.io.masks(lane).expect(mask.U, s"lane=$lane front=$front mode=$mode parts=$parts origin=($x,$y)")
+              val context = s"lane=$lane front=$front mode=$mode parts=$parts origin=($x,$y) $points"
+              dut.io.masks(lane).expect(mask.U, context)
             }
           }
         }
