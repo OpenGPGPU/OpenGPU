@@ -6114,6 +6114,9 @@ done:
     if (!status && (wait_joint_draw(ctx) ||
         opengpu_sync_wait_success(ctx->joint_fence->fd, ctx->joint_fence->syncobj, 0)))
         status = -1;
+    if (!status && draw && ctx->trace_draws)
+        fprintf(stderr, "opengpu: complete native draw target=%ux%u samples=%u primitives=%llu\n",
+                frame->width, frame->height, frame->samples, (unsigned long long)primitives);
     return status;
 }
 

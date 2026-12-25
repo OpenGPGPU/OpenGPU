@@ -2,11 +2,12 @@
  * so the Gallium driver submits vertex_passthrough and fragment_color to the
  * GPU. GeometryStage turns the clip coordinates into pixels. This program
  * only packs the vertex buffer, issues the GL calls, and reads the GEM back.
+ * --offscreen runs a GLES 3.2 visibility query and bounded RGBA8 readback.
  */
 #include <EGL/egl.h>
 #include "opengpu_gl_egl.h"
 #include <EGL/eglext.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl32.h>
 #include <drm/drm_fourcc.h>
 #include <fcntl.h>
 #include <gbm.h>
@@ -114,49 +115,14 @@ static uint32_t pixel_word(int x, int y)
            ((uint32_t)px[2] << 8) | (uint32_t)px[3];
 }
 
-int main(void)
+static drmModeConnector *select_display(int fd, drmModeModeInfo *mode, uint32_t *crtc)
 {
-    int fd;
-    drmModeRes *res = NULL;
+    drmModeRes *res;
     drmModeConnector *conn = NULL;
     drmModeEncoder *enc = NULL;
-    drmModeModeInfo mode;
-    struct gbm_device *gbm = NULL;
-    struct gbm_surface *gsurf = NULL;
-    struct gbm_bo *bo = NULL;
-    EGLDisplay dpy = EGL_NO_DISPLAY;
-    EGLConfig config;
-    EGLContext ctx = EGL_NO_CONTEXT;
-    EGLSurface surface = EGL_NO_SURFACE;
-    EGLint major = 0, minor = 0, nconfig = 0;
-    GLuint program, vbo, vs, fs;
-    GLint linked = 0;
-    uint32_t crtc_id, fb = 0;
-    uint32_t handles[4] = { 0 }, pitches[4] = { 0 }, offsets[4] = { 0 };
-    uint32_t tri, clear;
+    uint32_t crtc_id;
     int i;
-    const EGLint config_attribs[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RED_SIZE, 8,
-        EGL_GREEN_SIZE, 8,
-        EGL_BLUE_SIZE, 8,
-        EGL_ALPHA_SIZE, 8,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_NONE
-    };
-    const EGLint context_attribs[] = {
-        EGL_CONTEXT_CLIENT_VERSION, 2,
-        EGL_NONE
-    };
-    char log[512];
 
-    signal(SIGSEGV, crash);
-    signal(SIGBUS, crash);
-    signal(SIGILL, crash);
-    signal(SIGABRT, crash);
-    fd = open("/dev/dri/card0", O_RDWR);
-    if (fd < 0)
-        die("open /dev/dri/card0");
     res = drmModeGetResources(fd);
     if (!res)
         die("drmModeGetResources");
@@ -170,7 +136,7 @@ int main(void)
     }
     if (!conn)
         die("no connected KMS mode");
-    if (opengpu_gl_choose_mode(conn, &mode))
+    if (opengpu_gl_choose_mode(conn, mode))
         die("requested KMS mode is unavailable");
     if (conn->encoder_id)
         enc = drmModeGetEncoder(fd, conn->encoder_id);
@@ -190,15 +156,164 @@ int main(void)
     if (!crtc_id)
         die("no KMS crtc");
 
-    if (opengpu_gl_activate_mode(fd, conn, crtc_id, &mode))
+    if (opengpu_gl_activate_mode(fd, conn, crtc_id, mode))
         die("activate selected KMS mode");
+    *crtc = crtc_id;
+    drmModeFreeEncoder(enc);
+    drmModeFreeResources(res);
+    return conn;
+}
+
+/* In a 4x4 FBO these land at (0,0), (4,0) and (0,2). No sample
+ * center is on the diagonal. All three clip W values are one. */
+static const float gradient[] = {
+    -1.f, -1.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f,
+     1.f, -1.f, 0.f, 1.f, 0.f, 1.f, 0.f, 1.f,
+    -1.f,  0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 1.f,
+};
+
+static void check_offscreen(void)
+{
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    const char *version = (const char *)glGetString(GL_VERSION);
+    GLint major = 0, minor = 0;
+    GLuint texture, fbo, query, visible = 0;
+    uint8_t pixels[4][4][4];
+
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    if (!renderer || strcmp(renderer, "opengpu") || !version || major != 3 || minor != 2 ||
+        glGetError() != GL_NO_ERROR)
+        die("expected an OpenGPU GLES 3.2 context");
+    puts("gl_triangle: requested OpenGL ES 3.2");
+    printf("gl_triangle: renderer %s, version %s\n", renderer, version);
+    fflush(stdout);
+
+    memset(pixels, 0x5a, sizeof(pixels));
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        die("incomplete offscreen framebuffer");
+    glViewport(0, 0, 4, 4);
+    glDisable(GL_DITHER);
+    glGenQueries(1, &query);
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+    if (glGetError() != GL_NO_ERROR)
+        die("could not begin visibility query");
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    if (glGetError() != GL_NO_ERROR)
+        die("queried draw failed");
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &visible);
+    if (glGetError() != GL_NO_ERROR || visible != GL_TRUE)
+        die("visibility query failed");
+    puts("gl_triangle: GL_ANY_SAMPLES_PASSED true");
+    memset(pixels, 0, sizeof(pixels));
+    glReadPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (glGetError() != GL_NO_ERROR)
+        die("offscreen readback failed");
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            /* Barycentric weights in eighths at pixel centers. */
+            int g = 2 * x + 1, b = 4 * y + 2, r = 8 - g - b;
+            int weights[4] = {r, g, b, 8};
+            for (int c = 0; c < 4; c++) {
+                int expected = r > 0 ? (weights[c] * 255 + 4) / 8 : 0x5a;
+                int tolerance = r > 0 && c < 3 ? 1 : 0;
+                if (abs(pixels[y][x][c] - expected) > tolerance) {
+                    fprintf(stderr, "gl_triangle: pixel (%d,%d) channel %d got %u expected %d\n",
+                            x, y, c, pixels[y][x][c], expected);
+                    exit(1);
+                }
+            }
+        }
+    }
+    /* Deliberately short by one byte, then exactly large enough. */
+    enum { GUARD = 16, BYTES = sizeof(pixels) };
+    uint8_t bounded[GUARD + BYTES + GUARD], expected[sizeof(bounded)];
+    memset(bounded, 0xa5, sizeof(bounded));
+    memset(expected, 0xa5, sizeof(expected));
+    glReadnPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, BYTES - 1, bounded + GUARD);
+    if (glGetError() != GL_INVALID_OPERATION || memcmp(bounded, expected, sizeof(bounded)))
+        die("short glReadnPixels did not reject the read without writing");
+    memcpy(expected + GUARD, pixels, BYTES);
+    glReadnPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, BYTES, bounded + GUARD);
+    if (glGetError() != GL_NO_ERROR || memcmp(bounded, expected, sizeof(bounded)))
+        die("bounded pixel read or guard mismatch");
+    puts("gl_triangle: glReadnPixels short and exact PASS");
+    glDeleteQueries(1, &query);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &texture);
+    if (glGetError() != GL_NO_ERROR)
+        die("offscreen cleanup failed");
+    puts("gl_triangle: interpolated triangle and guards PASS");
+}
+
+int main(int argc, char **argv)
+{
+    int fd;
+    drmModeConnector *conn = NULL;
+    drmModeModeInfo mode = {0};
+    struct gbm_device *gbm = NULL;
+    struct gbm_surface *gsurf = NULL;
+    struct gbm_bo *bo = NULL;
+    EGLDisplay dpy = EGL_NO_DISPLAY;
+    EGLConfig config;
+    EGLContext ctx = EGL_NO_CONTEXT;
+    EGLSurface surface = EGL_NO_SURFACE;
+    EGLint major = 0, minor = 0, nconfig = 0;
+    GLuint program, vbo, vs, fs;
+    GLint linked = 0;
+    uint32_t crtc_id = 0, fb = 0;
+    uint32_t handles[4] = { 0 }, pitches[4] = { 0 }, offsets[4] = { 0 };
+    uint32_t tri, clear;
+    int offscreen = argc == 2 && !strcmp(argv[1], "--offscreen");
+    const EGLint config_attribs[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_NONE
+    };
+    const EGLint context_attribs[] = {
+        EGL_CONTEXT_CLIENT_VERSION, 2,
+        EGL_NONE
+    };
+    const EGLint offscreen_attribs[] = {
+        EGL_CONTEXT_MAJOR_VERSION, 3,
+        EGL_CONTEXT_MINOR_VERSION, 2,
+        EGL_NONE
+    };
+    char log[512];
+
+    if (argc != 1 && !offscreen)
+        die("usage: gl_triangle [--offscreen]");
+    if (offscreen && (getenv("MESA_GLES_VERSION_OVERRIDE") || getenv("MESA_GL_VERSION_OVERRIDE") ||
+                      getenv("MESA_EXTENSION_OVERRIDE")))
+        die("offscreen test requires default Mesa capabilities");
+    signal(SIGSEGV, crash);
+    signal(SIGBUS, crash);
+    signal(SIGILL, crash);
+    signal(SIGABRT, crash);
+    fd = open("/dev/dri/card0", O_RDWR);
+    if (fd < 0)
+        die("open /dev/dri/card0");
+    if (!offscreen)
+        conn = select_display(fd, &mode, &crtc_id);
     gbm = gbm_create_device(fd);
     if (!gbm)
         die("gbm_create_device");
     /* Use RGBA bytes throughout rendering, GL readback and KMS. */
-    gsurf = gbm_surface_create(gbm, mode.hdisplay, mode.vdisplay,
+    gsurf = gbm_surface_create(gbm, offscreen ? 32 : mode.hdisplay,
+                               offscreen ? 32 : mode.vdisplay,
                                GBM_FORMAT_ABGR8888,
-                               GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+                               GBM_BO_USE_RENDERING | (offscreen ? 0 : GBM_BO_USE_SCANOUT));
     if (!gsurf)
         die("gbm_surface_create");
     dpy = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm, NULL);
@@ -220,7 +335,8 @@ int main(void)
                                      NULL);
     if (surface == EGL_NO_SURFACE)
         die_gl("eglCreateWindowSurface");
-    ctx = eglCreateContext(dpy, config, EGL_NO_CONTEXT, context_attribs);
+    ctx = eglCreateContext(dpy, config, EGL_NO_CONTEXT,
+                           offscreen ? offscreen_attribs : context_attribs);
     if (ctx == EGL_NO_CONTEXT)
         die_gl("eglCreateContext");
     if (!eglMakeCurrent(dpy, surface, surface, ctx))
@@ -245,7 +361,8 @@ int main(void)
     step("program linked");
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, offscreen ? sizeof(gradient) : sizeof(verts),
+                 offscreen ? gradient : verts, GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float),
@@ -255,6 +372,17 @@ int main(void)
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
+    if (offscreen) {
+        check_offscreen();
+        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(dpy, ctx);
+        eglDestroySurface(dpy, surface);
+        eglTerminate(dpy);
+        gbm_surface_destroy(gsurf);
+        gbm_device_destroy(gbm);
+        close(fd);
+        return 0;
+    }
     glViewport(0, 0, mode.hdisplay, mode.vdisplay);
     glClearColor(0.f, 0.f, 1.f, 1.f);
     step("vertex buffer uploaded");

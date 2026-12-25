@@ -8,7 +8,7 @@ import unittest
 from build_arti_joint_host import (
     BASE, check_replies, device_command, device_config, poll_interval, register_map,
 )
-from run_arti_joint_blit import check_result
+from run_arti_joint_gles import CASES, check_result, check_traffic
 
 
 class JointHostTests(unittest.TestCase):
@@ -98,25 +98,65 @@ class JointHostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 poll_interval(changed)
 
+    def check_client(self, name, lines):
+        case = CASES[name]
+        output = '\r\n'.join(lines)
+        check_result(output, case)
+        for line in lines:
+            with self.assertRaises(ValueError):
+                check_result(output.replace(line, ''), case)
+            with self.assertRaises(ValueError):
+                check_result(output + '\n' + line, case)
+        for other in CASES.values():
+            if other != case:
+                with self.assertRaises(ValueError):
+                    check_result(output, other)
+        with self.assertRaises(ValueError):
+            check_result(output + '\nopengpu: complete draw=1 status=-1 elapsed_ms=7', case)
+        for old, new in [('renderer opengpu', 'renderer llvmpipe'), ('Mesa 22.3.6', 'Mesa 22.3.60'),
+                         ('version OpenGL ES 3.', 'version OpenGL ES 2.')]:
+            with self.assertRaises(ValueError):
+                check_result(output.replace(old, new), case)
+        return output
+
     def test_guest_requires_hardware_completion_and_the_exact_readback_case(self):
-        lines = [
+        output = self.check_client('blit', [
             'gl_framebuffer_blit: requested OpenGL ES 3.0',
             'gl_framebuffer_blit: renderer opengpu, version OpenGL ES 3.0 Mesa 22.3.6',
             'opengpu: complete framebuffer blit grid=2x1',
             'gl_framebuffer_blit: scissored linear downscale PASS',
             'gl_framebuffer_blit: smoke readback PASS',
-        ]
-        output = '\r\n'.join(lines)
-        check_result(output)
-        for line in lines:
+        ])
+        check_result(output.replace('version OpenGL ES 3.0', 'version OpenGL ES 3.2'), CASES['blit'])
+        with self.assertRaises(ValueError):
+            check_result(output.replace('grid=2x1', 'grid=1x1'), CASES['blit'])
+
+    def test_triangle_requires_query_pixels_and_single_native_primitive(self):
+        output = self.check_client('triangle', [
+            'gl_triangle: requested OpenGL ES 3.2',
+            'gl_triangle: renderer opengpu, version OpenGL ES 3.2 Mesa 22.3.6',
+            'opengpu: complete native draw target=4x4 samples=1 primitives=1',
+            'gl_triangle: GL_ANY_SAMPLES_PASSED true',
+            'gl_triangle: glReadnPixels short and exact PASS',
+            'gl_triangle: interpolated triangle and guards PASS',
+        ])
+        for old, new in [('true', 'false'), ('version OpenGL ES 3.2', 'version OpenGL ES 3.1'),
+                         ('4x4', '8x8'), ('primitives=1', 'primitives=2'),
+                         ('samples=1', 'samples=4')]:
             with self.assertRaises(ValueError):
-                check_result(output.replace(line, ''))
-            with self.assertRaises(ValueError):
-                check_result(output + '\n' + line)
-        for old, new in [('renderer opengpu', 'renderer llvmpipe'), ('grid=2x1', 'grid=1x1'),
-                         ('version OpenGL ES 3.0', 'version OpenGL ES 2.0')]:
-            with self.assertRaises(ValueError):
-                check_result(output.replace(old, new))
+                check_result(output.replace(old, new), CASES['triangle'])
+
+    def test_each_client_needs_its_own_bus_traffic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'device.log'
+            read, write = b'AXI-R m_axi\n', b'AXI-W m_axi\n'
+            earlier = read + write
+            log.write_bytes(earlier + write + read)
+            check_traffic(log, len(earlier))
+            for current in (b'', read, write, read + write + b'ARTI AXI write response timeout'):
+                log.write_bytes(earlier + current)
+                with self.assertRaises(ValueError):
+                    check_traffic(log, len(earlier))
 
 
 if __name__ == '__main__':
