@@ -25,6 +25,7 @@ eval_io_performance_fragmentPhaseWorkerCycles_4 eval_io_performance_fragmentPhas
     progress_methods = """eval_io_performance_system_activeCuCycles
 eval_io_performance_stagingOutstandingCycles eval_io_performance_stagingBlockedCycles
 eval_io_performance_fragmentOutputBlockedCycles eval_io_performance_payloadSpills""".split()
+    expected = len(methods) + (len(monitor_methods) if monitoring and not arti else 0)
     if monitoring:
         methods += monitor_methods
     else:
@@ -75,11 +76,11 @@ int main() {
  d.eval(); assert(d.ticks==1 && d.pokes==2);
  d.io_s_axi_aclk=0; d.eval(); assert(d.ticks==1 && d.pokes==3);
  d.io_s_axi_aclk=1; d.eval(); assert(d.ticks==2 && d.pokes==3);
- assert(d.evaluations==5u*""" + str(len(methods)) + """u);
+ assert(d.evaluations==5u*""" + str(expected) + """u);
 """ + ("""
  d.sample_performance();
  assert(d.ticks==2 && d.pokes==3);
- assert(d.evaluations==5u*""" + str(len(methods)) + "+" + str(len(progress_methods)) + """u);
+ assert(d.evaluations==5u*""" + str(expected) + "+" + str(len(progress_methods)) + """u);
 """ if monitoring else "") + """
  assert(!context.gotFinish()); d.final();
 """ + ("""

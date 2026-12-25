@@ -115,9 +115,13 @@ private:
     eval_io_m_axi_rready();
     eval_io_m_axi_bready();
     eval_io_m_irq();
+#ifndef OPENGPU_FLASHSIM_ARTI
+    // The ARTI bridge only samples the buses and IRQ. Keep the extra
+    // lazy performance outputs for standalone simulations.
     auto &dut = static_cast<GpuHostSystemAxiDut &>(*this);
     evaluate_sram_presence(dut, 0);
     evaluate_counters(dut, 0);
+#endif
     for (unsigned i = 0; i < 4; ++i) {
       io_m_axi_wdata[2*i] = uint32_t(GpuHostSystemAxiDut::io_m_axi_wdata[i]);
       io_m_axi_wdata[2*i+1] = uint32_t(GpuHostSystemAxiDut::io_m_axi_wdata[i] >> 32);
