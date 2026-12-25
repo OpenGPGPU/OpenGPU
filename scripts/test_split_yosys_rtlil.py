@@ -61,6 +61,59 @@ class PartitionPreparationTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 split.prepare(rtl, checkpoint, 'Top', 'Top', root / 'top')
 
+    def test_one_index_and_one_slice_per_reachable_definition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rtl, checkpoint, _ = self.fixture(root)
+            batch = root / 'batch'
+            with patch.object(split, 'index_checkpoint', wraps=split.index_checkpoint) as index, \
+                    patch.object(split, 'split_emission', wraps=split.split_emission) as parse:
+                report = split.prepare(rtl, checkpoint, 'Top', None, batch)
+            index.assert_called_once_with(checkpoint)
+            parse.assert_called_once_with(rtl)
+            self.assertEqual(json.loads((batch / 'manifest.json').read_text()), report)
+            self.assertEqual(set(report['partitions']), {'Top', 'Child'})
+            self.assertEqual(set(p.name for p in batch.iterdir()), {'Top', 'Child', 'manifest.json'})
+            self.assertEqual(report['expanded_sram_instances'], {SRAM: 2})
+            for module, plan in report['partitions'].items():
+                single = root / module
+                original = split.prepare(rtl, checkpoint, 'Top', module, single)
+                self.assertEqual(original, {**{k: v for k, v in report.items() if k != 'partitions'}, **plan})
+                self.assertEqual((batch / module / 'partition.rtlil').read_bytes(),
+                                 (single / 'partition.rtlil').read_bytes())
+                record = json.loads((batch / module / 'manifest.json').read_text())
+                self.assertEqual(record['checkpoint_sha256'], report['checkpoint_sha256'])
+                self.assertEqual(record['direct_child_instances'], plan['direct_child_instances'])
+                self.assertNotIn('emitted_sha256', record)
+                self.assertFalse(record['physical_qualified'])
+            with self.assertRaises(FileExistsError):
+                split.prepare(rtl, checkpoint, 'Top', None, batch)
+
+    def test_batch_rechecks_early_slices_and_source_before_publishing_any_manifest(self):
+        for kind in ('slice', 'rtl', 'filelist', 'checkpoint'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                rtl, checkpoint, _ = self.fixture(root)
+                batch = root / 'batch'
+                targets = dict(slice=batch / 'Child/partition.rtlil', rtl=rtl / 'Child.sv',
+                               filelist=rtl / 'filelist.f', checkpoint=checkpoint)
+                original = split.write_partition
+
+                def corrupt(index, module, *args):
+                    result = original(index, module, *args)
+                    if module == 'Top':
+                        target = targets[kind]
+                        stat = target.stat()
+                        with target.open('r+b') as stream:
+                            stream.write(b'!')
+                        os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                    return result
+
+                with patch.object(split, 'write_partition', side_effect=corrupt), self.assertRaisesRegex(
+                        ValueError, 'changed'):
+                    split.prepare(rtl, checkpoint, 'Top', None, batch)
+                self.assertFalse(list(batch.rglob('manifest.json')))
+
     def test_behavioral_models_remain_external_and_cannot_mask_dut_definitions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -121,6 +174,11 @@ class PartitionPreparationTest(unittest.TestCase):
             self.assertEqual(plan['synthesis_empty_monitors'], ['Monitor'])
             self.assertEqual(plan['direct_child_instances']['Monitor'], 1)
             self.assertIn(monitor, (root / 'good/partition.rtlil').read_text())
+            batch = split.prepare(rtl, checkpoint, 'Top', None, root / 'batch')
+            self.assertEqual(batch['synthesis_empty_monitors'], ['Monitor'])
+            self.assertEqual(set(batch['partitions']), {'Top', 'Child'})
+            self.assertEqual(batch['partitions']['Top']['direct_child_instances']['Monitor'], 1)
+            self.assertIn(monitor, (root / 'batch/Top/partition.rtlil').read_text())
             with self.assertRaisesRegex(ValueError, 'cannot be mapped'):
                 split.prepare(rtl, checkpoint, 'Top', 'Monitor', root / 'bad')
             for invalid in (text.replace('input [3:0]', 'output [3:0]'), text.replace('ifndef', 'ifdef'),
