@@ -17,7 +17,7 @@ class MacroTests(unittest.TestCase):
         self.pins = {label.text: label for label in self.block.labels}
 
     def test_complete_macro(self):
-        self.assertEqual(verify_macro(self.block), 149734)
+        self.assertEqual(verify_macro(self.block), 149662)
 
     def test_weakened_clock_driver(self):
         driver = self.cells['gpu_vrf_inv128']
@@ -29,6 +29,13 @@ class MacroTests(unittest.TestCase):
     def test_read_pulse_pull_down(self):
         driver = self.cells['gpu_vrf_read_pulse_inv']
         (fin,) = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == 320.5]
+        driver.remove(fin)
+        with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
+            verify_macro(self.block)
+
+    def test_write_pulse_pull_down(self):
+        driver = self.cells['gpu_vrf_write_pulse_inv']
+        (fin,) = [p for p in driver.polygons if p.layer == FIN and box(p)[1] == 347.5]
         driver.remove(fin)
         with self.assertRaisesRegex(ValueError, 'Unexpected .*missing'):
             verify_macro(self.block)

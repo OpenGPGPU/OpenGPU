@@ -28,17 +28,21 @@ def base(name, width):
     return cell
 
 
-def inverter(f, *, read_pulse=False):
+def inverter(f, *, pulse=None):
     # Use the same size for every parallel finger on the common gate.
-    fins = 3 if read_pulse else next(n for n in (4, 5, 3, 2) if f % n == 0)
-    fingers = f // fins
-    # End both read diffusions after ten fingers. Keep the M2 output
-    # track and pin at the same pitch as the twelve-finger write gate.
-    width = ((12 if read_pulse else fingers) + 3) * 54
-    cell = base('read_pulse_inv' if read_pulse else f'inv{f}', width)
+    if pulse:
+        # Keep the original twelve-finger footprint and M2 output position.
+        fingers, fins = {'read_pulse_inv': (5, 5), 'write_pulse_inv': (8, 4)}[pulse]
+        width = 15 * 54
+    else:
+        fins = next(n for n in (4, 5, 3, 2) if f % n == 0)
+        fingers = f // fins
+        width = (fingers + 3) * 54
+    cell = base(pulse or f'inv{f}', width)
     last = 54 * (1 + fingers)
     diffusion(cell, 54, last, 67.5 if fins == 5 else 94.5, fins)
-    diffusion(cell, 54, last, 256.5 if fins == 5 else 283.5, 2 if read_pulse else fins)
+    pull_down = 4 if pulse == 'read_pulse_inv' else fins
+    diffusion(cell, 54, last, 256.5 if pull_down == 5 else 283.5, pull_down)
     for x in range(54, last + 1, 54):
         if x % 108:
             reach(cell, x, 135, 135)
@@ -106,8 +110,8 @@ def two_input(f, nor=False):
 def logic(kind, f):
     if kind == 'inv':
         return inverter(f)
-    if kind == 'read_pulse_inv':
-        return inverter(30, read_pulse=True)
+    if kind in ('read_pulse_inv', 'write_pulse_inv'):
+        return inverter(f, pulse=kind)
     if kind == 'delay_inv':
         cell, width, pins = inverter(f)
         cell.name = f'gpu_vrf_delay_inv{f}'

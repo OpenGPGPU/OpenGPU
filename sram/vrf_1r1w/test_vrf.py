@@ -82,7 +82,7 @@ class Netlist(unittest.TestCase):
         self.assertEqual(sum(line.startswith('Xbit') for line in source), 256)
         for bank in range(4):
             self.assertIn(f'Xr{bank}_pulse r{bank}_sel fire r{bank}_pulse vctrl vss read_pulse', source)
-            self.assertIn(f'Xw{bank}_pulse w{bank}_sel fire w{bank}_pulse vctrl vss and2 f=48 front=10', source)
+            self.assertIn(f'Xw{bank}_pulse w{bank}_sel fire w{bank}_pulse vctrl vss write_pulse', source)
         self.assertEqual(sum(' vctrl vss word drive=' in line for line in source), 512)
         self.assertEqual(sum(line.startswith('.ic v(xdut.q') for line in source), 256)
         self.assertEqual(sum(line.startswith('.measure') for line in source), len(list(measures(.63))))
@@ -284,7 +284,8 @@ class InputTiming(unittest.TestCase):
 
 class Measurements(unittest.TestCase):
     def test_idle_power(self):
-        for target, states in [('phases', [None]), ('column', [0, 1]), ('dinb', [0, 1]), ('read', [None])]:
+        for target, states in [('phases', [None]), ('column', [0, 1]), ('dinb', [0, 1]),
+                               ('read', [None]), ('write', [None])]:
             with self.subTest(target=target):
                 self.verify_idle(target, states)
 
@@ -314,6 +315,17 @@ class Measurements(unittest.TestCase):
                     else:
                         self.assertIn('Xcapb cap capb vctrl vss inv f=24', lines)
                         self.assertEqual(sum(line.endswith(' and2 f=48 front=10') for line in lines), 4)
+                elif target == 'write':
+                    tag = version
+                    self.assertIn(f'X{tag} 0 0 0 0 0 {tag} 0 {tag}', source)
+                    begin = next(i for i, line in enumerate(source) if line.startswith(f'.subckt {tag} '))
+                    lines = source[begin + 1:source.index(f'.ends {tag}')]
+                    self.assertEqual(len(lines), 4)
+                    if tag == 'macro':
+                        self.assertEqual(lines, [line for line in array() if line.startswith('Xw')
+                                                 and line.split()[0].endswith('_pulse')])
+                    else:
+                        self.assertTrue(all(line.endswith(' and2 f=48 front=10') for line in lines))
                 elif data is None:
                     tag = version
                     self.assertIn(f'X{tag} 0 0 0 {tag} {tag} 0 {tag}', source)
@@ -327,7 +339,8 @@ class Measurements(unittest.TestCase):
                     self.assertIn(f'X{tag} 0 {tag} 0 0 wbl{tag} wblb{tag} rbl{tag} sense{tag} {tag} 0 {kind}', source)
                 samples[f'i(v{tag})'] = current
                 samples.update({node: value * .7 for node, value in idle_levels(tag, data, target)})
-        self.assertEqual(len(samples), {'column': 4 * (1 + 4 + 2 * 64), 'phases': 114, 'dinb': 8, 'read': 14}[target])
+        self.assertEqual(len(samples), {'column': 4 * (1 + 4 + 2 * 64), 'phases': 114,
+                                        'dinb': 8, 'read': 14, 'write': 10}[target])
         self.assertEqual([s.split()[1] for s in source if s.startswith('print ')], list(samples))
 
         def result(values):
@@ -342,6 +355,9 @@ class Measurements(unittest.TestCase):
         elif target == 'read':
             faults = [('v(xmacro.capb)', 0), ('v(xreference.cap)', .7),
                       ('v(xmacro.r3_pulse)', .7), ('i(vmacro)', 'NaN')]
+        elif target == 'write':
+            faults = [('v(xmacro.w3_pulse)', .7), ('v(xreference.w0_pulse)', .7),
+                      ('i(vmacro)', 'NaN'), ('i(vreference)', 0)]
         else:
             faults = [('v(xmacro.t53)', 0), ('v(xreference.fire)', .7),
                       ('i(vmacro)', 0), ('v(xmacro.t2)', 'NaN')]
