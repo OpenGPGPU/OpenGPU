@@ -265,7 +265,7 @@ class InputTiming(unittest.TestCase):
 
 class Measurements(unittest.TestCase):
     def test_idle_power(self):
-        for target, states in [('phases', [None]), ('column', [0, 1]), ('dinb', [0, 1])]:
+        for target, states in [('phases', [None]), ('column', [0, 1]), ('dinb', [0, 1]), ('read', [None])]:
             with self.subTest(target=target):
                 self.verify_idle(target, states)
 
@@ -284,7 +284,18 @@ class Measurements(unittest.TestCase):
         samples = {}
         for version, current in [('reference', -1e-9), ('macro', -2e-9)]:
             for data in states:
-                if data is None:
+                if target == 'read':
+                    tag = version
+                    self.assertIn(f'X{tag} 0 0 0 0 0 0 0 {tag} 0 {tag}', source)
+                    begin = next(i for i, line in enumerate(source) if line.startswith(f'.subckt {tag} '))
+                    lines = source[begin + 1:source.index(f'.ends {tag}')]
+                    if tag == 'macro':
+                        self.assertEqual(lines, [line for line in array()
+                                                 if line.startswith('Xcap') or line.endswith(' read_pulse')])
+                    else:
+                        self.assertIn('Xcapb cap capb vctrl vss inv f=24', lines)
+                        self.assertEqual(sum(line.endswith(' and2 f=48 front=10') for line in lines), 4)
+                elif data is None:
                     tag = version
                     self.assertIn(f'X{tag} 0 0 0 {tag} {tag} 0 {tag}', source)
                 elif target == 'dinb':
@@ -297,7 +308,7 @@ class Measurements(unittest.TestCase):
                     self.assertIn(f'X{tag} 0 {tag} 0 0 wbl{tag} wblb{tag} rbl{tag} sense{tag} {tag} 0 {kind}', source)
                 samples[f'i(v{tag})'] = current
                 samples.update({node: value * .7 for node, value in idle_levels(tag, data, target)})
-        self.assertEqual(len(samples), {'column': 4 * (1 + 4 + 2 * 64), 'phases': 114, 'dinb': 8}[target])
+        self.assertEqual(len(samples), {'column': 4 * (1 + 4 + 2 * 64), 'phases': 114, 'dinb': 8, 'read': 14}[target])
         self.assertEqual([s.split()[1] for s in source if s.startswith('print ')], list(samples))
 
         def result(values):
@@ -309,13 +320,16 @@ class Measurements(unittest.TestCase):
                       ('v(rblmacro0)', 0), ('v(sensemacro1)', .7), ('i(vmacro1)', 1e-9)]
         elif target == 'dinb':
             faults = [('v(dinbmacro0)', 0), ('v(dinbreference1)', .7), ('i(vreference0)', 0)]
+        elif target == 'read':
+            faults = [('v(xmacro.capb)', 0), ('v(xreference.cap)', .7),
+                      ('v(xmacro.r3_pulse)', .7), ('i(vmacro)', 'NaN')]
         else:
             faults = [('v(xmacro.t53)', 0), ('v(xreference.fire)', .7),
                       ('i(vmacro)', 0), ('v(xmacro.t2)', 'NaN')]
         for name, bad in faults:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 result({**samples, name: bad})
-        del samples['i(vreference)' if target == 'phases' else 'i(vreference0)']
+        del samples['i(vreference)' if states[0] is None else 'i(vreference0)']
         with self.assertRaisesRegex(ValueError, 'idle current'):
             result(samples)
 

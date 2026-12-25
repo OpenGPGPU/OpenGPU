@@ -9,6 +9,7 @@ BITS = 64
 CLOCK_DRIVER = 'Xclkb clk clkb vctrl vss inv f=128'
 # The late SAMPLE input switches the series device nearest the NAND output.
 CAPTURE_GATE = 'Xcap sample req cap vctrl vss and2 f=32 front=8'
+CAPTURE_INVERTER = 'Xcapb cap capb vctrl vss inv f=18'
 
 
 def ports(width):
@@ -61,12 +62,17 @@ def predecode(port):
     yield f'X{port}win {port}eq window {port}win vctrl vss and2 f=10 front=4'
 
 
+def bank_pulse(bank, port):
+    name = f'{port}{bank}_'
+    gate = 'read_pulse' if port == 'r' else 'and2 f=48 front=10'
+    return f'X{name}pulse {name}sel fire {name}pulse vctrl vss {gate}'
+
+
 def bank_lines(bank, port, drive):
     # Both ports decode independently, including the upper two bank bits.
     name = f'{port}{bank}_'
     yield f'X{name}sel {port}win {port}p3_{bank} {name}sel vctrl vss and2 f=40 front=8'
-    gate = 'read_pulse' if port == 'r' else 'and2 f=48 front=10'
-    yield f'X{name}pulse {name}sel fire {name}pulse vctrl vss {gate}'
+    yield bank_pulse(bank, port)
     for row in range(ROWS):
         inputs = ' '.join(f'{port}p{pair}_{(row >> (2 * pair)) & 3}' for pair in range(3))
         wl = f'{name}wl{row}'
@@ -101,7 +107,7 @@ def array(*, slice_view=False):
     yield from phases()
     yield CLOCK_DRIVER
     yield CAPTURE_GATE
-    yield 'Xcapb cap capb vctrl vss inv f=18'
+    yield CAPTURE_INVERTER
     for port in 'rw':
         yield from predecode(port)
     for bit in range(width):
