@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Map every hardware definition in a verified hierarchical Yosys checkpoint.
+
+Outputs are temporary inputs for linking. No area, STA, equivalence or
+product qualification follows from structural checks alone.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+from check_yosys_partition import check as check_partition
+from split_yosys_rtlil import prepare
+from verify_yosys_checkpoint import require, sha, verify
+
+FLOW = '/OpenROAD-flow-scripts/flow'
+# Module names enter Make assignments, filesystem paths and Yosys selections.
+SAFE = re.compile(r'[a-zA-Z_][a-zA-Z_0-9]*')
+BAD_LOG = re.compile(r'skipping unexpected instance type|used but has no driver|unmapped (?:cell|instance)|'
+                     r'found and reported [1-9]\d* problems|^\s*error:', re.I)
+RESULT = re.compile(r'^1_2_yosys\s+\.v\s+\d+\s+\d+\s+([0-9a-f]{20})\s*$')
+
+
+def configuration(config, sdc, top, plan):
+    module = plan['module']
+    children = plan['direct_dut_children_to_blackbox']
+    require(all(SAFE.fullmatch(n) for n in [top, module, *children]), 'Unsupported module name')
+    require(module not in children and len(set(children)) == len(children) and
+            set(children) <= plan['direct_child_instances'].keys(), 'Invalid partition boundary')
+    design, clock = f'export DESIGN_NAME = {top}\n', f'current_design {top}\n'
+    require(config.count(design) == sdc.count(clock) == 1, 'Unexpected source design or constraint')
+    config = config.replace(design, f'export DESIGN_NAME = {module}\n')
+    config += ('\nexport SYNTH_CHECKPOINT = /input/partition.rtlil\n'
+               'export SYNTH_SKIP_KEEP = 1\nexport SYNTH_BLACKBOXES = ' + ' '.join(children) + '\n')
+    return config, sdc.replace(clock, f'current_design {module}\n')
+
+
+def validate_run(log, report, mapped):
+    # The Make wrapper can return success even if its hash helper fails.
+    signatures = []
+    with log.open(errors='replace') as stream:
+        for line in stream:
+            if BAD_LOG.search(line):
+                raise ValueError('Yosys mapping diagnostic: ' + line.strip()[:240])
+            match = RESULT.fullmatch(line)
+            if match:
+                signatures.append(match[1])
+    require(signatures == [sha(mapped, 'sha1')[:20]], 'Mapped output differs from the Yosys log')
+    problems = re.findall(r'(?m)^Found and reported (\d+) problems\.$', report.read_text())
+    require(problems == ['0'], 'Missing or failing Yosys check')
+
+
+def run_bounded(command, log, timeout, cancel):
+    """Kill only the container belonging to this worker on timeout or interruption."""
+    container = 'opengpu-map-' + uuid.uuid4().hex
+    start = time.monotonic()
+    with log.open('xb') as stream:
+        proc = subprocess.Popen(['docker', 'run', '--rm', '--name', container, '--pull=never',
+                                 '--network=none', *command], stdout=stream, stderr=subprocess.STDOUT)
+        try:
+            while True:
+                require(not cancel.is_set(), 'Mapping interrupted')
+                left = timeout - (time.monotonic() - start)
+                require(left > 0, f'Mapping exceeded {timeout}s')
+                try:
+                    status = proc.wait(timeout=min(1, left))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+        except BaseException:
+            try:
+                subprocess.run(['docker', 'rm', '-f', container], capture_output=True, timeout=30)
+            finally:
+                proc.kill()
+                proc.wait()
+            raise
+    if status:
+        with log.open('rb') as stream:
+            stream.seek(max(0, log.stat().st_size - 1500))
+            raise ValueError(f'Mapping exited {status}: ' + stream.read().decode(errors='replace'))
+
+
+def map_module(origin, source, part, output, plan, config, sdc, image, args, cancel):
+    module = plan['module']
+    target = output / module
+    run_config, run_sdc = configuration(config, sdc, origin.name, plan)
+    rtlil = part / 'partition.rtlil'
+    require(sha(rtlil) == plan['partition_sha256'], 'Partition input changed')
+    script = (f'source /OpenROAD-flow-scripts/env.sh >/dev/null && '
+              f'make DESIGN_CONFIG=./designs/asap7/{module}/config.mk do-yosys && '
+              f'cp results/asap7/{module}/base/1_2_yosys.v /out/mapped.v && '
+              f'cp reports/asap7/{module}/base/synth_check.txt /out/check.txt')
+    inputs = dict(image=image, recipe=script, config=run_config, sdc=run_sdc, partition=plan['partition_sha256'])
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix=module + '-') as temporary:
+            tmp = Path(temporary)
+            result = tmp / 'out'
+            result.mkdir()
+            (tmp / 'config.mk').write_text(run_config)
+            (tmp / 'constraint.sdc').write_text(run_sdc)
+            design = f'{FLOW}/designs/asap7/{module}'
+            # do-yosys reads the canonical partition. Provide the original,
+            # verified source directory for Make's dependencies, without
+            # copying the entire host into every worker.
+            mounts = [(source, f'{FLOW}/designs/src/{module}'), (rtlil, '/input/partition.rtlil'),
+                      (tmp / 'config.mk', design + '/config.mk'), (tmp / 'constraint.sdc', design + '/constraint.sdc')]
+            if (origin / 'macros').is_dir():
+                mounts += [(origin / name, design + '/' + name) for name in ('macros', 'macro_placement.tcl')]
+            command = ['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
+                       *[a for host, dest in mounts for a in ('-v', f'{host}:{dest}:ro')],
+                       '-v', f'{result}:/out', '-w', FLOW, image, 'bash', '-lc', script]
+            run_bounded(command, tmp / 'run.log', args.timeout, cancel)
+            validate_run(tmp / 'run.log', result / 'check.txt', result / 'mapped.v')
+            (result / 'check.txt').unlink()
+            (result / 'receipt.json').write_text(json.dumps(dict(inputs=inputs, mapped=sha(result / 'mapped.v'))))
+            result.rename(target)
+    # Recheck every interface even when continuing an interrupted run.
+    receipt = json.loads((target / 'receipt.json').read_text())
+    require(receipt['inputs'] == inputs, 'Changed mapping inputs')
+    require(json.loads((part / 'manifest.json').read_text()) == dict(
+        plan, top=origin.name, checkpoint_sha256=args.checkpoint, physical_qualified=False),
+        'Partition plan changed')
+    checked = check_partition(rtlil, part / 'manifest.json', target / 'mapped.v', rtl=args.rtl)
+    require(checked['module'] == module and checked['mapped_sha256'] == receipt['mapped'],
+            'Mapped partition changed')
+    return checked
+
+
+def validate_batch(batch, provenance):
+    for key in ('top', 'checkpoint_sha256', 'filelist_sha256', 'reachable_definitions',
+                'library_definitions', 'synthesis_empty_monitors', 'expanded_sram_instances'):
+        require(batch[key] == provenance[key], 'Changed partition inventory: ' + key)
+    require(batch['emitted_sha256'] == provenance['rtl_sha256'], 'Changed partition emission')
+    plans = batch['partitions']
+    monitors = set(batch['synthesis_empty_monitors'])
+    require(batch['top'] in plans and not monitors.intersection(plans) and
+            len(plans) + len(monitors) == batch['reachable_definitions'], 'Incomplete partition set')
+    for name, plan in plans.items():
+        children = set(plan['direct_child_instances']) - batch['expanded_sram_instances'].keys()
+        require(name == plan['module'] and children == set(plan['direct_dut_children_to_blackbox'])
+                and children <= plans.keys() | monitors, 'Unexpected child boundary: ' + name)
+
+
+def assemble(parts, checked, expected, netlist):
+    require(set(checked) == set(expected) == {p.name for p in parts.iterdir()}, 'Missing or extra implementation')
+    with netlist.open('xb') as out:
+        for name in sorted(expected):
+            digest = hashlib.sha256()
+            with (parts / name / 'mapped.v').open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(chunk)
+                    out.write(chunk)
+            require(checked[name]['module'] == name and digest.hexdigest() == checked[name]['mapped_sha256'],
+                    'Mapped module changed during assembly: ' + name)
+            out.write(b'\n')
+
+
+def map_all(args, batch, work, slices, provenance):
+    top = batch['top']
+    origin = work / 'designs/asap7' / top
+    config = (origin / 'config.mk').read_text()
+    sdc = (origin / 'constraint.sdc').read_text()
+    require(hashlib.sha256(config.encode()).hexdigest() == provenance['config_sha256'] and
+            hashlib.sha256(sdc.encode()).hexdigest() == provenance['sdc_sha256'], 'Design changed')
+    parts = args.output / 'parts'
+    parts.mkdir(exist_ok=True)
+    checked, failed = {}, []
+    plans = batch['partitions']
+    cancel = threading.Event()
+
+    def worker(name):
+        return map_module(origin, work / 'src' / top, slices / name, parts, plans[name], config, sdc,
+                          provenance['tool_image'], args, cancel)
+
+    # Start large partitions early to reduce idle time at the end.
+    order = sorted(plans, key=lambda name: (slices / name / 'partition.rtlil').stat().st_size, reverse=True)
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        try:
+            pending = {pool.submit(worker, name): name for name in order}
+            for future in as_completed(pending):
+                name = pending[future]
+                try:
+                    checked[name] = future.result()
+                    print(f'Checked {len(checked)}/{len(plans)} {name}', flush=True)
+                except Exception as error:
+                    failed.append(name)
+                    print(f'Failed {name}: {error}', flush=True)
+        except BaseException:
+            cancel.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    require(not failed, f'{len(failed)} partitions failed: ' + ', '.join(failed[:10]))
+    return checked
+
+
+@contextmanager
+def workspace(output, provenance, resume):
+    marker = output / 'source.json'
+    if resume:
+        require(marker.is_file(), 'No mapping to resume')
+    else:
+        output.mkdir(parents=True, exist_ok=False)
+    with (output / 'map.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(not (output / 'assembled').exists(), 'Mapping already complete')
+        if resume:
+            require(json.loads(marker.read_text()) == provenance, 'Cannot resume against different source inputs')
+        else:
+            marker.write_text(json.dumps(provenance))
+        with tempfile.TemporaryDirectory(dir=output) as tmp:
+            yield Path(tmp)
+
+
+def run(args):
+    def verified():
+        return verify(args.qualification, args.rtl, args.source_worktree, args.chipagent_dir)
+
+    provenance = verified()
+    args.checkpoint = provenance['checkpoint_sha256']
+    work = args.qualification / 'flow/orfs-work'
+    canonical = work / 'results/base/1_1_yosys_canonicalize.rtlil'
+    with workspace(args.output, provenance, args.resume) as scratch:
+        slices = scratch / 'slices'
+        batch = prepare(args.rtl, canonical, provenance['top'], None, slices)
+        validate_batch(batch, provenance)
+        print(f"Mapping {len(batch['partitions'])} definitions of {batch['top']}", flush=True)
+        checked = map_all(args, batch, work, slices, provenance)
+        staged = scratch / 'assembled'
+        staged.mkdir()
+        mapped = staged / 'mapped.v'
+        assemble(args.output / 'parts', checked, batch['partitions'], mapped)
+        require(verified() == provenance, 'Source inputs changed during mapping')
+        result = dict(top=batch['top'], mapped_sha256=sha(mapped), checkpoint_sha256=args.checkpoint,
+                      modules=len(checked), physical_qualified=False)
+        (staged / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        staged.rename(args.output / 'assembled')
+        print(json.dumps(result), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('qualification', type=Path)
+    parser.add_argument('rtl', type=Path)
+    parser.add_argument('--source-worktree', type=Path, required=True)
+    parser.add_argument('--chipagent-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--memory-gib', type=int, default=4, help='Hard memory limit per job')
+    parser.add_argument('--timeout', type=int, default=7200, help='Timeout per partition in seconds')
+    parser.add_argument('--resume', action='store_true', help='Recheck and reuse completed work for the same inputs')
+    args = parser.parse_args()
+    if min(args.jobs, args.memory_gib, args.timeout) < 1:
+        parser.error('Job count, memory and timeout must be positive')
+    args.output, args.qualification, args.rtl = args.output.resolve(), args.qualification.resolve(), args.rtl.resolve()
+    run(args)
+
+
+if __name__ == '__main__':
+    main()

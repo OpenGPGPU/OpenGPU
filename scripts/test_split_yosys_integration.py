@@ -7,6 +7,7 @@ arithmetic fixture checks equivalence. Neither qualifies whole-host timing.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -70,6 +71,8 @@ def main():
     parser.add_argument('--expect-dead-logic', action='store_true', help='Require dead instances to be removed after linking')
     parser.add_argument('--vrf-rtl', type=Path, help='check the packed vector store from a joint RTL directory')
     parser.add_argument('--sram-root', type=Path, help='generated ASAP7 SRAM collateral for --vrf-rtl')
+    parser.add_argument('--check-batch', action='store_true',
+                        help='compare the general mapping and link drivers to the unsplit ODB and SDC')
     args = parser.parse_args()
     if args.vrf_rtl and (args.rtl != RTL or args.expect_dead_logic):
         parser.error('Select a single control fixture')
@@ -86,7 +89,10 @@ def main():
             source = args.vrf_rtl / (name + '.sv')
             shutil.copy2(source, rtl / source.name)
     image, directory, sta_script, timing, removed = map_and_link(args, output, rtl, root, leaf)
+    if args.check_batch:
+        check_batch(output, rtl)
     summary = dict(passed=True, image=image, structural_partitions_checked=True,
+                   batch_odb_and_sdc_identical=args.check_batch,
                    unused_instances_removed=int(removed[0][0]) if len(removed) == 1 else None,
                    linked_setup_slacks_ps=timing['reported_setup_slacks_ps'],
                    constraint_coverage_checked=True, missing_clock_rejected=True,
@@ -100,6 +106,21 @@ def main():
                        scope='Two-module control only; no GPU host, product, or FPS qualification')
     (output / 'control.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary, indent=2))
+
+
+def check_batch(output, rtl):
+    baseline = output / 'baseline'
+    batch, linked = output / 'batch', output / 'linked'
+    options = [str(baseline), str(rtl), '--source-worktree', str(ROOT), '--chipagent-dir',
+               os.environ.get('CHIPAGENT_DIR', str(ROOT.parent / 'chipagent')), '--timeout', '180',
+               '--memory-gib', '3']
+    run(output, 'batch-map', [sys.executable, str(ROOT / 'scripts/map_yosys_partitions.py'), *options,
+                              '--output', str(batch), '--jobs', '2'])
+    run(output, 'batch-link', [sys.executable, str(ROOT / 'scripts/link_yosys_partitions.py'), *options,
+                               '--mapping', str(batch), '--output', str(linked), '--cpus', '1'])
+    for name in ('1_synth.odb', '1_synth.sdc'):
+        if sha(baseline / 'flow/orfs-work/results/base' / name) != sha(linked / 'results/base' / name):
+            raise RuntimeError('Batch link differs from unsplit synthesis: ' + name)
 
 
 def map_and_link(args, output, rtl, root, leaf):
