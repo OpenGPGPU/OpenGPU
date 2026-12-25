@@ -107,12 +107,22 @@ class Netlist(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'first-write'):
                 list(deck('* test', 'TT', 4, guess_first_write=True, **opts))
 
+    def test_pulse_output_devices(self):
+        library = next(array())
+        for port, threshold, pull_up, pull_down in [('read', 'rvt', 25, 20), ('write', 'lvt', 24, 24)]:
+            block = library.split(f'.subckt {port}_pulse ')[1].split(f'.ends {port}_pulse')[0]
+            self.assertEqual(block.splitlines()[1:], [
+                'Xand a b yb vp vn nand2 f=10',
+                f'Np y yb vp vp pmos_{threshold} l=21n nfin={pull_up}',
+                f'Nn y yb vn vn nmos_{threshold} l=21n nfin={pull_down}',
+            ])
+
     def test_delay_line_and_reference(self):
         generated = list(phases())
         old = list(phases(reference=True))
         self.assertEqual(len(generated), len(old))
         for i in range(2, 54):
-            strength = {13: 5, 28: 4, 34: 4, 46: 4, 53: 4}.get(i, 3)
+            strength = {13: 5, 28: 4, 29: 4, 34: 4, 46: 4, 53: 4}.get(i, 3)
             gate = f'Xt{i} t{i-1} t{i} vctrl vss'
             self.assertEqual(generated[i-1], f'{gate} delay_inv f={strength}')
             self.assertEqual(old[i-1], f'{gate} inv f=3')
