@@ -118,11 +118,12 @@ def standby(log, corner):
 
 
 def idle_levels(tag, data, target):
-    if target == 'read':
-        yield f'v(x{tag}.cap)', 0
-        yield f'v(x{tag}.capb)', 1
+    if target in ('read', 'write'):
+        if target == 'read':
+            yield f'v(x{tag}.cap)', 0
+            yield f'v(x{tag}.capb)', 1
         for bank in range(BANKS):
-            yield f'v(x{tag}.r{bank}_pulse)', 0
+            yield f'v(x{tag}.{target[0]}{bank}_pulse)', 0
         return
     if target == 'dinb':
         yield f'v(dinb{tag})', 1 - data
@@ -184,23 +185,27 @@ def idle_deck(model_text, corner, target):
             # Seed the static chain for the DC solve. ngspice releases
             # these guesses before we check all stage and pulse levels.
             yield '.nodeset ' + ' '.join(f'v(x{tag}.t{i})={(i % 2) * vdd:g}' for i in range(1, 54))
-    elif target == 'read':
-        # Only the four bank pulse drivers and the shared capture pair.
-        # Hold REQ, SAMPLE, FIRE and the bank selects low on both versions.
-        enables = ['req', 'sample', 'fire'] + [f'r{i}_sel' for i in range(BANKS)]
+    elif target in ('read', 'write'):
+        # Clamp all selects and FIRE low. Only the read rail includes capture.
+        port = target[0]
+        enables = ['fire'] + [f'{port}{i}_sel' for i in range(BANKS)]
+        if target == 'read':
+            enables = ['req', 'sample'] + enables
         for tag in ('reference', 'macro'):
             yield f'V{tag} {tag} 0 {vdd}'
             yield f'.subckt {tag} ' + ' '.join(enables) + ' vctrl vss'
-            if tag == 'reference':
-                yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
-                yield 'Xcapb cap capb vctrl vss inv f=24'
-                for i in range(BANKS):
-                    yield f'Xr{i}_pulse r{i}_sel fire r{i}_pulse vctrl vss and2 f=48 front=10'
-            else:
-                yield CAPTURE_GATE
-                yield CAPTURE_INVERTER
-                for i in range(BANKS):
-                    yield bank_pulse(i, 'r')
+            if target == 'read':
+                if tag == 'reference':
+                    yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
+                    yield 'Xcapb cap capb vctrl vss inv f=24'
+                else:
+                    yield CAPTURE_GATE
+                    yield CAPTURE_INVERTER
+            for i in range(BANKS):
+                if tag == 'reference':
+                    yield f'X{port}{i}_pulse {port}{i}_sel fire {port}{i}_pulse vctrl vss and2 f=48 front=10'
+                else:
+                    yield bank_pulse(i, port)
             yield f'.ends {tag}'
             yield f'X{tag} ' + '0 ' * len(enables) + f'{tag} 0 {tag}'
     elif target == 'dinb':
@@ -216,7 +221,7 @@ def idle_deck(model_text, corner, target):
     yield 'pre_osdi ./bsimcmg.osdi'
     yield 'op'
     for version in ('reference', 'macro'):
-        for data in ((None,) if target in ('phases', 'read') else (0, 1)):
+        for data in ((None,) if target in ('phases', 'read', 'write') else (0, 1)):
             tag = version if data is None else f'{version}{data}'
             yield f'print i(v{tag})'
             for node, _ in idle_levels(tag, data, target):
@@ -243,6 +248,7 @@ def idle_power(log, corner, target):
     lines = [f'{corner} idle power (nW)       reference       macro      change']
     cases = {'phases': [('pulse generator', None)],
              'read': [('read and capture', None)],
+             'write': [('write pulses', None)],
              'column': [('column Q=0', 0), ('column Q=1', 1)],
              'dinb': [('DINB driver D=0', 0), ('DINB driver D=1', 1)]}[target]
     for name, data in cases:
@@ -793,7 +799,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
-    mode.add_argument('--idle-power', choices=('phases', 'column', 'dinb', 'read'), help='compare idle DC power')
+    mode.add_argument('--idle-power', choices=('phases', 'column', 'dinb', 'read', 'write'), help='compare idle DC power')
     mode.add_argument('--clock-power', action='store_true', help='compare loaded inverted clock drivers')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     inputs = parser.add_mutually_exclusive_group()

@@ -64,7 +64,7 @@ def predecode(port):
 
 def bank_pulse(bank, port):
     name = f'{port}{bank}_'
-    gate = 'read_pulse' if port == 'r' else 'and2 f=48 front=10'
+    gate = 'read_pulse' if port == 'r' else 'write_pulse'
     return f'X{name}pulse {name}sel fire {name}pulse vctrl vss {gate}'
 
 

@@ -40,13 +40,18 @@ Xand a b yb vp vn nand2 f={front}
 Xbuf yb y vp vn inv f={f}
 .ends and2
 
-* The lighter read path needs a later start and a later release.
-* Ten active fingers with a three-fin pull-up and a two-fin pull-down.
+* Five parallel fingers with a five-fin PMOS and a four-fin NMOS.
 .subckt read_pulse a b y vp vn
 Xand a b yb vp vn nand2 f=10
-Np y yb vp vp pmos_rvt l=21n nfin=30
+Np y yb vp vp pmos_rvt l=21n nfin=25
 Nn y yb vn vn nmos_rvt l=21n nfin=20
 .ends read_pulse
+
+* Drive the write pulse with eight four-fin fingers per device.
+.subckt write_pulse a b y vp vn
+Xand a b yb vp vn nand2 f=10
+Xbuf yb y vp vn inv f=32
+.ends write_pulse
 
 * Three predecoded pairs and a bank-qualified wordline pulse.
 .subckt word a b c en wl vp vn params: drive=12
