@@ -685,7 +685,7 @@ def inventory(log):
     return f'{len(names)} transistors including {cells} in the bitcells'
 
 
-def measures(vdd, *, operations=OPS):
+def measures(vdd, *, operations=OPS, receiver=False):
     """Return ngspice statements and their expected voltage levels in VDD units."""
     memory = INITIAL.copy()
     output = 0
@@ -697,6 +697,8 @@ def measures(vdd, *, operations=OPS):
         if wa is not None:
             memory[wa] = data
         yield f'm{t}_out', f'find v(dout0) at={start + 900}p', output
+        if receiver:
+            yield f'm{t}_load', f'find v(receiver) at={start + 900}p', output
         # A quiet column still has input clock activity. Check the internal
         # pulse generator itself, including the first access after idle.
         busy = ra is not None or wa is not None
@@ -708,6 +710,8 @@ def measures(vdd, *, operations=OPS):
         if output != held:
             threshold, edge = (.8, 'rise') if output else (.2, 'fall')
             yield f'm{t}_valid', f'when v(dout0)={threshold * vdd} {edge}=1 td={start}p', None
+            if receiver:
+                yield f'm{t}_arrival', f'when v(receiver)={threshold * vdd} {edge}=1 td={start}p', None
         for port, address in zip('rw', (ra, wa)):
             for other in range(BANKS):
                 if address is None or other != address // ROWS:
@@ -781,7 +785,7 @@ def first_write_state(vdd, width):
 
 
 def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False,
-         guess_first_write=False, slew_ps=12, wordline_cycles=None):
+         guess_first_write=False, slew_ps=12, wordline_cycles=None, output_load=None):
     if guess_first_write and (guess_read_stack or guess_clkb):
         raise ValueError('The first-write guesses already include the read stacks and CLKB')
     vdd, temp, _ = CORNERS[corner]
@@ -802,7 +806,10 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
             yield 'Cclkb clkb vss 54f'
         yield line
     yield 'Xdut ' + ' '.join(ports(1)[:-1] + ['0']) + ' vrf256x64'
-    yield 'Cout dout0 0 2f'
+    if output_load is None:
+        yield 'Cout dout0 0 2f'
+    else:
+        yield from output_load.spice(corner)
     yield from first_write_state(vdd, 1) if guess_first_write else initial_state(vdd)
     if guess_clkb:
         # CLK starts at zero. Release the DC hint before the transient.
@@ -816,7 +823,7 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
     # circuit and the original stimulus. Stop 900 ps after the last edge.
     if wordline_cycles is None:
         stop = 1000 * len(OPS) + 180
-        queries = measures(vdd)
+        queries = measures(vdd, receiver=output_load is not None)
     else:
         queries = wordline_measures(vdd, wordline_cycles)
         stop = 1000 * wordline_cycles + 100
@@ -887,13 +894,14 @@ def check_wordlines(log, corner, cycles, *, include_passing=False):
     return f'{corner} wordline edges only, ' + ', '.join(results)
 
 
-def check(log, corner, *, uniform=False):
+def check(log, corner, *, uniform=False, receiver=False):
     vdd = CORNERS[corner][0]
-    queries = list(measures(vdd))
+    queries = list(measures(vdd, receiver=receiver))
     values = read_measurements(log, vdd, queries)
     errors = []
     rises, falls, disables = [], [], []
     latest_data = 0
+    arrivals = []
     release = math.inf
     capture = math.inf
     for cycle, (ra, wa, _) in enumerate(OPS):
@@ -905,6 +913,11 @@ def check(log, corner, *, uniform=False):
             if not crossing('capup') < valid < 900:
                 errors.append(f'{cycle} data crossing at {valid:.2f} ps')
             latest_data = max(latest_data, valid)
+            if receiver:
+                arrival = crossing('arrival')
+                if not valid <= arrival < 900:
+                    errors.append(f'{cycle} receiver crossing at {arrival:.2f} ps after pin at {valid:.2f} ps')
+                arrivals.append((arrival, arrival - valid))
 
         for port, addr in zip('rw', (ra, wa)):
             if addr is not None:
@@ -943,6 +956,9 @@ def check(log, corner, *, uniform=False):
              f"high sense min {min(millivolts('sense')):.1f} mV, "
              f"capture min {min(millivolts('cap')):.1f} mV, precharged RBL min {min(millivolts('pre')):.1f} mV",
              'read write data     ' + ('64 bits fJ' if uniform else 'column fJ') + '  controls fJ']
+    if receiver:
+        lines.insert(3, f'Latest receiver threshold at {max(t for t, _ in arrivals):.1f} ps, '
+                     f'maximum pin-to-receiver delay {max(d for _, d in arrivals):.1f} ps')
     for i, (ra, wa, data) in enumerate(OPS):
         lines.append(f'{str(ra):>4} {str(wa):>5} {data:4d} {energy(i, "core"):13.3f} {energy(i, "ctrl"):12.3f}')
     if uniform:
@@ -1033,6 +1049,8 @@ def main():
     mode.add_argument('--macro-gds', type=Path, help='also load the M3-M5 buses of the complete macro')
     parser.add_argument('--layer-rc', type=Path, help='ASAP7 setRC.tcl for the GDS test')
     parser.add_argument('--column', type=int, choices=range(BITS), help='physical bit position for the GDS test')
+    parser.add_argument('--manager-spef', type=Path,
+                        help='test the largest DOUT wire capacitance, optionally restricted to --column')
     parser.add_argument('--guess-read-stack', action='store_true',
                         help='start the GDS DC solve with a zero guess on each read-stack midpoint')
     parser.add_argument('--guess-clkb', action='store_true',
@@ -1061,6 +1079,13 @@ def main():
     if test_inputs and (static or args.clock_power or
                         args.address or args.bank_gds or args.bitline_ff is not None or guesses):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
+    output_load = None
+    if args.manager_spef:
+        if not args.macro_gds or test_inputs or args.wordline_cycles:
+            parser.error('--manager-spef requires a complete --macro-gds column transient')
+        from manager_loads import read_manager
+        output_load = read_manager(args.manager_spef).heaviest(args.column)
+        args.column = output_load.bit
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
             parser.error('GDS tests need --layer-rc and --column and replace --bitline-ff')
@@ -1118,9 +1143,12 @@ def main():
             print('Additional M3-M5 load in fF, ' + ', '.join(
                 f'{name} {buses[name]:.3f}' for name in ('clk', 'clkb', 'fire', 'cap', 'capb')), flush=True)
         circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
+        if output_load:
+            print(output_load.describe(args.corner), flush=True)
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit,
                      guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb, slew_ps=slew,
-                     guess_first_write=args.guess_first_write, wordline_cycles=args.wordline_cycles)
+                     guess_first_write=args.guess_first_write, wordline_cycles=args.wordline_cycles,
+                     output_load=output_load)
     else:
         lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps, slew_ps=slew,
                      wordline_cycles=args.wordline_cycles)
@@ -1141,7 +1169,7 @@ def main():
     elif args.wordline_cycles:
         print(check_wordlines(log, args.corner, args.wordline_cycles))
     else:
-        print(check(log, args.corner))
+        print(check(log, args.corner, receiver=output_load is not None))
 
 
 if __name__ == '__main__':
