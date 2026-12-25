@@ -162,6 +162,12 @@ object EmitPpaRtl {
         )
       case "mobile-texture-typed-fetch" =>
         ChiselStage.emitSystemVerilogFile(new opengpu.graphics.TextureImageTypedFetchUnit(), stageArgs, firtoolArgs)
+      case "mobile-texture-binding" | "mobile-texture-binding-relative" =>
+        ChiselStage.emitSystemVerilogFile(
+          new opengpu.graphics.TextureImageSamplerBindingUnit(relativeLevel = args(0).endsWith("-relative")),
+          stageArgs,
+          firtoolArgs
+        )
       case "mobile-vertex-byte-counter" =>
         ChiselStage.emitSystemVerilogFile(
           new opengpu.util.CarrySaveAccumulator(64, prefixValue = true),
