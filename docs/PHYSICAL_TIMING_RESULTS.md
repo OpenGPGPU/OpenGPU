@@ -41,11 +41,29 @@ from the complement PMOS to the NMOS reduced the worst low from
 With 32 ps setup and 16 ps hold both end columns passed at TT, SS and
 FF for 6, 12, 24 and 48 ps ramps. At SS with 60 ps ramps, 16 ps hold
 failed and 32 ps passed. The fixture uses ideal, correlated inputs.
-The complement inverter's static power rises with its input low and
-falls with its input high. The earlier change to the inverted clock
-driver costs 3.05% more supply energy and 2.67 times the CLK input
-charge at TT with 12 ps edges. Full clock distribution and workload
-power remain open.
+
+The [full-depth column model](../sram/vrf_1r1w/README.md#full-depth-read-and-write-tests)
+also exposed late capture at SS with 48 ps ramps. Reordering the capture
+gate inputs, reducing the CAPB load and strengthening two delay taps
+raised the minimum CAP voltage at +600 ps from 501.2 to 521.1 mV.
+The limit is 504 mV. At the default 2 ps step the latest SS wordline
+fall was 812.8 ps, only 2.2 ps inside the test window. The symmetric
+bank driver released the first FF read too early. Sizing the read
+pulse driver for both edges moved this crossing from 648.39 to
+653.86 ps at column 63 with a 12 ps clock ramp and a 0.25 ps step.
+The lower limit is 650 ps. Across the short fine-step tests the
+earliest rise was 190.93 ps and the earliest fall was 650.53 ps.
+Both are within 1 ps of the test limits. The results cannot establish
+timing margin.
+
+At TT column 0 with 12 ps ramps these changes and the write driver
+revision shifted the latest output from 605.4 to 608.4 ps. Peak control
+energy changed from 456.609 to 454.407 fJ. The complement inverter's
+static power rises with its input low and falls with its input high.
+The earlier inverted clock driver change increased isolated supply
+energy by 3.05% and CLK input charge by a factor of 2.67.
+The model represents one column with estimated loads for the others.
+It cannot establish a power saving over the paired 1RW banks.
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports
