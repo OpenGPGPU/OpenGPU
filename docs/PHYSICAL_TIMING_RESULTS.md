@@ -255,6 +255,37 @@ docker run --rm --pull=never --network none \
   --dut "$DUT" --period-ps 1000 --output "$PPA_RUN"
 ```
 
+### Two-CU joint host synthesis limit
+
+At source `343873b17`, the 1,000 ps joint GSS7/GJP6 synthesis reached
+Yosys technology mapping and exhausted the 26 GiB container limit after
+11 h 2 min. Docker reported an out-of-memory kill. The run produced no
+whole-host mapped area, setup slack or clock result. It used the packed
+1RW implementation and the default six-CPU limit.
+
+The original canonical checkpoint passed the source, tool, constraint
+and hierarchy checks. The 1,138 emitted files include one simulation
+file defining both SRAM models. The 1,137 reachable definitions include
+four input-only assertion monitors with no hardware under synthesis.
+The 204 library definitions include the two SRAM cells, instantiated
+824 and 606 times respectively for 32 and 64 bits. The split check
+retained the full `L2MshrTable` and the libraries. No specific block
+has been established as the cause of the memory failure.
+
+After the synthesis command above, use the same clean source checkout
+and ChipAgent revision and run the following from the updated tools
+checkout. Set `SOURCE` to the original worktree and `SCRATCH` to an
+unused directory under `.artifacts/`.
+
+```sh
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/verify_yosys_checkpoint.py \
+  "$PPA_RUN" "$DUT/rtl" --source-worktree "$SOURCE" --chipagent-dir "$CHIPAGENT_DIR" \
+  --output "$SCRATCH/provenance.json"
+python3 -B scripts/split_yosys_rtlil.py "$DUT/rtl" \
+  "$PPA_RUN/flow/orfs-work/results/base/1_1_yosys_canonicalize.rtlil" \
+  GpuHostSystemAxi "$SCRATCH/l2" --module L2MshrTable
+```
+
 ### Recheck a completed mapping at another period
 
 Use the same joint model, source files and original run while the mapping
