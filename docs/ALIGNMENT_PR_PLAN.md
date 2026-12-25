@@ -11,6 +11,12 @@
 开发。P37 的 2 CU 640×480/60 FPS 六场景产品资格及 P38 最终联合验收保留为后续最终
 目标，待仿真吞吐优化后执行，当前不计入任何功能 PR 的完成条件。
 
+**系统级 GLES 兼容性以 ARTI 为最终验收环境。** P38 按
+[ARTI 验收规则](FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility)
+逐项核对 Debian 客户机中的真实 GLES 调用、OpenGPU 驱动和目标 RTL 执行结果。
+开发阶段继续使用聚焦测试。已有组件和模型结果保留原验证范围，尚未在 ARTI
+上验证的系统级用例标为待验收。
+
 ## 当前总览
 
 - P04完整factory、模型与原执行器的绑定验收已通过，
@@ -870,7 +876,7 @@ P33–P36 的组件/时序性能工作保持各自范围。P37/P38 的六场景 
 | P35 | 1→2 CU固定/比例资源 scaling | 同工作、完整CU容量、固定非CU资源的长shader-bound测试；比例资源与真实固定带宽另测，counter解释瓶颈；4CU只作可选扩展 | P26、P33、P34 | 完成。[#1383](https://github.com/OpenGPGPU/OpenGPU/pull/1383) 的[固定资源长着色器](FIXED_RESOURCE_CU_SCALING.md#one-to-two-cus-with-a-fixed-shader-workload)在共享渲染器上通过 64×64 逐字比较。单、双 CU 分别耗费 384,518 和 194,308 拍，加速 1.979×。输出阻塞增加，分阶段计数器与空闲 CU 周期已核对。[每 CU 一个纹理簇](NATIVE_TEXTURE_CHARACTERISTIC_RATES.md#proportional-texture-service)在相同 2,048 个驻留结果下加速 1.910×。[原生小帧](FIXED_RESOURCE_CU_SCALING.md#native-scaling-with-a-fixed-axi-interface)每 CU 两个分块引擎，固定 256 位 AXI，1×、4× 采样分别加速 1.721×、1.908×。首拍延迟三拍时，[读通道](FIXED_RESOURCE_CU_SCALING.md#saturation-of-the-native-read-channel)在每两拍一条 64 字节缓存线处饱和。[#1385](https://github.com/OpenGPGPU/OpenGPU/pull/1385) 的比例资源测试和 [P33、P34 整机回放](FIXED_RESOURCE_CU_SCALING.md#shared-two-cu-replay)均通过。 |
 | P36 | 完整host映射时序/面积与匹配频率 | 当前政策下先完成whole-host映射综合，包含I/O约束、SRAM假设、实现阶段、完整配置与源码匹配；按实际达标频率给预算，组件PPA或1GHz假设不可替代最终所需时序证据 | P15–P35、P39/P40的最终合同/实现 | 进行中。[双 CU 主机的 SRAM 与 L2 目录](PHYSICAL_TIMING_RESULTS.md#two-cu-gss7gjp6-sram-footprint-and-power-model)已核对，[AXI 写应答表](PHYSICAL_TIMING_RESULTS.md#axi-write-acknowledgements)已缩至 120 位，AXI 模块映射与[除法器综合及等价检查](YOSYS_OPT_STRATEGY.md#divider-bypass-significand)已通过。仍缺同一版整机的映射面积、宏保留、核心与 I/O 时序及相应帧预算。 |
 | P37 | 六场景2CU VGA60产品资格 | 同一最终host、640×480；六场景完整bin/geometry/render/store/resolve，全部独立图像/sample/guard检查；匹配P36频率/内存假设，逐场满足60FPS预算 | P05–P36、P39、P40 | 延后至仿真吞吐优化后作为最终验收门槛，不作为当前功能 PR 阻塞条件 |
-| P38 | H0–H8联合验收与正式覆盖矩阵 | requirement→生产入口→测试→精确factory/source→结果逐项可追溯；功能/容量/故障/ordering/API/rates/六场景/匹配时序全部过关；任一缺项保持未完成 | P01–P37、P39、P40 | 待最终验收；P37/P38 全场景资格延后至仿真吞吐优化后 |
+| P38 | H0–H8联合验收与正式覆盖矩阵 | requirement→生产入口→测试→精确factory/source→结果逐项可追溯；系统级 GLES 兼容性通过 [ARTI 客户机验收](FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility)；功能/容量/故障/ordering/API/rates/六场景/匹配时序全部过关；任一缺项保持未完成 | P01–P37、P39、P40 | 待最终验收；P37/P38 全场景资格延后至仿真吞吐优化后 |
 
 六场景固定为 `desktop-composition`、`textured-3d`、`opaque-overdraw`、
 `transparent-layers`、`small-triangles`、`msaa-4x`。预算为
