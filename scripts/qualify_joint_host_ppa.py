@@ -37,11 +37,11 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def delay_ports(top):
+def delay_ports(top, *, clock=CLOCK):
     """Expand the actual emitted port ranges, excluding only the core clock."""
     require(__debug__, 'Port validation requires Python assertions')
     ports = emitted_ports(top, expand_bits=True)
-    require(ports.pop(CLOCK, None) == 'input', 'Expected a scalar host clock input')
+    require(ports.pop(clock, None) == 'input', 'Expected a scalar host clock input')
     return ports
 
 
@@ -134,7 +134,7 @@ def written_ps(ps):
     return float(f'{single(single(ps * unit) / unit):.4f}')
 
 
-def check_constraints(sdc, period, *, writes=0, expected_ports=None):
+def check_constraints(sdc, period, *, writes=0, expected_ports=None, top=TOP, clock_port=CLOCK):
     """Check literal constraints or their exact serialization by the pinned image."""
     clock_ps, delay_ps = period, period / 4
     for _ in range(writes):
@@ -143,7 +143,7 @@ def check_constraints(sdc, period, *, writes=0, expected_ports=None):
     ports = {}
     for line in sdc.splitlines():
         line = line.strip()
-        if not line or line.startswith('#') or line == 'current_design ' + TOP:
+        if not line or line.startswith('#') or line == 'current_design ' + top:
             continue
         clock = re.fullmatch(r'create_clock -name (\w+) -period ([\d.]+)(.*)', line)
         if clock:
@@ -154,17 +154,17 @@ def check_constraints(sdc, period, *, writes=0, expected_ports=None):
         delay = re.fullmatch(r'set_(input|output)_delay ([\d.]+) -clock \[get_clocks \{vclk_core_clock\}\]'
                              r' -add_delay \[get_ports \{([^}]+)\}\]', line)
         require(delay and float(delay[2]) == delay_ps, 'Unexpected I/O constraint or exception: ' + line)
-        require(delay[3] not in ports and delay[3] != CLOCK, 'Duplicate delay or delay on clock port')
+        require(delay[3] not in ports and delay[3] != clock_port, 'Duplicate delay or delay on clock port')
         ports[delay[3]] = delay[1]
-    require(clocks == {'core_clock': '[get_ports {' + CLOCK + '}]', 'vclk_core_clock': ''} and
+    require(clocks == {'core_clock': '[get_ports {' + clock_port + '}]', 'vclk_core_clock': ''} and
             set(ports.values()) == {'input', 'output'}, 'Missing host clock or I/O delays')
     if expected_ports is not None:
         require(ports == expected_ports, 'I/O delays do not exactly cover the expected port bits and directions')
     return ports
 
 
-def timing_summary(report, stats, period):
-    """Use a period with passing I/O and register paths, never core-only Fmax."""
+def setup_groups(report):
+    """Require passing max paths in both the internal and virtual I/O groups."""
     groups = re.split(r'(?m)^Path Group:\s*(\S+)\s*$', report)
     require(set(groups[1::2]) == {'core_clock', 'vclk_core_clock'}, 'Missing core or virtual I/O timing')
     slacks = {}
@@ -173,6 +173,12 @@ def timing_summary(report, stats, period):
         require(re.findall(r'(?m)^Path Type:\s*(\S+)', body) == ['max'] and
                 checks['passed'] and checks['reported_path_groups'] == 1, 'Setup failed for ' + group)
         slacks[group] = min(slacks.get(group, math.inf), *checks['reported_setup_slacks_ps'])
+    return slacks
+
+
+def timing_summary(report, stats, period):
+    """Use a period with passing I/O and register paths, never core-only Fmax."""
+    slacks = setup_groups(report)
     areas = re.findall(r"(?m)^\s*Chip area for top module '\\"
                        + TOP + r"':\s*(\S+)\s*$", stats)
     require(len(areas) == 1 and 0 < float(areas[0]) < math.inf and 'Area for cell type' not in stats,
