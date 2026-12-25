@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise all four subarrays on a single 256-cell column in ngspice."""
+"""Probe the full VRF in DC and a 256-cell column in transient simulation."""
 import argparse
 import hashlib
 import math
@@ -258,6 +258,118 @@ def idle_power(log, corner, target):
     if results:
         raise ValueError(f'Unexpected DC result {min(results)}')
     return '\n'.join(lines)
+
+
+def latch_levels(path, state):
+    yield f'v(xdut.{path}.gated)', state
+    yield f'v(xdut.{path}.qb)', 1 - state
+
+
+def ff_levels(path, state):
+    yield f'v(xdut.{path}.m)', state
+    yield from latch_levels(path + '.xm', state)
+    yield from latch_levels(path + '.xs', state)
+
+
+def idle_guesses(data):
+    yield from macro_levels(data)
+    yield from latch_levels('xt1.xarm', 0)
+    for port in 'rw':
+        for bit in range(8):
+            yield f'v(xdut.{port}a{bit}b)', 1
+        yield from ff_levels(f'x{port}en', 0)
+        for pair in range(4):
+            for index in range(4):
+                prefix = f'xdut.{port}p{pair}_{index}'
+                yield f'v({prefix}d)', int(index != 0)
+                if pair != 3:
+                    yield f'v({prefix}a)', int(index == 0)
+                    yield f'v({prefix}b)', int(index != 0)
+                yield from ff_levels(f'x{port}p{pair}_{index}ff', int(index != 0))
+    for bit in range(BITS):
+        yield from ff_levels(f'xdata{bit}', 0)
+        for line in ('s0', 's1', 's2', 'yb'):
+            yield f'v(xdut.xout{bit}.{line})', 1
+        yield f'v(xdut.xout{bit}.y)', 0
+        yield from latch_levels(f'xout{bit}.xhold', data)
+
+
+def macro_levels(data):
+    # CLK, DIN, addresses and requests are held low after an idle cycle.
+    yield 'v(xdut.clkb)', 1
+    yield from idle_levels('dut', None, 'phases')
+    yield from idle_levels('dut', None, 'read')
+    yield from idle_levels('dut', None, 'write')
+    for port in 'rw':
+        yield f'v(xdut.{port}eq)', 0
+        yield f'v(xdut.{port}win)', 0
+        for pair in range(4):
+            for index in range(4):
+                node = f'xdut.{port}p{pair}_{index}'
+                yield f'v({node}q)', int(index != 0)
+                yield f'v({node})', int(index == 0)
+        for bank in range(BANKS):
+            yield f'v(xdut.{port}{bank}_sel)', 0
+            for row in range(ROWS):
+                yield f'v(xdut.{port}{bank}_wl{row})', 0
+    for bit in range(BITS):
+        yield f'v(xdut.d{bit})', 0
+        yield f'v(xdut.d{bit}b)', 1
+        yield f'v(dout{bit})', data
+        for bank in range(BANKS):
+            suffix = f'{bank}_{bit}'
+            for line in ('wbl', 'wblb', 'rbl', 'sense'):
+                yield f'v(xdut.{line}{suffix})', int(line != 'sense')
+            for row in range(ROWS):
+                yield f'v(xdut.q{suffix}_{row})', data
+                yield f'v(xdut.qb{suffix}_{row})', 1 - data
+
+
+def macro_idle_deck(model_text, corner, data):
+    vdd, temp, _ = CORNERS[corner]
+    yield f'VRF full macro DC hold {corner} Q={data}'
+    yield model_text
+    yield '.options abstol=1e-18 reltol=1e-6 gmin=1e-15 num_threads=1'
+    yield '.options klu'
+    yield f'.temp {temp}'
+    yield from array()
+    yield f'Vcore vcore 0 {vdd}'
+    yield f'Vctrl vctrl 0 {vdd}'
+    pins = [pin if pin.startswith('dout') or pin in ('vcore', 'vctrl') else '0'
+            for pin in ports(BITS)]
+    yield 'Xdut ' + ' '.join(pins) + ' vrf256x64'
+    # Internal latch, decoder and output stack guesses help the initial
+    # solve. Test the settled DC voltages again after ngspice releases them.
+    levels = list(idle_guesses(data))
+    for i in range(0, len(levels), 6):
+        yield '.nodeset ' + ' '.join(f'{name}={vdd * state:g}' for name, state in levels[i:i + 6])
+    yield '.control'
+    yield 'pre_osdi ./bsimcmg.osdi'
+    yield 'set numdgt=9'
+    # Request a direct operating point without fallback transient startup.
+    yield 'optran 1 0 0 0 0 0'
+    yield 'op'
+    yield 'print i(vcore) i(vctrl)'
+    levels = list(macro_levels(data))
+    for i in range(0, len(levels), 96):
+        yield 'print ' + ' '.join(name for name, _ in levels[i:i + 96])
+    yield 'quit'
+    yield '.endc'
+    yield '.end'
+
+
+def macro_idle_power(log, corner, data):
+    values = read_dc(log)
+    vdd = CORNERS[corner][0]
+    for name, state in macro_levels(data):
+        if name not in values or abs(values.pop(name) / vdd - state) > .2:
+            raise ValueError(f'Wrong or missing idle level for {name}')
+    core = -values.pop('i(vcore)', 0) * vdd * 1e6
+    ctrl = -values.pop('i(vctrl)', 0) * vdd * 1e6
+    if values or min(core, ctrl) <= 0 or not math.isfinite(core + ctrl):
+        raise ValueError('Invalid macro DC supply measurements')
+    return (f'{corner} full macro Q={data} idle power (uW) core {core:.6f}, '
+            f'controls {ctrl:.6f}, total {core + ctrl:.6f}')
 
 
 def clock_pulse(vdd, reference_ps, slew_ps):
@@ -799,6 +911,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
+    mode.add_argument('--macro-standby', type=int, choices=(0, 1), metavar='BIT',
+                      help='measure both supplies of the full idle macro holding all zeros or all ones')
     mode.add_argument('--idle-power', choices=('phases', 'column', 'dinb', 'read', 'write'), help='compare idle DC power')
     mode.add_argument('--clock-power', action='store_true', help='compare loaded inverted clock drivers')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
@@ -826,17 +940,17 @@ def main():
         parser.error('Timeout must be positive')
     gds = args.bank_gds or args.macro_gds
     test_inputs = args.input_sweep or args.input_window is not None
-    if args.wordline_cycles and (args.inventory or args.standby or args.idle_power or
-                                 args.clock_power or args.address):
+    static = args.inventory or args.standby or args.idle_power or args.macro_standby is not None
+    if args.wordline_cycles and (static or args.clock_power or args.address):
         parser.error('Wordline edge checks require a column transient')
     slew = args.clock_slew_ps
     if slew is None:
         slew = 12
-    elif args.inventory or args.standby or args.idle_power or not 1 <= slew <= 60:
+    elif static or not 1 <= slew <= 60:
         parser.error('CLK slew requires a transient test and a ramp of 1..60 ps')
-    if args.clock_power and args.bitline_ff is not None:
-        parser.error('Clock driver comparison does not include bitlines')
-    if test_inputs and (args.inventory or args.standby or args.idle_power or args.clock_power or
+    if args.bitline_ff is not None and (args.clock_power or args.macro_standby is not None):
+        parser.error('Clock driver and full macro DC tests do not use extra bitline loads')
+    if test_inputs and (static or args.clock_power or
                         args.address or args.bank_gds or args.bitline_ff is not None or
                         args.guess_read_stack or args.guess_clkb):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
@@ -855,6 +969,8 @@ def main():
         lines = inventory_deck(source)
     elif args.standby:
         lines = standby_deck(source, args.corner)
+    elif args.macro_standby is not None:
+        lines = macro_idle_deck(source, args.corner, args.macro_standby)
     elif args.idle_power:
         lines = idle_deck(source, args.corner, args.idle_power)
     elif args.clock_power:
@@ -906,6 +1022,8 @@ def main():
         print(inventory(log))
     elif args.standby:
         print(standby(log, args.corner))
+    elif args.macro_standby is not None:
+        print(macro_idle_power(log, args.corner, args.macro_standby))
     elif args.idle_power:
         print(idle_power(log, args.corner, args.idle_power))
     elif args.clock_power:

@@ -4,7 +4,8 @@ import unittest
 
 from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
-                   input_sweep, inventory, measures, OPS, read_measurements, standby,
+                   input_sweep, inventory, macro_idle_deck, macro_idle_power, macro_levels,
+                   measures, OPS, read_measurements, standby,
                    standby_deck, TRANSITIONS, VoltageError)
 from vrf_array import array, phases, ports
 
@@ -391,6 +392,47 @@ class Measurements(unittest.TestCase):
         samples['m0_q1_850'] = .7
         with self.assertRaisesRegex(ValueError, 'voltage checks'):
             read()
+
+    def test_full_idle_macro_checks_every_cell_with_no_forced_state(self):
+        for bit in (0, 1):
+            lines = list(macro_idle_deck('* test', 'TT', bit))
+            self.assertIn('op', lines)
+            self.assertFalse(any(line.startswith(('.ic ', 'tran ')) for line in lines))
+            self.assertEqual(sum(line.startswith('Xbit') for line in lines), 16384)
+            sources = [line for line in lines if line.startswith('V') and not line.startswith('VRF')]
+            self.assertEqual(sources, ['Vcore vcore 0 0.7', 'Vctrl vctrl 0 0.7'])
+            instance, = [line.split() for line in lines if line.startswith('Xdut ')]
+            pins = dict(zip(ports(64), instance[1:-1], strict=True))
+            for name, net in pins.items():
+                expected = name if name.startswith('dout') or name in ('vctrl', 'vcore') else '0'
+                self.assertEqual(net, expected)
+            samples = dict(macro_levels(bit))
+            self.assertEqual(len(samples), 34639)
+            observed = [item for line in lines if line.startswith('print ') for item in line.split()[1:]]
+            self.assertCountEqual(observed, [*samples, 'i(vcore)', 'i(vctrl)'])
+            for bank in range(4):
+                for column in range(64):
+                    self.assertEqual(samples[f'v(dout{column})'], bit)
+                    for row in range(64):
+                        suffix = f'{bank}_{column}_{row})'
+                        self.assertEqual(samples['v(xdut.q' + suffix], bit)
+                        self.assertEqual(samples['v(xdut.qb' + suffix], 1 - bit)
+
+    def test_full_idle_supplies_and_state_reject_incomplete_or_unsettled_solutions(self):
+        values = {node: state * .7 for node, state in macro_levels(1)}
+        values.update({'i(vcore)': -1e-6, 'i(vctrl)': -2e-6})
+
+        def measure(samples):
+            return macro_idle_power('\n'.join(f'{k} = {v}' for k, v in samples.items()), 'TT', 1)
+
+        self.assertIn('core 0.700000, controls 1.400000, total 2.100000', measure(values))
+        for node, bad in [('i(vcore)', 0), ('i(vctrl)', 1e-8), ('v(xdut.q3_63_63)', .3),
+                          ('v(xdut.qb0_0_0)', .7), ('v(xdut.r2_wl56)', .7), ('v(dout63)', 0)]:
+            with self.subTest(node=node), self.assertRaises(ValueError):
+                measure({**values, node: bad})
+        for node in ('i(vctrl)', 'v(xdut.wblb3_63)'):
+            with self.subTest(missing=node), self.assertRaises(ValueError):
+                measure({k: v for k, v in values.items() if k != node})
 
     def test_standby_uses_unforced_cells_and_both_bitline_supplies(self):
         source = list(standby_deck('* test', 'TT'))
