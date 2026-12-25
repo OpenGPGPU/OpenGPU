@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 from apply_mesa_gles_uniform_patch import (
@@ -80,6 +81,13 @@ def main():
     check = ["python3", str(ROOT / "scripts/apply_mesa_uniform_index_patch.py"), "--mesa", str(mesa), "--check"]
     run(check, False)
     run(stage)
+    # A dirty Mesa checkout can hide missing driver headers. Check the first
+    # staging pass before any previous copy or extra include path can help.
+    staged = mesa / "src/gallium/drivers/opengpu"
+    local = re.compile(r'^\s*#\s*include\s*"((?:\.\./|opengpu|pipe_opengpu|gpu_)[^"]*)"', re.M)
+    for unit in staged.glob("*.[ch]"):
+        for header in local.findall(unit.read_text()):
+            assert "/" not in header and (staged / header).is_file(), (unit.name, header)
     first = {str(p.relative_to(mesa)): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in mesa.rglob("*") if p.is_file()}
     assert first[str(SOURCE)] == AFTER

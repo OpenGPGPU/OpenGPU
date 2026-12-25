@@ -38,6 +38,10 @@ cp "$GPU_DIR/userspace/pipe_opengpu.c" "$GPU_DIR/userspace/pipe_opengpu.h" "$GPU
     "$GPU_DIR/driver/opengpu_protected_tessellation_joint_geometry_abi.h" \
     "$GPU_DIR/driver/opengpu_native_sources_features.h" "$GPU_DIR/driver/opengpu_native_preflight_features.h" \
     "$GPU_DIR/driver/opengpu_native_preflight_abi.h" "$GPU_DIR/driver/opengpu_compute_resource_abi.h" \
+    "$GPU_DIR/driver/opengpu_compute_texture_format_info.h" "$GPU_DIR/driver/opengpu_six_stage_texture_abi.h" \
+    "$GPU_DIR/driver/opengpu_texture_image_level_abi.h" "$GPU_DIR/driver/opengpu_texture_sampler_abi.h" \
+    "$GPU_DIR/driver/opengpu_native_advanced_blend_abi.h" "$GPU_DIR/driver/opengpu_raster_capabilities.h" \
+    "$GPU_DIR/driver/opengpu_transform_feedback_abi.h" "$GPU_DIR/driver/opengpu_transform_feedback_transport.h" \
     "$GPU_DIR/driver/opengpu_uniform_abi.h" \
     "$GPU_DIR/userspace/opengpu_native_runtime.c" "$GPU_DIR/userspace/opengpu_native_runtime.h" \
     "$GPU_DIR/driver/opengpu_drm.h" "$GPU_DIR/driver/gpu_abi.h" "$GPU_DIR/driver/opengpu_formats.h" \
@@ -57,7 +61,10 @@ python3 - "$DEST" <<'PY'
 import pathlib, sys
 for path in pathlib.Path(sys.argv[1]).glob("*.[ch]"):
     text = path.read_text()
-    updated = text.replace('#include "../driver/', '#include "')
+    # Both userspace/ and userspace/gallium/ now share a flat Mesa directory.
+    updated = text
+    for prefix in ("../driver/", "../../driver/"):
+        updated = updated.replace(f'#include "{prefix}', '#include "')
     if updated != text:
         path.write_text(updated)
 PY
