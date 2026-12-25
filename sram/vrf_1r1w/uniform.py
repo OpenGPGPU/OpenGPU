@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Estimate VRF rail energy for identical columns with optional lumped metal capacitance."""
 import argparse
-from itertools import chain
 import math
 from pathlib import Path
 
@@ -42,15 +41,7 @@ def transient(source, corner, *, pair=False, expanded=False, metal=None, slew_ps
 
     # Each column sees identical data and initial state. Every shared
     # clock, wordline and bitline control drives the actual device gates.
-    initial = list(probe.initial_state(vdd, width))
-    yield from initial
-    assigned = {term.split('=')[0] for line in initial for term in line.split()[1:]}
-    for address in range(len(probe.INITIAL)):
-        yield f'.nodeset v(xdut.xbit{probe.suffix(address)}.mid)=0'
-    guesses = probe.idle_guesses(0, width=width, first_write=True)
-    for node, level in chain(guesses, probe.decoder_guesses(width)):
-        if node not in assigned:
-            yield f'.nodeset {node}={level * vdd:g}'
+    yield from probe.first_write_state(vdd, width)
     if wordline_cycles is None:
         stop = 1000 * len(operations) + 180
         queries = probe.measures(vdd, operations=operations)

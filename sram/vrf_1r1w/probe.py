@@ -2,6 +2,7 @@
 """Probe the full VRF in DC and a 256-cell column in transient simulation."""
 import argparse
 import hashlib
+from itertools import chain
 import math
 from pathlib import Path
 import re
@@ -766,8 +767,23 @@ def initial_state(vdd, width=1):
             yield f'.ic v(xdut.q{s})={state * vdd} v(xdut.qb{s})={(1 - state) * vdd}'
 
 
+def first_write_state(vdd, width):
+    """Keep the original .ic values and seed the remaining nodes for the DC solve."""
+    initial = list(initial_state(vdd, width))
+    yield from initial
+    assigned = {term.split('=')[0] for line in initial for term in line.split()[1:]}
+    for address in range(len(INITIAL)):
+        yield f'.nodeset v(xdut.xbit{suffix(address)}.mid)=0'
+    guesses = idle_guesses(0, width=width, first_write=True)
+    for node, level in chain(guesses, decoder_guesses(width)):
+        if node not in assigned:
+            yield f'.nodeset {node}={level * vdd:g}'
+
+
 def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False,
-         slew_ps=12, wordline_cycles=None):
+         guess_first_write=False, slew_ps=12, wordline_cycles=None):
+    if guess_first_write and (guess_read_stack or guess_clkb):
+        raise ValueError('The first-write guesses already include the read stacks and CLKB')
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -787,7 +803,7 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
         yield line
     yield 'Xdut ' + ' '.join(ports(1)[:-1] + ['0']) + ' vrf256x64'
     yield 'Cout dout0 0 2f'
-    yield from initial_state(vdd)
+    yield from first_write_state(vdd, 1) if guess_first_write else initial_state(vdd)
     if guess_clkb:
         # CLK starts at zero. Release the DC hint before the transient.
         yield f'.nodeset v(xdut.clkb)={vdd}'
@@ -1021,11 +1037,16 @@ def main():
                         help='start the GDS DC solve with a zero guess on each read-stack midpoint')
     parser.add_argument('--guess-clkb', action='store_true',
                         help='start the GDS DC solve with CLKB high while CLK is low')
+    parser.add_argument('--guess-first-write', action='store_true',
+                        help='seed the GDS DC solve with the uniform test guesses for the first write')
     parser.add_argument('--bitline-ff', type=float, help='extra lumped capacitance per bitline (default 4 fF)')
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error('Timeout must be positive')
     gds = args.bank_gds or args.macro_gds
+    if args.guess_first_write and (args.guess_clkb or args.guess_read_stack):
+        parser.error('--guess-first-write includes the read stacks and CLKB')
+    guesses = args.guess_first_write or args.guess_read_stack or args.guess_clkb
     test_inputs = args.input_sweep or args.input_window is not None
     static = args.inventory or args.standby or args.idle_power or args.macro_standby is not None
     if args.wordline_cycles and (static or args.clock_power or args.address):
@@ -1038,13 +1059,12 @@ def main():
     if args.bitline_ff is not None and (args.clock_power or args.macro_standby is not None):
         parser.error('Clock driver and full macro DC tests do not use extra bitline loads')
     if test_inputs and (static or args.clock_power or
-                        args.address or args.bank_gds or args.bitline_ff is not None or
-                        args.guess_read_stack or args.guess_clkb):
+                        args.address or args.bank_gds or args.bitline_ff is not None or guesses):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
     if gds:
         if not args.layer_rc or args.column is None or args.bitline_ff is not None:
             parser.error('GDS tests need --layer-rc and --column and replace --bitline-ff')
-    elif args.layer_rc or args.column is not None or args.guess_read_stack or args.guess_clkb:
+    elif args.layer_rc or args.column is not None or guesses:
         parser.error('The physical column, layer coefficients and DC guesses require a GDS input')
     if not all(math.isfinite(x) and x > 0 for x in (args.bitline_ff, args.step_ps) if x is not None):
         parser.error('Bitline capacitance and step must be finite and positive')
@@ -1100,7 +1120,7 @@ def main():
         circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit,
                      guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb, slew_ps=slew,
-                     wordline_cycles=args.wordline_cycles)
+                     guess_first_write=args.guess_first_write, wordline_cycles=args.wordline_cycles)
     else:
         lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps, slew_ps=slew,
                      wordline_cycles=args.wordline_cycles)

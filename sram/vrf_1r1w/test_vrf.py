@@ -91,6 +91,22 @@ class Netlist(unittest.TestCase):
         self.assertNotIn('xdut.xdut', '\n'.join(source))
         self.assertTrue(all(r is None or w is None or r // 32 != w // 32 for r, w, _ in OPS))
 
+    def test_initial_write_guesses_do_not_change_forced_values_or_measurements(self):
+        for corner, vdd in [('SS', '0.63'), ('FF', '0.77')]:
+            plain = list(deck('* test', corner, 4, wordline_cycles=2))
+            seeded = list(deck('* test', corner, 4, wordline_cycles=2, guess_first_write=True))
+            self.assertEqual([row for row in seeded if not row.startswith('.nodeset ')], plain)
+            guesses = [row for row in seeded if row.startswith('.nodeset ')]
+            folded = transient('* test', corner, wordline_cycles=2)
+            self.assertEqual(guesses, [row for row in folded if row.startswith('.nodeset ')])
+            self.assertIn(f'.nodeset v(xdut.clkb)={vdd}', guesses)
+            self.assertIn(f'.nodeset v(xdut.xr1_wl49.y)={vdd}', guesses)
+            self.assertIn('.nodeset v(xdut.xr1_wl49.s2)=0', guesses)
+            self.assertEqual(sum('.mid)=0' in row and '.xbit' in row for row in guesses), 256)
+        for opts in [dict(guess_clkb=True), dict(guess_read_stack=True)]:
+            with self.assertRaisesRegex(ValueError, 'first-write'):
+                list(deck('* test', 'TT', 4, guess_first_write=True, **opts))
+
     def test_delay_line_and_reference(self):
         generated = list(phases())
         old = list(phases(reference=True))
