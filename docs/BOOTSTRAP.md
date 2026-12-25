@@ -11,7 +11,7 @@ machinery lives in ARTI, and everything OpenGPU-specific lives here.
 | --- | --- | --- |
 | OpenGPU (`gpu`, this repo) | The device: RTL, Linux DRM/KMS driver, userspace, Mesa/Gallium driver, integration profiles, and the GPU-specific wiring into ARTI. | — |
 | ARTI | Generic full-system **platform**: QEMU co-simulation host, AArch64 Linux kernel, rootfs images, cloud-init, embedded RTL model, and the device-agnostic runners. Knows nothing about OpenGPU. | `../arti` (`ARTI_DIR`) |
-| FlashSim | Cycle-accurate RTL **backend** used when `GPU_SIM=flashsim`. | `../FlashSim` (`FLASHSIM_DIR`) |
+| FlashSim | Required RTL backend for ARTI guests. | `../FlashSim` (`FLASHSIM_DIR`) |
 | QEMU fork | Upstream QEMU carrying the generated `arti-rtl` SysBus device. Required as a sibling by the GPU flow. | `../qemu` (`QEMU_SRC`) |
 | llvm-project fork | OpenGPU device compiler: RISC-V vendor extension `XOpengpu` and the `opengpu` clang triple, branch `opengpu`. Not required to build RTL, the driver, or the desktop. Status is [LLVM_TOOLCHAIN_PLAN.md](LLVM_TOOLCHAIN_PLAN.md). | `../llvm-project` |
 
@@ -106,8 +106,7 @@ re-implement any platform step — the display build delegates to
 Stages, in order:
 
 1. **Preflight** — host tools (`sbt`, JDK, `python3`, `cc`, `ninja`, `meson`,
-   `aarch64-linux-gnu-gcc`, `qemu-img`); `verilator` or FlashSim depending on
-   `GPU_SIM`.
+   `aarch64-linux-gnu-gcc`, `qemu-img`, `nm`) and FlashSim.
 2. **Siblings** — clone `ARTI_DIR` / `FLASHSIM_DIR` / `QEMU_SRC` when missing,
    otherwise reuse them.
 3. **Base image** — download the Debian 12 ARM64 cloud image when missing.
@@ -137,8 +136,9 @@ The display build and Mesa cross-build need, on the host:
 - `sbt`, a JDK 11+, `python3`, a host C compiler, `ninja`, `meson`.
 - The AArch64 cross toolchain (`aarch64-linux-gnu-gcc`; ARTI's `setup_env.sh`
   installs it via brew/apt on demand).
-- `verilator` when `GPU_SIM=verilator`; the FlashSim checkout when
-  `GPU_SIM=flashsim`.
+- FlashSim and `nm`. ARTI requires FlashSim even for a prebuilt QEMU.
+  If the display record indicates another backend, rebuild the display
+  image with `scripts/build_arti_debian_display.sh` before booting.
 - Mesa 22.3.6 under `depends/mesa` and an AArch64 libdrm under
   `depends/aarch64-root` for the GLES/GTK desktop. These are **not** fetched
   automatically; the bootstrap reports them and skips the Mesa stage.
