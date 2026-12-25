@@ -305,6 +305,86 @@ sbt -batch -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=python3.13 \
   'testOnly opengpu.graphics.TextureImageAddressUnitSpec opengpu.graphics.TextureImageBindingUnitSpec opengpu.graphics.TextureImageSamplerBindingUnitSpec'
 ```
 
+### Clipped triangle fan coverage
+
+The seven triangles in a clipped fan share eight spokes. Each of the
+15 distinct edges now uses two signed 65 × 65 products at the first
+sample and exact half-pixel increments across the quad. A constant bias
+applies the top-left rule before the sign tests. Reversing a nonzero
+edge complements the result. A zero-length edge rejects both directions.
+This reduces 198 products in the original canonical coverage logic to
+30 without adding a cycle or reducing coordinate precision. On the
+original implementation at `5d6956345`, even an isolated mapping of
+`Fp32PrimitiveRasterStage` exhausted 14 GiB.
+
+FlashSim checked 5,520 lane masks against independent integer edge
+equations, including signed 64-bit limits, winding, edge ties, repeated
+points and partial fans. The raster stage also passed the four-sample
+internal-edge test. The registered timing fixture uses the joint resource
+profile with 1,231 input and 16 output bits. It contains no SRAM.
+
+| Mapping at `0a0dbf2a2` | Linked area (µm²) | Core setup at 1 ns (ps) | I/O setup at 1 ns (ps) | Failing / passing period (ps) |
+|---|---:|---:|---:|---:|
+| Hierarchy preserved | 71,863.11 | −3,574.358 | +716.920 | 4,574 / 4,575 |
+| Three partitions | 71,759.25 | −3,572.198 | +716.920 | 4,572 / 4,573 |
+
+Both runs used the same ASAP7 TC/SLVT libraries and identical initial
+constraints. Each period trial kept its own linked database and scaled
+the I/O delays to 25% of the clock. The split mapping passed at 4,573 ps
+with +0.802 ps core and +3,396.670 ps I/O slack. The edge cell mixes
+differ. These block measurements leave whole-host setup, placement,
+routing and product throughput open.
+
+Use a clean checkout and the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md).
+The first synthesis misses its 1 ns setup target and returns 2. Check
+the mapping result before using its canonical checkpoint.
+
+```bash
+mkdir -p .artifacts
+R=$(mktemp -d "$PWD/.artifacts/clip.XXXXXXXX")
+py="$CHIPAGENT_DIR/.venv/bin/python"
+sbt -batch -J-Xmx8g -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=python3.13 \
+  -Dopengpu.simJobs=4 -Dopengpu.flashsimShards=16 -Dopengpu.simCache=off \
+  'testOnly opengpu.graphics.ClipFanCoverageSpec' \
+  'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec -- -z "internal edge of a clipped fan"' \
+  "Test / runMain opengpu.graphics.EmitClipFanCoverage $R/rtl"
+"$py" -B scripts/qualify_ppa.py "$R/rtl" ClipFanCoverageTiming \
+  --stage synthesis --synthesis-engine yosys --yosys-preserve-hierarchy --clock clock \
+  --io-delay .25 --period-ps 1000 --docker-cpus 1 --docker-memory-gib 5 \
+  --coverage-memory-gib 4 --timeout 3600 --output "$R/mapping" || test "$?" = 2
+inputs=("$R/mapping" "$R/rtl" --source-worktree "$PWD" --chipagent-dir "$CHIPAGENT_DIR")
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --output "$R/parts" \
+  --jobs 2 --memory-gib 4 --timeout 1800
+"$py" -B scripts/link_yosys_partitions.py "${inputs[@]}" --mapping "$R/parts" \
+  --output "$R/linked" --cpus 2 --memory-gib 5 --timeout 1200 --search-limit-ps 5000
+cmp "$R/mapping/flow/orfs-work/results/base/1_synth.sdc" "$R/linked/results/base/1_synth.sdc"
+```
+
+To check the two adjacent periods for the unsplit run, reuse its original
+OpenDB file and the same period measurement routine.
+
+```bash
+PYTHONPATH="scripts:$CHIPAGENT_DIR" "$py" -B - "$R/mapping" <<'PY'
+import json, sys
+from pathlib import Path
+import recheck_joint_host_period as replay
+from link_yosys_partitions import checked_area
+run = Path(sys.argv[1])
+top = 'ClipFanCoverageTiming'
+image = json.loads((run / 'manifest.json').read_text())['tool_image_id']
+work = run / 'flow/orfs-work'
+odb = work / 'results/base/1_synth.odb'
+sdc = odb.with_suffix('.sdc').read_text()
+sta = (run / 'flow/synthesis_sta.tcl').read_text()
+sta += '\nputs "OPENGPU_DESIGN_AREA_UM2 [expr {[rsz::design_area] * 1.0e12}]"\n'
+for ps in (4574, 4575):
+    trial = replay.period_sdc(sdc, 1000, ps, top=top, clock='clock')
+    report = replay.measure(odb, work / 'designs/asap7' / top, image, sta, trial, ps,
+                            1200, 5, top=top, clock='clock', macros={})
+    print(ps, checked_area(report, {}), replay.ppa.synthesis_setup_gate(report))
+PY
+```
+
 ### Whole-host checks
 
 The packed 1RW host passed the distinct-block [public five-stage draw](MOBILE_GPU_RESOURCE_LIMITS.md#public-five-stage-resource-draws)
