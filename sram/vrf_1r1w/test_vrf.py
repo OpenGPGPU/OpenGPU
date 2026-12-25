@@ -2,7 +2,7 @@
 from collections import Counter
 import unittest
 
-from probe import (address_deck, address_measures, check, check_releases, clock_deck, clock_measures,
+from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
                    input_sweep, inventory, measures, OPS, read_measurements, standby,
                    standby_deck, TRANSITIONS, VoltageError)
@@ -110,38 +110,35 @@ class Netlist(unittest.TestCase):
 
 
 class InputTiming(unittest.TestCase):
-    def test_first_read_release(self):
-        def source(releases):
-            return list(deck('* test', 'FF', 4, .25, releases=releases))
+    def test_wordline_prefix(self):
+        def source(cycles):
+            return list(deck('* test', 'FF', 4, .25, wordline_cycles=cycles))
 
-        full, short = source(None), source(('r', 1))
+        full, short = source(None), source(2)
+        names = [name + edge for name in ('m0_w', 'm1_r', 'm1_w') for edge in ('up', 'dn')]
         self.assertEqual(short, [line.replace('.tran 0.25p 14180p', '.tran 0.25p 2100p')
-                                 for line in full if not line.startswith('.measure ') or ' m1_rdn ' in line])
+                                 for line in full if not line.startswith('.measure ') or line.split()[2] in names])
         self.assertIn('.measure tran m1_rdn when v(xdut.r0_wl0)=0.385 fall=1 td=1200p', short)
-        log = 'm1_rdn = 1.8542e-9\n'
-        self.assertIn('m1_rdn 654.20 ps', check_releases(log, 'FF', ('r', 1)))
-        for bad in ['', 'm1_rdn = 1.84839e-9', 'm1_rdn = 2.016e-9', 'm1_rdn = NaN',
-                    log + log, log + 'Warning: bad model', log + 'm1_wdn = 1.9e-9']:
+        for bad in (0, -1, len(OPS) + 1):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                check_releases(bad, 'FF', ('r', 1))
+                source(bad)
+        lines = source(6)
+        self.assertIn('.tran 0.25p 6100p', lines)
+        self.assertEqual(sum(s.startswith('.measure ') for s in lines), 22)
+
+    def test_wordline_measurements(self):
+        log = ('m0_wup = 0.410e-9\nm0_wdn = 0.870e-9\n'
+               'm1_rup = 1.395e-9\nm1_rdn = 1.8542e-9\n'
+               'm1_wup = 1.420e-9\nm1_wdn = 1.884e-9\n')
+        self.assertIn('m1_r 195.00..654.20 ps', check_wordlines(log, 'FF', 2))
+        for bad in ['', log.replace('1.395', '1.38892'), log.replace('1.8542', '1.84839'),
+                    log.replace('1.884', '2.016'), log.replace('0.410', '0.731'),
+                    log.replace('0.870e-9', 'NaN'), log.rsplit('m1_wdn', 1)[0],
+                    log + log, log + 'Warning: bad model', log + 'm1_out = 0']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_wordlines(bad, 'FF', 2)
         with self.assertRaisesRegex(ValueError, 'Missing'):
             check(log, 'FF')
-
-    def test_write_releases(self):
-        for bad in [('r', 0), ('w', -1), ('w', len(OPS)), ('x', 1)]:
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                list(deck('* test', 'FF', 4, releases=bad))
-        selected = ('w', 6)
-        lines = list(deck('* test', 'FF', 4, .25, releases=selected))
-        self.assertIn('.tran 0.25p 6100p', lines)
-        self.assertEqual([s.split()[2] for s in lines if s.startswith('.measure ')],
-                         [f'm{i}_wdn' for i in range(6)])
-        log = ''.join(f'm{i}_wdn = {i}.870e-9\n' for i in range(6))
-        self.assertIn('m5_wdn 670.00 ps', check_releases(log, 'FF', selected))
-        with self.assertRaisesRegex(ValueError, 'm4_wdn'):
-            check_releases(log.replace('4.870', '4.849'), 'FF', selected)
-        with self.assertRaisesRegex(ValueError, 'm5_wdn'):
-            check_releases(log.rsplit('m5', 1)[0], 'FF', selected)
 
     def test_slew_keeps_both_clock_midpoints_and_the_input_window(self):
         self.assertEqual(clock_pulse(.7, 200, 12), 'PULSE(0 0.7 200p 12p 12p 488p 1n)')

@@ -24,8 +24,6 @@ OPS = [(None, 0, 1), (0, 63, 0), (63, 0, 0), (0, 63, 1), (63, 65, 0),
        (255, None, 0), (None, None, 0), (None, None, 0),
        (0, 255, 0), (255, None, 0)]
 INITIAL = [int(address not in (0, 158)) for address in range(BANKS * ROWS)]
-ACCESS_CYCLES = {port: [i for i, op in enumerate(OPS) if op[index] is not None]
-                 for index, port in enumerate('rw')}
 TRANSITIONS = [(old, new) for old in range(4) for new in range(4) if old != new]
 
 
@@ -564,17 +562,19 @@ def measures(vdd):
                 yield f'mguard{addr}_{node}', f'{op} v(xdut.{node}{suffix(addr)}) from=100p', value
 
 
-def release_measures(vdd, releases):
-    port, count = releases
-    if port not in ACCESS_CYCLES or not 1 <= count <= len(ACCESS_CYCLES[port]):
-        raise ValueError('Expected an active port and a positive number of accesses within the stimulus')
-    cycles = ACCESS_CYCLES[port][:count]
-    queries = {q[0]: q for q in measures(vdd)}
-    return [(cycle, queries[f'm{cycle}_{port}dn']) for cycle in cycles]
+def wordline_measures(vdd, cycles):
+    if not 1 <= cycles <= len(OPS):
+        raise ValueError('Wordline cycle count outside stimulus')
+    names = {f'm{i}_{port}{edge}' for i, op in enumerate(OPS[:cycles])
+             for port, address in zip('rw', op) if address is not None for edge in ('up', 'dn')}
+    queries = [q for q in measures(vdd) if q[0] in names]
+    if {q[0] for q in queries} != names:
+        raise ValueError('Missing wordline query')
+    return queries
 
 
 def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False,
-         slew_ps=12, releases=None):
+         slew_ps=12, wordline_cycles=None):
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -610,13 +610,12 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
             yield f'.nodeset v(xdut.xbit{suffix(address)}.mid)=0'
     # Short sensitivity tests retain all preceding accesses, the complete
     # circuit and the original stimulus. Stop 900 ps after the last edge.
-    if releases is None:
+    if wordline_cycles is None:
         stop = 1000 * len(OPS) + 180
         queries = measures(vdd)
     else:
-        selected = release_measures(vdd, releases)
-        stop = 1000 * selected[-1][0] + 1100
-        queries = (query for _, query in selected)
+        queries = wordline_measures(vdd, wordline_cycles)
+        stop = 1000 * wordline_cycles + 100
     yield f'.tran {step_ps:g}p {stop}p'
     for name, query, _ in queries:
         yield f'.measure tran {name} {query}'
@@ -655,21 +654,24 @@ def read_measurements(log, vdd, queries):
     return values
 
 
-def valid_release(down):
-    return 650 <= down < 815
+def valid_wordline(up, down):
+    return 190 <= up < 530 and 650 <= down < 815
 
 
-def check_releases(log, corner, releases):
+def check_wordlines(log, corner, cycles):
     vdd = CORNERS[corner][0]
-    selected = release_measures(vdd, releases)
-    values = read_measurements(log, vdd, [query for _, query in selected])
+    values = read_measurements(log, vdd, wordline_measures(vdd, cycles))
     results = []
-    for cycle, (name, _, _) in selected:
-        down = values[name] * 1e12 - (200 + 1000 * cycle)
-        if not valid_release(down):
-            raise ValueError(f'{name} wordline fall outside the window at {down:.2f} ps')
-        results.append(f'{name} {down:.2f} ps')
-    return f'{corner} selected wordline falls only, ' + ', '.join(results)
+    for cycle, op in enumerate(OPS[:cycles]):
+        for port, address in zip('rw', op):
+            if address is None:
+                continue
+            name = f'm{cycle}_{port}'
+            up, down = (values[name + edge] * 1e12 - (200 + 1000 * cycle) for edge in ('up', 'dn'))
+            if not valid_wordline(up, down):
+                raise ValueError(f'{name} wordline active {up:.2f} to {down:.2f} ps')
+            results.append(f'{name} {up:.2f}..{down:.2f} ps')
+    return f'{corner} wordline edges only, ' + ', '.join(results)
 
 
 def check(log, corner):
@@ -695,7 +697,7 @@ def check(log, corner):
             if addr is not None:
                 up, down = (crossing(port + edge) for edge in ('up', 'dn'))
                 enable, disable = (crossing(port + edge) for edge in ('selup', 'seldn'))
-                if not (190 <= up < 530 and valid_release(down)):
+                if not valid_wordline(up, down):
                     errors.append(f'{cycle} {port} wordline active {up:.2f} to {down:.2f} ps')
                 if not (0 < enable <= up - 50 and down + 25 <= disable < 950):
                     errors.append(f'{cycle} {port} bitline enable {enable:.2f} to {disable:.2f} ps')
@@ -794,9 +796,8 @@ def main():
                         help='test inputs relative to 6 ps before the rising CLK midpoint')
     inputs.add_argument('--input-sweep', action='store_true',
                         help='bracket setup with 50 ps hold, then hold with 168 ps setup')
-    for port, name in zip('rw', ('read', 'write')):
-        inputs.add_argument(f'--{name}-falls', metavar='N', type=int, choices=range(1, len(ACCESS_CYCLES[port]) + 1),
-                            help=f'only check the first N {name} wordline falls in a shortened column transient')
+    inputs.add_argument('--wordline-cycles', metavar='N', type=int, choices=range(1, len(OPS) + 1),
+                        help='only check both wordline edges on each active port in the first N cycles')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
     parser.add_argument('--clock-slew-ps', type=int,
                         help='full CLK rise and fall time in ps (1..60, default 12), keeping midpoints fixed')
@@ -812,11 +813,9 @@ def main():
     args = parser.parse_args()
     gds = args.bank_gds or args.macro_gds
     test_inputs = args.input_sweep or args.input_window is not None
-    releases = None
-    if args.read_falls or args.write_falls:
-        if args.inventory or args.standby or args.idle_power or args.clock_power or args.address:
-            parser.error('Wordline fall checks require a column transient')
-        releases = ('r', args.read_falls) if args.read_falls else ('w', args.write_falls)
+    if args.wordline_cycles and (args.inventory or args.standby or args.idle_power or
+                                 args.clock_power or args.address):
+        parser.error('Wordline edge checks require a column transient')
     slew = args.clock_slew_ps
     if slew is None:
         slew = 12
@@ -885,10 +884,10 @@ def main():
         circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit,
                      guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb, slew_ps=slew,
-                     releases=releases)
+                     wordline_cycles=args.wordline_cycles)
     else:
         lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps, slew_ps=slew,
-                     releases=releases)
+                     wordline_cycles=args.wordline_cycles)
     log = simulate(args, lines)
     if args.inventory:
         print(inventory(log))
@@ -901,8 +900,8 @@ def main():
     elif args.address:
         values = read_measurements(log, CORNERS[args.corner][0], address_measures())
         print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')
-    elif releases is not None:
-        print(check_releases(log, args.corner, releases))
+    elif args.wordline_cycles:
+        print(check_wordlines(log, args.corner, args.wordline_cycles))
     else:
         print(check(log, args.corner))
 
