@@ -73,6 +73,16 @@ read/write cycle and averages 0.388 pJ over the 14-cycle sequence.
 The SS run also passes. At FF all 19 pulses start and end early in this
 model. The experiment excludes interconnect and external pin drivers.
 
+The [lumped metal model](../sram/vrf_1r1w/README.md#switching-with-lumped-metal-capacitance)
+adds 5.793 pF derived from the GDS. At a 12 ps clock ramp and 2 ps step,
+the 14-cycle sequence passes at TT, SS and FF. At TT the mean energy is
+0.640 pJ per cycle and the concurrent peak is 1.135 pJ. At FF a 0.5 ps
+step exposes an early read assertion with a 12 ps clock ramp. With a
+6 ps ramp all three active pulses in the first two cycles have early
+edges. They also fail at a 0.25 ps step. Read assertion is 4.05 ps
+early and write release up to 1.00 ps early. Timing remains open.
+These estimates exclude wire resistance, coupling and external pin drivers.
+
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports
 4.291 mW deselected, 4.291 mW reading and 0.320 mW writing. At 500 MHz
