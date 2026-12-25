@@ -412,11 +412,21 @@ class Measurements(unittest.TestCase):
                      for item in line.split()[1:]]
             self.assertIn('v(xdut.xt1.idle)=0.7', seeds)
             self.assertIn('v(xdut.xt1.request)=0', seeds)
-            self.assertCountEqual([item for item in seeds if item.startswith('v(xdut.q')],
-                                  [node + '=0.7' for node, level in samples.items()
-                                   if level and node.startswith('v(xdut.q')])
+            self.assertIn('Rinit seed 0 1k', lines)
+            self.assertIn('v(seed)=1', seeds)
+            self.assertFalse(any(item.startswith('v(xdut.q') for item in seeds))
+            init = [line.split() for line in lines if line.startswith('Binit')]
+            self.assertEqual(len(init), 32768)
+            self.assertEqual(len({name for name, *_ in init}), len(init))
+            self.assertCountEqual([f'v({node})' for _, node, *_ in init],
+                                  [node for node in samples if node.startswith('v(xdut.q')])
+            for _, node, rail, expr in init:
+                high = samples[f'v({node})']
+                self.assertEqual(rail, 'vcore' if high else '0')
+                voltage = f'V({node},vcore)' if high else f'V({node})'
+                self.assertEqual(expr, f'I=V(seed)*{voltage}*0.001')
             observed = [item for line in lines if line.startswith('print ') for item in line.split()[1:]]
-            self.assertCountEqual(observed, [*samples, 'i(vcore)', 'i(vctrl)'])
+            self.assertCountEqual(observed, [*samples, 'v(seed)', 'i(vcore)', 'i(vctrl)'])
             for bank in range(4):
                 for column in range(64):
                     self.assertEqual(samples[f'v(dout{column})'], bit)
@@ -425,19 +435,37 @@ class Measurements(unittest.TestCase):
                         self.assertEqual(samples['v(xdut.q' + suffix], bit)
                         self.assertEqual(samples['v(xdut.qb' + suffix], 1 - bit)
 
+    def test_slow_and_fast_idle_guess_internal_decode_stacks_but_never_force_them(self):
+        for corner, vdd in (('SS', '0.63'), ('FF', '0.77')):
+            lines = list(macro_idle_deck('* test', corner, 0))
+            guesses = [term.split('=') for line in lines if line.startswith('.nodeset ')
+                       for term in line.split()[1:]]
+            self.assertFalse(any(line.startswith('.ic ') for line in lines))
+            levels = dict(guesses)
+            self.assertEqual(len(levels), len(guesses))
+            self.assertEqual(levels['v(xdut.xsample.yb)'], vdd)
+            self.assertEqual(levels['v(xdut.xcol3_63.xwb.mid)'], '0')
+            for bank in range(4):
+                for row in range(64):
+                    for port in 'rw':
+                        name = f'xdut.x{port}{bank}_wl{row}'
+                        self.assertEqual(levels[f'v({name}.y)'], vdd)
+                        for index in range(3):
+                            self.assertEqual(levels[f'v({name}.s{index})'], '0')
+
     def test_full_idle_supplies_and_state_reject_incomplete_or_unsettled_solutions(self):
         values = {node: state * .7 for node, state in macro_levels(1)}
-        values.update({'i(vcore)': -1e-6, 'i(vctrl)': -2e-6})
+        values.update({'v(seed)': 0, 'i(vcore)': -1e-6, 'i(vctrl)': -2e-6})
 
         def measure(samples):
             return macro_idle_power('\n'.join(f'{k} = {v}' for k, v in samples.items()), 'TT', 1)
 
         self.assertIn('core 0.700000, controls 1.400000, total 2.100000', measure(values))
-        for node, bad in [('i(vcore)', 0), ('i(vctrl)', 1e-8), ('v(xdut.q3_63_63)', .3),
+        for node, bad in [('v(seed)', 1e-12), ('i(vcore)', 0), ('i(vctrl)', 1e-8), ('v(xdut.q3_63_63)', .3),
                           ('v(xdut.qb0_0_0)', .7), ('v(xdut.r2_wl56)', .7), ('v(dout63)', 0)]:
             with self.subTest(node=node), self.assertRaises(ValueError):
                 measure({**values, node: bad})
-        for node in ('i(vctrl)', 'v(xdut.wblb3_63)'):
+        for node in ('v(seed)', 'i(vctrl)', 'v(xdut.wblb3_63)'):
             with self.subTest(missing=node), self.assertRaises(ValueError):
                 measure({k: v for k, v in values.items() if k != node})
 

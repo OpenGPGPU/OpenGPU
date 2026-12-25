@@ -271,12 +271,34 @@ def ff_levels(path, state):
     yield from latch_levels(path + '.xs', state)
 
 
+def decoder_guesses(width):
+    # A disabled wordline gate can leave three series nodes floating.
+    # Seed the internal NAND stacks without driving any settled voltages.
+    banks = (f'{port}{bank}_{gate}' for port in 'rw'
+             for bank in range(BANKS) for gate in ('sel', 'pulse'))
+    for inst in ('sample', 'fire', 'cap', 'rwin', 'wwin', *banks):
+        yield f'v(xdut.x{inst}.yb)', 1
+        yield f'v(xdut.x{inst}.xand.mid)', 0
+    yield 'v(xdut.xwin.mid)', 0
+    yield 'v(xdut.xt1.xstart.mid)', 0
+    for port in 'rw':
+        for pair in range(4):
+            for index in range(4):
+                yield f'v(xdut.x{port}p{pair}_{index}decode.mid)', 0
+        for bank in range(BANKS):
+            for row in range(ROWS):
+                node = f'xdut.x{port}{bank}_wl{row}'
+                yield f'v({node}.y)', 1
+                for index in range(3):
+                    yield f'v({node}.s{index})', 0
+    for bit in range(width):
+        for bank in range(BANKS):
+            for gate in ('w', 'wb'):
+                yield f'v(xdut.xcol{bank}_{bit}.x{gate}.mid)', 0
+
+
 def idle_guesses(data):
-    # Seed only the high side of each cross-coupled cell. The low side
-    # follows from feedback and both sides are checked after convergence.
-    for node, level in macro_levels(data):
-        if level or not node.startswith('v(xdut.q'):
-            yield node, level
+    yield from macro_levels(data, storage=False)
     yield from latch_levels('xt1.xarm', 0)
     for port in 'rw':
         for bit in range(8):
@@ -302,7 +324,13 @@ def idle_guesses(data):
         yield f'v(xdut.xt1.{node})', int(node in ('mid', 'idle'))
 
 
-def macro_levels(data):
+def storage_nodes(bank, bit):
+    for row in range(ROWS):
+        pos = f'{bank}_{bit}_{row}'
+        yield f'xdut.q{pos}', f'xdut.qb{pos}'
+
+
+def macro_levels(data, *, storage=True):
     # CLK, DIN, addresses and requests are held low after an idle cycle.
     yield 'v(xdut.clkb)', 1
     yield from idle_levels('dut', None, 'phases')
@@ -328,9 +356,24 @@ def macro_levels(data):
             suffix = f'{bank}_{bit}'
             for line in ('wbl', 'wblb', 'rbl', 'sense'):
                 yield f'v(xdut.{line}{suffix})', int(line != 'sense')
-            for row in range(ROWS):
-                yield f'v(xdut.q{suffix}_{row})', data
-                yield f'v(xdut.qb{suffix}_{row})', 1 - data
+            if storage:
+                for q, qb in storage_nodes(bank, bit):
+                    yield f'v({q})', data
+                    yield f'v({qb})', 1 - data
+
+
+def storage_startup(data):
+    # One temporary DC guess initializes both sides of every latch. After
+    # ngspice releases it, only Rinit drives seed. At zero volts the two
+    # behavioral currents vanish regardless of storage or supply voltage.
+    cells = (pair for bit in range(BITS) for bank in range(BANKS)
+             for pair in storage_nodes(bank, bit))
+    for index, (q, qb) in enumerate(cells, start=1):
+        high, low = (q, qb) if data else (qb, q)
+        yield f'Binit{index} {high} vcore I=V(seed)*V({high},vcore)*0.001'
+        yield f'BinitL{index} {low} 0 I=V(seed)*V({low})*0.001'
+    yield 'Rinit seed 0 1k'
+    yield '.nodeset v(seed)=1'
 
 
 def macro_idle_deck(model_text, corner, data):
@@ -349,14 +392,18 @@ def macro_idle_deck(model_text, corner, data):
     # Internal latch, decoder and output stack guesses help the initial
     # solve. Test the settled DC voltages again after ngspice releases them.
     levels = list(idle_guesses(data))
+    if corner != 'TT':
+        levels.extend(decoder_guesses(BITS))
     for i in range(0, len(levels), 6):
         yield '.nodeset ' + ' '.join(f'{name}={vdd * state:g}' for name, state in levels[i:i + 6])
+    yield from storage_startup(data)
     yield '.control'
     yield 'pre_osdi ./bsimcmg.osdi'
     yield 'set numdgt=9'
     # Request a direct operating point without fallback transient startup.
     yield 'optran 1 0 0 0 0 0'
     yield 'op'
+    yield 'print v(seed)'
     yield 'print i(vcore) i(vctrl)'
     levels = list(macro_levels(data))
     for i in range(0, len(levels), 96):
@@ -368,6 +415,8 @@ def macro_idle_deck(model_text, corner, data):
 
 def macro_idle_power(log, corner, data):
     values = read_dc(log)
+    if values.pop('v(seed)', None) != 0:
+        raise ValueError('Missing or unreleased storage initialization')
     vdd = CORNERS[corner][0]
     for name, state in macro_levels(data):
         if name not in values or abs(values.pop(name) / vdd - state) > .2:
