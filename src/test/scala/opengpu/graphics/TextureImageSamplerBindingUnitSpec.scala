@@ -7,7 +7,11 @@ import opengpu.core.memory.{ComputeMemoryRequest, ComputeMemoryResponse, Transla
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 
-private class ImageSamplerHarness(composed: Boolean = true, translated: Boolean = false) extends Module {
+private class ImageSamplerHarness(
+    composed: Boolean = true,
+    translated: Boolean = false,
+    relativeLevel: Boolean = false
+) extends Module {
   private val config = GpuConfig(lanes = 4, warps = 2)
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(new TextureImageSamplerBindingRequest));
@@ -20,7 +24,7 @@ private class ImageSamplerHarness(composed: Boolean = true, translated: Boolean 
   private val req = Wire(Decoupled(new ComputeMemoryRequest(config, 64, 8)))
   private val res = Wire(Flipped(Decoupled(new ComputeMemoryResponse(64, 8))))
   if (composed) {
-    val f = Module(new TextureImageSamplerBindingUnit(config))
+    val f = Module(new TextureImageSamplerBindingUnit(config, relativeLevel = relativeLevel))
     f.io.in <> io.in; io.out <> f.io.out; f.io.cancel := io.cancel; f.io.invalidate := io.invalidate;
     io.busy := f.io.busy
     req <> f.io.memoryRequest; f.io.memoryResponse <> res
@@ -573,6 +577,37 @@ class TextureImageSamplerBindingUnitSpec extends AnyFlatSpec {
       info(
         "IMAGE_SAMPLER_VM realSv32=true samplerImageLevelPermissions=true walkerID8=true virtualFaultAddresses=true noDeniedPhysicalReads=true flushRecovery=true"
       )
+    }
+  }
+  it should "keep absolute mip slots for relative queries across hits and rejected replacements" in {
+    simulate(new ImageSamplerHarness(relativeLevel = true)) { d =>
+      val t = new Driver(d)
+      t.image(baseLevel = 1)
+      t.sampler(min = 5)
+      def checkLevel(hit: Boolean): Unit = {
+        t.check()
+        val o = d.io.out.bits
+        o.level.expect(2.U)
+        o.image.hit.expect(hit.B)
+        o.image.levelMask.expect(6.U)
+        o.image.selected.level.expect(2.U)
+        o.image.view.texWidth.expect(1.U)
+        assert(values(o.image.levels(0)).values.forall(_ == 0))
+        o.image.levels(1).texWidth.expect(2.U)
+        o.image.levels(2).texWidth.expect(1.U)
+        t.pop()
+      }
+      t.query(level = 1)
+      checkLevel(hit = false)
+      val reads = t.memory.seen.size
+      t.query(level = 1, tag = 7)
+      checkLevel(hit = true)
+      assert(t.memory.seen.size == reads)
+      t.query(level = 2)
+      t.check(TextureImageResourceStatus.coordinate, TextureImageSamplerFaultSource.image)
+      t.pop()
+      t.query(level = 1)
+      checkLevel(hit = false)
     }
   }
   it should "retain the selected view while draining a stalled nonmip base validation and its primary fault" in {
