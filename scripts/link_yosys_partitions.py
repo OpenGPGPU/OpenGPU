@@ -11,6 +11,7 @@ import threading
 from map_yosys_partitions import FLOW, SAFE, run_bounded
 from qualify_joint_host_ppa import CLOCK, IMAGE, MACROS, TOP, check_constraints, delay_ports, setup_groups
 from qualify_ppa import constraint_coverage_tcl, sram_macro_gate, synthesis_constraint_gate
+from recheck_joint_host_period import find_period, measure, path_reports, period_sdc
 from verify_yosys_checkpoint import require, sha, verify
 
 
@@ -42,12 +43,32 @@ def check_link(log, top, results):
     return digests
 
 
-def measurements(report, macros):
+def checked_area(report, macros):
     require(synthesis_constraint_gate(report, 0)['passed'], 'Incomplete linked constraint coverage')
     require(sram_macro_gate(report, 0, macros)['passed'], 'Wrong linked SRAM master counts')
     areas = re.findall(r'(?m)^OPENGPU_DESIGN_AREA_UM2 (\S+)$', report)
     require(len(areas) == 1 and 0 < float(areas[0]) < math.inf, 'Invalid linked design area')
-    return dict(setup_slack_ps=setup_groups(report), linked_area_um2=float(areas[0]), sram_instances=macros)
+    return float(areas[0])
+
+
+def measurements(report, macros, period, limit, probe):
+    """Only relax setup on a linked design with complete constraints and the expected SRAMs."""
+    area = checked_area(report, macros)
+    path_reports(report)
+
+    def checked_probe(target):
+        trial = probe(target)
+        require(checked_area(trial, macros) == area, 'Linked area changed at trial period')
+        return trial
+
+    require(period == int(period) and period > 0, 'Expected a positive whole-ps mapping period')
+    target, failed = int(period), None
+    if limit is not None:
+        target, report, failed = find_period(period, report, limit, checked_probe)
+    hz = 10**12 // target
+    return dict(setup_slack_ps=setup_groups(report), linked_area_um2=area, sram_instances=macros,
+                mapping_period_ps=period, period_ps=target, adjacent_failed_period_ps=failed,
+                synthesis_clock_hz=hz, service_cycles_per_frame_at_60_hz=hz // 60)
 
 
 def link(args):
@@ -102,18 +123,26 @@ def link(args):
                   f'make -o {prefix}.v -o {prefix}.sdc DESIGN_CONFIG=./designs/asap7/{top}/config.mk synth')
     check_inputs()
     linked = check_link(log, top, results)
-    check_constraints((results / '1_synth.sdc').read_text(), period, writes=1, expected_ports=ports,
+    constraints = (results / '1_synth.sdc').read_text()
+    check_constraints(constraints, period, writes=1, expected_ports=ports,
                       top=top, clock_port=clock)
     sta = _synthesis_sta_tcl(top, inputs['cell_vt'], inputs['macro_libs'])
     sta += '\nputs "OPENGPU_DESIGN_AREA_UM2 [expr {[rsz::design_area] * 1.0e12}]"\n'
-    sta += constraint_coverage_tcl()
-    (output / 'sta.tcl').write_text(sta)
+    baseline = sta + constraint_coverage_tcl()
+    (output / 'sta.tcl').write_text(baseline)
     report = execute('sta', 'openroad', '-exit', '-no_init', '-no_splash', '-threads', str(args.cpus), 'linked_sta.tcl')
-    require((output / 'sta.tcl').read_text() == sta and check_link(log, top, results) == linked,
+
+    def probe(target):
+        print(f'Checking setup at {target} ps', flush=True)
+        trial = period_sdc(constraints, period, target, top=top, clock=clock)
+        return measure(results / '1_synth.odb', design, source['tool_image'], sta, trial, target,
+                       args.timeout, args.memory_gib, top=top, clock=clock, macros=macros)
+
+    result = measurements(report, macros, period, args.search_limit_ps, probe)
+    require((output / 'sta.tcl').read_text() == baseline and check_link(log, top, results) == linked,
             'STA inputs changed')
-    result = measurements(report, macros)
     require(verified() == source and assembled(args.mapping, source) == (mapped, digest), 'Mapping inputs changed')
-    result.update(top=top, period_ps=period, input_bits=list(ports.values()).count('input'),
+    result.update(top=top, input_bits=list(ports.values()).count('input'),
                   output_bits=list(ports.values()).count('output'), source_commit=source['source_commit'],
                   linked_sha256=linked, mapped_sha256=digest, physical_qualified=False, fps_qualified=False,
                   scope='Partitioned synthesis and linked setup only. No RTL equivalence or physical signoff.')
@@ -132,6 +161,8 @@ def main():
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--memory-gib', type=int, default=8)
     parser.add_argument('--timeout', type=int, default=7200)
+    parser.add_argument('--search-limit-ps', type=int,
+                        help='If setup fails, retest the same database up to this period with 25%% I/O delays')
     args = parser.parse_args()
     if min(args.cpus, args.memory_gib, args.timeout) < 1:
         parser.error('CPU, memory and timeout must be positive')

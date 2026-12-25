@@ -89,14 +89,14 @@ def main():
             source = args.vrf_rtl / (name + '.sv')
             shutil.copy2(source, rtl / source.name)
     image, directory, sta_script, timing, removed = map_and_link(args, output, rtl, root, leaf)
-    if args.check_batch:
-        check_batch(output, rtl)
     summary = dict(passed=True, image=image, structural_partitions_checked=True,
                    batch_odb_and_sdc_identical=args.check_batch,
                    unused_instances_removed=int(removed[0][0]) if len(removed) == 1 else None,
                    linked_setup_slacks_ps=timing['reported_setup_slacks_ps'],
                    constraint_coverage_checked=True, missing_clock_rejected=True,
                    missing_output_delay_rejected=True, missing_child_rejected=True)
+    if args.check_batch:
+        summary['fixture_setup_boundary_ps'] = check_batch(output, rtl)
     if args.vrf_rtl:
         summary.update(physical_srams=VRF_MACROS, wrong_sram_count_rejected=True, equivalence_checked=False,
                        scope='Isolated paired 1RW vector store synthesis and linked setup only')
@@ -121,6 +121,31 @@ def check_batch(output, rtl):
     for name in ('1_synth.odb', '1_synth.sdc'):
         if sha(baseline / 'flow/orfs-work/results/base' / name) != sha(linked / 'results/base' / name):
             raise RuntimeError('Batch link differs from unsplit synthesis: ' + name)
+    return check_periods(baseline, linked)
+
+
+def check_periods(baseline, linked):
+    """Force a setup failure and recover on the same ODB, including virtual I/O."""
+    from link_yosys_partitions import measurements
+    from qualify_ppa import constraint_coverage_tcl
+    from recheck_joint_host_period import measure, period_sdc
+
+    source = json.loads((baseline / 'manifest.json').read_text())
+    top, clock = (source['inputs'][name] for name in ('module_name', 'clock_port'))
+    macros = VRF_MACROS if top == VRF else {}
+    odb = linked / 'results/base/1_synth.odb'
+    original = odb.with_suffix('.sdc').read_text()
+    script = (linked / 'sta.tcl').read_text().removesuffix(constraint_coverage_tcl())
+
+    def probe(target):
+        trial = period_sdc(original, 1000, target, top=top, clock=clock)
+        return measure(odb, baseline / 'flow/orfs-work/designs/asap7' / top, source['tool_image_id'],
+                       script, trial, target, 180, 3, top=top, clock=clock, macros=macros)
+
+    result = measurements(probe(100), macros, 100, 1000, probe)
+    if result['adjacent_failed_period_ps'] != result['period_ps'] - 1:
+        raise RuntimeError('Expected adjacent failing and passing periods')
+    return result['period_ps']
 
 
 def map_and_link(args, output, rtl, root, leaf):
