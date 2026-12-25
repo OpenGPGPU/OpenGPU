@@ -2202,6 +2202,9 @@ int pipe_opengpu_try_framebuffer_blit(struct pipe_opengpu_screen *screen,
      * acknowledged publication and final private-context cleanup succeeded. */
     if (pipe_opengpu_context_destroy_checked(private)) goto done;
     private=NULL;ret=0;
+    const char *trace = getenv("OPENGPU_TRACE_DRAWS");
+    if (trace && !strcmp(trace, "1"))
+        fprintf(stderr, "opengpu: complete framebuffer blit grid=%ux%u\n", grid[0], grid[1]);
 done:
     saved=errno;
     pipe_opengpu_fence_reference(&fence,NULL);
