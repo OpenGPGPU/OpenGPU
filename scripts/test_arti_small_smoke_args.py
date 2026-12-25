@@ -14,15 +14,21 @@ ROOT = Path(__file__).resolve().parents[1]
 class SmallSmokeArguments(unittest.TestCase):
     def test_native_model_explicit_ram_plan(self):
         argv = [sys.executable, str(ROOT/'scripts/build_arti_native_compute_model.py'), '--plan']
-        for option in ('qemu-build', 'arti', 'sram', 'firmware', 'dtc', 'output', 'verilator-root'):
+        for option in ('qemu-build', 'arti', 'sram', 'firmware', 'dtc', 'output', 'flashsim'):
             argv += ['--'+option, '/not-executed/'+option]
         for extra, expected in (([], 2048), (['--ram-mib', '3072'], 3072)):
             with self.subTest(ram_mib=expected):
                 result = json.loads(subprocess.check_output(argv+extra, text=True))
                 self.assertEqual(result['guest_ram_mib'], expected)
+                self.assertIn('flashsim', result['commands']['generate_model'])
+                self.assertIn('--assertions', result['commands']['generate_model'])
+                self.assertNotIn('verilat', json.dumps(result['commands']).lower())
                 dump = result['commands']['dump_dtb']
                 self.assertEqual(dump[dump.index('-m')+1], str(expected)+'M')
                 self.assertEqual(result['status'], 'PLAN_ONLY_NO_EMISSION_OR_MODEL')
+        wrong = subprocess.run(argv, env=dict(os.environ, GPU_SIM='verilator'), capture_output=True, text=True)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn('ARTI requires FlashSim', wrong.stderr)
         invalid = subprocess.run(argv+['--ram-mib', '4096'], capture_output=True, text=True)
         self.assertEqual(invalid.returncode, 2)
         self.assertIn('invalid choice', invalid.stderr)

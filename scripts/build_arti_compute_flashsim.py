@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a private FlashSim model and link the configured ARTI QEMU device."""
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -26,13 +27,19 @@ def check_bridge(expected, actual):
         raise ValueError('FlashSim callback declarations differ from the supplied ARTI device header')
 
 
-def build_embedded(model):
+@contextmanager
+def build_environment(model):
     # The generated script copies its archive and header into QEMU_SRC even
     # when asked to skip Ninja. Keep both copies off the shared source tree.
     with tempfile.TemporaryDirectory(dir=model) as staging:
         (Path(staging) / 'hw/misc').mkdir(parents=True)
         env = dict(os.environ, QEMU_SRC=staging, SKIP_QEMU_REBUILD='1')
         env.setdefault('FLASHSIM_COMPILE_JOBS', '2')
+        yield env
+
+
+def build_embedded(model):
+    with build_environment(model) as env:
         subprocess.run(['bash', model / 'build_embedded.sh'], cwd=model, env=env, check=True)
 
 
