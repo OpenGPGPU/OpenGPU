@@ -240,6 +240,7 @@ def write_partition(checkpoint, module, modules, reachable, libraries, path):
 
 
 def prepare(rtl, checkpoint_path, top, module, output):
+    """Index once. A None module selects every reachable hardware definition."""
     rtl, output = Path(rtl), Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -258,11 +259,30 @@ def prepare(rtl, checkpoint_path, top, module, output):
     reachable, libraries, macros, monitors = validate_hierarchy(checkpoint, modules, top, models)
     if module in monitors:
         raise ValueError('A simulation-only monitor cannot be mapped: ' + module)
-    if module not in reachable:
+    if module is not None and module not in reachable:
         raise ValueError('Requested module is not reachable: ' + module)
+    batch = module is None
+    selected = sorted(reachable.difference(monitors)) if batch else [module]
     output.mkdir(parents=True, exist_ok=False)
-    children, partition_hash = write_partition(checkpoint, module, modules, reachable, libraries,
-                                                output / 'partition.rtlil')
+    plans = {}
+    for name in selected:
+        directory = output / name if batch else output
+        if batch:
+            directory.mkdir()
+        children, digest = write_partition(checkpoint, name, modules, reachable, libraries,
+                                           directory / 'partition.rtlil')
+        plans[name] = dict(module=name, partition_sha256=digest,
+                           direct_dut_children_to_blackbox=children,
+                           direct_child_instances=dict(modules[name][1]))
+    # A writer may have changed an early slice while a later one was copied.
+    # Keep every manifest unpublished until the full set passes.
+    for name, plan in plans.items():
+        path = (output / name if batch else output) / 'partition.rtlil'
+        if path.is_symlink() or file_sha256(path) != plan['partition_sha256']:
+            raise ValueError('Partition changed before publication: ' + name)
+    if (identity(checkpoint.path.stat()) != checkpoint.identity or
+            file_sha256(checkpoint.path) != checkpoint.sha256):
+        raise ValueError('Canonical checkpoint changed while preparing partition')
     for name, expected in hashes.items():
         if file_sha256(rtl / name) != expected:
             raise ValueError('Emitted RTL changed while preparing partition: ' + name)
@@ -271,18 +291,28 @@ def prepare(rtl, checkpoint_path, top, module, output):
     if ((filelist_data is None and filelist.exists()) or
             (filelist_data is not None and (not filelist.is_file() or filelist.read_bytes() != filelist_data))):
         raise ValueError('RTL filelist changed while preparing partition')
-    manifest = dict(top=top, module=module, checkpoint_sha256=checkpoint.sha256,
-                    partition_sha256=partition_hash,
+    manifest = dict(top=top, checkpoint_sha256=checkpoint.sha256,
                     emitted_sha256=hashes, excluded_simulation_models=sorted(set(models.values())),
                     synthesis_empty_monitors=monitors,
                     filelist_sha256=hashlib.sha256(filelist_data).hexdigest() if filelist_data is not None else None,
                     reachable_definitions=len(reachable), library_definitions=len(libraries),
-                    direct_dut_children_to_blackbox=children,
-                    direct_child_instances=dict(modules[module][1]),
                     expanded_sram_instances=macros,
                     scope='Partition input only; checkpoint provenance, complete mapping and linked timing remain required',
                     physical_qualified=False)
-    (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+    def publish(directory, record):
+        with (directory / 'manifest.json').open('x') as stream:
+            stream.write(json.dumps(record, indent=2) + '\n')
+
+    if batch:
+        # Store the complete emission inventory once for the whole checkpoint.
+        manifest['partitions'] = plans
+        for name, plan in plans.items():
+            publish(output / name, dict(plan, top=top, checkpoint_sha256=checkpoint.sha256,
+                                        physical_qualified=False))
+    else:
+        manifest.update(plans[module])
+    publish(output, manifest)
     return manifest
 
 
@@ -292,9 +322,14 @@ def main():
     parser.add_argument('checkpoint', type=Path)
     parser.add_argument('top')
     parser.add_argument('output', type=Path)
-    parser.add_argument('--module', help='Reachable module to partition; defaults to top')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--module', help='Reachable module to partition, defaults to top')
+    selection.add_argument('--all', action='store_true', help='Prepare all reachable hardware modules in one pass')
     args = parser.parse_args()
-    result = prepare(args.rtl, args.checkpoint, args.top, args.module or args.top, args.output)
+    module = None if args.all else args.module or args.top
+    result = prepare(args.rtl, args.checkpoint, args.top, module, args.output)
+    if args.all:
+        result['partition_count'] = len(result.pop('partitions'))
     print(json.dumps({key: value for key, value in result.items() if key != 'emitted_sha256'}, indent=2))
 
 
