@@ -527,8 +527,15 @@ class TextureImageAddressUnitSpec extends AnyFlatSpec {
         val pitch = ((width + bw - 1) / bw) * 16
         val end = BigInt(pitch) * ((height + bh - 1) / bh)
         val v = View(
-          base = 0, allocationBase = 0, allocationLimit = end, width = width, height = height,
-          rowPitch = pitch, bytes = 16, blockW = bw, blockH = bh
+          base = 0,
+          allocationBase = 0,
+          allocationLimit = end,
+          width = width,
+          height = height,
+          rowPitch = pitch,
+          bytes = 16,
+          blockW = bw,
+          blockH = bh
         )
         val x = (width / bw - 2) * bw
         val y = (height / bh - 2) * bh
