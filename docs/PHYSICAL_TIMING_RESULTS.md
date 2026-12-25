@@ -96,6 +96,13 @@ and constraint coverage passed. The area includes macros and standard cells.
 Area falls 74.9% with less core setup margin. These block results exclude
 placement and routing and leave whole-host timing open.
 
+In an [experimental 1R1W substitution](../sram/vrf_1r1w/README.md#register-manager-comparison),
+the same manager with 32 native macros links at 47,489.96 µm², a further
+6.32% reduction including the removed bank selection logic. Both storage
+models passed 805 manager cycles in FlashSim. This comparison has no
+characterized 1R1W timing or power model. The paired macro LEF also
+exposes five unconnected `sdel` inputs absent from its RTL and Liberty.
+
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
 For the historical model substitute `VectorRegisterBank.sv` for the two

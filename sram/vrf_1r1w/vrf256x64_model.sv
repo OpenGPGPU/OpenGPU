@@ -5,6 +5,7 @@ module gpu_vrf256x64 (
     input wire [63:0] DIN,
     output reg [63:0] DOUT
 );
+`ifndef SYNTHESIS
   reg [63:0] data [255:0];
   always @(posedge CLK) begin
     if (RE && WE && RA == WA)
@@ -20,4 +21,5 @@ module gpu_vrf256x64 (
     if (WE)
       data[WA] <= DIN;
   end
+`endif
 endmodule
