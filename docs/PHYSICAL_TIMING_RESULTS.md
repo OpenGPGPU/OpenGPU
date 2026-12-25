@@ -226,6 +226,76 @@ for rtl in "$AFTER" "$BEFORE"; do
 done
 ```
 
+### Texture image and sampler binding
+
+A checked miss retires the old image key before replacing the first mip
+level. A completed reply exposes only the slots in its level mask. The
+composed unit holds the child replies in its output registers until the
+consumer accepts them. For either absolute or relative level selection,
+these two modules together declare 19,542 register bits in emitted RTL,
+down from 38,994. The count excludes children and precedes mapping.
+
+The address unit uses a rounded-up reciprocal for each four-bit block
+dimension and derives the remainder from the quotient. Four guard bits
+bound the quotient error below 1/16 before truncation. For all nonzero
+four-bit divisors this is smaller than the distance to the next integer.
+Coordinate checks still compare all 32 bits. The buffer byte address
+keeps the full index product.
+
+The absolute-level `TextureImageSamplerBindingUnit` mapped at ASAP7
+TC/SLVT with a 1,000 ps period and 250 ps I/O delays. Each run passed
+the separate constraint coverage check and failed setup. The last core
+path runs from the captured 4×4 flag to the row byte count. These are
+synthesis results for one component. They exclude placement, routing
+and integration with the rest of the host.
+
+| RTL | Area (µm²) | Sequential (µm²) | Core slack (ps) | I/O slack (ps) |
+|---|---:|---:|---:|---:|
+| Original | 29,745.56 | 13,440.72 | −6,350.25 | +444.17 |
+| Shared mip storage and replies | 19,279.99 | 7,768.52 | −6,334.85 | +431.08 |
+| With reciprocal division | 19,085.92 | 7,768.52 | −309.44 | +429.56 |
+
+Run the following in each clean revision with ChipAgent `638d8e9`. Use
+the commits that add the two binding emitters, share the mip storage
+and replace division, in that order. A setup failure skips automatic
+coverage, so check the saved inputs independently.
+
+```bash
+export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
+mkdir -p .artifacts
+d=$(mktemp -d "$PWD/.artifacts/binding.XXXXXXXX")
+py="$CHIPAGENT_DIR/.venv/bin/python"
+sbt -batch "runMain opengpu.elaboration.EmitPpaRtl mobile-texture-binding $d/rtl" \
+  "runMain opengpu.elaboration.EmitPpaRtl mobile-texture-binding-relative $d/relative"
+"$py" -B scripts/qualify_ppa.py "$d/rtl" TextureImageSamplerBindingUnit \
+  --clock clock --period-ps 1000 --io-delay .25 --synthesis-engine yosys \
+  --yosys-preserve-hierarchy --docker-cpus 1 --docker-memory-gib 4 \
+  --coverage-memory-gib 3 --timeout 3000 --output "$d/mapped" || test "$?" = 2
+PYTHONPATH=scripts "$py" -B - "$d/mapped" <<'PY'
+import json, sys
+from pathlib import Path
+from qualify_ppa import synthesis_constraint_proof
+p = Path(sys.argv[1])
+result = json.loads((p / 'result.json').read_text())
+check = synthesis_constraint_proof(result, p, 300, 3, {}, {})
+assert check['passed'] and check['inputs_unchanged']
+PY
+```
+
+FlashSim passed 21 address, 15 image binding and 15 sampler binding
+tests, including a separate relative-level check. Set `FLASHSIM_DIR`
+to a checkout with CIRCT arithmetic right shift sign fill. This run
+used local FlashSim revision `2a8f329`. An unsigned shift decodes
+signed byte 0xd0 as 208 instead of −48 and fails both binding and
+swizzle checks on the original and revised GPU.
+
+```bash
+sbt -batch -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=python3.13 \
+  -Dopengpu.simJobs=2 -Dopengpu.productQualification=0 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.TextureImageAddressUnitSpec opengpu.graphics.TextureImageBindingUnitSpec opengpu.graphics.TextureImageSamplerBindingUnitSpec'
+```
+
 ### Whole-host checks
 
 The packed 1RW host passed the distinct-block [public five-stage draw](MOBILE_GPU_RESOURCE_LIMITS.md#public-five-stage-resource-draws)
