@@ -225,7 +225,10 @@ class L2MshrTable(
   private val responseTransaction = Mux(responseHeld, heldResponseTransaction, responseTransactions(responseEntry))
   for ((set, entry) <- waiters.zipWithIndex) {
     set.allocate := io.allocation.fire && allocationEntry === entry.U
-    set.merge := allocationMerged
+    // An entry becomes free only on reset or after its final bit clears. No full-bitmap clear is needed at reuse.
+    when(set.allocate && !allocationMerged) {
+      assert(!valid(entry) && !waiterPresent(entry), "a new L2 miss must allocate an empty entry")
+    }
     set.allocationId := allocationRequest.transactionId
     set.retire := io.response.fire && responseEntry === entry.U
     set.retirementId := responseTransaction
