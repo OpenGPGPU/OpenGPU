@@ -112,6 +112,27 @@ Timing, IR drop and physical signoff remain open. A comparison after
 routing needs a qualified paired layout. Its LEF marks VSS as a power
 pin while Liberty declares it as ground.
 
+The [routed read outputs](../sram/vrf_1r1w/README.md#routed-output-loads)
+show why a uniform 2 fF load can miss a slow read. At TT, 585 of the
+2,048 loads exceed 2 fF with automatic placement. Placing each receiving
+gate beside its macro cuts the maximum from 13.536 to 0.871 fF. At SS the
+same heavily loaded bit reaches the gate at +655.5 ps instead of +831.3 ps.
+The manager's total wire capacitance falls only 0.17% under a quiet-neighbor
+assumption. The placement also increases the number of [read enables](../sram/vrf_1r1w/README.md#read-enables-and-standard-cell-limits)
+above the 320 ps transition limit at SS from 48 to 70.
+
+Adding 487 buffers and resizing 59 cells raises total cell area by
+0.13% within the same boundary. The worst SS enable transition falls
+to 142.3 ps. At SS, TT and FF the modeled standard-cell pins meet
+slew and capacitance limits. Yosys proved equivalent logic at the block,
+flip-flop and macro pins. OpenROAD routed all 15,276 nets without final
+router violations. The maximum TT DOUT load is 0.877 fF. DOUT wire
+capacitance falls 87.7% from automatic placement while the whole
+manager's wire sum rises 0.39%. OpenRCX reported loops on 12 DIN
+nets. A second layout with 1,020 buffers avoids those warnings at a
+3.02% increase in the wire sum. Both omit macro input capacitances,
+SRAM timing arcs and a clock tree. Power savings remain unverified.
+
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
 For the historical model substitute `VectorRegisterBank.sv` for the two

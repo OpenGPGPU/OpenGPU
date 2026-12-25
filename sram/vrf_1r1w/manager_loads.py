@@ -120,9 +120,15 @@ class Manager:
     gated_ff: float
     total_ff: float
 
-    def heaviest(self, bit=None):
-        return max((o for o in self.outputs if bit is None or o.bit == bit),
-                   key=lambda o: (o.wire_ff, o.port, o.slice, o.bit))
+    def select(self, bit=None, receiver=None):
+        """Select one physical output or the largest load in the chosen columns."""
+        choices = [o for o in self.outputs if bit is None or o.bit == bit]
+        if receiver is not None:
+            matches = [o for o in choices if (o.port, o.slice) == tuple(receiver)]
+            if len(matches) != 1:
+                raise ValueError('Expected a single port, slice and column')
+            return matches[0]
+        return max(choices, key=lambda o: (o.wire_ff, o.port, o.slice, o.bit))
 
 
 def read_manager(path):
@@ -202,7 +208,7 @@ def main():
           f'gated {manager.gated_ff:.2f}, whole manager {manager.total_ff:.2f}')
     for corner, pin in PIN_FF.items():
         count = sum(x + pin > 2 for x in ff)
-        print(f'{corner} {count} loads over 2 fF. {manager.heaviest().describe(corner)}')
+        print(f'{corner} {count} loads over 2 fF. {manager.select().describe(corner)}')
 
 
 if __name__ == '__main__':

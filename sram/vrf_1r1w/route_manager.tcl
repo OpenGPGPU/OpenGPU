@@ -107,11 +107,65 @@ foreach {rail pin_name} {VDD vdd! VSS vss! VCTRL vctrl!} {
 # Liberty model and never uses the nominal period to infer a frequency.
 create_clock -name core_clock -period 1000 [get_ports clock]
 set_routing_layers -signal M2-M9 -clock M4-M9
+set mode auto
+if {[info exists ::env(VRF_RECEIVERS)]} { set mode $::env(VRF_RECEIVERS) }
+if {$mode ni {auto local buffered short}} { error "Expected auto, local, buffered or short receivers" }
+set fixed {}
+if {$mode ne "auto"} {
+    # Leave 18 sites between gate and macro, including the 10-site halo.
+    # Each 432 nm bit pitch supplies at least one separate 270 nm row.
+    # Place the A-input receiver of each read bit beside its M2 contact.
+    source [file join [file dirname [info script]] manager_receivers.tcl]
+    dict for {name connection} [vrf_receivers $block] {
+        lassign $connection inst output gate
+        lassign [$inst getLocation] x y
+        set cell [$gate getMaster]
+        if {[$cell getWidth] != 324 || [$cell getHeight] != 270} { error "Unexpected receiver size" }
+        set pads [[lindex [$output getMPins] 0] getGeometry]
+        set rect [lindex $pads 0]
+        if {[llength $pads] != 1 || [[$rect getTechLayer] getName] ne "M2" ||
+            [$rect xMin] != 0} { error "Unexpected DOUT geometry" }
+        set row [expr {($y + ([$rect yMin] + [$rect yMax])/2)/270}]
+        $gate setOrient [expr {$row%2 ? "MX" : "R0"}]
+        set target [list [expr {$x-1296}] [expr {270*$row}]]
+        $gate setLocation {*}$target
+        $gate setPlacementStatus FIRM
+        dict set fixed $name $target
+    }
+    puts "Fixed [dict size $fixed] read data receivers."
+}
 global_placement -skip_io -density 0.35
 place_pins -hor_layers M8 -ver_layers M9
 global_placement -density 0.35
+if {$mode in {buffered short}} {
+    # Keep the clock and every SRAM-to-A wire intact. The shared enables
+    # on B must remain free to take repeater buffers.
+    source $platform/setRC.tcl
+    set_input_transition 12 [all_inputs]
+    set_dont_touch [get_nets clock]
+    dict for {name target} $fixed {
+        set_dont_touch [get_nets -of_objects [get_pins $name/A]]
+    }
+    estimate_parasitics -placement
+    if {$mode eq "buffered"} {
+        repair_design -slew_margin 65 -cap_margin 50 -max_wire_length 160
+    } else {
+        # More repeaters to split long writeback nets, at a wire-delay cost.
+        repair_design -slew_margin 60 -cap_margin 45 -max_wire_length 100
+    }
+    vrf_receivers $block
+    global_connect
+    set cells [expr {[llength [$block getInsts]]-$macros}]
+    report_design_area
+}
 detailed_placement
 check_placement -verbose
+dict for {name target} $fixed {
+    set gate [$block findInst $name]
+    if {[$gate getPlacementStatus] ne "FIRM" || [$gate getLocation] ne $target} {
+        error "Displaced DOUT receiver $name"
+    }
+}
 foreach rail {VDD VSS VCTRL} {
     set net [$block findNet $rail]
     set expected [expr {$rail eq "VCTRL" ? $macros : $macros+$cells}]
