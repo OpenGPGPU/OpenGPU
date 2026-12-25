@@ -174,6 +174,22 @@ exit {rc}
             with self.assertRaises(ValueError):
                 check_result(output.replace(old, new), CASES['triangle'])
 
+    def test_indirect_requires_native_completion_and_unchanged_arguments(self):
+        output = self.check_client('indirect', [
+            'gl_compute_indirect: requested OpenGL ES 3.1',
+            'gl_compute_indirect: renderer opengpu, version OpenGL ES 3.2 Mesa 22.3.6',
+            'opengpu: complete indirect compute offset=4092 block=2x1x1',
+            'gl_compute_indirect: unaligned and truncated arguments rejected PASS',
+            'gl_compute_indirect: 12 invocations and guards PASS',
+            'gl_compute_indirect: cross-page arguments unchanged PASS',
+        ])
+        check_result(output.replace('version OpenGL ES 3.2', 'version OpenGL ES 3.1'), CASES['indirect'])
+        for old, new in [('version OpenGL ES 3.2', 'version OpenGL ES 3.0'),
+                         ('indirect compute', 'direct compute'), ('offset=4092', 'offset=0'),
+                         ('block=2x1x1', 'block=1x1x1'), ('12 invocations', '4 invocations')]:
+            with self.assertRaises(ValueError):
+                check_result(output.replace(old, new), CASES['indirect'])
+
     def test_each_client_needs_its_own_bus_traffic(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'device.log'

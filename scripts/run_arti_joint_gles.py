@@ -43,6 +43,9 @@ CASES = {
     'triangle': Case('gl_triangle', 2, 'native draw target=4x4 samples=1 primitives=1',
                      ('GL_ANY_SAMPLES_PASSED true', 'glReadnPixels short and exact PASS',
                       'interpolated triangle and guards PASS'), args='--offscreen'),
+    'indirect': Case('gl_compute_indirect', 1, 'indirect compute offset=4092 block=2x1x1',
+                     ('unaligned and truncated arguments rejected PASS', '12 invocations and guards PASS',
+                      'cross-page arguments unchanged PASS')),
 }
 
 
@@ -136,6 +139,18 @@ test -c /dev/dri/renderD128
     require(proc.wait(timeout=120) == 0, 'QEMU failed during guest power-down')
 
 
+def add_indirect_client(work, guest):
+    # ARTI stages a fixed list of clients. Add this example to the disposable
+    # modules ISO and check its hash inside Debian just like the built-in ones.
+    binary = CASES['indirect'].binary
+    original = work / 'opengpu-modules.iso'
+    updated = work / 'with-indirect.iso'
+    subprocess.run(['xorriso', '-abort_on', 'FAILURE', '-indev', original, '-outdev', updated,
+                    '-volid', 'OPENGPU', '-map', guest / binary, '/' + binary, '-commit', '-end'],
+                   check=True, timeout=120)
+    updated.replace(original)
+
+
 def boot(args, work):
     model = args.model
     binary = require_flashsim(model / 'qemu-system-aarch64')
@@ -151,6 +166,8 @@ def boot(args, work):
                OUTPUT=str(work / 'cloud-init.iso'), MODULES_ISO=str(work / 'opengpu-modules.iso'))
     subprocess.run(['bash', args.arti / 'examples/linux_arti_driver/build_cloudinit.sh'],
                    env=env, check=True, timeout=180)
+    if 'indirect' in args.case:
+        add_indirect_client(work, args.guest)
     # Keep the same RAM, vCPU and machine parameters as the DTB dump. With
     # virtio-mmio the last attached block device becomes /dev/vda.
     argv = [binary, '-machine', 'virt', '-accel', 'tcg', '-cpu', 'cortex-a53',
