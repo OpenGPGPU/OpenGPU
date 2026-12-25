@@ -7,6 +7,8 @@ BANKS = 4
 BITS = 64
 # Limit the overlap of the master and slave gates on the falling edge.
 CLOCK_DRIVER = 'Xclkb clk clkb vctrl vss inv f=128'
+# The late SAMPLE input switches the series device nearest the NAND output.
+CAPTURE_GATE = 'Xcap sample req cap vctrl vss and2 f=32 front=8'
 
 
 def ports(width):
@@ -25,7 +27,7 @@ def phases(*, reference=False):
             yield f'Xt{i} t{i-1} t{i} vctrl vss inv f=3'
         else:
             # The five branch points also drive the longer M4 tap runs.
-            fins = 4 if i in (13, 28, 34, 44, 53) else 3
+            fins = 5 if i in (13, 28) else 4 if i in (34, 44, 53) else 3
             yield f'Xt{i} t{i-1} t{i} vctrl vss delay_inv f={fins}'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
     if reference:
@@ -97,8 +99,8 @@ def array(*, slice_view=False):
     yield '.subckt vrf256x64 ' + ' '.join(ports(width))
     yield from phases()
     yield CLOCK_DRIVER
-    yield 'Xcap req sample cap vctrl vss and2 f=32 front=8'
-    yield 'Xcapb cap capb vctrl vss inv f=24'
+    yield CAPTURE_GATE
+    yield 'Xcapb cap capb vctrl vss inv f=18'
     for port in 'rw':
         yield from predecode(port)
     for bit in range(width):

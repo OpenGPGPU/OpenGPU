@@ -224,10 +224,10 @@ def routing(placed):
             if name in xs:
                 positions.append(xs[name])
             lo, hi = min(positions) - 24, max(positions) + 24
-            # Ensure parallel overlap with the adjacent CAPB run at the
-            # capture gate instead of an illegal tip-to-tip gap.
+            # REQ reaches the second capture input. Extend its M4 run
+            # left for 72 nm of parallel overlap with the adjacent CAPB.
             if row == ('r', 2) and name == 'req':
-                lo -= 90
+                lo -= 144
             rownets[row].append((lo, hi, name, points))
     routes = {}
     # Color the horizontal intervals on eight M4 tracks in each tier.
