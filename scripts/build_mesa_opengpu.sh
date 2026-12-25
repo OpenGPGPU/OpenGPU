@@ -119,6 +119,12 @@ mkdir -p "$PREFIX/bin"
     -lEGL -lGLESv2 -lgbm -ldrm -lm
 "$CROSS_GCC" -std=c11 -O2 -Wall -Wextra -Werror \
     -I"$PREFIX/include" -I"$PREFIX/include/libdrm" \
+    -o "$PREFIX/bin/opengpu_gl_compute_indirect" \
+    "$GPU_DIR/userspace/examples/gl_compute_indirect.c" \
+    -L"$PREFIX/lib" -Wl,-rpath-link,"$PREFIX/lib" -Wl,--allow-shlib-undefined \
+    -lEGL -lGLESv2 -lgbm -ldrm
+"$CROSS_GCC" -std=c11 -O2 -Wall -Wextra -Werror \
+    -I"$PREFIX/include" -I"$PREFIX/include/libdrm" \
     -o "$PREFIX/bin/opengpu_gl_transform" \
     "$GPU_DIR/userspace/examples/gl_transform.c" \
     -L"$PREFIX/lib" -Wl,-rpath-link,"$PREFIX/lib" -Wl,--allow-shlib-undefined \
@@ -327,6 +333,7 @@ if [ -d "$DRIVER_OUTPUT" ]; then
     cp -L "$PREFIX/bin/opengpu_gl_shared_context" "$DRIVER_OUTPUT/opengpu_gl_shared_context.bin"
     cp -L "$PREFIX/bin/opengpu_gl_primitive_restart" "$DRIVER_OUTPUT/opengpu_gl_primitive_restart.bin"
     cp -L "$PREFIX/bin/opengpu_gl_framebuffer_blit" "$DRIVER_OUTPUT/opengpu_gl_framebuffer_blit.bin"
+    cp -L "$PREFIX/bin/opengpu_gl_compute_indirect" "$DRIVER_OUTPUT/opengpu_gl_compute_indirect.bin"
     cp -L "$PREFIX/bin/opengpu_gl_transform" "$DRIVER_OUTPUT/opengpu_gl_transform.bin"
     cp -L "$PREFIX/bin/opengpu_gl_textransform" "$DRIVER_OUTPUT/opengpu_gl_textransform.bin"
     cp -L "$PREFIX/bin/opengpu_gl_modulate" "$DRIVER_OUTPUT/opengpu_gl_modulate.bin"
@@ -369,6 +376,7 @@ if [ -d "$DRIVER_OUTPUT" ]; then
         "$DRIVER_OUTPUT"/opengpu_gl_shared_context.bin \
         "$DRIVER_OUTPUT"/opengpu_gl_primitive_restart.bin \
         "$DRIVER_OUTPUT"/opengpu_gl_framebuffer_blit.bin \
+        "$DRIVER_OUTPUT"/opengpu_gl_compute_indirect.bin \
         "$DRIVER_OUTPUT"/opengpu_gl_transform.bin \
         "$DRIVER_OUTPUT"/opengpu_gl_textransform.bin \
         "$DRIVER_OUTPUT"/opengpu_gl_modulate.bin \
@@ -454,6 +462,7 @@ if [ -d "$DRIVER_OUTPUT" ]; then
         "$DRIVER_OUTPUT/opengpu_gl_shared_context.bin" \
         "$DRIVER_OUTPUT/opengpu_gl_primitive_restart.bin" \
         "$DRIVER_OUTPUT/opengpu_gl_framebuffer_blit.bin" \
+        "$DRIVER_OUTPUT/opengpu_gl_compute_indirect.bin" \
         "$DRIVER_OUTPUT/opengpu_gl_transform" \
         "$DRIVER_OUTPUT/opengpu_gl_transform.bin" \
         "$DRIVER_OUTPUT/opengpu_gl_textransform" \
