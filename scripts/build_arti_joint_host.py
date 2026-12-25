@@ -106,13 +106,20 @@ def device_command(commands, generated, out):
 
 
 def poll_interval(source):
-    # The resource host takes milliseconds per tick. At the default 100 us
-    # interval the timer monopolizes QEMU's global lock during Debian boot.
-    # Keep ticking the DUT on every poll and preserve the AXI/IRQ handlers.
+    # Each Verilator tick holds QEMU's global lock for milliseconds. Keep
+    # polling through boot, but use the short interval only once the guest
+    # touches the device. Both MMIO handlers already call arti_irq_wake.
     anchor = '#define ARTI_IRQ_ACTIVE_NS 100000\n'
-    require(source.count(anchor) == 1 and '#define ARTI_IRQ_IDLE_NS 8000000\n' in source,
+    init = '    s->irq_poll_ns = ARTI_IRQ_ACTIVE_NS;\n    s->irq_timer = timer_new_ns('
+    reset = '    else\n        s->irq_poll_ns = ARTI_IRQ_ACTIVE_NS;\n'
+    require(all(source.count(part) == 1 for part in (
+                anchor, '#define ARTI_IRQ_IDLE_NS 8000000\n', init, reset,
+                'if (s->irq_poll_ns != ARTI_IRQ_ACTIVE_NS) {')) and
+            source.count('    arti_irq_wake(s);') == 2,
             'unexpected ARTI IRQ timer policy')
-    return source.replace(anchor, '#define ARTI_IRQ_ACTIVE_NS 8000000\n')
+    source = source.replace(anchor, '#define ARTI_IRQ_BOOT_NS 128000000\n#define ARTI_IRQ_ACTIVE_NS 8000000\n')
+    source = source.replace(init, init.replace('ARTI_IRQ_ACTIVE_NS', 'ARTI_IRQ_BOOT_NS'))
+    return source.replace(reset, reset.replace('else', 'else if (s->irq_poll_ns != ARTI_IRQ_BOOT_NS)'))
 
 
 def link(build, qemu_build, generated, out, identities):
@@ -167,7 +174,10 @@ def build_host(host, arti, qemu_build, firmware, dtc, out):
             '-L', firmware, '-nodefaults', '-display', 'none', '-monitor', 'none', '-serial', 'none']
     original, guest = out / 'original.dtb', out / 'guest.dtb'
     subprocess.run([*qemu, '-machine', f'virt,dumpdtb={original}'], check=True, timeout=120)
-    build_extent(original, guest, 640, 480, 2560, dtc)
+    # Establish that QEMU maps the optional apertures before advertising
+    # either one to Linux. Repeat discovery on the final private DTB.
+    probe(qemu, original, values)
+    build_extent(original, guest, 640, 480, 2560, dtc, joint_registers=values)
     decoded = subprocess.check_output([dtc, '-I', 'dtb', '-O', 'dts', guest], text=True)
     check_guest_memory(decoded)
     probe(qemu, guest, values)

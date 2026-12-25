@@ -45,6 +45,33 @@ class ExtentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 patch_extent(TREE, *values)
 
+    def test_joint_host_requires_both_complete_discovery_blocks(self):
+        registers = {}
+        for base, words in [
+            (0x240, (0x47515601, 8, 0x0b0a0908, 0x47514f01, 64, 8, 0x01001001, 63)),
+            (0x340, (0x47434901, 8, 0x7f, 14, 12, 4, 0xffffffff, 128)),
+        ]:
+            registers.update({base + 4*i: word for i, word in enumerate(words)})
+
+        def patch(values, source=TREE):
+            return patch_extent(source, 640, 480, 2560, joint_registers=values)
+
+        actual, changes = patch(registers)
+        props = "\t\topengpu,gqv1;\n\t\topengpu,gci1;\n"
+        self.assertEqual(actual, TREE.replace("\t};\n};", props + "\t};\n};"))
+        self.assertEqual(changes["opengpu,gqv1"], dict(before=None, after=True))
+        self.assertEqual(changes["opengpu,gci1"], dict(before=None, after=True))
+        for address in registers:
+            bad = registers.copy()
+            bad[address] ^= 1
+            with self.assertRaises(ValueError):
+                patch(bad)
+            del bad[address]
+            with self.assertRaises(ValueError):
+                patch(bad)
+        with self.assertRaises(ValueError):
+            patch(registers, actual)
+
 
 if __name__ == "__main__":
     unittest.main()
