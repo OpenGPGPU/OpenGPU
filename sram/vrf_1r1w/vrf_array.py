@@ -28,7 +28,7 @@ def phases(*, reference=False):
             yield f'Xt{i} t{i-1} t{i} vctrl vss inv f=3'
         else:
             # The five branch points also drive the longer M4 tap runs.
-            fins = 5 if i in (13, 28) else 4 if i in (34, 44, 53) else 3
+            fins = 4 if i in (13, 28, 34, 46, 53) else 3
             yield f'Xt{i} t{i-1} t{i} vctrl vss delay_inv f={fins}'
     yield 'Xwin t13 t53 window vctrl vss nand2 f=6'
     if reference:
@@ -36,9 +36,9 @@ def phases(*, reference=False):
         yield 'Xfire t32 t46 fire vctrl vss and2 f=40 front=5'
         yield 'Xsample t5 t36 sample vctrl vss and2 f=8 front=3'
     else:
-        # Tap 44 starts discharge. Tap 28 drops the wordline before
+        # Tap 46 starts discharge. Tap 28 drops the wordline before
         # precharge. Start capture directly from the gated falling edge.
-        yield 'Xfire t28 t44 fire vctrl vss and2 f=40 front=5'
+        yield 'Xfire t28 t46 fire vctrl vss and2 f=40 front=5'
         yield 'Xsample t1 t34 sample vctrl vss and2 f=8 front=3'
 
 
