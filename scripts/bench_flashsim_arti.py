@@ -6,6 +6,8 @@ from statistics import median
 import subprocess
 from time import monotonic
 
+from arti_flashsim import require_flashsim
+
 
 WORKLOADS = {
     "probe": ("PROBE_TIMING: driver load returned to init",),
@@ -18,12 +20,7 @@ WORKLOADS = {
 
 
 def flashsim_binary(path):
-    path = path.resolve(strict=True)
-    symbols = subprocess.check_output(["nm", str(path)])
-    if (b"arti_rtl_model_skip_stats" not in symbols or b"GpuHostSystemAxiDut" not in symbols or
-            b"VGpuHostSystemAxi" in symbols):
-        raise ValueError(f"Not a FlashSim-linked OpenGPU QEMU binary: {path}")
-    return path
+    return require_flashsim(path, extra_symbols=(b"arti_rtl_model_skip_stats",))
 
 
 def measure(qemu, args):

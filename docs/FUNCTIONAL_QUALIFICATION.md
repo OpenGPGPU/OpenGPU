@@ -53,6 +53,21 @@ the library in a private directory and links a separate QEMU. The
 [two-CU resource builder](LINUX_NATIVE_RESOURCE_EXECUTION.md) also samples
 address attributes and active CUs for the Linux memory observer.
 
+The H7/H8 resource launcher pins this checker with the other launch inputs
+and checks the selected binary at review and again before claiming a boot.
+An incompatible backend leaves the attempt available. Guest speed tests
+in `bench_flashsim_arti.py` also require the FlashSim skip counters.
+Run the backend and supervisor checks with
+
+```sh
+python3 -B scripts/test_arti_flashsim.py
+python3 -B scripts/qualification/selfcheck_resource_guest_once.py \
+  --out .artifacts/resource-supervisor-check
+```
+
+Use a fresh output directory. These CPU checks include a synthetic process
+and give no Linux guest or RTL coverage.
+
 The normal CI workflow uses affected-package Scala selection with parallel
 test execution disabled to stay within runner memory limits, plus host driver
 tests for quicker feedback. Record the revision, command, final result and
