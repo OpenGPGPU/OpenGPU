@@ -11,11 +11,11 @@ private[memory] class L2WaiterBlock(size: Int) extends Module {
   require(size > 0)
   private val indexWidth = math.max(1, log2Ceil(size))
   @public val io = IO(new Bundle {
-    val lookup = Input(UInt(indexWidth.W))
+    val lookup = Input(UInt(size.W))
     val insert = Input(Bool())
-    val insertIndex = Input(UInt(indexWidth.W))
+    val insertMask = Input(UInt(size.W))
     val remove = Input(Bool())
-    val removeIndex = Input(UInt(indexWidth.W))
+    val removeMask = Input(UInt(size.W))
     val replace = Input(Bool())
     val contains = Output(Bool())
     val present = Output(Bool())
@@ -24,14 +24,14 @@ private[memory] class L2WaiterBlock(size: Int) extends Module {
   })
 
   private val bits = RegInit(0.U(size.W))
-  private val added = Mux(io.insert, UIntToOH(io.insertIndex, size), 0.U)
-  private val removed = Mux(io.remove, UIntToOH(io.removeIndex, size), 0.U)
+  private val added = Mux(io.insert, io.insertMask, 0.U)
+  private val removed = Mux(io.remove, io.removeMask, 0.U)
   private val retained = Mux(io.replace, 0.U, bits)
   private val next = (retained | added) & ~removed
   when(io.insert || io.remove || io.replace) {
     bits := next
   }
-  io.contains := (if (size == 1) bits(0) else bits(io.lookup))
+  io.contains := (bits & io.lookup).orR
   io.present := bits.orR
   io.first := (if (size == 1) 0.U else L2PriorityEncoder(bits))
   io.nextPresent := next.orR
@@ -60,6 +60,12 @@ private[memory] class L2WaiterSet(capacity: Int) extends Module {
   private val replace = io.allocate && !io.merge && !io.retire
   private val blockBits = 8
   private val blockSize = 1 << blockBits
+  // Share one low-ID decode across the ranges. Otherwise the retiring ID drives a decoder inside every block.
+  private def mask(id: UInt): UInt =
+    UIntToOH(id(math.min(idWidth, blockBits) - 1, 0), math.min(capacity, blockSize))
+  private val lookupMask = mask(io.lookup)
+  private val insertMask = mask(io.allocationId)
+  private val removeMask = mask(io.retirementId)
   private val ranges = 0 until capacity by blockSize
   private val hits = Wire(Vec(ranges.size, Bool()))
   private val occupied = Wire(Vec(ranges.size, Bool()))
@@ -67,16 +73,15 @@ private[memory] class L2WaiterSet(capacity: Int) extends Module {
     val index = base / blockSize
     val size = math.min(capacity - base, blockSize)
     val block = Instantiate(new L2WaiterBlock(size)).io
-    val indexWidth = block.lookup.getWidth
     def selected(id: UInt): Bool = {
       val matches = if (idWidth <= blockBits) true.B else id(idWidth - 1, blockBits) === index.U
       if (size == blockSize) matches else matches && id < capacity.U
     }
-    block.lookup := io.lookup(indexWidth - 1, 0)
+    block.lookup := lookupMask(size - 1, 0)
     block.insert := insert && selected(io.allocationId)
-    block.insertIndex := io.allocationId(indexWidth - 1, 0)
+    block.insertMask := insertMask(size - 1, 0)
     block.remove := io.retire && selected(io.retirementId)
-    block.removeIndex := io.retirementId(indexWidth - 1, 0)
+    block.removeMask := removeMask(size - 1, 0)
     block.replace := replace
     hits(index) := selected(io.lookup) && block.contains
     occupied(index) := block.nextPresent
