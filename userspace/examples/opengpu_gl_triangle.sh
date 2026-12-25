@@ -1,6 +1,6 @@
 #!/bin/sh
 # The boot desktop holds DRM master, and a second client cannot set the CRTC.
-if command -v systemctl >/dev/null 2>&1 &&
+if [ "${1:-}" != "--offscreen" ] && command -v systemctl >/dev/null 2>&1 &&
    systemctl is-active --quiet opengpu-boot-display.service; then
     echo "opengpu_gl_triangle: stopping opengpu-boot-display.service for KMS"
     systemctl stop opengpu-boot-display.service
