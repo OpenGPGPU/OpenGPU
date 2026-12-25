@@ -120,7 +120,8 @@ class Columns(unittest.TestCase):
             self.verify()
 
     def test_undersized_read_pmos(self):
-        fin, = [p for p in self.read.polygons if p.layer == FIN and box(p)[1] == 158.5]
+        # Removing the fourth fin restores the old 6/9-fin precharge and sense devices.
+        fin, = [p for p in self.read.polygons if p.layer == FIN and box(p)[1] == 185.5]
         self.read.remove(fin)
         with self.assertRaisesRegex(ValueError, 'Device mismatch'):
             self.verify()

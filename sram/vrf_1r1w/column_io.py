@@ -44,11 +44,11 @@ def reach(cell, x, local, track):
 
 
 def read_column():
-    cell = column_base('gpu_vrf8t_read', READ_WIDTH, 216)
+    cell = column_base('gpu_vrf8t_read', READ_WIDTH, 229.5)
 
-    # Three PMOS fingers charge the long sense bus. Two precharge RBL.
+    # Three four-fin PMOS fingers drive SENSE and two precharge RBL.
     # The single NMOS sense device discharges the bus during precharge.
-    diffusion(cell, 54, 324, 94.5, 3)
+    diffusion(cell, 54, 324, 94.5, 4)
     diffusion(cell, 54, 108, 283.5, 2)
 
     # The inverter drains connect on M1. Sense leaves on the left.
@@ -64,9 +64,10 @@ def read_column():
 
     # The two precharge fingers share a drain. The M3 crossing at
     # x=162 has no via to the M2 sense bus.
-    cell.add(rect(LIG, 69, 216, 201, 234), rect(M2, 90, 216, 286, 234),
+    cell.add(rect(LIG, 69, 220.5, 201, 238.5), rect(M2, 90, 216, 286, 234),
              rect(M3, 153, 210, 171, 411), rect(M2, 146, 387, READ_WIDTH, 405))
-    reach(cell, 99, 225, 225)
+    # Clear the taller PMOS diffusion and keep the RBL track on M2.
+    reach(cell, 99, 229.5, 225)
     reach(cell, 270, 108, 225)
     for y in (225, 396):
         via(cell, V2, 162, y)
