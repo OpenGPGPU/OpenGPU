@@ -662,6 +662,7 @@ def check_wordlines(log, corner, cycles):
     vdd = CORNERS[corner][0]
     values = read_measurements(log, vdd, wordline_measures(vdd, cycles))
     results = []
+    failures = []
     for cycle, op in enumerate(OPS[:cycles]):
         for port, address in zip('rw', op):
             if address is None:
@@ -669,8 +670,11 @@ def check_wordlines(log, corner, cycles):
             name = f'm{cycle}_{port}'
             up, down = (values[name + edge] * 1e12 - (200 + 1000 * cycle) for edge in ('up', 'dn'))
             if not valid_wordline(up, down):
-                raise ValueError(f'{name} wordline active {up:.2f} to {down:.2f} ps')
+                failures.append(f'{name} wordline active {up:.2f} to {down:.2f} ps')
             results.append(f'{name} {up:.2f}..{down:.2f} ps')
+    if failures:
+        raise ValueError(f'{corner} failed {len(failures)} of {len(results)} wordline windows: '
+                         + ', '.join(failures))
     return f'{corner} wordline edges only, ' + ', '.join(results)
 
 

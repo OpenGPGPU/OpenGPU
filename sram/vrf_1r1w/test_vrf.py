@@ -131,6 +131,12 @@ class InputTiming(unittest.TestCase):
                'm1_rup = 1.395e-9\nm1_rdn = 1.8542e-9\n'
                'm1_wup = 1.420e-9\nm1_wdn = 1.884e-9\n')
         self.assertIn('m1_r 195.00..654.20 ps', check_wordlines(log, 'FF', 2))
+        early = log.replace('0.870', '0.84952').replace('1.395', '1.38892')
+        with self.assertRaisesRegex(ValueError, r'FF failed 2 of 3 wordline windows') as bad_window:
+            check_wordlines(early, 'FF', 2)
+        self.assertIn('m0_w wordline active 210.00 to 649.52 ps', str(bad_window.exception))
+        self.assertIn('m1_r wordline active 188.92 to 654.20 ps', str(bad_window.exception))
+        self.assertNotIn('m1_w', str(bad_window.exception))
         for bad in ['', log.replace('1.395', '1.38892'), log.replace('1.8542', '1.84839'),
                     log.replace('1.884', '2.016'), log.replace('0.410', '0.731'),
                     log.replace('0.870e-9', 'NaN'), log.rsplit('m1_wdn', 1)[0],
