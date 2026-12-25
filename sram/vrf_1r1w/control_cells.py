@@ -28,15 +28,17 @@ def base(name, width):
     return cell
 
 
-def inverter(f):
+def inverter(f, *, read_pulse=False):
     # Use the same size for every parallel finger on the common gate.
     fins = next(n for n in (4, 5, 3, 2) if f % n == 0)
     fingers = f // fins
     width = (fingers + 3) * 54
-    cell = base(f'inv{f}', width)
+    cell = base('read_pulse_inv' if read_pulse else f'inv{f}', width)
     last = 54 * (1 + fingers)
     diffusion(cell, 54, last, 67.5 if fins == 5 else 94.5, fins)
-    diffusion(cell, 54, last, 256.5 if fins == 5 else 283.5, fins)
+    # Keep all twelve gate fingers and the pin locations of the write
+    # driver. Only the NMOS active strip shrinks to two fins per finger.
+    diffusion(cell, 54, last, 256.5 if fins == 5 else 283.5, 2 if read_pulse else fins)
     for x in range(54, last + 1, 54):
         if x % 108:
             reach(cell, x, 135, 135)
@@ -104,6 +106,8 @@ def two_input(f, nor=False):
 def logic(kind, f):
     if kind == 'inv':
         return inverter(f)
+    if kind == 'read_pulse_inv':
+        return inverter(48, read_pulse=True)
     if kind == 'delay_inv':
         cell, width, pins = inverter(f)
         cell.name = f'gpu_vrf_delay_inv{f}'
