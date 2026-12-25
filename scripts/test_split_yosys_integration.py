@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Local-only ASIC mapping and equivalence control for checkpoint slices.
+"""Local mapping controls for arithmetic and packed vector-store checkpoint slices.
 
-Requires the ChipAgent Python environment and its OpenROAD Docker image. This
-small two-module control does not qualify any GPU host or product timing.
+Both compare linked setup with a complete two-module baseline. Only the
+arithmetic fixture checks equivalence. Neither qualifies whole-host timing.
 """
 import argparse
 import hashlib
@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-from qualify_ppa import synthesis_setup_gate
+from qualify_ppa import sram_macro_gate, sram_macro_tcl, synthesis_setup_gate
 from split_yosys_rtlil import prepare
 from check_yosys_partition import check as check_partition
 
@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RTL = ROOT / 'timing/tests/partition_probe'
 FLOW = '/OpenROAD-flow-scripts/flow'
 TOP = 'HierarchyProbe'
+VRF = 'VectorOperandStore'
+VRF_LEAF = 'L2SramArray_32'
+VRF_MASTER = 'srambank_64x4x64_6t122'
+VRF_MACROS = {VRF_MASTER: 16}
 
 
 def sha(path):
@@ -64,14 +68,51 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--rtl', type=Path, default=RTL, help='Small HierarchyProbe fixture directory')
     parser.add_argument('--expect-dead-logic', action='store_true', help='Require dead instances to be removed after linking')
+    parser.add_argument('--vrf-rtl', type=Path, help='check the packed vector store from a joint RTL directory')
+    parser.add_argument('--sram-root', type=Path, help='generated ASAP7 SRAM collateral for --vrf-rtl')
     args = parser.parse_args()
+    if args.vrf_rtl and (args.rtl != RTL or args.expect_dead_logic):
+        parser.error('Select a single control fixture')
+    if args.sram_root and not args.vrf_rtl:
+        parser.error('--sram-root requires --vrf-rtl')
     rtl = args.rtl.resolve()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    root, leaf = (VRF, VRF_LEAF) if args.vrf_rtl else (TOP, 'Leaf')
+    if args.vrf_rtl:
+        rtl = output / 'rtl'
+        rtl.mkdir()
+        for name in (root, leaf):
+            source = args.vrf_rtl / (name + '.sv')
+            shutil.copy2(source, rtl / source.name)
+    image, directory, sta_script, timing, removed = map_and_link(args, output, rtl, root, leaf)
+    summary = dict(passed=True, image=image, structural_partitions_checked=True,
+                   unused_instances_removed=int(removed[0][0]) if len(removed) == 1 else None,
+                   linked_setup_slacks_ps=timing['reported_setup_slacks_ps'],
+                   constraint_coverage_checked=True, missing_clock_rejected=True,
+                   missing_output_delay_rejected=True, missing_child_rejected=True)
+    if args.vrf_rtl:
+        summary.update(physical_srams=VRF_MACROS, wrong_sram_count_rejected=True, equivalence_checked=False,
+                       scope='Isolated paired 1RW vector store synthesis and linked setup only')
+    else:
+        crossing = check_arithmetic(output, rtl, image, directory, sta_script)
+        summary.update(cross_module_setup_slacks_ps=crossing, changed_constant_rejected=True,
+                       scope='Two-module control only; no GPU host, product, or FPS qualification')
+    (output / 'control.json').write_text(json.dumps(summary, indent=2) + '\n')
+    print(json.dumps(summary, indent=2))
+
+
+def map_and_link(args, output, rtl, root, leaf):
     baseline = output / 'baseline'
-    command = [sys.executable, str(ROOT / 'scripts/qualify_ppa.py'), str(rtl), TOP,
+    command = [sys.executable, str(ROOT / 'scripts/qualify_ppa.py'), str(rtl), root,
                '--synthesis-engine', 'yosys', '--yosys-preserve-hierarchy', '--clock', 'clock',
                '--period-ps', '1000', '--io-delay', '.25', '--timeout', '180', '--output', str(baseline)]
+    if args.vrf_rtl:
+        command += ['--docker-cpus', '1', '--docker-memory-gib', '3', '--coverage-memory-gib', '2']
+        if args.sram_root:
+            command += ['--sram-root', str(args.sram_root.resolve())]
+        for master, count in VRF_MACROS.items():
+            command += ['--expected-sram-macro', f'{master}={count}']
     run(output, 'baseline', command)
     manifest = json.loads((baseline / 'manifest.json').read_text())
     image = manifest['hierarchy_profile']['image_id']
@@ -79,28 +120,37 @@ def main():
         raise RuntimeError('Baseline tool image is not pinned')
     checkpoint = baseline / 'flow/orfs-work/results/base/1_1_yosys_canonicalize.rtlil'
     baseline_work = baseline / 'flow/orfs-work'
+    batch = prepare(rtl, checkpoint, root, None, output / 'slices')
+    if batch['emitted_sha256'] != manifest['emitted_sha256'] or set(batch['partitions']) != {leaf, root}:
+        raise RuntimeError('Partition set differs from baseline emission')
+    if args.vrf_rtl and (batch['expanded_sram_instances'] != VRF_MACROS or
+                         batch['partitions'][root]['direct_child_instances'] != {leaf: 2} or
+                         batch['partitions'][leaf]['direct_child_instances'] != {VRF_MASTER: 8}):
+        raise RuntimeError('Unexpected vector store source SRAM inventory')
     parts = {}
-    for top in ('Leaf', TOP):
+    for top in (leaf, root):
         partition = output / 'slices' / top
-        plan = prepare(rtl, checkpoint, TOP, top, partition)
-        if plan['emitted_sha256'] != manifest['emitted_sha256']:
-            raise RuntimeError('Baseline emission changed before partition preparation')
+        plan = batch['partitions'][top]
         directory = output / 'mapped' / top
         for name in ('src', 'designs', 'logs', 'reports', 'results', 'objects'):
             (directory / name).mkdir(parents=True)
-        shutil.copy2(baseline_work / 'src' / TOP / (TOP + '.sv'), directory / 'src/design.sv')
-        config = (baseline_work / 'designs/asap7' / TOP / 'config.mk').read_text()
-        if config.count('export DESIGN_NAME = ' + TOP) != 1:
+        shutil.copy2(baseline_work / 'src' / root / (root + '.sv'), directory / 'src/design.sv')
+        origin = baseline_work / 'designs/asap7' / root
+        if args.vrf_rtl:
+            shutil.copytree(origin / 'macros', directory / 'designs/macros')
+            shutil.copy2(origin / 'macro_placement.tcl', directory / 'designs/macro_placement.tcl')
+        config = (origin / 'config.mk').read_text()
+        if config.count('export DESIGN_NAME = ' + root) != 1:
             raise RuntimeError('Unexpected baseline design configuration')
-        config = config.replace('export DESIGN_NAME = ' + TOP, 'export DESIGN_NAME = ' + top)
+        config = config.replace('export DESIGN_NAME = ' + root, 'export DESIGN_NAME = ' + top)
         config += (f'\nexport SYNTH_CHECKPOINT = {FLOW}/designs/asap7/{top}/partition.rtlil\n'
                    'export SYNTH_SKIP_KEEP = 1\nexport SYNTH_BLACKBOXES = '
                    + ' '.join(plan['direct_dut_children_to_blackbox']) + '\n')
         (directory / 'designs/config.mk').write_text(config)
-        sdc = (baseline_work / 'designs/asap7' / TOP / 'constraint.sdc').read_text()
-        if sdc.count('current_design ' + TOP) != 1:
+        sdc = (baseline_work / 'designs/asap7' / root / 'constraint.sdc').read_text()
+        if sdc.count('current_design ' + root) != 1:
             raise RuntimeError('Unexpected baseline clock constraint')
-        (directory / 'designs/constraint.sdc').write_text(sdc.replace('current_design ' + TOP, 'current_design ' + top))
+        (directory / 'designs/constraint.sdc').write_text(sdc.replace('current_design ' + root, 'current_design ' + top))
         shutil.copy2(partition / 'partition.rtlil', directory / 'designs/partition.rtlil')
         if sha(directory / 'designs/partition.rtlil') != plan['partition_sha256']:
             raise RuntimeError('Partition changed when copied to the mapping flow')
@@ -120,19 +170,19 @@ def main():
             raise RuntimeError('Partition omitted or failed to drive logic: ' + top)
 
     try:
-        assemble([parts[TOP]], (TOP, 'Leaf'))
+        assemble([parts[root]], (root, leaf))
     except ValueError:
         pass
     else:
         raise RuntimeError('Missing-child control was not rejected')
-    directory = output / 'mapped' / TOP
+    directory = output / 'mapped' / root
     mapped = directory / 'results/base/1_2_yosys.v'
-    mapped.write_text(assemble([parts[TOP], parts['Leaf']], (TOP, 'Leaf')))
+    mapped.write_text(assemble([parts[root], parts[leaf]], (root, leaf)))
     mapped_hash = sha(mapped)
-    target = f'results/asap7/{TOP}/base/1_2_yosys'
+    target = f'results/asap7/{root}/base/1_2_yosys'
     shell = (f'source /OpenROAD-flow-scripts/env.sh >/dev/null && make -o {target}.v -o {target}.sdc '
-             f'DESIGN_CONFIG=./designs/asap7/{TOP}/config.mk synth')
-    run(output, 'link', docker(image, directory, TOP, 'bash', '-lc', shell))
+             f'DESIGN_CONFIG=./designs/asap7/{root}/config.mk synth')
+    run(output, 'link', docker(image, directory, root, 'bash', '-lc', shell))
     link_log = (output / 'link.log').read_text()
     if sha(mapped) != mapped_hash or re.search(r'creating black box|module .* not found|\[ERROR ', link_log, re.I):
         raise RuntimeError('Linked netlist changed or contains unresolved logic')
@@ -141,10 +191,18 @@ def main():
         raise RuntimeError('Dead-output control did not remove unused instances')
 
     sta_script = (baseline / 'flow/synthesis_sta.tcl').read_text()
+    if args.vrf_rtl:
+        sta_script += '\n' + sram_macro_tcl()
     (directory / 'designs/linked_sta.tcl').write_text(sta_script)
-    run(output, 'sta', docker(image, directory, TOP, 'openroad', '-exit', '-no_init', '-no_splash',
-                             f'./designs/asap7/{TOP}/linked_sta.tcl'))
-    timing = synthesis_setup_gate((output / 'sta.log').read_text())
+    run(output, 'sta', docker(image, directory, root, 'openroad', '-exit', '-no_init', '-no_splash',
+                             f'./designs/asap7/{root}/linked_sta.tcl'))
+    sta = (output / 'sta.log').read_text()
+    timing = synthesis_setup_gate(sta)
+    if args.vrf_rtl:
+        if not sram_macro_gate(sta, 0, VRF_MACROS)['passed']:
+            raise RuntimeError('Linked vector store lost physical SRAM blocks')
+        if sram_macro_gate(sta, 0, {VRF_MASTER: 8})['passed']:
+            raise RuntimeError('Incorrect vector store macro count was accepted')
     prior = json.loads((baseline / 'qualification.json').read_text())
     if (not prior['passed'] or not timing['passed'] or
             timing['reported_setup_slacks_ps'] != prior['reported_setup_slacks_ps']):
@@ -153,7 +211,7 @@ def main():
     # A positive slack alone does not show whether every endpoint has a clock
     # and I/O delay. Exercise the linked design with deliberately incomplete
     # constraints as well as the original constraints.
-    sdc_path = f'{FLOW}/results/asap7/{TOP}/base/1_synth.sdc'
+    sdc_path = f'{FLOW}/results/asap7/{root}/base/1_synth.sdc'
     sdc = (directory / 'results/base/1_synth.sdc').read_text().splitlines(keepends=True)
     clock_lines = [line for line in sdc if re.match(r'^create_clock -name core_clock\b', line)]
     output_lines = [line for line in sdc if re.match(r'^set_output_delay\b', line)]
@@ -165,11 +223,11 @@ def main():
         name = stage + '.sdc'
         (directory / 'designs' / name).write_text(''.join(selected))
         modified = sta_script.replace('read_sdc ' + sdc_path,
-                                      f'read_sdc ./designs/asap7/{TOP}/{name}')
+                                      f'read_sdc ./designs/asap7/{root}/{name}')
         modified += '\nputs "CHECK_SETUP_BEGIN"\ncheck_setup\nputs "CHECK_SETUP_END"\n'
         (directory / 'designs' / (stage + '.tcl')).write_text(modified)
-        run(output, stage, docker(image, directory, TOP, 'openroad', '-exit', '-no_init', '-no_splash',
-                                  f'./designs/asap7/{TOP}/{stage}.tcl'))
+        run(output, stage, docker(image, directory, root, 'openroad', '-exit', '-no_init', '-no_splash',
+                                  f'./designs/asap7/{root}/{stage}.tcl'))
         log = (output / (stage + '.log')).read_text()
         if log.count('CHECK_SETUP_BEGIN\n') != 1 or log.count('CHECK_SETUP_END') != 1:
             raise RuntimeError('Missing constraint coverage report: ' + stage)
@@ -184,6 +242,10 @@ def main():
     if 'output ports missing set_output_delay' not in missing_output or 'unconstrained endpoints' not in missing_output:
         raise RuntimeError('Missing-output-delay control did not expose unconstrained outputs')
 
+    return image, directory, sta_script, timing, removed
+
+
+def check_arithmetic(output, rtl, image, directory, sta_script):
     cross_script = (sta_script + '\nputs "CROSS_START"\n'
                     'report_checks -from [get_pins u0/*/QN] -to [get_pins u1/*/D] -path_delay max -digits 3\n'
                     'puts "CROSS_END"\n')
@@ -225,16 +287,7 @@ def main():
         raise RuntimeError('Formal equivalence did not prove its checks')
     if not re.search(r'ERROR: Found [1-9]\d* unproven \$equiv cells', (output / 'equivalence-negative.log').read_text()):
         raise RuntimeError('Changed-constant negative control did not fail equivalence')
-    summary = dict(passed=True, image=image, structural_partitions_checked=True,
-                   unused_instances_removed=int(removed[0][0]) if len(removed) == 1 else None,
-                   linked_setup_slacks_ps=timing['reported_setup_slacks_ps'],
-                   cross_module_setup_slacks_ps=crossing['reported_setup_slacks_ps'],
-                   constraint_coverage_checked=True, missing_clock_rejected=True,
-                   missing_output_delay_rejected=True,
-                   missing_child_rejected=True, changed_constant_rejected=True,
-                   scope='Two-module control only; no GPU host, product, or FPS qualification')
-    (output / 'control.json').write_text(json.dumps(summary, indent=2) + '\n')
-    print(json.dumps(summary, indent=2))
+    return crossing['reported_setup_slacks_ps']
 
 
 if __name__ == '__main__':
