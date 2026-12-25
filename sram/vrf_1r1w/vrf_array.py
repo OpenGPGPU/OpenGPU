@@ -88,7 +88,7 @@ def cells():
 def data_register(bit):
     # Both polarities drive the write NANDs in all four banks.
     yield f'Xdata{bit} din{bit} clk clkb d{bit} vctrl vss posedge f=5'
-    yield f'Xdinb{bit} d{bit} d{bit}b vctrl vss inv f=5'
+    yield f'Xdinb{bit} d{bit} d{bit}b vctrl vss dinb_inv'
 
 
 def array(*, slice_view=False):

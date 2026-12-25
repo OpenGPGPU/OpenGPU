@@ -116,7 +116,10 @@ def standby(log, corner):
     return '\n'.join(lines)
 
 
-def idle_levels(tag, data):
+def idle_levels(tag, data, target):
+    if target == 'dinb':
+        yield f'v(dinb{tag})', 1 - data
+        return
     if data is not None:
         for line in ('wbl', 'wblb', 'rbl', 'sense'):
             yield f'v({line}{tag})', int(line != 'sense')
@@ -171,6 +174,13 @@ def idle_deck(model_text, corner, target):
             yield from phases(reference=tag == 'reference')
             yield f'.ends {tag}'
             yield f'X{tag} 0 0 0 {tag} {tag} 0 {tag}'
+    elif target == 'dinb':
+        # Include current at the input clamp when D is tied to the high rail.
+        for version, inverter in (('reference', 'inv f=5'), ('macro', 'dinb_inv')):
+            for data in (0, 1):
+                tag = f'{version}{data}'
+                yield f'V{tag} {tag} 0 {vdd}'
+                yield f'X{tag} {tag if data else 0} dinb{tag} {tag} 0 {inverter}'
     else:
         yield from idle_columns(vdd)
     yield '.control'
@@ -180,7 +190,7 @@ def idle_deck(model_text, corner, target):
         for data in ((None,) if target == 'phases' else (0, 1)):
             tag = version if data is None else f'{version}{data}'
             yield f'print i(v{tag})'
-            for node, _ in idle_levels(tag, data):
+            for node, _ in idle_levels(tag, data, target):
                 yield 'print ' + node
     yield 'quit'
     yield '.endc'
@@ -193,7 +203,7 @@ def idle_power(log, corner, target):
 
     def power(version, data):
         tag = version if data is None else f'{version}{data}'
-        for node, expected in idle_levels(tag, data):
+        for node, expected in idle_levels(tag, data, target):
             if node not in results or abs(results.pop(node) / vdd - expected) > .2:
                 raise ValueError(f'Missing or wrong idle level at {node}')
         current = -results.pop(f'i(v{tag})', 0)
@@ -202,7 +212,9 @@ def idle_power(log, corner, target):
         return current * vdd * 1e9
 
     lines = [f'{corner} idle power (nW)       reference       macro      change']
-    cases = [('pulse generator', None)] if target == 'phases' else [('column Q=0', 0), ('column Q=1', 1)]
+    cases = {'phases': [('pulse generator', None)],
+             'column': [('column Q=0', 0), ('column Q=1', 1)],
+             'dinb': [('DINB driver D=0', 0), ('DINB driver D=1', 1)]}[target]
     for name, data in cases:
         old = power('reference', data)
         new = power('macro', data)
@@ -316,6 +328,15 @@ def input_loads(buses, bit):
         if not math.isfinite(ff) or ff <= 0:
             raise ValueError(f'Missing or invalid input routing load for {label}')
         yield f'Cbus_{label} {node} vss {ff:.8g}f'
+
+
+def dinb_limits(values):
+    """Report the worst low and high levels across the checked windows."""
+    lows, highs = [], []
+    for cycle, (_, data) in enumerate(TRANSITIONS):
+        voltage = values[f'm{cycle}_d0b']
+        (lows if data & 1 else highs).append(voltage)
+    return f'DINB low max {max(lows) * 1000:.2f} mV, high min {min(highs) * 1000:.2f} mV'
 
 
 def address_deck(model_text, corner, *, window=None, step_ps=2, loads=(), slew_ps=12):
@@ -698,7 +719,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true', help='expand and count all 64 columns without simulation')
     mode.add_argument('--standby', action='store_true', help='compare the 8T and 6T cell hold currents in DC')
-    mode.add_argument('--idle-power', choices=('phases', 'column'), help='compare idle DC power')
+    mode.add_argument('--idle-power', choices=('phases', 'column', 'dinb'), help='compare idle DC power')
     mode.add_argument('--clock-power', action='store_true', help='compare loaded inverted clock drivers')
     mode.add_argument('--address', action='store_true', help='exercise all row address pair transitions')
     inputs = parser.add_mutually_exclusive_group()
@@ -769,7 +790,7 @@ def main():
             except VoltageError as error:
                 print(f'{label}: {error}', flush=True)
                 raise
-            print(f'{label}: passed {len(values)} input checks', flush=True)
+            print(f'{label}: passed {len(values)} input checks, {dinb_limits(values)}', flush=True)
 
         if args.input_sweep:
             for axis, (bad, good) in input_sweep(sample).items():

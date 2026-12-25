@@ -3,7 +3,7 @@ from collections import Counter
 import unittest
 
 from probe import (address_deck, address_measures, check, clock_deck, clock_measures,
-                   clock_power, clock_pulse, deck, idle_deck, idle_levels, idle_power, input_loads,
+                   clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
                    input_sweep, inventory, measures, OPS, read_measurements, standby,
                    standby_deck, TRANSITIONS, VoltageError)
 from vrf_array import array, phases, ports
@@ -132,6 +132,12 @@ class InputTiming(unittest.TestCase):
             self.assertIn(f'.measure tran m_{tag}_high min v(clkb_{tag}) from=1950p to=2172p', source)
             self.assertIn(f'.measure tran m_{tag}_pin integ i(Vclk_{tag}) from=1150p to=1650p', source)
 
+    def test_complement_limits_include_every_transition(self):
+        values = {key: level * .63 for key, _, level in address_measures(inputs=True)}
+        values['m7_d0b'] = .092
+        values['m11_d0b'] = .543
+        self.assertEqual(dinb_limits(values), 'DINB low max 92.00 mV, high min 543.00 mV')
+
     def test_clock_driver(self):
         source = list(clock_deck('* model', 'TT', .25))
         self.assertIn('Xclkb clk clkb vctrl vss inv f=48', source)
@@ -168,7 +174,9 @@ class InputTiming(unittest.TestCase):
         self.assertIn('Xren ra0 clk clkb req vctrl vss posedge', source)
         self.assertIn('Xwen ra1 clk clkb weq vctrl vss posedge', source)
         self.assertIn('Xdata0 ra0 clk clkb d0 vctrl vss posedge f=5', source)
-        self.assertIn('Xdinb0 d0 d0b vctrl vss inv f=5', source)
+        self.assertIn('Xdinb0 d0 d0b vctrl vss dinb_inv', source)
+        self.assertIn('.subckt dinb_inv i o vp vn\nNp o i vp vp pmos_rvt l=21n nfin=4\n'
+                      'Nn o i vn vn nmos_rvt l=21n nfin=6\n.ends dinb_inv', '\n'.join(source))
         self.assertEqual(Counter(s.split()[1] for s in source if s.startswith('Xload')),
                          {'d0': 4, 'd0b': 4})
         queries = list(address_measures(inputs=True))
@@ -234,7 +242,7 @@ class InputTiming(unittest.TestCase):
 
 class Measurements(unittest.TestCase):
     def test_idle_power(self):
-        for target, states in [('phases', [None]), ('column', [0, 1])]:
+        for target, states in [('phases', [None]), ('column', [0, 1]), ('dinb', [0, 1])]:
             with self.subTest(target=target):
                 self.verify_idle(target, states)
 
@@ -244,20 +252,24 @@ class Measurements(unittest.TestCase):
         columns = 4 if target == 'column' else 0
         self.assertEqual(sum(line.startswith('.nodeset') for line in source), columns * 65)
         self.assertEqual(sum(line.endswith(' vrf8t') for line in source), columns * 64)
-        self.assertEqual(sum(' delay_inv f=' in line for line in source), 0 if columns else 52)
+        self.assertEqual(sum(' delay_inv f=' in line for line in source), 52 if target == 'phases' else 0)
         samples = {}
         for version, current in [('reference', -1e-9), ('macro', -2e-9)]:
             for data in states:
                 if data is None:
                     tag = version
                     self.assertIn(f'X{tag} 0 0 0 {tag} {tag} 0 {tag}', source)
+                elif target == 'dinb':
+                    tag = f'{version}{data}'
+                    kind = 'inv f=5' if version == 'reference' else 'dinb_inv'
+                    self.assertIn(f'X{tag} {tag if data else 0} dinb{tag} {tag} 0 {kind}', source)
                 else:
                     tag = f'{version}{data}'
                     kind = 'old_column' if version == 'reference' else 'column'
                     self.assertIn(f'X{tag} 0 {tag} 0 0 wbl{tag} wblb{tag} rbl{tag} sense{tag} {tag} 0 {kind}', source)
                 samples[f'i(v{tag})'] = current
-                samples.update({node: value * .7 for node, value in idle_levels(tag, data)})
-        self.assertEqual(len(samples), 4 * (1 + 4 + 2 * 64) if columns else 114)
+                samples.update({node: value * .7 for node, value in idle_levels(tag, data, target)})
+        self.assertEqual(len(samples), {'column': 4 * (1 + 4 + 2 * 64), 'phases': 114, 'dinb': 8}[target])
         self.assertEqual([s.split()[1] for s in source if s.startswith('print ')], list(samples))
 
         def result(values):
@@ -267,13 +279,15 @@ class Measurements(unittest.TestCase):
         if columns:
             faults = [('v(qbmacro1_63)', .7), ('v(qreference0_0)', .7),
                       ('v(rblmacro0)', 0), ('v(sensemacro1)', .7), ('i(vmacro1)', 1e-9)]
+        elif target == 'dinb':
+            faults = [('v(dinbmacro0)', 0), ('v(dinbreference1)', .7), ('i(vreference0)', 0)]
         else:
             faults = [('v(xmacro.t53)', 0), ('v(xreference.fire)', .7),
                       ('i(vmacro)', 0), ('v(xmacro.t2)', 'NaN')]
         for name, bad in faults:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 result({**samples, name: bad})
-        del samples['i(vreference0)' if columns else 'i(vreference)']
+        del samples['i(vreference)' if target == 'phases' else 'i(vreference0)']
         with self.assertRaisesRegex(ValueError, 'idle current'):
             result(samples)
 
