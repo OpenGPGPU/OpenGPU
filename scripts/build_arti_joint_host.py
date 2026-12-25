@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attach ARTI to an existing two-CU GSS7/GJP6 Verilator resource build.
+"""Attach ARTI to an existing two-CU GSS7/GJP6 FlashSim resource build.
 
 Create a separate QEMU and guest DTB. The paused QMP probe checks the device
 interface only. Guest driver, rendering and presentation checks are separate.
@@ -11,16 +11,19 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 
+from arti_flashsim import check_environment, require_flashsim
 from build_arti_native_compute_model import arti_config, check_guest_memory
-from compute_owner_protocol import strict_json, uint
+from build_native_flashsim import digest
+from compute_owner_protocol import strict_json
 from native_graphics_uniform_oracle import require
-from qualify_native_joint_geometry_live import (
-    VERILATOR_LOCK, check_inputs, digest, regular, verilator_link_inputs, verilator_qualification,
-)
+from native_joint_geometry_live_oracle import SAMPLE_INPUT_PROFILE
+from native_sample_owner_controller import regular
+from owner_resource_contract import SAMPLE_JOINT_RESOURCE_WORDS
+from prepare_arti_joint_flashsim import SHARDS, model_identity
+from qualify_native_product_flashsim import Runner
 from set_arti_guest_extent import build as build_extent
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,22 +41,51 @@ def device_config(rtl):
     return config
 
 
-def register_map(joint, sample):
-    def collect(profile, size):
-        require(len(profile['words']) == size and len(profile['registers']) == 5,
-                'unexpected discovery profile length')
-        values = {}
-        for row in profile['words'] + profile['registers']:
-            offset = uint(row['address'], 12)
-            require(offset % 4 == 0 and offset not in values, 'invalid or duplicate MMIO offset')
-            values[offset] = uint(row['value'])
-        return values
-
-    values = collect(joint, 116)
-    # The four GJP6 words follow the shared sample discovery block.
-    shared = {k: v for k, v in values.items() if k not in range(0x600, 0x610, 4)}
-    require(collect(sample, 112) == shared, 'inconsistent sample and joint MMIO')
+def register_map():
+    # Compare the device against the fixed two-CU resource contract, including
+    # auxiliary registers outside the contiguous discovery blocks.
+    values = {word['address']: word['value'] for word in SAMPLE_JOINT_RESOURCE_WORDS}
+    values.update((0x600 + 4 * i, word) for i, word in enumerate(SAMPLE_INPUT_PROFILE))
+    values.update({0: 0x47550002, 0x60: 0x3fee80f9, 0x68: 0x160, 0x320: 1048576, 0x158: 0x02040810})
+    require(len(values) == 121, 'incomplete two-CU GSS7/GJP6 resource contract')
     return values
+
+
+def check_inputs(identities):
+    for path, expected in identities.items():
+        require(digest(regular(path)) == expected, f'changed FlashSim input: {path}')
+
+
+def flashsim_objects(build, dut, files):
+    # Link only the generated model objects. Exclude the standalone driver's
+    # main(), cached libraries and unrelated objects in the build directory.
+    receipt = strict_json(regular(build / 'native-flashsim-build.json'))
+    shards = {name: value for name, value in files.items() if name != 'dut.h'}
+    require(shards and receipt.get('dut_sources') == shards and
+            receipt.get('dut_header_sha256') == files['dut.h'],
+            'compiled FlashSim model differs from generated sources')
+    objects = [build / (Path(name).stem + '.o') for name in sorted(shards)]
+    hashes = receipt.get('objects')
+    require(isinstance(hashes, dict) and {path.name for path in objects} == set(hashes),
+            'incomplete or unexpected FlashSim objects')
+    identities = {path: hashes[path.name] for path in objects}
+    identities[dut / 'dut.h'] = files['dut.h']
+    check_inputs(identities)
+    return objects, identities
+
+
+def checked_model(host, reshard_tool):
+    dut = host / 'flashsim-dut'
+    identity = model_identity(host)
+    require(strict_json(regular(dut / 'generation.json')) == identity,
+            'generated FlashSim model or its RTL changed')
+    model = identity['generated']
+    if reshard_tool:
+        dut = host / 'resharded'
+        runner = Runner(host, False, reshard_tool, shards=SHARDS, reshard=dut,
+                        reshard_tool=reshard_tool, two_cu_vga=True)
+        model = runner.checked_reshard(model)['derived']
+    return dut, model['files']
 
 
 def check_replies(lines, values):
@@ -106,7 +138,7 @@ def device_command(commands, generated, out):
 
 
 def poll_interval(source):
-    # Each Verilator tick holds QEMU's global lock for milliseconds. Keep
+    # Each model tick runs under QEMU's global lock. Keep
     # polling through boot, but use the short interval only once the guest
     # touches the device. Both MMIO handlers already call arti_irq_wake.
     anchor = '#define ARTI_IRQ_ACTIVE_NS 100000\n'
@@ -122,23 +154,21 @@ def poll_interval(source):
     return source.replace(reset, reset.replace('else', 'else if (s->irq_poll_ns != ARTI_IRQ_BOOT_NS)'))
 
 
-def link(build, qemu_build, generated, out, identities):
-    include, objects = verilator_link_inputs(build)
-    identities.update({path: digest(path) for path in objects})
+def link(dut, objects, qemu_build, generated, out, identities):
     embedded = generated / 'embedded'
     # This host exposes a test-only invalidation channel. The guest uses AXI.
     adapter = embedded / 'arti_rtl_model.cpp'
     text = adapter.read_text()
     for assignment in ['io_jointTessellationGeometryInvalidate_valid = 0;',
+                       'io_jointTessellationGeometryInvalidate_bits_lineAddress = 0;',
                        'io_jointTessellationGeometryInvalidateDone_ready = 1;']:
         require(assignment in text, 'missing ARTI tie-off: ' + assignment)
     wrapper = out / 'arti_rtl_model.o'
-    subprocess.run(['c++', '-std=gnu++17', '-O1', '-fPIC', '-I', build / 'model', '-I', embedded,
-                    '-I', include, '-I', include / 'vltstd', '-DARTI_MODEL_IDLE_GRACE=4',
-                    '-c', adapter, '-o', wrapper], check=True)
+    subprocess.run(['c++', '-std=gnu++17', '-O1', '-fPIC', '-DOPENGPU_FLASHSIM_ARTI',
+                    '-I', ROOT / 'scripts/flashsim_native', '-I', dut, '-I', embedded,
+                    '-DARTI_MODEL_IDLE_GRACE=4', '-c', adapter, '-o', wrapper], check=True)
     archive = out / 'libarti_rtl_model.a'
-    shutil.copyfile(objects[0], archive)
-    subprocess.run(['ar', 'rcs', archive, wrapper, *objects[1:]], check=True)
+    subprocess.run(['ar', 'rcs', archive, wrapper, *objects], check=True)
     check_inputs(identities)
 
     (out / 'arti-rtl.c').write_text(poll_interval((generated / 'qemu/arti-rtl.c').read_text()))
@@ -148,17 +178,17 @@ def link(build, qemu_build, generated, out, identities):
     binary = out / 'qemu-system-aarch64'
     subprocess.run([sys.executable, ROOT / 'scripts/link_arti_model.py', archive, binary,
                     '--qemu-build', qemu_build, '--device-object', out / 'arti-device.o'], check=True)
-    return binary
+    return require_flashsim(binary)
 
 
-def build_host(host, arti, qemu_build, firmware, dtc, out):
-    build, rtl = host / 'verilator', host / 'rtl'
-    with regular(build / VERILATOR_LOCK).open('rb') as lock:
+def build_host(host, arti, qemu_build, firmware, dtc, out, reshard_tool=None):
+    check_environment()
+    build, rtl = host / 'executor', host / 'rtl'
+    with regular(build / '.native-flashsim-build.lock').open('rb') as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        _, identities, _, _ = verilator_qualification(
-            build, rtl, require_advanced_blend=True, ordered_dither=True,
-            fragment_buffers=True, resource_bounds=True)
-        values = register_map(strict_json(build / 'profile.json'), strict_json(build / 'sample-profile.json'))
+        dut, files = checked_model(host, reshard_tool)
+        objects, identities = flashsim_objects(build, dut, files)
+        values = register_map()
         config = device_config(rtl)
         regular(arti / 'src/arti/cli.py')
         out.mkdir(parents=True, exist_ok=False)
@@ -167,7 +197,7 @@ def build_host(host, arti, qemu_build, firmware, dtc, out):
         env = dict(os.environ, PYTHONPATH=str(arti / 'src'), PYTHONDONTWRITEBYTECODE='1')
         subprocess.run([sys.executable, '-m', 'arti.cli', 'generate', yaml, '--output', generated],
                        cwd=out, env=env, check=True)
-        binary = link(build, qemu_build, generated, out, identities)
+        binary = link(dut, objects, qemu_build, generated, out, identities)
         check_inputs(identities)
 
     qemu = [binary, '-accel', 'tcg', '-cpu', 'cortex-a53', '-smp', '2', '-m', '2048M',
@@ -186,7 +216,8 @@ def build_host(host, arti, qemu_build, firmware, dtc, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--host', type=Path, required=True, help='prepare_joint_geometry_verilator.py output')
+    parser.add_argument('--host', type=Path, required=True, help='prepare_arti_joint_flashsim.py output with executor/')
+    parser.add_argument('--reshard-tool', type=Path, help='verify and use host/resharded with this FlashSim checkout')
     parser.add_argument('--arti', type=Path, required=True)
     parser.add_argument('--qemu-build', type=Path, required=True)
     parser.add_argument('--firmware', type=Path, required=True)
@@ -194,7 +225,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='new private model directory')
     args = parser.parse_args()
     build_host(args.host.resolve(strict=True), args.arti.resolve(strict=True), args.qemu_build.resolve(strict=True),
-               args.firmware.resolve(strict=True), args.dtc.resolve(strict=True), args.output.resolve())
+               args.firmware.resolve(strict=True), args.dtc.resolve(strict=True), args.output.resolve(),
+               args.reshard_tool.resolve(strict=True) if args.reshard_tool else None)
 
 
 if __name__ == '__main__':
