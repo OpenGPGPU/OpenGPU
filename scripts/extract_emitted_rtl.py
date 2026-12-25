@@ -60,19 +60,41 @@ def children(code):
     return result
 
 
-def inventory(directory):
-    """Read each split definition once, retaining its direct child counts and hash."""
+def split_emission(directory):
+    """Index split DUT files and standalone behavioral SRAMs, hashing both."""
     directory = Path(directory)
-    modules = {}
+    modules, hashes, models = {}, {}, {}
     for path in sorted(directory.glob('*.sv')):
         raw = path.read_bytes()
         code = code_only(raw.decode())
+        hashes[path.name] = hashlib.sha256(raw).hexdigest()
         definitions = re.findall(r'\bmodule\s+(' + IDENT + r')\s*([(#])', code)
+        if any(MACRO.fullmatch(name) for name, _ in definitions):
+            # The joint emission appends both SRAM models in one simulation
+            # file. Reject mixed files and anything outside the definitions.
+            pieces = re.split(r'\bendmodule\b', code)
+            if len(pieces) != len(definitions) + 1 or pieces[-1].strip():
+                raise ValueError('Malformed behavioral SRAM file: ' + str(path))
+            for (name, kind), piece in zip(definitions, pieces):
+                if (not MACRO.fullmatch(name) or kind != '(' or
+                        len(re.findall(r'\bmodule\b', piece)) != 1 or
+                        not re.match(r'\s*module\s+' + re.escape(name) + r'\s*\([^;]*\)\s*;', piece)):
+                    raise ValueError('Expected only behavioral SRAM definitions: ' + str(path))
+                if name in models:
+                    raise ValueError('Duplicate behavioral SRAM: ' + name)
+                models[name] = path.name
+            continue
         if definitions != [(path.stem, '(')] or len(re.findall(r'\bendmodule\b', code)) != 1:
             raise ValueError('Expected one non-parameterized module matching filename: ' + str(path))
-        if MACRO.fullmatch(path.stem):
-            raise ValueError('Physical SRAM cells must be external to this controller emission')
-        modules[path.stem] = (path, children(code), hashlib.sha256(raw).hexdigest())
+        modules[path.stem] = (path, children(code), hashes[path.name])
+    return modules, hashes, models
+
+
+def inventory(directory):
+    """Controller extraction requires external macros and no simulation models."""
+    modules, _, models = split_emission(directory)
+    if models:
+        raise ValueError('Physical SRAM cells must be external to this controller emission')
     return modules
 
 

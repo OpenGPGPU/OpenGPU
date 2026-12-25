@@ -13,6 +13,35 @@ import verify_yosys_checkpoint as verify
 
 
 class CheckpointProvenanceTest(unittest.TestCase):
+    def test_only_physical_files_are_combined_but_all_emitted_bytes_are_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = Path(directory)
+            macros = ['srambank_64x4x32_6t122', 'srambank_64x4x64_6t122']
+            (rtl / 'Models.sv').write_text(''.join(
+                f'module {name}(input clk); /* endmodule */ endmodule\n' for name in macros))
+            (rtl / 'Top.sv').write_text('module Top();\n Child c();\nendmodule\n')
+            (rtl / 'Child.sv').write_text('module Child(); endmodule\n')
+            names = ['Child.sv', 'Models.sv', 'Top.sv']
+            manifest = dict(emitted_sha256={name: verify.sha(rtl / name) for name in names},
+                            inputs=dict(rtl_files=['/src/Child.sv', '/src/Top.sv']),
+                            excluded_simulation_models=['Models.sv'])
+            modules, models, physical = verify.verify_emission(rtl, names, manifest)
+            self.assertEqual(set(modules), {'Child', 'Top'})
+            self.assertEqual(models, dict.fromkeys(macros, 'Models.sv'))
+            self.assertEqual(physical, ['Child.sv', 'Top.sv'])
+            for excluded in ([], ['Top.sv'], ['Models.sv', 'Models.sv']):
+                with self.assertRaisesRegex(ValueError, 'Excluded simulation'):
+                    verify.verify_emission(rtl, names, dict(manifest, excluded_simulation_models=excluded))
+            for files in (names, physical[::-1], ['Top.sv']):
+                with self.assertRaisesRegex(ValueError, 'file order'):
+                    verify.verify_emission(rtl, names, dict(manifest, inputs=dict(rtl_files=files)))
+            with self.assertRaisesRegex(ValueError, 'inventory'):
+                verify.verify_emission(rtl, physical, manifest)
+            with (rtl / 'Models.sv').open('a') as stream:
+                stream.write('// different bytes\n')
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                verify.verify_emission(rtl, names, manifest)
+
     def profile(self):
         image = 'sha256:' + 'a' * 64
         base = 'sha256:' + 'b' * 64
@@ -71,7 +100,7 @@ class CheckpointProvenanceTest(unittest.TestCase):
                       synthesis_engine='yosys', synthesis_only=True, sv_frontend='native',
                       enable_retiming=False, generate_gds=False, core_utilization=25, place_density=.6,
                       setup_slack_margin=0., abc_clock_period_ps=None, timing_effort='explore',
-                      cache=False, clean=False)
+                      docker_cpus=2, docker_memory_gib=12, cache=False, clean=False)
         params = {k: v for k, v in inputs.items()
                   if k not in {'reg_code', 'module_name', 'synthesis_only', 'cache', 'clean'}}
         params.update(clock_port_auto=False, swap_arithmetic_operators=False, max_fanout=None,
@@ -82,7 +111,7 @@ class CheckpointProvenanceTest(unittest.TestCase):
         manifest, flow = self.inputs()
         verify.check_inputs(manifest, flow)
         for mutation in ('dirty', 'falsepath', 'flowfalsepath', 'retime', 'arithmetic', 'cache',
-                         'clock', 'period', 'delay', 'module', 'gds'):
+                         'clock', 'period', 'delay', 'module', 'gds', 'docker_cpus', 'docker_memory_gib'):
             with self.subTest(mutation=mutation):
                 m, f = copy.deepcopy(manifest), copy.deepcopy(flow)
                 if mutation == 'dirty': m['dirty'] = True
@@ -96,6 +125,7 @@ class CheckpointProvenanceTest(unittest.TestCase):
                 if mutation == 'delay': m['inputs']['io_delay_percent'] = .75
                 if mutation == 'module': m['inputs']['module_name'] = '../other'
                 if mutation == 'gds': f['parameters']['generate_gds'] = True
+                if mutation.startswith('docker_'): f['parameters'][mutation] += 1
                 with self.assertRaises(ValueError):
                     verify.check_inputs(m, f)
 
@@ -161,6 +191,11 @@ class CheckpointProvenanceTest(unittest.TestCase):
             inputs = {'macro_libs': ['/old/ram.lib'], 'macro_lefs': ['/old/ram.lef']}
             libs, lefs = verify.verify_macro_collateral(source, design, hashes, inputs)
             self.assertEqual(([p.name for p in libs], [p.name for p in lefs]), (['ram.lib'], ['ram.lef']))
+            absolute = {str(source / name): hashes[name] for name in names}
+            self.assertEqual(verify.verify_macro_collateral(source, design, absolute, inputs), (libs, lefs))
+            outside = {str(design / 'macros' / Path(name).name): hashes[name] for name in names}
+            with self.assertRaises(ValueError):
+                verify.verify_macro_collateral(source, design, outside, inputs)
             for path in (source / names[0], design / 'macros/ram.lef'):
                 original = path.read_text()
                 path.write_text('changed\n')
