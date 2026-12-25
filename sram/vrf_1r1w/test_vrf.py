@@ -408,6 +408,13 @@ class Measurements(unittest.TestCase):
                 self.assertEqual(net, expected)
             samples = dict(macro_levels(bit))
             self.assertEqual(len(samples), 34639)
+            seeds = [item for line in lines if line.startswith('.nodeset ')
+                     for item in line.split()[1:]]
+            self.assertIn('v(xdut.xt1.idle)=0.7', seeds)
+            self.assertIn('v(xdut.xt1.request)=0', seeds)
+            self.assertCountEqual([item for item in seeds if item.startswith('v(xdut.q')],
+                                  [node + '=0.7' for node, level in samples.items()
+                                   if level and node.startswith('v(xdut.q')])
             observed = [item for line in lines if line.startswith('print ') for item in line.split()[1:]]
             self.assertCountEqual(observed, [*samples, 'i(vcore)', 'i(vctrl)'])
             for bank in range(4):
