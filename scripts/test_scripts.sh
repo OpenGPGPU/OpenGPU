@@ -163,6 +163,7 @@ python3 scripts/test_build_native_flashsim.py
 python3 scripts/test_cache_native_flashsim_compiler.py
 python3 scripts/test_build_arti_idle_adapter.py
 python3 scripts/test_arti_joint_host.py
+python3 -B scripts/test_arti_flashsim.py
 python3 scripts/test_set_arti_guest_extent.py
 
 echo "script tests: PASS"

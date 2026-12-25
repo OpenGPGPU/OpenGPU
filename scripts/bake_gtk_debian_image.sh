@@ -2,6 +2,7 @@
 # Create a persistent Debian image with GTK3/Epoxy development packages.
 set -euo pipefail
 GPU_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+python3 -B "$GPU_DIR/scripts/arti_flashsim.py" --check-env
 ARTI_WORK="${ARTI_WORK:-$GPU_DIR/../arti-work}"
 ARTI_DIR="${ARTI_DIR:-$GPU_DIR/../arti}"
 DISPLAY_WORK="${DISPLAY_WORK:-$ARTI_WORK/debian-640x480}"
