@@ -238,6 +238,8 @@ class InputTiming(unittest.TestCase):
         self.assertIn('m0_w wordline active 210.00 to 649.52 ps', str(bad_window.exception))
         self.assertIn('m1_r wordline active 188.92 to 654.20 ps', str(bad_window.exception))
         self.assertNotIn('m1_w', str(bad_window.exception))
+        with self.assertRaisesRegex(ValueError, r'passed m1_w 220\.00\.\.684\.00 ps'):
+            check_wordlines(early, 'FF', 2, include_passing=True)
         for bad in ['', log.replace('1.395', '1.38892'), log.replace('1.8542', '1.84839'),
                     log.replace('1.884', '2.016'), log.replace('0.410', '0.731'),
                     log.replace('0.870e-9', 'NaN'), log.rsplit('m1_wdn', 1)[0],

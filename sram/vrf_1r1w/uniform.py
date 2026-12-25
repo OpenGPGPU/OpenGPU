@@ -134,7 +134,7 @@ def main():
         if args.wordline_cycles is None:
             print(probe.check(log, args.corner, uniform=True))
         else:
-            print(probe.check_wordlines(log, args.corner, args.wordline_cycles))
+            print(probe.check_wordlines(log, args.corner, args.wordline_cycles, include_passing=True))
 
 
 if __name__ == '__main__':
