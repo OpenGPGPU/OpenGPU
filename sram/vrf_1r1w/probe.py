@@ -272,7 +272,11 @@ def ff_levels(path, state):
 
 
 def idle_guesses(data):
-    yield from macro_levels(data)
+    # Seed only the high side of each cross-coupled cell. The low side
+    # follows from feedback and both sides are checked after convergence.
+    for node, level in macro_levels(data):
+        if level or not node.startswith('v(xdut.q'):
+            yield node, level
     yield from latch_levels('xt1.xarm', 0)
     for port in 'rw':
         for bit in range(8):
@@ -292,6 +296,10 @@ def idle_guesses(data):
             yield f'v(xdut.xout{bit}.{line})', 1
         yield f'v(xdut.xout{bit}.y)', 0
         yield from latch_levels(f'xout{bit}.xhold', data)
+    # With both requests disabled the NOR stack starts high and the
+    # transparent arm latch drives the pulse generator inactive.
+    for node in ('mid', 'idle', 'request', 'active'):
+        yield f'v(xdut.xt1.{node})', int(node in ('mid', 'idle'))
 
 
 def macro_levels(data):
