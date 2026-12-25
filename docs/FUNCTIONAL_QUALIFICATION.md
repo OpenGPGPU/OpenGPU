@@ -145,10 +145,13 @@ desktop or a passing subset establishes only its tested scope. Keep focused
 component and model tests for development. Full system acceptance stays
 separate from routine PR checks and the six-scene frame-rate qualification.
 
-### ARTI guest GLES 3.0 scissored linear blit
+### ARTI guest cases on the joint host
 
-The two-CU GSS7/GJP6 offscreen blit still requires an ARTI run with
-FlashSim. The previous Verilator result does not establish acceptance.
+The two-CU GSS7/GJP6 cases below require an offscreen run on ARTI with
+FlashSim. Guest acceptance is pending. Scanout and desktop sessions
+require separate tests.
+
+### ARTI guest GLES 3.0 scissored linear blit
 
 The client downsamples a 4×4 RGBA source to a 2×2 rectangle with
 `GL_LINEAR`. A scissor leaves two pixels in one row. The test reads
@@ -156,11 +159,21 @@ all 64 pixels of the 8×8 destination, allows three units of rounding
 error for filtered RGB, and checks alpha and the 62 guard pixels exactly.
 The driver reports a 2×1 compute grid only after the barrier and private
 context teardown succeed. Both the completion trace and the pixel checks
-are required. Scanout, the full blit suite, other GLES features and
-desktop sessions remain separate.
+are required.
 
-The joint runner verifies the executable before boot. A FlashSim build
-matching the target resources and discovery registers is required.
-The existing Verilator build cannot be used for this guest test.
-Run `python3 -B scripts/test_arti_flashsim.py` and
-`python3 -B scripts/test_arti_joint_host.py` for the local launcher checks.
+### ARTI guest GLES 3.2 triangle and visibility query
+
+The offscreen mode of `opengpu_gl_triangle.bin` requests GLES 3.2 and uses
+the example's vertex and fragment shaders. Three vertices at (0,0), (4,0)
+and (0,2) in a 4×4 RGBA8 framebuffer carry red, green and blue. A single
+`glDrawArrays` runs inside `GL_ANY_SAMPLES_PASSED`. The client requires a
+true result and checks all 16 pixels. It computes barycentric weights at
+pixel centers independently, allowing one RGB unit on the four covered
+pixels. Alpha and the twelve untouched pixels must match exactly. For
+`glReadnPixels`, a 63-byte bound must return `GL_INVALID_OPERATION` without
+writing anything. A 64-byte bound must reproduce the full image from
+`glReadPixels` and preserve 16 guard bytes on each side. Gallium reports
+the native draw only after its fence signals success.
+
+Run `python3 -B scripts/test_arti_joint_host.py` and
+`python3 -B scripts/test_set_arti_guest_extent.py` for the CPU checks.
