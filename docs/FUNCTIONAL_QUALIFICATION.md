@@ -45,9 +45,8 @@ eight simulation threads.
 
 The normal CI workflow uses affected-package Scala selection with parallel
 test execution disabled to stay within runner memory limits, plus host driver
-tests for quicker feedback. This command is the full local gate,
-including guest execution; keep its terminal output with the revision being
-qualified.
+tests for quicker feedback. Record the revision, command, final result and
+limits of the local gate. Remove temporary output after validation.
 
 The Scala stage spends most of its time compiling Verilator models rather than
 simulating them, so `src/test/scala/opengpu/testutil/GpuSim.scala` caches each
@@ -57,3 +56,24 @@ that keeps `target/chiselsim` qualifies several times faster. CI caches that
 directory per shard. Run `sbt -Dopengpu.simCache=off test` to measure or debug
 against uncached Verilator builds; the two paths run the same elaboration,
 peeking, poking and assertion checks, so only build time differs.
+
+## System-level GLES compatibility
+
+ARTI is the final acceptance environment for system-level GLES compatibility
+in [P38](ALIGNMENT_PR_PLAN.md#性能物理与最终验收). Run the claimed GLES cases
+in the Debian ARM64 guest under ARTI/QEMU. Use the public EGL/GLES entry
+points, OpenGPU Mesa/Gallium, the Linux DRM driver and the target OpenGPU RTL.
+
+For each claim, identify the target revision and configuration, guest stack,
+requested and reported GLES versions, and cases exercised. Check that the
+renderer is OpenGPU and that GPU work completes on the simulated device.
+Compare the actual result with the expected pixels, data, API state or error.
+For presentation cases also check the guest scanout. Software fallback,
+forced capability reporting and skipped cases leave the affected claims open.
+
+The [guest runner](../scripts/run_gtk_coverage_guest.sh) already supports
+offscreen readback and a shader suite. See the [guest setup and focused
+checks](GTK_COVERAGE.md#reusing-the-gtk-enabled-image). A DRM pass, a Weston
+desktop or a passing subset establishes only its tested scope. Keep focused
+component and model tests for development. Full system acceptance stays
+separate from routine PR checks and the six-scene frame-rate qualification.

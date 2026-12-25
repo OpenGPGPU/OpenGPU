@@ -131,6 +131,10 @@ toolchain described in [docs/FUNCTIONAL_QUALIFICATION.md](docs/FUNCTIONAL_QUALIF
 scripts/qualify_functional.sh
 ```
 
+For [system-level GLES compatibility](docs/FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility),
+final acceptance takes place in the Debian guest under ARTI. The DRM checks
+above cover the driver path. Each GLES claim needs its own guest tests.
+
 ## Quick start: boot the graphical desktop
 
 The desktop path is intentionally separate from `sbt test`: it builds the

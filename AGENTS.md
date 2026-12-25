@@ -69,6 +69,14 @@ frozen evidence JSONs (formerly `docs/performance/`). Documentation records only
 final results, limits and reproduction commands; keep raw data only when the
 user explicitly requests it.
 
+# System-level GLES compatibility
+
+Use [ARTI](docs/FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility)
+as the final acceptance environment for system-level GLES compatibility.
+Run the claimed cases in the Debian guest through the OpenGPU driver and
+target RTL. Keep focused tests for development and report any cases still
+awaiting ARTI validation separately.
+
 # Development test resolution
 
 Routine rendering tests must use frame sizes no larger than 640x480; prefer
