@@ -24,7 +24,8 @@ OPS = [(None, 0, 1), (0, 63, 0), (63, 0, 0), (0, 63, 1), (63, 65, 0),
        (255, None, 0), (None, None, 0), (None, None, 0),
        (0, 255, 0), (255, None, 0)]
 INITIAL = [int(address not in (0, 158)) for address in range(BANKS * ROWS)]
-FIRST_READ = next(i for i, (ra, _, _) in enumerate(OPS) if ra is not None)
+ACCESS_CYCLES = {port: [i for i, op in enumerate(OPS) if op[index] is not None]
+                 for index, port in enumerate('rw')}
 TRANSITIONS = [(old, new) for old in range(4) for new in range(4) if old != new]
 
 
@@ -563,12 +564,17 @@ def measures(vdd):
                 yield f'mguard{addr}_{node}', f'{op} v(xdut.{node}{suffix(addr)}) from=100p', value
 
 
-def release_measure(vdd):
-    return next(q for q in measures(vdd) if q[0] == f'm{FIRST_READ}_rdn')
+def release_measures(vdd, releases):
+    port, count = releases
+    if port not in ACCESS_CYCLES or not 1 <= count <= len(ACCESS_CYCLES[port]):
+        raise ValueError('Expected an active port and a positive number of accesses within the stimulus')
+    cycles = ACCESS_CYCLES[port][:count]
+    queries = {q[0]: q for q in measures(vdd)}
+    return [(cycle, queries[f'm{cycle}_{port}dn']) for cycle in cycles]
 
 
 def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_stack=False, guess_clkb=False,
-         slew_ps=12, first_read_release=False):
+         slew_ps=12, releases=None):
     vdd, temp, _ = CORNERS[corner]
     yield f'OpenGPU VRF {corner} column'
     yield model_text
@@ -602,11 +608,17 @@ def deck(model_text, corner, bitline_ff, step_ps=2, *, routed=None, guess_read_s
         # is released before convergence and does not drive the transient.
         for address in range(len(INITIAL)):
             yield f'.nodeset v(xdut.xbit{suffix(address)}.mid)=0'
-    # Keep the preceding write, the full circuit and the original stimulus
-    # for a short step-size sensitivity test of the first read wordline.
-    stop = 1000 * FIRST_READ + 1100 if first_read_release else 1000 * len(OPS) + 180
+    # Short sensitivity tests retain all preceding accesses, the complete
+    # circuit and the original stimulus. Stop 900 ps after the last edge.
+    if releases is None:
+        stop = 1000 * len(OPS) + 180
+        queries = measures(vdd)
+    else:
+        selected = release_measures(vdd, releases)
+        stop = 1000 * selected[-1][0] + 1100
+        queries = (query for _, query in selected)
     yield f'.tran {step_ps:g}p {stop}p'
-    for name, query, _ in ([release_measure(vdd)] if first_read_release else measures(vdd)):
+    for name, query, _ in queries:
         yield f'.measure tran {name} {query}'
     yield '.control'
     yield 'pre_osdi ./bsimcmg.osdi'
@@ -647,14 +659,17 @@ def valid_release(down):
     return 650 <= down < 815
 
 
-def check_first_read_release(log, corner):
+def check_releases(log, corner, releases):
     vdd = CORNERS[corner][0]
-    query = release_measure(vdd)
-    values = read_measurements(log, vdd, [query])
-    down = values[query[0]] * 1e12 - (200 + 1000 * FIRST_READ)
-    if not valid_release(down):
-        raise ValueError(f'First read wordline fall outside the window at {down:.2f} ps')
-    return f'{corner} first read wordline fall {down:.2f} ps (single crossing only)'
+    selected = release_measures(vdd, releases)
+    values = read_measurements(log, vdd, [query for _, query in selected])
+    results = []
+    for cycle, (name, _, _) in selected:
+        down = values[name] * 1e12 - (200 + 1000 * cycle)
+        if not valid_release(down):
+            raise ValueError(f'{name} wordline fall outside the window at {down:.2f} ps')
+        results.append(f'{name} {down:.2f} ps')
+    return f'{corner} selected wordline falls only, ' + ', '.join(results)
 
 
 def check(log, corner):
@@ -779,8 +794,9 @@ def main():
                         help='test inputs relative to 6 ps before the rising CLK midpoint')
     inputs.add_argument('--input-sweep', action='store_true',
                         help='bracket setup with 50 ps hold, then hold with 168 ps setup')
-    inputs.add_argument('--first-read-release', action='store_true',
-                        help='only check the first read wordline fall in a shortened column transient')
+    for port, name in zip('rw', ('read', 'write')):
+        inputs.add_argument(f'--{name}-falls', metavar='N', type=int, choices=range(1, len(ACCESS_CYCLES[port]) + 1),
+                            help=f'only check the first N {name} wordline falls in a shortened column transient')
     parser.add_argument('--step-ps', default=2, type=float, help='maximum transient step in ps')
     parser.add_argument('--clock-slew-ps', type=int,
                         help='full CLK rise and fall time in ps (1..60, default 12), keeping midpoints fixed')
@@ -796,9 +812,11 @@ def main():
     args = parser.parse_args()
     gds = args.bank_gds or args.macro_gds
     test_inputs = args.input_sweep or args.input_window is not None
-    if args.first_read_release and (args.inventory or args.standby or args.idle_power or
-                                    args.clock_power or args.address):
-        parser.error('First read release requires a column transient')
+    releases = None
+    if args.read_falls or args.write_falls:
+        if args.inventory or args.standby or args.idle_power or args.clock_power or args.address:
+            parser.error('Wordline fall checks require a column transient')
+        releases = ('r', args.read_falls) if args.read_falls else ('w', args.write_falls)
     slew = args.clock_slew_ps
     if slew is None:
         slew = 12
@@ -867,10 +885,10 @@ def main():
         circuit = column_with_rc(routes, args.column, buses if args.macro_gds else None)
         lines = deck(source, args.corner, None, args.step_ps, routed=circuit,
                      guess_read_stack=args.guess_read_stack, guess_clkb=args.guess_clkb, slew_ps=slew,
-                     first_read_release=args.first_read_release)
+                     releases=releases)
     else:
         lines = deck(source, args.corner, args.bitline_ff or 4.0, args.step_ps, slew_ps=slew,
-                     first_read_release=args.first_read_release)
+                     releases=releases)
     log = simulate(args, lines)
     if args.inventory:
         print(inventory(log))
@@ -883,8 +901,8 @@ def main():
     elif args.address:
         values = read_measurements(log, CORNERS[args.corner][0], address_measures())
         print(f'{args.corner} passed {len(values)} voltage checks on {len(TRANSITIONS)} address transitions')
-    elif args.first_read_release:
-        print(check_first_read_release(log, args.corner))
+    elif releases is not None:
+        print(check_releases(log, args.corner, releases))
     else:
         print(check(log, args.corner))
 

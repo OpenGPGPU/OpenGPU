@@ -2,7 +2,7 @@
 from collections import Counter
 import unittest
 
-from probe import (address_deck, address_measures, check, check_first_read_release, clock_deck, clock_measures,
+from probe import (address_deck, address_measures, check, check_releases, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
                    input_sweep, inventory, measures, OPS, read_measurements, standby,
                    standby_deck, TRANSITIONS, VoltageError)
@@ -111,21 +111,37 @@ class Netlist(unittest.TestCase):
 
 class InputTiming(unittest.TestCase):
     def test_first_read_release(self):
-        def source(short):
-            return list(deck('* test', 'FF', 4, .25, guess_read_stack=True, first_read_release=short))
+        def source(releases):
+            return list(deck('* test', 'FF', 4, .25, releases=releases))
 
-        full, short = source(False), source(True)
+        full, short = source(None), source(('r', 1))
         self.assertEqual(short, [line.replace('.tran 0.25p 14180p', '.tran 0.25p 2100p')
                                  for line in full if not line.startswith('.measure ') or ' m1_rdn ' in line])
         self.assertIn('.measure tran m1_rdn when v(xdut.r0_wl0)=0.385 fall=1 td=1200p', short)
         log = 'm1_rdn = 1.8542e-9\n'
-        self.assertIn('654.20 ps (single crossing only)', check_first_read_release(log, 'FF'))
+        self.assertIn('m1_rdn 654.20 ps', check_releases(log, 'FF', ('r', 1)))
         for bad in ['', 'm1_rdn = 1.84839e-9', 'm1_rdn = 2.016e-9', 'm1_rdn = NaN',
                     log + log, log + 'Warning: bad model', log + 'm1_wdn = 1.9e-9']:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                check_first_read_release(bad, 'FF')
+                check_releases(bad, 'FF', ('r', 1))
         with self.assertRaisesRegex(ValueError, 'Missing'):
             check(log, 'FF')
+
+    def test_write_releases(self):
+        for bad in [('r', 0), ('w', -1), ('w', len(OPS)), ('x', 1)]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                list(deck('* test', 'FF', 4, releases=bad))
+        selected = ('w', 6)
+        lines = list(deck('* test', 'FF', 4, .25, releases=selected))
+        self.assertIn('.tran 0.25p 6100p', lines)
+        self.assertEqual([s.split()[2] for s in lines if s.startswith('.measure ')],
+                         [f'm{i}_wdn' for i in range(6)])
+        log = ''.join(f'm{i}_wdn = {i}.870e-9\n' for i in range(6))
+        self.assertIn('m5_wdn 670.00 ps', check_releases(log, 'FF', selected))
+        with self.assertRaisesRegex(ValueError, 'm4_wdn'):
+            check_releases(log.replace('4.870', '4.849'), 'FF', selected)
+        with self.assertRaisesRegex(ValueError, 'm5_wdn'):
+            check_releases(log.rsplit('m5', 1)[0], 'FF', selected)
 
     def test_slew_keeps_both_clock_midpoints_and_the_input_window(self):
         self.assertEqual(clock_pulse(.7, 200, 12), 'PULSE(0 0.7 200p 12p 12p 488p 1n)')
