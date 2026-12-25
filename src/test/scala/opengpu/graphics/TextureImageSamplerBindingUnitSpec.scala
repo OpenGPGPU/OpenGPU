@@ -588,7 +588,20 @@ class TextureImageSamplerBindingUnitSpec extends AnyFlatSpec {
       t.memory.holdRequests = false; t.until(d.io.out.valid.peek().litToBoolean); t.check(4, 2); t.pop();
       d.io.cancel.poke(false.B)
       t.query(level = 1); t.check(); d.io.out.bits.image.level.expect(1.U);
-      d.io.out.bits.image.view.texWidth.expect(2.U); t.pop()
+      d.io.out.bits.image.view.texWidth.expect(2.U)
+      d.io.out.bits.image.levelMask.expect(2.U)
+      d.io.out.bits.image.levels(1).texWidth.expect(2.U)
+      assert(values(d.io.out.bits.image.levels(0)).values.forall(_ == 0))
+      val held = d.io.out.bits.peek().litValue
+      d.io.cancel.poke(true.B)
+      t.invalidate()
+      for (_ <- 0 until 4) {
+        d.io.out.valid.expect(true.B)
+        assert(d.io.out.bits.peek().litValue == held)
+        t.tick()
+      }
+      d.io.cancel.poke(false.B)
+      t.pop()
       t.invalidate(); t.memory.faultAt = Set(BigInt(0x2000)); val before = t.memory.seen.size; t.query(level = 1)
       t.until(
         t.memory.seen.drop(before).exists(_.address == 0x2000) && t.memory.pending.isEmpty && t.memory.reply.isEmpty

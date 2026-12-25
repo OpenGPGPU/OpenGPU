@@ -532,6 +532,50 @@ class TextureImageBindingUnitSpec extends AnyFlatSpec {
       )
     }
   }
+  it should "retain a cached chain on preflight rejection and discard it before partial replacement" in {
+    simulate(new ImageBindingHarness(fetch = false)) { d =>
+      val t = new Driver(d, fetch = false)
+      val full = image(w = 16, h = 8)
+      val replacement = image(w = 8, h = 4, reverse = true).copy(levelsBase = 0x6000, levelsLimit = 0x8000)
+      t.install(full)
+      t.install(replacement, header = 0x5000)
+      t.memory.putWord(replacement.levelAddress(2), 0)
+      t.query(level = 3)
+      t.check(i = full)
+      t.pop()
+
+      // Invalid table metadata never starts a replacement.
+      val reads = t.memory.seen.size
+      t.query(level = 3, version = 0)
+      t.check(1, stage = 4)
+      t.pop()
+      t.query(level = 3, tag = 8)
+      t.check(i = full)
+      d.io.out.bits.image.hit.expect(true.B)
+      t.pop()
+      assert(t.memory.seen.size == reads)
+
+      // Levels zero and one have already been accepted when level two fails.
+      t.query(level = 1, table = 0x5000, limit = 0x5800)
+      t.check(7, stage = 2)
+      d.io.out.bits.image.levelsChecked.expect(2.U)
+      t.pop()
+      val afterFault = t.memory.seen.size
+      t.query(level = 3, tag = 9)
+      t.check(i = full)
+      d.io.out.bits.image.hit.expect(false.B)
+      assert(t.memory.seen.size > afterFault)
+      val held = d.io.out.bits.peek().litValue
+      t.invalidate()
+      assert(d.io.out.bits.peek().litValue == held)
+      t.pop()
+
+      t.query(level = 1, chain = false, table = 0x5000, limit = 0x5800)
+      t.check(i = replacement)
+      d.io.out.bits.image.levelMask.expect(2.U)
+      t.pop()
+    }
+  }
   it should "reject malformed image encoding and inconsistent later mips without any texture-data access" in {
     simulate(new ImageBindingHarness()) { d =>
       val t = new Driver(d); val i = image();
