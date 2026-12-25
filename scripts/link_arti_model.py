@@ -27,6 +27,7 @@ def main():
     p.add_argument("archive", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--qemu-build", type=Path, default=root / "qemu-build")
+    p.add_argument("--qemu-source", type=Path, help="require the configured archive from this QEMU source tree")
     p.add_argument("--profile-runtime", action="store_true")
     p.add_argument("--device-object", type=Path,
                    help="replace only the compiled ARTI QEMU device in this executable")
@@ -49,6 +50,10 @@ def main():
     libraries = [i for i,arg in enumerate(link) if Path(arg).name == "libarti_rtl_model.a"]
     if len(libraries) != 1 or "-o" not in link:
         p.error("unexpected model archive or output arguments")
+    if args.qemu_source:
+        original = args.qemu_source / "hw/misc/libarti_rtl_model.a"
+        if (build / link[libraries[0]]).resolve() != original.resolve(strict=True):
+            p.error("QEMU link command does not match the supplied source")
     output.parent.mkdir(parents=True, exist_ok=True)
     unsigned = output.with_name(output.name+".unsigned")
     link[libraries[0]] = str(archive)
