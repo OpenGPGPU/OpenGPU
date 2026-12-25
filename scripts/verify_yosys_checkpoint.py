@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 from split_yosys_rtlil import index_checkpoint, validate_hierarchy
-from extract_emitted_rtl import inventory
+from extract_emitted_rtl import split_emission
 
 ENVIRONMENT = dict(SYNTH_KEEP_MODULES='*', SYNTH_HIERARCHICAL='0', SYNTH_ARGS='-noshare',
                    SYNTH_MOCK_LARGE_MEMORIES='0', SYNTH_KEEP_MOCKED_MEMORIES='0',
@@ -83,12 +83,15 @@ def exact_files(directory, names, suffixes=None):
 def verify_macro_collateral(source, design, macro_hashes, inputs):
     require(len({Path(name).name for name in macro_hashes}) == len(macro_hashes), 'Duplicate macro collateral name')
     exact_files(design / 'macros', {Path(name).name for name in macro_hashes})
+    libs, lefs = [], []
     for name, expected in macro_hashes.items():
-        path = within(source, name)
+        # qualify_ppa records resolved paths for library inputs. Accept them
+        # only under this checkout, with the same checks as relative entries.
+        relative = Path(name).relative_to(source) if Path(name).is_absolute() else name
+        path = within(source, relative)
         require(path.suffix in {'.lib', '.lef'} and sha(path) == expected and
                 sha(design / 'macros' / path.name) == expected, 'Macro collateral differs: ' + name)
-    libs = [within(source, name) for name in macro_hashes if Path(name).suffix == '.lib']
-    lefs = [within(source, name) for name in macro_hashes if Path(name).suffix == '.lef']
+        (libs if path.suffix == '.lib' else lefs).append(path)
     require({p.stem for p in libs} == {p.stem for p in lefs}, 'Macro libraries and LEFs differ')
     require(sorted(p.name for p in libs) == sorted(Path(p).name for p in (inputs['macro_libs'] or [])) and
             sorted(p.name for p in lefs) == sorted(Path(p).name for p in (inputs['macro_lefs'] or [])),
@@ -158,10 +161,25 @@ def check_inputs(manifest, flow):
                            ('generate_gds', 'generate_gds'), ('io_false_path_ports', 'io_false_path_ports'),
                            ('core_utilization', 'core_utilization'), ('place_density', 'place_density'),
                            ('setup_slack_margin', 'setup_slack_margin'),
-                           ('abc_clock_period_ps', 'abc_clock_period_ps'), ('timing_effort', 'timing_effort')):
+                           ('abc_clock_period_ps', 'abc_clock_period_ps'), ('timing_effort', 'timing_effort'),
+                           ('docker_cpus', 'docker_cpus'), ('docker_memory_gib', 'docker_memory_gib')):
         require(inputs.get(source) == params.get(target), 'Flow parameter differs: ' + source)
     require(inputs.get('module_name') == flow.get('module_name'), 'Flow top module differs')
     return inputs, params
+
+
+def verify_emission(rtl, names, manifest):
+    """Bind the full emission and the ordered, physical-only frontend inputs."""
+    require(len(names) == len(set(names)) and all(Path(n).name == n for n in names), 'Invalid RTL filelist')
+    modules, hashes, models = split_emission(rtl)
+    require(set(names) == hashes.keys(), 'RTL inventory differs')
+    require(hashes == manifest['emitted_sha256'], 'Emitted RTL bytes differ')
+    simulation = set(models.values())
+    require([n for n in names if n in simulation] == manifest.get('excluded_simulation_models', []),
+            'Excluded simulation models differ')
+    physical = [n for n in names if n not in simulation]
+    require(physical == [Path(n).name for n in manifest['inputs']['rtl_files']], 'RTL file order differs')
+    return modules, models, physical
 
 
 def verify(qualification, rtl, source_worktree, chipagent_dir):
@@ -190,12 +208,7 @@ def verify(qualification, rtl, source_worktree, chipagent_dir):
                  if line.strip() and not line.strip().startswith('verification/')]
     else:
         names = [path.name for path in sorted(rtl.glob('*.sv'))]
-    require(len(names) == len(set(names)) and all(Path(n).name == n for n in names), 'Invalid RTL filelist')
-    require(names == [Path(name).name for name in inputs['rtl_files']], 'RTL file order differs')
-    modules = inventory(rtl)
-    require(set(names) == {module[0].name for module in modules.values()}, 'RTL inventory differs')
-    require({module[0].name: module[2] for module in modules.values()} == manifest['emitted_sha256'],
-            'Emitted RTL bytes differ')
+    modules, models, physical = verify_emission(rtl, names, manifest)
 
     macro_hashes = manifest['macro_sha256']
     design = flow_dir / 'orfs-work/designs/asap7' / inputs['module_name']
@@ -212,7 +225,7 @@ def verify(qualification, rtl, source_worktree, chipagent_dir):
 
     sys.path.insert(0, str(chipagent))
     from chipagent.tools.phys_flow_asap7 import _config, _manifest, _rtl_source, _sdc
-    reg_code = _rtl_source('', [str(rtl / name) for name in names])
+    reg_code = _rtl_source('', [str(rtl / name) for name in physical])
     merged = flow_dir / 'orfs-work/src' / inputs['module_name'] / (inputs['module_name'] + '.sv')
     exact_files(merged.parent, {merged.name}, {'.v', '.sv'})
     merged_hash = hashlib.sha256((reg_code + '\n').encode()).hexdigest()
@@ -223,6 +236,9 @@ def verify(qualification, rtl, source_worktree, chipagent_dir):
             'high_fanout_max', 'high_fanout_buffer_cell', 'setup_slack_margin', 'abc_clock_period_ps',
             'io_delay_percent', 'io_false_path_ports')
     arguments = {key: params[key] for key in keys}
+    for key in ('docker_cpus', 'docker_memory_gib'):
+        if key in params:
+            arguments[key] = params[key]
     arguments.update(reg_code=reg_code, module_name=inputs['module_name'], image=image,
                      macro_libs=libs, macro_lefs=lefs, macro_placement_tcl=placement)
     require(_manifest(**arguments) == flow, 'Complete ChipAgent flow input hash differs')
@@ -246,7 +262,10 @@ def verify(qualification, rtl, source_worktree, chipagent_dir):
     log_hash = sha(log)
     verify_canonical_log(log, checkpoint)
     indexed = index_checkpoint(checkpoint)
-    reachable, libraries, macros = validate_hierarchy(indexed, modules, inputs['module_name'])
+    reachable, libraries, macros, monitors = validate_hierarchy(indexed, modules, inputs['module_name'], models)
+    expected_macros = manifest.get('expected_sram_macros', {})
+    require(macros == expected_macros and all(type(v) is int for v in expected_macros.values()),
+            'Expected SRAM counts differ')
     require(set(macros) == {p.stem for p in libs}, 'Referenced SRAMs differ from characterized libraries')
     require(sha(checkpoint) == indexed.sha256 and sha(log) == log_hash, 'Canonical checkpoint or log changed')
     require(manifest_path.read_bytes() == manifest_bytes and flow_path.read_bytes() == flow_bytes,
@@ -278,7 +297,7 @@ def verify(qualification, rtl, source_worktree, chipagent_dir):
                 filelist_sha256=hashlib.sha256(filelist_bytes).hexdigest() if filelist_bytes is not None else None,
                 macro_sha256=macro_hashes,
                 top=inputs['module_name'], reachable_definitions=len(reachable), library_definitions=len(libraries),
-                expanded_sram_instances=macros, physical_qualified=False,
+                expanded_sram_instances=macros, synthesis_empty_monitors=monitors, physical_qualified=False,
                 scope='Recorded local provenance and hierarchy only; complete mapping and linked timing remain required')
 
 

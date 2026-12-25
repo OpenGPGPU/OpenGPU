@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import re
 
-from extract_emitted_rtl import MACRO, expanded_counts, inventory
+from extract_emitted_rtl import IDENT, MACRO, code_only, expanded_counts, split_emission
 
 NAME = rb'[A-Za-z_][A-Za-z0-9_$]*'
 MODULE = re.compile(rb'^module \\(' + NAME + rb')\n$')
@@ -128,27 +128,82 @@ def index_checkpoint(path):
     return Checkpoint(path, before, digest.hexdigest(), b''.join(prefix), blocks)
 
 
-def validate_hierarchy(checkpoint, modules, top):
+def assertion_monitor(checkpoint, name, module):
+    """Recognize an input-only FIRRTL monitor that is empty under SYNTHESIS."""
+    path, children, expected = module
+    block = checkpoint.blocks[name]
+    if (children or block.children or block.attributes.get('blackbox') != '1' or
+            block.attributes.keys() - {'src', 'hdlname', 'blackbox'}):
+        return False
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError('Emitted monitor changed: ' + name)
+    code = code_only(raw.decode())
+    # Match the whole module. No synthesizable statements, output ports,
+    # alternate preprocessor branches or nested directives may be hidden.
+    header = re.search(r'\bmodule\s+' + re.escape(name) + r'\s*\(([^;]+)\)\s*;', code)
+    if not header:
+        return False
+    prefix = ' '.join(code[:header.start()].split())
+    preamble = ' '.join(
+        f'`ifndef {key}_ `ifdef {key} `define {key}_ (`{key}) `else `define {key}_ 1 `endif `endif'
+        for key in ('STOP_COND', 'ASSERT_VERBOSE_COND'))
+    if prefix and prefix != preamble:
+        return False
+    body = code[header.end():].replace('`ASSERT_VERBOSE_COND_', '1').replace('`STOP_COND_', '1')
+    if not re.fullmatch(r'\s*`ifndef\s+SYNTHESIS\s+always\s*@\s*\(posedge\s+clock\)'
+                        r'\s+begin\b[^`]*\$error\s*\([^`]*\$fatal\s*;[^`]*\bend\s+`endif\s+endmodule\s*', body):
+        return False
+    ports = []
+    width = None
+    for field in header[1].split(','):
+        port = re.fullmatch(r'\s*(?:(input)\s+(?:\[(\d+):0\]\s*)?)?(' + IDENT + r')\s*', field)
+        if not port:
+            return False
+        if port[1]:
+            width = 1 if port[2] is None else int(port[2]) + 1
+        if not width:
+            return False
+        ports.append((port[3], width))
+    with checkpoint.path.open('rb') as stream:
+        stream.seek(block.start)
+        data = stream.read(block.end - block.start)
+    if hashlib.sha256(data).hexdigest() != block.sha256:
+        raise ValueError('Canonical monitor changed: ' + name)
+    # Only the exact scalar/vector inputs in declaration order may remain.
+    lines = [line for line in data.decode().splitlines()
+             if not line.startswith(('attribute ', '  attribute \\src '))]
+    wires = ['  wire ' + (f'width {width} ' if width > 1 else '') + f'input {i} \\{port}'
+             for i, (port, width) in enumerate(ports, 1)]
+    return lines == ['module \\' + name, *wires, 'end']
+
+
+def validate_hierarchy(checkpoint, modules, top, simulation_models=()):
     """Require the canonical modules and direct cells to match emitted RTL."""
     counts = expanded_counts(modules, top)
     reachable = set(counts) & modules.keys()
     indexed_rtl = checkpoint.blocks.keys() & modules.keys()
     if indexed_rtl != reachable:
         raise ValueError('Canonical RTL definitions differ from reachable emission')
+    monitors = []
     for name in reachable:
         block = checkpoint.blocks[name]
         if {'blackbox', 'whitebox', 'liberty_cell'} & block.attributes.keys():
-            raise ValueError('DUT module is abstracted or library-marked: ' + name)
+            if name == top or not assertion_monitor(checkpoint, name, modules[name]):
+                raise ValueError('DUT module is abstracted or library-marked: ' + name)
+            monitors.append(name)
         if block.children != modules[name][1]:
             raise ValueError('Canonical child instances differ from emitted RTL: ' + name)
     libraries = set(checkpoint.blocks) - reachable
     if any(checkpoint.blocks[name].attributes.get('liberty_cell') != '1' for name in libraries):
         raise ValueError('Unexpected non-library module in canonical checkpoint')
     macros = {name: count for name, count in counts.items() if MACRO.fullmatch(name)}
+    if set(simulation_models) - macros.keys():
+        raise ValueError('Behavioral SRAM does not match a reachable physical cell')
     for name in macros:
         if name not in libraries or checkpoint.blocks[name].attributes.get('blackbox') != '1':
             raise ValueError('Characterized SRAM library is absent: ' + name)
-    return reachable, libraries, macros
+    return reachable, libraries, macros, sorted(monitors)
 
 
 def write_partition(checkpoint, module, modules, reachable, libraries, path):
@@ -188,35 +243,38 @@ def prepare(rtl, checkpoint_path, top, module, output):
     rtl, output = Path(rtl), Path(output)
     if output.exists():
         raise FileExistsError(output)
-    modules = inventory(rtl)
+    modules, hashes, models = split_emission(rtl)
     filelist = rtl / 'filelist.f'
     filelist_data = None
     if filelist.is_file():
         filelist_data = filelist.read_bytes()
         names = [line.strip() for line in filelist_data.decode().splitlines()
                  if line.strip() and not line.strip().startswith('verification/')]
-        if len(names) != len(set(names)) or set(names) != {m[0].name for m in modules.values()}:
+        if len(names) != len(set(names)) or set(names) != hashes.keys():
             raise ValueError('RTL filelist does not match split module files')
     elif filelist.exists():
         raise ValueError('RTL filelist is not a file')
     checkpoint = index_checkpoint(checkpoint_path)
-    reachable, libraries, macros = validate_hierarchy(checkpoint, modules, top)
+    reachable, libraries, macros, monitors = validate_hierarchy(checkpoint, modules, top, models)
+    if module in monitors:
+        raise ValueError('A simulation-only monitor cannot be mapped: ' + module)
     if module not in reachable:
         raise ValueError('Requested module is not reachable: ' + module)
     output.mkdir(parents=True, exist_ok=False)
     children, partition_hash = write_partition(checkpoint, module, modules, reachable, libraries,
                                                 output / 'partition.rtlil')
-    for path, _, expected in modules.values():
-        if file_sha256(path) != expected:
-            raise ValueError('Emitted RTL changed while preparing partition: ' + str(path))
-    if {p.name for p in rtl.glob('*.sv')} != {m[0].name for m in modules.values()}:
+    for name, expected in hashes.items():
+        if file_sha256(rtl / name) != expected:
+            raise ValueError('Emitted RTL changed while preparing partition: ' + name)
+    if {p.name for p in rtl.glob('*.sv')} != hashes.keys():
         raise ValueError('Emitted RTL inventory changed while preparing partition')
     if ((filelist_data is None and filelist.exists()) or
             (filelist_data is not None and (not filelist.is_file() or filelist.read_bytes() != filelist_data))):
         raise ValueError('RTL filelist changed while preparing partition')
     manifest = dict(top=top, module=module, checkpoint_sha256=checkpoint.sha256,
                     partition_sha256=partition_hash,
-                    emitted_sha256={m[0].name: m[2] for m in modules.values()},
+                    emitted_sha256=hashes, excluded_simulation_models=sorted(set(models.values())),
+                    synthesis_empty_monitors=monitors,
                     filelist_sha256=hashlib.sha256(filelist_data).hexdigest() if filelist_data is not None else None,
                     reachable_definitions=len(reachable), library_definitions=len(libraries),
                     direct_dut_children_to_blackbox=children,
