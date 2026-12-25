@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from arti_flashsim import require_flashsim
+from build_arti_compute_flashsim import build_embedded, check_bridge
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -40,7 +41,10 @@ class ArtiBackendTests(unittest.TestCase):
 
     def test_environment_overrides_rejected_before_build_or_boot(self):
         for script in ('bootstrap_arti_debian', 'build_arti_debian_display', 'run_arti_debian',
-                       'run_arti_gpu', 'bake_gtk_debian_image', 'run_gtk_coverage_guest'):
+                       'run_arti_gpu', 'bake_gtk_debian_image', 'run_gtk_coverage_guest',
+                       'build_arti_compute_counter_model', 'build_arti_compute_images_model',
+                       'build_arti_compute_resources_model', 'build_arti_compute_storage_model',
+                       'build_arti_compute_texture_model'):
             for key in ('GPU_SIM', 'ARTI_RTL_BACKEND'):
                 with self.subTest(script=script, key=key):
                     self.reject(script, 'ARTI requires FlashSim', **{key: 'verilator'})
@@ -69,6 +73,38 @@ class ArtiBackendTests(unittest.TestCase):
         self.normal.chmod(0o755)
         with self.assertRaises(ValueError):
             require_flashsim(self.normal)
+
+    def test_compute_bridge_requires_matching_callbacks(self):
+        expected, actual = self.root / 'expected.h', self.root / 'actual.h'
+        declarations = '''
+void arti_rtl_model_init(void);
+int arti_rtl_model_write(unsigned addr);
+int arti_rtl_model_read(unsigned addr);
+typedef int (*arti_mem_read_cb)(unsigned addr);
+typedef int (*arti_mem_write_cb)(unsigned addr);
+void arti_rtl_model_set_memory_callbacks(arti_mem_read_cb read, arti_mem_write_cb write);
+int arti_rtl_model_check_irq(unsigned index);
+'''
+        expected.write_text(declarations)
+        actual.write_text(declarations + 'void arti_rtl_model_tick_n(unsigned n);\n')
+        check_bridge(expected, actual)
+        for wrong in (declarations.replace('read_cb)(unsigned', 'read_cb)(int'),
+                      declarations.replace('int arti_rtl_model_check_irq', '//int arti_rtl_model_check_irq'), ''):
+            with self.subTest(wrong=wrong):
+                actual.write_text(wrong)
+                with self.assertRaises(ValueError):
+                    check_bridge(expected, actual)
+
+    def test_compute_build_only_writes_to_private_qemu_staging(self):
+        script = self.root / 'build_embedded.sh'
+        script.write_text('''set -eu
+test "$SKIP_QEMU_REBUILD" = 1
+test "$(dirname "$QEMU_SRC")" -ef "$PWD"
+touch "$QEMU_SRC/hw/misc/libarti_rtl_model.a"
+echo "$QEMU_SRC" > copy-target
+''')
+        build_embedded(self.root)
+        self.assertFalse(Path((self.root / 'copy-target').read_text().strip()).exists())
 
 
 if __name__ == '__main__':
