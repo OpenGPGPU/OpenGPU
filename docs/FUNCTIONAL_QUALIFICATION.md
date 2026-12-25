@@ -192,5 +192,72 @@ arguments on the CPU and launching a direct grid cannot satisfy this check.
 This case uses CPU-supplied counts. GPU producers and zero-sized grids
 still need separate guest coverage.
 
-Run `python3 -B scripts/test_arti_joint_host.py` and
+### Reproducing the ARTI GLES cases
+
+Use the [local tools and pinned Mesa source](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and a prepared [Debian image](GTK_COVERAGE.md#reusing-the-gtk-enabled-image).
+Set `ARTI_DIR`, `ARTI_WORK`, `LINUX_BUILD`, `QEMU_BUILD`, `QEMU_FW_DIR`
+and `FIRTOOL` to the corresponding local paths. Set `FLASHSIM_DIR` to a
+FlashSim checkout with CIRCT assertion support, `comb.parity` lowering and
+support for deep Boolean expressions. The QEMU build needs
+working Ninja device compile and link commands. Use a private Mesa checkout,
+GNU patch and the AArch64 cross dependencies for the guest build.
+
+```sh
+export ARTI_DIR ARTI_WORK LINUX_BUILD GPU_SIM=flashsim
+HOST="$PWD/.artifacts/joint-resources"
+MODEL="$PWD/.artifacts/arti-joint"
+export DRIVER_OUTPUT="$PWD/.artifacts/arti-guest"
+python3 -B scripts/prepare_arti_joint_flashsim.py --output "$HOST" \
+  --firtool "$FIRTOOL" --flashsim "$FLASHSIM_DIR"
+PYTHONPATH="$FLASHSIM_DIR" python3 -B -m flashsim.reshard create \
+  --source "$HOST/flashsim-dut" --output "$HOST/resharded" \
+  --max-mib 24 --commit-parts 32 --outline-invalidation-mib 24
+python3 -B scripts/build_native_flashsim.py --dut-dir "$HOST/resharded" \
+  --build-dir "$HOST/executor" --jobs 2 --shard-opt=-O1 \
+  --precompiled-header --conservative-alias
+python3 -B scripts/build_arti_joint_host.py --host "$HOST" --arti "$ARTI_DIR" \
+  --reshard-tool "$FLASHSIM_DIR" \
+  --qemu-build "$QEMU_BUILD" --firmware "$QEMU_FW_DIR" \
+  --dtc "$LINUX_BUILD/scripts/dtc/dtc" --output "$MODEL"
+bash scripts/build_arti_guest_driver.sh "$DRIVER_OUTPUT"
+bash scripts/build_mesa_opengpu.sh
+python3 -B scripts/run_arti_joint_gles.py --case triangle --case blit \
+  --arti "$ARTI_DIR" \
+  --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
+  --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
+python3 -B scripts/run_arti_joint_gles.py --case indirect \
+  --arti "$ARTI_DIR" \
+  --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
+  --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
+```
+
+The builder checks the RTL inputs, bound assertions, transformed C++ sources
+and compiled objects before linking the generated ARTI device and bridge.
+To compile the original shards directly, omit the reshard command,
+use `--dut-dir "$HOST/flashsim-dut"` and omit `--reshard-tool`. Both paths
+require a FlashSim-linked QEMU. The builder uses the fixed two-CU resource
+contract to check 121 discovery registers through paused QEMU before
+and after preparing the guest DTB. The joint DTB sets 640×480 with a
+2560-byte stride. Both eight-word records must match the resource profile
+before declaring [GQV1](VISIBILITY_QUERIES.md#linux-render-node-queries)
+and [GCI1](COMPUTE_INDIRECT_SUBMISSION.md#shared-discovery-and-snapshot-lifetime).
+Linux validates both records again at probe. The standalone extent tool
+continues to change only dimensions and stride.
+
+The simulator polls interrupts at 128 ms during boot and at 8 ms from
+the first MMIO access onward. Each poll still clocks the DUT. The timer
+and the four-cycle idle grace during MMIO cannot establish GPU frequency
+or application performance.
+
+The runner uses one disposable 2 GiB guest per command. For `indirect`
+it uses `xorriso` to add the client to the private modules ISO.
+Debian verifies the selected clients, driver and libraries. Each client needs its own
+completion trace, AXI reads and writes, and readback checks. The run
+requires guest power-down and successful QEMU exit. Select a single
+`--case` to isolate a failure. Omitting it runs the original blit case.
+The previous `scripts/run_arti_joint_blit.py` command remains available.
+Run `python3 -B scripts/test_arti_flashsim.py`,
+`python3 -B scripts/test_flashsim_native_adapter.py`,
+`python3 -B scripts/test_arti_joint_host.py` and
 `python3 -B scripts/test_set_arti_guest_extent.py` for the CPU checks.
