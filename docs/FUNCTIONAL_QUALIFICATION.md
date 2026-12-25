@@ -175,5 +175,22 @@ writing anything. A 64-byte bound must reproduce the full image from
 `glReadPixels` and preserve 16 guard bytes on each side. Gallium reports
 the native draw only after its fence signals success.
 
+### ARTI guest GLES 3.1 indirect dispatch
+
+The compute client opens `/dev/dri/renderD128` and creates a surfaceless
+EGL context. With an 8192-byte indirect buffer, byte offset 4093 must
+raise `GL_INVALID_VALUE` and offset 8184 must raise `GL_INVALID_OPERATION`.
+The client checks that both buffers are unchanged before the valid call.
+
+`glDispatchComputeIndirect(4092)` reads a 2×1×3 grid spanning two 4 KiB
+pages. Each group runs two invocations. After the buffer update barrier
+and finish, the client checks all twelve records against the expected
+group counts and invocation coordinates, both 16-byte guards and all
+8192 input bytes. The driver must report the offset and block size after
+the native version 2 indirect submission fence succeeds. Decoding the
+arguments on the CPU and launching a direct grid cannot satisfy this check.
+This case uses CPU-supplied counts. GPU producers and zero-sized grids
+still need separate guest coverage.
+
 Run `python3 -B scripts/test_arti_joint_host.py` and
 `python3 -B scripts/test_set_arti_guest_extent.py` for the CPU checks.
