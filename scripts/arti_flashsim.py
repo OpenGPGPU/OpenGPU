@@ -13,7 +13,7 @@ def check_environment():
             raise ValueError(f'ARTI requires FlashSim. Unset {key}={value} or set {key}=flashsim.')
 
 
-def require_flashsim(binary):
+def require_flashsim(binary, *, extra_symbols=()):
     check_environment()
     binary = Path(binary).resolve(strict=True)
     if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -21,6 +21,7 @@ def require_flashsim(binary):
     # A filename, display-mode.txt or an environment variable can outlive
     # relinking. Require defined code for both ARTI and the FlashSim DUT.
     needed = {b'arti_rtl_model_init', b'arti_rtl_model_read', b'arti_rtl_model_write'}
+    needed.update(extra_symbols)
     flashsim = verilator = False
     with subprocess.Popen(['nm', binary], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as nm:
         for line in nm.stdout:

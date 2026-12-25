@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Backend selection checks. No guest, RTL build or external workspace required."""
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
+from bench_flashsim_arti import flashsim_binary
 from arti_flashsim import require_flashsim
 from build_arti_compute_flashsim import build_embedded, check_bridge
 
@@ -67,6 +70,43 @@ class ArtiBackendTests(unittest.TestCase):
             with self.subTest(names=names):
                 self.binary(self.alternate, *names, bridge=bridge)
                 self.reject('run_arti_debian', 'Expected a FlashSim-linked', QEMU=str(self.alternate))
+
+    def test_benchmark_needs_the_guest_bridge_and_skip_counters(self):
+        symbols = ('GpuHostSystemAxiDut_tick', 'arti_rtl_model_skip_stats')
+        self.binary(self.normal, *symbols)
+        self.assertEqual(flashsim_binary(self.normal), self.normal.resolve())
+        for names, bridge in [(symbols[:1], True), (symbols, False),
+                              ((*symbols, 'VGpuHostSystemAxi_eval'), True)]:
+            with self.subTest(names=names, bridge=bridge):
+                self.binary(self.alternate, *names, bridge=bridge)
+                with self.assertRaises(ValueError):
+                    flashsim_binary(self.alternate)
+
+    def test_resource_packet_rejects_wrong_model_before_claim(self):
+        runner = SCRIPTS / 'qualification/resource_guest_once.py'
+        firmware = self.root / 'firmware'
+        firmware.mkdir()
+        draft = self.root / 'draft.json'
+        output, lock = self.root / 'output', self.root / 'lock'
+        # The binary must be rejected before the guest profile and DTB are used.
+        paths = dict.fromkeys(('kernel', 'initramfs', 'dtc', 'dtb', 'guest_profile'), str(runner))
+        paths.update(qemu=str(self.alternate), firmware=str(firmware))
+        self.binary(self.alternate, 'VGpuHostSystemAxi_eval')
+        for app in ('h7', 'h8'):
+            with self.subTest(app=app):
+                packet = self.root / app
+                draft.write_text(json.dumps(dict(app=app, paths=paths, output=str(output),
+                    shared_model_lock=str(lock), outer_max_seconds=5, owned_RSS_cap_bytes=2**28)))
+                args = [sys.executable, '-B', runner, '--packet', packet]
+                ready = subprocess.run([*args, '--prepare', '--config', draft], check=True,
+                                       capture_output=True, text=True, env=self.env)
+                index = json.loads(ready.stdout)['index_sha256']
+                refused = subprocess.run([*args, '--run', '--approved-sha', index],
+                                         capture_output=True, text=True, env=self.env)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn('Expected a FlashSim-linked', refused.stderr)
+                for path in (output, lock, packet / 'CLAIM.json'):
+                    self.assertFalse(path.exists())
 
     def test_invalid_binary_is_not_accepted(self):
         self.normal.write_bytes(b'GpuHostSystemAxiDut')

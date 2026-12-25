@@ -41,16 +41,35 @@ def main():
         cases.append(name)
     inputs=root/'synthetic-inputs';inputs.mkdir();firmware=inputs/'firmware';firmware.mkdir();(firmware/'blob').write_bytes(b'CPU ONLY')
     paths={name:str(inputs/name)for name in('qemu','kernel','initramfs','dtb','dtc','guest_profile')}
-    for name in('qemu','kernel','initramfs','dtb'):(inputs/name).write_bytes(b'SYNTHETIC NOT BOOTABLE')
-    (inputs/'qemu').write_text('#!'+sys.executable+'''\nimport os,sys,time
-from pathlib import Path
-time.sleep(.1)
-serial=sys.argv[sys.argv.index('-serial')+1]
-Path(serial.removeprefix('file:')).write_text('SYNTHETIC CPU ONLY: NO LINUX OR GPU\\n')
-proof=Path(os.environ['ARTI_NATIVE_MEMORY_PROOF']);proof.mkdir()
-(proof/'synthetic-only').write_bytes(b'NOT AN OBSERVER TRACE')
-print('SYNTHETIC CPU EXECUTABLE, NOT QEMU')
-''');(inputs/'qemu').chmod(0o755)
+    for name in('kernel','initramfs','dtb'):(inputs/name).write_bytes(b'SYNTHETIC NOT BOOTABLE')
+    # Exercise the actual executable symbol check with a CPU-only fixture.
+    subprocess.run(['cc', '-x', 'c', '-', '-o', paths['qemu']], text=True, check=True, input=r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+void arti_rtl_model_init(void) {}
+void arti_rtl_model_read(void) {}
+void arti_rtl_model_write(void) {}
+void GpuHostSystemAxiDut_synthetic(void) {}
+int main(int argc, char **argv) {
+    usleep(100000);
+    const char *proof = getenv("ARTI_NATIVE_MEMORY_PROOF");
+    if (!proof || mkdir(proof, 0700) || chdir(proof)) return 1;
+    FILE *file = fopen("synthetic-only", "w");
+    if (!file || fputs("NOT AN OBSERVER TRACE", file) < 0 || fclose(file)) return 2;
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (!strcmp(argv[i], "-serial") && !strncmp(argv[i+1], "file:", 5)) {
+            file = fopen(argv[i+1] + 5, "w");
+            if (!file || fputs("SYNTHETIC CPU ONLY: NO LINUX OR GPU\n", file) < 0 || fclose(file)) return 3;
+            puts("SYNTHETIC CPU EXECUTABLE, NOT QEMU");
+            return 0;
+        }
+    }
+    return 4;
+}
+''')
     (inputs/'dtc').write_text('#!'+sys.executable+'\nprint("SYNTHETIC_DTB_ONLY")\n');(inputs/'dtc').chmod(0o755)
     paths['guest_profile']=str(inputs/'guest_profile.py')
     (inputs/'guest_profile.py').write_text('def check_dtb(text):\n    if text.strip()!="SYNTHETIC_DTB_ONLY": raise ValueError("bad synthetic DTB")\n')
@@ -74,6 +93,12 @@ print('SYNTHETIC CPU EXECUTABLE, NOT QEMU')
                     '--approved-sha',index_sha,'--approval-file',str(review)],check=True,capture_output=True,text=True)
     argv=[sys.executable,str(Path(tool.__file__)),'--run','--packet',str(packet),'--approved-sha',index_sha,
           '--approval-file',str(review),'--approval-sha',tool.sha(review)]
+    refused=subprocess.run(argv,capture_output=True,text=True,env=dict(os.environ,GPU_SIM='verilator'))
+    tool.need(refused.returncode!=0 and 'ARTI requires FlashSim' in refused.stderr,
+              'wrong backend permitted for reviewed inputs')
+    tool.need(not (packet/'CLAIM.json').exists() and not (root/'NEVER_RUN_QEMU').exists()
+              and not (root/'shared-lock').exists(), 'backend rejection consumed the guest attempt')
+    cases.append('reviewed-backend-override-rejected-before-claim')
     executed=subprocess.run(argv,capture_output=True,text=True)
     tool.need(executed.returncode==0,'synthetic end-to-end capture failed: '+executed.stderr)
     run=root/'NEVER_RUN_QEMU'

@@ -10,6 +10,7 @@ import hashlib, importlib.util, json, os, re, signal, subprocess, sys, time
 from pathlib import Path
 
 RUNNER = Path(__file__).resolve()
+BACKEND_CHECK = RUNNER.parents[1] / 'arti_flashsim.py'
 sys.dont_write_bytecode = True
 def sha(p):
     digest=hashlib.sha256()
@@ -68,7 +69,7 @@ def prepare(draft, packet):
     c.update(model_count=1,guest_cpu_count=1,native_thread_count=1,automatic_retries=0)
     need(0<c['outer_max_seconds']<=1800 and 0<c['owned_RSS_cap_bytes']<=7*1024**3, 'guest budget exceeds 1800s/7GiB')
     directories={Path(c['paths']['firmware'])}|{Path(p).resolve(strict=True)for p in c.pop('input_directories',[])}
-    files={RUNNER,Path(sys.executable).resolve()}|{Path(p).resolve(strict=True)for p in c.pop('input_files',[])}
+    files={RUNNER,BACKEND_CHECK,Path(sys.executable).resolve()}|{Path(p).resolve(strict=True)for p in c.pop('input_files',[])}
     for value in c['paths'].values():
         path=Path(value)
         if path.is_file():files.add(path)
@@ -96,13 +97,17 @@ def checked(packet,index_sha):
     need(0<c['outer_max_seconds']<=1800 and 0<c['owned_RSS_cap_bytes']<=7*1024**3, 'guest budget exceeds 1800s/7GiB')
     need(not input_changes(c), 'frozen launch inputs changed')
     pinned={row['path']for row in c['files']}
-    need(len(pinned)==len(c['files']) and {str(RUNNER),str(Path(sys.executable).resolve())}<=pinned, 'duplicate/missing tool pins')
+    need(len(pinned)==len(c['files']) and {str(RUNNER),str(BACKEND_CHECK),str(Path(sys.executable).resolve())}<=pinned, 'duplicate/missing tool pins')
     need(all(value in pinned for value in c['paths'].values()if Path(value).is_file()), 'launch file is not pinned')
     firmware=c['paths']['firmware']
     need(firmware in c['directory_members'] and all(str(Path(firmware)/name)in pinned for name in c['directory_members'][firmware]), 'firmware membership is unpinned')
     need(c['argv']==actual_argv(c) and c['environment']==actual_environment(c), 'exact QEMU argv/environment differs')
     need(not Path(c['output']).exists() and not(packet/'CLAIM.json').exists(), 'single guest attempt already claimed/output present')
     need(not Path(c['shared_model_lock']).exists(), 'shared model is claimed; no overlapping guests')
+    # Check the sealed binary for every check, review and run, before
+    # acquiring the shared lock or consuming the single guest attempt.
+    subprocess.run([sys.executable, '-B', BACKEND_CHECK, c['paths']['qemu']],
+                   check=True, stdout=subprocess.DEVNULL)
     spec=importlib.util.spec_from_file_location('actual_guest_profile',c['paths']['guest_profile'])
     need(spec is not None and spec.loader is not None,'guest profile must be a Python source module')
     profile=importlib.util.module_from_spec(spec);spec.loader.exec_module(profile)
