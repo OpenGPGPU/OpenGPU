@@ -2,8 +2,7 @@
 #
 # ARTI parses the emitted SystemVerilog top (GpuHostSystemAxi), drives its AXI4
 # control slave, and services its AXI4 memory master from guest physical RAM.
-# `scripts/run_arti_gpu.sh` selects the embedded RTL backend with GPU_SIM=
-# flashsim (default) or verilator.
+# OpenGPU ARTI guests require the FlashSim RTL backend.
 # Debian display profile: modest native mode for interactive simulation.
 #
 # A hardware SoC attaches the same standard master port to its L2/DRAM fabric.

@@ -11,7 +11,8 @@
 开发。P37 的 2 CU 640×480/60 FPS 六场景产品资格及 P38 最终联合验收保留为后续最终
 目标，待仿真吞吐优化后执行，当前不计入任何功能 PR 的完成条件。
 
-**系统级 GLES 兼容性以 ARTI 为最终验收环境。** P38 按
+**系统级 GLES 兼容性以 ARTI + FlashSim 为最终验收环境。** ARTI 统一使用
+FlashSim。该流程中 Verilator 仅用于独立的速度对照，相关结果不计入验收。P38 按
 [ARTI 验收规则](FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility)
 逐项核对 Debian 客户机中的真实 GLES 调用、OpenGPU 驱动和目标 RTL 执行结果。
 开发阶段继续使用聚焦测试。已有组件和模型结果保留原验证范围，尚未在 ARTI

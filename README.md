@@ -132,7 +132,8 @@ scripts/qualify_functional.sh
 ```
 
 For [system-level GLES compatibility](docs/FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility),
-final acceptance takes place in the Debian guest under ARTI. The DRM checks
+final acceptance takes place in the Debian guest under ARTI with FlashSim.
+The launchers check the backend linked into QEMU before booting. The DRM checks
 above cover the driver path. Each GLES claim needs its own guest tests.
 
 ## Quick start: boot the graphical desktop

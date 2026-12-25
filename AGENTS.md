@@ -69,6 +69,13 @@ frozen evidence JSONs (formerly `docs/performance/`). Documentation records only
 final results, limits and reproduction commands; keep raw data only when the
 user explicitly requests it.
 
+# ARTI simulation
+
+Run ARTI guests with FlashSim only. Verify the linked QEMU backend before
+booting. If the matching FlashSim model is unavailable, leave the affected
+cases pending. Within this workflow use Verilator only for separate speed
+comparisons. This does not change standalone Scala or RTL development tests.
+
 # System-level GLES compatibility
 
 Use [ARTI](docs/FUNCTIONAL_QUALIFICATION.md#system-level-gles-compatibility)
