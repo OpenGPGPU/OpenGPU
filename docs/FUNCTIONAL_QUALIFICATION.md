@@ -46,6 +46,13 @@ unstripped executable with defined ARTI and FlashSim symbols. Inspect a
 candidate without starting the guest with
 `python3 -B scripts/arti_flashsim.py /path/to/qemu-system-aarch64`.
 
+The small compute builders use `FLASHSIM_DIR` (default `../FlashSim`)
+and a CIRCT frontend. The embedded directory supplies the expected
+callback declarations. Each build generates its own RTL model, stages
+the library in a private directory and links a separate QEMU. The
+[two-CU resource builder](LINUX_NATIVE_RESOURCE_EXECUTION.md) also samples
+address attributes and active CUs for the Linux memory observer.
+
 The normal CI workflow uses affected-package Scala selection with parallel
 test execution disabled to stay within runner memory limits, plus host driver
 tests for quicker feedback. Record the revision, command, final result and
@@ -59,6 +66,45 @@ that keeps `target/chiselsim` qualifies several times faster. CI caches that
 directory per shard. Run `sbt -Dopengpu.simCache=off test` to measure or debug
 against uncached Verilator builds; the two paths run the same elaboration,
 peeking, poking and assertion checks, so only build time differs.
+
+## ARTI compute checks
+
+These 16×16 Linux DRM tests passed on ARTI with FlashSim, one CU, four
+lanes and two warps. Each guest registered the DRM device, checked the
+requested operation and powered down. The table pairs each
+`scripts/build_arti_compute_<name>_model.sh` builder with the case for
+`scripts/run_arti_small_smoke.sh`.
+
+| Name | Builder setting | Case | Verified operations |
+|---|---|---|---|
+| `counter` | Default | `counter` | Counter operations, fault and recovery |
+| `storage` | Default | `storage` | Store, load and atomic operation |
+| `resources` | `ARTI_STORAGE_ATOMICS=1` | `storage-atomic` | Atomic add and old value |
+| `images` | `ARTI_IMAGE_ATOMICS=1` | `image-atomic` | Image atomic add and old value |
+| `texture` | Default | `texture` | Size, fetch and atomic operation |
+
+For example, with the prepared Linux tools and ARTI build, run
+
+```sh
+export FLASHSIM_DIR ARTI_DIR ARTI_WORK QEMU_FW_DIR
+scripts/build_arti_compute_counter_model.sh "$QEMU_BUILD" "$ARTI_EMBEDDED_WRAPPER"
+# Set MODEL to the new directory printed by the builder.
+qemu="$(python3 -B scripts/arti_flashsim.py "$MODEL/qemu-system-aarch64")" || exit 1
+export ARTI_GUEST_RAM_MIB=512
+"$qemu" -machine "virt,dumpdtb=$MODEL/original.dtb" -accel tcg -cpu cortex-a53 \
+  -m "${ARTI_GUEST_RAM_MIB}M" -L "$QEMU_FW_DIR" -display none -monitor none -serial none
+python3 -B scripts/set_arti_guest_extent.py "$MODEL/original.dtb" "$MODEL/guest.dtb" \
+  --width 16 --height 16 --stride 64 --dtc "$DTC"
+ARTI_SMOKE_WIDTH=16 ARTI_SMOKE_HEIGHT=16 ARTI_SMOKE_DTB="$MODEL/guest.dtb" \
+  QEMU="$qemu" scripts/run_arti_small_smoke.sh counter
+```
+
+Run the other builders with `bash` and the arguments
+`"$QEMU_BUILD" "$QEMU_SRC" "$ARTI_EMBEDDED_WRAPPER"`.
+Use their private binaries and matching 16×16 device trees. See the
+[storage test](COMPUTE_STORAGE_SUBMISSION.md) for an example. The
+[two-CU resource tests](LINUX_NATIVE_RESOURCE_EXECUTION.md) use a separate
+model. Each result covers its Linux interface and configuration.
 
 ## System-level GLES compatibility
 

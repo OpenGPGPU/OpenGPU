@@ -1,17 +1,18 @@
 # Linux native compute resource execution
 
-The explicit `uniform-counter-source` guest passes real Linux DRM submission,
-protected VM translation, GUM1 snapshots and original-GEM GAM1 execution through
-`GpuHostSystemAxi`. Both healthy epochs and the intervening uniform bounds fault
-pass, followed by normal guest power-down and QEMU exit zero. This is local
-qualification; it adds no regular PR/nightly GPU case.
+The `uniform-counter-source` guest passed on ARTI and FlashSim with 1,079
+bound RTL checks. Linux submitted work through DRM, protected VM translation,
+GUM1 snapshots and original-GEM GAM1 execution on `GpuHostSystemAxi`. The
+guest completed two healthy epochs with a uniform bounds fault between
+them, powered down normally and returned QEMU exit status zero. This
+qualification runs separately from routine PR and nightly checks.
 
 The model has two default 16-lane/eight-warp CUs, 16 KiB shared SRAM capacity,
 real SRAM functional models and FPU, default caches/L2 and 256-bit memory AXI.
-Actual GCR1 reads confirm that profile and all resource services. An observer
-also checks a process-lifetime `activeComputeUnits` peak of two; it does not
-attribute that peak to each full-resource kernel. The normal driver probe uses
-a 16×16 frame. The guest workload submits compute commands only.
+GCR1 reads confirmed that profile and all resource services. The observer
+measured a process-wide `activeComputeUnits` peak of two. Per-kernel
+concurrency remains unmeasured. The driver probe uses a 16×16 frame.
+The guest workload submits compute commands only.
 
 Each healthy parent has two 128-item groups and retains the following views
 together, without expanding the 38 persistent binding slots:
@@ -45,7 +46,8 @@ Use ARTI revision `8b313c8c2753c7f9141f61f607976f8d6eb891fb` or compatible
 generic 32-byte memory-master support, a configured QEMU build and an already
 prepared AArch64 Linux kernel with CMA. The builder verifies SRAM revision
 `9f5af0939e8dd3cc1a9693a50b23441691dd7d25`. It emits one fresh native model,
-builds with one compiler worker and links a private QEMU executable. Its
+compiles FlashSim with CIRCT assertions using one compiler worker and
+links a private QEMU executable. Its
 3 GiB/CPU2 JVM exits before native compilation. Replace `--run` with `--plan`
 to print the argv without emission or building.
 
@@ -55,7 +57,7 @@ MODEL="$PWD/.artifacts/native-linux-resources"
 python3 scripts/build_arti_native_compute_model.py --run \
   --arti "$ARTI_DIR" --qemu-build "$QEMU_BUILD" --sram "$SRAM_ROOT" \
   --firmware "$QEMU_FW_DIR" --dtc "$LINUX_BUILD/scripts/dtc/dtc" \
-  --output "$MODEL"
+  --output "$MODEL" --flashsim "$FLASHSIM_DIR"
 ARTI_SMOKE_DTB="$MODEL/guest.dtb" QEMU="$MODEL/qemu-system-aarch64" \
   ARTI_SMOKE_ARTIFACTS="$MODEL/guest-runs" ARTI_SMOKE_TIMEOUT=7200 \
   scripts/run_arti_small_smoke.sh uniform-counter-source
@@ -75,17 +77,18 @@ Relevant CPU checks are `bash scripts/test_scripts.sh` and strict compilation
 of `driver/tests/opengpu_compute_storage_validator_test.c`. The latter uses the
 actual validator for the full program, rejected resource/masking profiles,
 fault program, default producer and counter texture consumer. The guest itself
-is cross-compiled with `-static -O2 -Wall -Wextra -Werror`; a real Linux 7.2
-AArch64 module build also passes. Raw manifests/logs remain local under
-`.artifacts/` until guarded post-merge cleanup.
+is cross-compiled with `-static -O2 -Wall -Wextra -Werror`. A Linux 7.2
+AArch64 module build also passes. Remove temporary files from
+`.artifacts/` once validation and diagnosis finish.
 
 This closes the bounded Linux resource-view execution gap left by the earlier
 [uniform](COMPUTE_UNIFORM_SUBMISSION.md) and
-[counter-source](COMPUTE_COUNTER_SOURCE_SUBMISSION.md) C/module tests. It does
-not qualify shared-memory traversal; the separate explicit
-[shared-protection qualification](COMPUTE_SHARED_PROTECTION.md) adds that
-bounded initialized traversal while retaining all forty original result planes.
-Indirect dispatch, image/storage atomic operations, broad alias/reservation ordering,
+[counter-source](COMPUTE_COUNTER_SOURCE_SUBMISSION.md) C/module tests.
+The [shared-protection qualification](COMPUTE_SHARED_PROTECTION.md) adds
+bounded shared-memory traversal while retaining all forty original result
+planes. The [indirect guest](COMPUTE_INDIRECT_SUBMISSION.md) also passed
+on this FlashSim build with a separate GCI1 device tree.
+Broader alias and reservation ordering,
 shader compiler/GLSL/API integration, four-CU product coexistence, physical
 timing and precise per-warp trap reporting remain open. Earlier
 [native host](NATIVE_HOST_RESOURCE_PUBLICATION.md) and
