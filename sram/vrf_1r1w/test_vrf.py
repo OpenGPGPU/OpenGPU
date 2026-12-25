@@ -112,12 +112,12 @@ class Netlist(unittest.TestCase):
         old = list(phases(reference=True))
         self.assertEqual(len(generated), len(old))
         for i in range(2, 54):
-            strength = {13: 5, 28: 5, 34: 4, 44: 4, 53: 4}.get(i, 3)
+            strength = {13: 4, 28: 4, 34: 4, 46: 4, 53: 4}.get(i, 3)
             gate = f'Xt{i} t{i-1} t{i} vctrl vss'
             self.assertEqual(generated[i-1], f'{gate} delay_inv f={strength}')
             self.assertEqual(old[i-1], f'{gate} inv f=3')
         self.assertEqual(generated[-3], old[-3])
-        self.assertEqual(generated[-2].split()[1:3], ['t28', 't44'])
+        self.assertEqual(generated[-2].split()[1:3], ['t28', 't46'])
         self.assertEqual(generated[-1].split()[1:3], ['t1', 't34'])
         self.assertEqual(old[-2].split()[1:3], ['t32', 't46'])
         self.assertEqual(old[-1].split()[1:3], ['t5', 't36'])
