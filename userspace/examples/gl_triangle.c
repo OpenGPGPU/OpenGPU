@@ -3,6 +3,7 @@
  * GPU. GeometryStage turns the clip coordinates into pixels. This program
  * only packs the vertex buffer, issues the GL calls, and reads the GEM back.
  * --offscreen runs a GLES 3.2 visibility query and bounded RGBA8 readback.
+ * --offscreen-texture also checks a clipped primitive with eight distinct texels.
  */
 #include <EGL/egl.h>
 #include "opengpu_gl_egl.h"
@@ -42,6 +43,12 @@ static const char *fs_src =
     "void main() {\n"
     "  gl_FragColor = v_color;\n"
     "}\n";
+
+static const char *texture_fs =
+    "precision mediump float;\n"
+    "varying vec4 v_color;\n"
+    "uniform sampler2D u_tex;\n"
+    "void main() { gl_FragColor = texture2D(u_tex, v_color.xy); }\n";
 
 /* Small top-left triangle. At 640x480 the vertices land on (0, 0),
  * (160, 0) and (0, 60), so the draw finishes inside the fence. */
@@ -172,12 +179,24 @@ static const float gradient[] = {
     -1.f,  0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 1.f,
 };
 
-static void check_offscreen(void)
+/* After clipping, the varying spans [0,1] in each axis of the FBO. */
+static const float textured[] = {
+    -1.f, -1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f,
+     3.f, -1.f, 0.f, 1.f, 2.f, 0.f, 0.f, 1.f,
+    -1.f,  3.f, 0.f, 1.f, 0.f, 2.f, 0.f, 1.f,
+};
+
+static const uint8_t texels[2][4][4] = {
+    {{255, 0, 0, 255}, {0, 255, 0, 192}, {0, 0, 255, 128}, {17, 51, 85, 64}},
+    {{4, 8, 16, 32}, {1, 127, 253, 254}, {223, 191, 159, 0}, {255, 255, 255, 255}},
+};
+
+static void check_offscreen(GLuint program, int sample_texture)
 {
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     const char *version = (const char *)glGetString(GL_VERSION);
     GLint major = 0, minor = 0;
-    GLuint texture, fbo, query, visible = 0;
+    GLuint texture, fbo, query, visible = 0, source = 0;
     uint8_t pixels[4][4][4];
 
     glGetIntegerv(GL_MAJOR_VERSION, &major);
@@ -200,6 +219,24 @@ static void check_offscreen(void)
         die("incomplete offscreen framebuffer");
     glViewport(0, 0, 4, 4);
     glDisable(GL_DITHER);
+    if (sample_texture) {
+        GLint location = glGetUniformLocation(program, "u_tex");
+        if (location < 0)
+            die("missing texture sampler");
+        glActiveTexture(GL_TEXTURE0);
+        glGenTextures(1, &source);
+        glBindTexture(GL_TEXTURE_2D, source);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glUniform1i(location, 0);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 1, 4, 2);
+        if (glGetError() != GL_NO_ERROR)
+            die("texture or scissor setup failed");
+    }
     glGenQueries(1, &query);
     glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
     if (glGetError() != GL_NO_ERROR)
@@ -218,6 +255,20 @@ static void check_offscreen(void)
         die("offscreen readback failed");
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
+            if (sample_texture) {
+                /* y = 1,2 samples at t = 3/8,5/8. Both outside rows stay untouched. */
+                const uint8_t guard[] = {0x5a, 0x5a, 0x5a, 0x5a};
+                const uint8_t *want = y == 0 || y == 3 ? guard : texels[y - 1][x];
+                const uint8_t *got = pixels[y][x];
+                if (memcmp(got, want, 4)) {
+                    fprintf(stderr, "gl_triangle: texture mismatch at (%d,%d), "
+                            "got %02x%02x%02x%02x expected %02x%02x%02x%02x\n",
+                            x, y, got[0], got[1], got[2], got[3],
+                            want[0], want[1], want[2], want[3]);
+                    exit(1);
+                }
+                continue;
+            }
             /* Barycentric weights in eighths at pixel centers. */
             int g = 2 * x + 1, b = 4 * y + 2, r = 8 - g - b;
             int weights[4] = {r, g, b, 8};
@@ -247,10 +298,13 @@ static void check_offscreen(void)
     puts("gl_triangle: glReadnPixels short and exact PASS");
     glDeleteQueries(1, &query);
     glDeleteFramebuffers(1, &fbo);
+    if (sample_texture)
+        glDeleteTextures(1, &source);
     glDeleteTextures(1, &texture);
     if (glGetError() != GL_NO_ERROR)
         die("offscreen cleanup failed");
-    puts("gl_triangle: interpolated triangle and guards PASS");
+    puts(sample_texture ? "gl_triangle: clipped texture, 8 texels and 8 guards PASS" :
+                          "gl_triangle: interpolated triangle and guards PASS");
 }
 
 int main(int argc, char **argv)
@@ -271,7 +325,8 @@ int main(int argc, char **argv)
     uint32_t crtc_id = 0, fb = 0;
     uint32_t handles[4] = { 0 }, pitches[4] = { 0 }, offsets[4] = { 0 };
     uint32_t tri, clear;
-    int offscreen = argc == 2 && !strcmp(argv[1], "--offscreen");
+    int sample_texture = argc == 2 && !strcmp(argv[1], "--offscreen-texture");
+    int offscreen = sample_texture || (argc == 2 && !strcmp(argv[1], "--offscreen"));
     const EGLint config_attribs[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RED_SIZE, 8,
@@ -293,7 +348,7 @@ int main(int argc, char **argv)
     char log[512];
 
     if (argc != 1 && !offscreen)
-        die("usage: gl_triangle [--offscreen]");
+        die("usage: gl_triangle [--offscreen|--offscreen-texture]");
     if (offscreen && (getenv("MESA_GLES_VERSION_OVERRIDE") || getenv("MESA_GL_VERSION_OVERRIDE") ||
                       getenv("MESA_EXTENSION_OVERRIDE")))
         die("offscreen test requires default Mesa capabilities");
@@ -344,7 +399,7 @@ int main(int argc, char **argv)
 
     step("context current");
     vs = compile_shader(GL_VERTEX_SHADER, vs_src);
-    fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+    fs = compile_shader(GL_FRAGMENT_SHADER, sample_texture ? texture_fs : fs_src);
     program = glCreateProgram();
     glAttachShader(program, vs);
     glAttachShader(program, fs);
@@ -361,8 +416,11 @@ int main(int argc, char **argv)
     step("program linked");
     glGenBuffers(1, &vbo);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, offscreen ? sizeof(gradient) : sizeof(verts),
-                 offscreen ? gradient : verts, GL_STATIC_DRAW);
+    if (sample_texture)
+        glBufferData(GL_ARRAY_BUFFER, sizeof(textured), textured, GL_STATIC_DRAW);
+    else
+        glBufferData(GL_ARRAY_BUFFER, offscreen ? sizeof(gradient) : sizeof(verts),
+                     offscreen ? gradient : verts, GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float),
@@ -373,7 +431,7 @@ int main(int argc, char **argv)
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
     if (offscreen) {
-        check_offscreen();
+        check_offscreen(program, sample_texture);
         eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroyContext(dpy, ctx);
         eglDestroySurface(dpy, surface);

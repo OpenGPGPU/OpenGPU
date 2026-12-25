@@ -147,8 +147,8 @@ separate from routine PR checks and the six-scene frame-rate qualification.
 
 ### ARTI guest cases on the joint host
 
-All three offscreen cases passed in one Debian 12.15 ARM64 guest
-running Linux 7.2.0. The two-CU GSS7/GJP6 resource host used the RTL
+The triangle, blit and indirect cases passed in one Debian 12.15 ARM64
+guest running Linux 7.2.0. The two-CU GSS7/GJP6 resource host used the RTL
 from `343873b17`, ARTI `5db4e2419` and a local FlashSim build at
 `a1db0e3`. Both device trees matched all 121 discovery registers.
 The guest registered the 640×480 DRM device and verified the driver,
@@ -157,9 +157,9 @@ clients and libraries. Each client reported `opengpu` and OpenGL ES
 completion trace, AXI reads and writes and a correct readback. QEMU
 exited cleanly after guest power-down.
 
-The results predate the L2 waiter and texture address changes. Recheck
-those revisions separately. Scanout, desktop sessions and the remaining
-GLES API surface still need their own coverage.
+These results predate the L2 waiter and texture address changes and
+exclude the textured triangle. Scanout, desktop sessions and the
+remaining GLES API surface still need their own coverage.
 
 ### ARTI guest GLES 3.0 scissored linear blit
 
@@ -184,6 +184,19 @@ pixels. Alpha and the twelve untouched pixels must match exactly. For
 writing anything. A 64-byte bound must reproduce the full image from
 `glReadPixels` and preserve 16 guard bytes on each side. Gallium reports
 the native draw only after its fence signals success.
+
+### ARTI guest GLES 3.2 clipped textured triangle
+
+The same client with `--offscreen-texture` draws the clip-space triangle
+(−1,−1), (3,−1), (−1,3) with W = 1 into a 4×4 RGBA8 framebuffer.
+The texture coordinates span the unit square after clipping. A scissor
+restricts writes to rows 1 and 2. With nearest filtering, their pixel
+centers at T = 3/8 and 5/8 select the two rows of a 4×2 texture. The client
+compares all four channels of each of the eight distinct texels, including
+the RGB of the transparent texel. The eight pixels outside the scissor
+must retain `0x5a` in every channel. The query and bounded readback checks
+also apply. The runner requires a separate result for each draw even
+though they share an executable and the same native completion message.
 
 ### ARTI guest GLES 3.1 indirect dispatch
 
@@ -214,9 +227,10 @@ sign fill and truncation of 64-bit slices from wider values. The QEMU build need
 working Ninja device compile and link commands. Use a private Mesa checkout,
 GNU patch and the AArch64 cross dependencies for the guest build.
 
-The commands use the current RTL. To reproduce the measured revision
-in a disposable worktree with these scripts, first restore the RTL with
-`git restore --source=343873b17 -- src/main` in that clean worktree.
+The commands exercise all four cases on the current RTL. To reproduce
+the three earlier cases in a disposable worktree with these scripts,
+first restore the RTL with `git restore --source=343873b17 -- src/main`
+in that clean worktree and omit `--case texture`.
 
 ```sh
 export ARTI_DIR ARTI_WORK LINUX_BUILD GPU_SIM=flashsim ARTI_RTL_BACKEND=flashsim
@@ -244,7 +258,7 @@ python3 -B scripts/build_arti_joint_host.py --host "$HOST" --arti "$ARTI_DIR" \
   --dtc "$LINUX_BUILD/scripts/dtc/dtc" --output "$MODEL"
 bash scripts/build_arti_guest_driver.sh "$DRIVER_OUTPUT"
 bash scripts/build_mesa_opengpu.sh
-python3 -B scripts/run_arti_joint_gles.py --case triangle --case blit --case indirect \
+python3 -B scripts/run_arti_joint_gles.py --case triangle --case blit --case indirect --case texture \
   --arti "$ARTI_DIR" \
   --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
   --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
