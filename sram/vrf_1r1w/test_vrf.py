@@ -7,7 +7,8 @@ from probe import (address_deck, address_measures, check, check_wordlines, clock
                    input_sweep, inventory, macro_idle_deck, macro_idle_power, macro_levels,
                    measures, OPS, read_measurements, standby,
                    standby_deck, TRANSITIONS, VoltageError)
-from vrf_array import array, phases, ports
+from uniform import compare_pair, transient
+from vrf_array import array, array_view, phases, ports
 
 
 class Netlist(unittest.TestCase):
@@ -108,6 +109,83 @@ class Netlist(unittest.TestCase):
         self.assertIn('Xcap sample req cap vctrl vss and2 f=32 front=8', netlist)
         self.assertIn('Xcapb cap capb vctrl vss inv f=18', netlist)
         self.assertEqual(netlist[netlist.index(generated[0]):][:len(generated)], generated)
+
+
+class UniformColumns(unittest.TestCase):
+    def test_only_private_instances_and_their_devices_are_replicated(self):
+        view = list(array_view(1, copies=64))
+        plain = list(array(slice_view=True))
+        for original, line in zip(plain[0].splitlines(), view[0].splitlines(), strict=True):
+            if line.startswith('N'):
+                self.assertEqual(line, original + ' m={copies}')
+            elif line.startswith('X'):
+                self.assertEqual(line, original + ' copies={copies}')
+            elif line.startswith('.subckt '):
+                self.assertEqual(line.count('params:'), 1)
+                self.assertTrue(line.endswith(' copies=1'))
+            else:
+                self.assertEqual(line, original)
+        private = {'Xdata0', 'Xdinb0', 'Xout0'}
+        for bank in range(4):
+            private.add(f'Xcol{bank}_0')
+            private.update(f'Xbit{bank}_0_{row}' for row in range(64))
+        for original, line in zip(plain[1:], view[1:], strict=True):
+            name = line.split()[0]
+            if name in private:
+                self.assertEqual(line, original + ' copies=64')
+                private.remove(name)
+            else:
+                self.assertEqual(line, original)
+        self.assertFalse(private)
+        for width, copies in [(2, 64), (0, 1), (1, 0)]:
+            with self.assertRaises(ValueError):
+                list(array_view(width, copies=copies))
+
+    def test_shared_loads_and_first_write(self):
+        for pair, expanded, width, copies in [(False, False, 1, 64), (True, False, 1, 2), (True, True, 2, 1)]:
+            lines = list(transient('* test', 'TT', pair=pair, expanded=expanded))
+            pins, = [line.split()[1:-1] for line in lines if line.startswith('Xdut ')]
+            self.assertEqual(pins.count('din0'), width)
+            self.assertEqual(sum(line.startswith('Xbit') for line in lines), width * 256)
+            self.assertEqual([line for line in lines if line.startswith('C')],
+                             [f'Cout{bit} dout{bit} 0 {2 * copies}f' for bit in range(width)])
+            self.assertNotIn('cshunt', ' '.join(lines))
+            tags = [term.split('=')[0] for line in lines if line.startswith(('.ic ', '.nodeset '))
+                    for term in line.split()[1:]]
+            self.assertEqual(len(tags), len(set(tags)))
+            self.assertIn('.nodeset v(xdut.xwen.m)=0.7', lines)
+            self.assertIn('.nodeset v(xdut.xren.m)=0', lines)
+            self.assertIn('.nodeset v(xdut.xt1.active)=0.7', lines)
+            self.assertIn('.tran 2p 3180p' if pair else '.tran 2p 14180p', lines)
+            self.assertEqual(sum(line.startswith('.measure ') for line in lines), 589 if pair else 863)
+
+    def test_two_column_comparison_keeps_timing_violations_visible(self):
+        values = {name: 0.7 * state if state is not None else 1e-9
+                  for name, _, state in measures(.7, operations=OPS[:3])}
+        values.update(m0_wup=0.387e-9, m0_wdn=0.87e-9, m0_core=-2e-15)
+
+        def report(samples):
+            return '\n'.join(f'{name} = {value}' for name, value in samples.items())
+
+        log = report(values)
+        self.assertIn('m0_w outside the macro window at 187.00 to 670.00 ps', compare_pair(log, log, 'TT'))
+        for key in ('m0_core', 'm1_valid', 'm2_rbl'):
+            with self.assertRaisesRegex(ValueError, 'Different ' + key):
+                compare_pair(log, report(values | {key: values[key] + 1e-16}), 'TT')
+        for wrong in ('', log + '\nWarning: bad model', log + '\nm0_core = 1', log + '\nm3_out = 0'):
+            with self.assertRaises(ValueError):
+                compare_pair(wrong, log, 'TT')
+
+    def test_uniform_standby_cannot_substitute_for_explicit_measurements(self):
+        lines = list(macro_idle_deck('* test', 'TT', 1, uniform=True))
+        self.assertEqual(sum(line.startswith('Binit') for line in lines), 512)
+        self.assertTrue(all(line.endswith('*0.064') for line in lines if line.startswith('Binit')))
+        values = {name: state * .7 for name, state in macro_levels(1, width=1)}
+        values.update({'v(seed)': 0, 'i(vcore)': -1e-6, 'i(vctrl)': -2e-6})
+        log = '\n'.join(f'{name} = {value}' for name, value in values.items())
+        self.assertIn('uniform columns', macro_idle_power(log, 'TT', 1, uniform=True))
+        with self.assertRaisesRegex(ValueError, 'missing idle level'):
+            macro_idle_power(log, 'TT', 1)
 
 
 class InputTiming(unittest.TestCase):
@@ -523,6 +601,12 @@ class Measurements(unittest.TestCase):
 
         log = output(values)
         summary = check(log, 'TT')
+        self.assertNotIn('combined rails', summary)
+        varied = output(values | {'m0_ctrl': -5e-15, 'm1_core': -2e-15, 'm2_ctrl': -3e-15})
+        self.assertIn('concurrent peak 2.800, mean 1.750, second idle 1.400',
+                      check(varied, 'TT', uniform=True))
+        with self.assertRaisesRegex(ValueError, 'Invalid combined rail energy'):
+            check(output(values | {'m0_core': 1e-15}), 'TT', uniform=True)
         self.assertIn('Earliest wordline 300.0 ps, wordline falls 720.0..720.0 ps', summary)
         self.assertIn('Discharged RBL max 0.0 mV, high sense min 700.0 mV, '
                       'capture min 700.0 mV, precharged RBL min 700.0 mV', summary)

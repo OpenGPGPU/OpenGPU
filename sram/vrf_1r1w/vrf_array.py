@@ -101,8 +101,30 @@ def data_register(bit):
 
 
 def array(*, slice_view=False):
-    width = 1 if slice_view else BITS
-    yield cells()
+    yield from array_view(1 if slice_view else BITS)
+
+
+def replicated_cells():
+    # ngspice's OSDI device accepts m. Propagate the number of identical
+    # columns through every nested gate, leaving shared logic at one copy.
+    for line in cells().splitlines():
+        if line.startswith('.subckt '):
+            line += ('' if 'params:' in line else ' params:') + ' copies=1'
+        elif line.startswith('X'):
+            line += ' copies={copies}'
+        elif line.startswith('N'):
+            line += ' m={copies}'
+        elif line and not line.startswith(('*', '.ends ')):
+            raise ValueError(f'Unsupported replicated cell element {line}')
+        yield line
+
+
+def array_view(width, *, copies=1):
+    """Represent identical bit slices by parallel devices on private nets."""
+    if width < 1 or copies < 1 or width * copies > BITS:
+        raise ValueError('Invalid column count')
+    replica = f' copies={copies}' if copies > 1 else ''
+    yield '\n'.join(replicated_cells()) if replica else cells()
     yield '.subckt vrf256x64 ' + ' '.join(ports(width))
     yield from phases()
     yield CLOCK_DRIVER
@@ -111,14 +133,16 @@ def array(*, slice_view=False):
     for port in 'rw':
         yield from predecode(port)
     for bit in range(width):
-        yield from data_register(bit)
+        for line in data_register(bit):
+            yield line + replica
         sense = ' '.join(f'sense{bank}_{bit}' for bank in range(BANKS))
-        yield f'Xout{bit} {sense} cap capb dout{bit} vcore vss collect'
+        yield f'Xout{bit} {sense} cap capb dout{bit} vcore vss collect{replica}'
     for bank in range(BANKS):
         yield from bank_lines(bank, 'r', 12)
         yield from bank_lines(bank, 'w', 20)
         for bit in range(width):
-            yield from column(bank, bit)
+            for line in column(bank, bit):
+                yield line + replica
     yield '.ends vrf256x64'
 
 
