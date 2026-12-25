@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """CPU checks for the private ARTI resource host adapter."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from build_arti_joint_host import (
-    BASE, check_replies, device_command, device_config, poll_interval, register_map,
+    BASE, check_replies, checked_model, device_command, device_config, flashsim_objects, poll_interval, register_map,
 )
-from run_arti_joint_gles import CASES, check_result, check_traffic, client_command
+from build_native_flashsim import digest
+from prepare_arti_joint_flashsim import model_identity, rtl_hashes
+from run_arti_joint_gles import CASES, boot, check_result, check_traffic, client_command
 
 
 class JointHostTests(unittest.TestCase):
@@ -30,18 +35,65 @@ class JointHostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     device_config(rtl)
 
-    def test_check_each_profile_before_combining(self):
-        rows = [dict(address=i * 4, value=i) for i in range(117)]
-        rows += [dict(address=0x600 + i * 4, value=i) for i in range(4)]
-        joint = dict(registers=rows[:5], words=rows[5:])
-        sample = dict(registers=rows[:5], words=rows[5:-4])
-        self.assertEqual(register_map(joint, sample), {r['address']: r['value'] for r in rows})
-        for bad in ([], [rows[0]], [dict(address=20, value=6)], [rows[-1]]):
-            with self.assertRaises(ValueError):
-                register_map(joint, dict(sample, words=bad + sample['words'][1:]))
-        for invalid in (-4, 1, 4096, False):
-            with self.assertRaises(ValueError):
-                register_map(dict(joint, registers=[dict(address=invalid, value=0), *rows[1:5]]), sample)
+    def test_resource_discovery_is_independent_of_simulator_outputs(self):
+        profile = register_map()
+        self.assertEqual(len(profile), 121)
+        self.assertEqual(profile[0x158], 0x02040810)
+        self.assertEqual(profile[0x368], 0x0fbfe7ff)
+        self.assertEqual(profile[0x600], 0x474a5006)
+        self.assertTrue(all(0 <= addr < 4096 and addr % 4 == 0 for addr in profile))
+
+    def test_guest_rejects_backend_override_before_staging(self):
+        with patch.dict(os.environ, GPU_SIM='verilator'), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, 'requires FlashSim'):
+                boot(SimpleNamespace(model=root), root)
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_assertion_import_and_generated_sources_must_match(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('prepare_arti_joint_flashsim.SHARDS', 1):
+            host = Path(tmp)
+            rtl, dut = host / 'rtl', host / 'flashsim-dut'
+            rtl.mkdir()
+            dut.mkdir()
+            top = rtl / 'GpuHostSystemAxi.sv'
+            top.write_text('module GpuHostSystemAxi; endmodule')
+            (rtl / 'filelist.f').write_text(top.name + '\n')
+            (dut / 'hw.mlir.top').write_text(top.stem)
+            (dut / 'hw.mlir.assertions').write_text('1')
+            (dut / 'hw.mlir.assertion-sources.json').write_text(json.dumps(rtl_hashes(rtl)))
+            (dut / 'dut.h').write_text('static constexpr int assertion_count = 1;')
+            (dut / 'dut_0.cpp').write_text('model')
+            (dut / 'generation.json').write_text(json.dumps(model_identity(host)))
+            self.assertEqual(checked_model(host, None)[0], dut)
+            for path, bad in [(top, 'stale'), (dut / 'hw.mlir.assertions', '0'),
+                              (dut / 'hw.mlir.top', 'WrongTop'), (dut / 'dut_0.cpp', 'stale'),
+                              (dut / 'dut.h', 'static constexpr int assertion_count = 0;')]:
+                original = path.read_text()
+                path.write_text(bad)
+                with self.subTest(path=path.name), self.assertRaises((ValueError, RuntimeError)):
+                    checked_model(host, None)
+                path.write_text(original)
+
+    def test_link_only_matching_model_objects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            header, obj = root / 'dut.h', root / 'dut_0.o'
+            header.write_text('header')
+            obj.write_bytes(b'object')
+            (root / 'native-driver.o').write_bytes(b'standalone')
+            receipt = root / 'native-flashsim-build.json'
+            files = {'dut.h': digest(header), 'dut_0.cpp': 'source'}
+            record = dict(dut_header_sha256=files['dut.h'], dut_sources={'dut_0.cpp': 'source'},
+                          objects={'dut_0.o': digest(obj)})
+            receipt.write_text(json.dumps(record))
+            self.assertEqual(flashsim_objects(root, root, files)[0], [obj])
+            for override in [dict(dut_header_sha256='old'), dict(dut_sources={'dut_0.cpp': 'old'}),
+                             dict(objects={}), dict(objects={'dut_0.o': 'old'}),
+                             dict(objects={**record['objects'], 'native-driver.o': 'other'})]:
+                receipt.write_text(json.dumps(dict(record, **override)))
+                with self.assertRaises(ValueError):
+                    flashsim_objects(root, root, files)
 
     def test_qmp_matches_physical_addresses_and_values(self):
         def check(*reads):
