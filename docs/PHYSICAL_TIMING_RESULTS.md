@@ -401,6 +401,12 @@ direct instances and the children to treat as external during mapping.
 The tool rechecks every slice, the checkpoint and the original files
 before writing any manifests.
 
+When Yosys removes a simulation-only instance, supply the original
+directory with `check_yosys_partition.py --rtl "$DUT/rtl"`. The checker
+requires the pinned source digest, an assertion guarded out of synthesis
+and an empty canonical module with matching input ports. It reports
+omissions separately. Without this input every child must be present.
+
 With the revised L2 RTL from `e4454e63f`, the 1,000 ps canonical checkpoint
 passed the source, clock, image, hierarchy and SRAM collateral checks.
 The 1,140 reachable definitions produced 1,136 hardware partitions and
@@ -440,6 +446,15 @@ export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
 "$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/dead" \
   --rtl timing/tests/partition_dead_output --expect-dead-logic
 "$py" -B scripts/test_split_yosys_integration.py --output "$SCRATCH/vrf" --vrf-rtl "$DUT/rtl"
+```
+
+For a mapped module, set `MODULE` to the module name and `MAPPED` to
+its Yosys Verilog file.
+
+```sh
+part="$SCRATCH/slices/$MODULE"
+python3 -B scripts/check_yosys_partition.py "$part/partition.rtlil" \
+  "$part/manifest.json" "$MAPPED" --rtl "$DUT/rtl" --output "$part/checked.json"
 ```
 
 ### Recheck a completed mapping at another period

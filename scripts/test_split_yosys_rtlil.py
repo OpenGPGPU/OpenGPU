@@ -178,6 +178,7 @@ class PartitionPreparationTest(unittest.TestCase):
             self.assertEqual(batch['synthesis_empty_monitors'], ['Monitor'])
             self.assertEqual(set(batch['partitions']), {'Top', 'Child'})
             self.assertEqual(batch['partitions']['Top']['direct_child_instances']['Monitor'], 1)
+            self.assertEqual(batch['partitions']['Top']['assertion_sources'], {'Monitor': split.file_sha256(source)})
             self.assertIn(monitor, (root / 'batch/Top/partition.rtlil').read_text())
             with self.assertRaisesRegex(ValueError, 'cannot be mapped'):
                 split.prepare(rtl, checkpoint, 'Top', 'Monitor', root / 'bad')
