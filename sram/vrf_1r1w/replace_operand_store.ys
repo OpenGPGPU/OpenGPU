@@ -1,0 +1,11 @@
+# Reuse all mapped logic above the four operand stores. The memory is a black box.
+read_verilog /manager.v
+delete =VectorOperandStore =L2SramArray_32
+read_verilog -sv -lib /src/vrf256x64_model.sv
+read_verilog -sv /src/VectorOperandStore1R1W.sv
+rename VectorOperandStore1R1W VectorOperandStore
+hierarchy -top VectorRegisterManager
+select -assert-count 8 VectorOperandStore/t:gpu_vrf256x64
+select -assert-count 4 VectorRegisterFile/t:VectorOperandStore
+select -assert-none */t:srambank_64x4x64_6t122
+write_verilog -noattr native.v

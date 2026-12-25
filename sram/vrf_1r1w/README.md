@@ -142,6 +142,50 @@ single-clock macro. Its default off-grid check is disabled.
 These checks leave foundry DRC, LVS and
 parasitic extraction open.
 
+### Register manager comparison
+
+`VectorOperandStore1R1W.sv` connects eight slices by the signal names of
+the generated LEF. On a copy of the two-CU host RTL at `0a0dbf2a2`,
+`check_manager.py` substitutes this module at all four operand ports of
+one CU. It preserves the emitted scoreboard, register file including
+the predicate shadow, and request and response pipeline. The production
+configuration continues to use paired 1RW banks.
+
+In FlashSim, both managers passed the same 805 cycles. A software model
+checked request readiness and issue validity outside reset, and the
+warp, four 512-bit operands and 16-bit predicate on all 522 valid issue
+cycles, including stalls. The trace writes and reads all 256 rows, issues
+back-to-back reads with concurrent cross-warp writes, overwrites stalled
+operands and v0, cancels a reservation, releases a dependent read and
+checks retention after a pipeline reset. The 32 native slices retain
+their same-row collision checks. The model assumes a one-cycle read
+and stable output on disabled reads.
+
+The area comparison keeps the same mapped gates above the operand
+stores. Yosys replaces only the two levels implementing the paired
+banks with a wire-only wrapper around eight black boxes per port.
+OpenROAD links each manager with its own LEF. The totals use the summed
+master dimensions of every linked instance.
+
+| Store | Macros | Standard cells | Macro area (µm²) | Logic area (µm²) | Total (µm²) |
+|---|---:|---:|---:|---:|---:|
+| Paired 1RW | 64 | 24,301 | 47,835.46 | 2,859.59 | 50,695.05 |
+| Experimental 1R1W | 32 | 12,181 | 45,979.49 | 1,510.47 | 47,489.96 |
+
+Removing the bank selection logic saves another 1,349.12 µm² per CU.
+The total falls by 6.32%, or 0.00641 mm² for two copies of this manager.
+The link checks the clock, signal connections and slice count for each
+operand. All 147 signals of every native slice have connections. The
+reference LEF has five additional `sdel[0:4]` inputs per macro. They have
+no Verilog or Liberty ports and are unconnected here. Their physical
+configuration needs separate verification. The reference LEF also
+names an unknown `coreSite`.
+
+This comparison intentionally omits both SRAM Liberty views and reports
+area only. It excludes placement, routing, power distribution, extracted
+delay, setup and hold, and the effect of remapping with different pin
+loads. It gives no frequency or energy advantage for the new macro.
+
 ### Signal and supply access
 
 `macro_lef.py` rechecks the GDS and clips the actual metal to the outer
@@ -605,6 +649,31 @@ for aligned in 0 1; do
     -w /work --entrypoint openroad opengpgpu/yosys-physical:ebf2d34fabe1 \
     -no_init -no_splash -threads 2 -exit route_macro.tcl
 done
+```
+
+Use the same `DUT`, `R` and `M` for the register manager comparison.
+Set `CHIPAGENT_DIR` to the ChipAgent checkout and run the
+[paired manager mapping](../../docs/PHYSICAL_TIMING_RESULTS.md#vector-register-manager-mapping)
+to produce `$R/mapped` and the GDS and LEF commands above to produce
+`$R/vrf.lef`. The container uses its temporary filesystem for the
+replacement netlist.
+
+```bash
+export FLASHSIM_DIR="$PWD/../FlashSim"
+export CIRCT_VERILOG="$FLASHSIM_DIR/third_party/circt-release/firtool-1.158.0/bin/circt-verilog"
+export FLASHSIM_MODULE_JOBS=2 FLASHSIM_CIRCT_SERIAL=1 FLASHSIM_PREFLATTEN_WIRES=1
+python3.13 -B "$M/check_manager.py" "$DUT/rtl"
+V="$R/mapped/flow/orfs-work/results/base/1_2_yosys.v"
+old="$PWD/depends/asap7_sram_0p0/generated/LEF/srambank_64x4x64_6t122.lef"
+docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+  -v "$M:/src:ro" -v "$V:/manager.v:ro" -v "$old:/paired.lef:ro" \
+  -v "$R/vrf.lef:/native.lef:ro" -w /tmp opengpgpu/yosys-physical:ebf2d34fabe1 \
+  bash -lc 'set -e
+    source /OpenROAD-flow-scripts/env.sh >/dev/null
+    yosys -T -s /src/replace_operand_store.ys
+    for v in 0 1; do
+      VRF_NATIVE=$v openroad -no_init -no_splash -threads 1 -exit /src/link_manager.tcl
+    done'
 ```
 
 The electrical tests used Linux x86-64 [ngspice 44.2 with OSDI](https://ngspice.sourceforge.io/osdi.html)
