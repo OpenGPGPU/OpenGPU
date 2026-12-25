@@ -1,17 +1,23 @@
-// Cycle contract for the experimental single-clock array. Simulation only.
-module vrf256x64_model (
-    input wire clk, re, we,
-    input wire [7:0] ra, wa,
-    input wire [63:0] din,
-    output reg [63:0] dout
+// Simulation only. Signal pins match the single-clock GDS and LEF.
+module gpu_vrf256x64 (
+    input wire CLK, RE, WE,
+    input wire [7:0] RA, WA,
+    input wire [63:0] DIN,
+    output reg [63:0] DOUT
 );
-  reg [63:0] data [0:255];
-  always @(posedge clk) begin
-    if (re && we && ra == wa)
+  reg [63:0] data [255:0];
+  always @(posedge CLK) begin
+    if (RE && WE && RA == WA)
       $fatal(1, "1R1W cannot read and write the same row");
-    if (re)
-      dout <= data[ra];
-    if (we)
-      data[wa] <= din;
+  end
+
+  always @(posedge CLK) begin
+    if (RE)
+      DOUT <= data[RA];
+  end
+
+  always @(posedge CLK) begin
+    if (WE)
+      data[WA] <= DIN;
   end
 endmodule

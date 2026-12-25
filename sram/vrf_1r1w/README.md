@@ -555,7 +555,7 @@ mkdir -p .artifacts
 R=$(mktemp -d "$PWD/.artifacts/vrf.XXXXXXXX")
 python3 -B "$M/test_vrf.py"
 iverilog -g2012 -DRANDOMIZE_REG_INIT -DRANDOMIZE_DELAY=0 -s vrf_1r1w_tb \
-  -o "$R/test.vvp" "$M"/{vrf256x64_model,vrf_1r1w_tb}.sv \
+  -o "$R/test.vvp" "$M"/{vrf256x64_model,VectorOperandStore1R1W,vrf_1r1w_tb}.sv \
   "$DUT/rtl"/{VectorOperandStore,L2SramArray_32,NativeFourEngineSramModels}.sv
 vvp "$R/test.vvp"
 ```
