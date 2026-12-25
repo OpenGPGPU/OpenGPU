@@ -19,11 +19,10 @@ from native_sample_owner_controller import regular
 from native_sample_owner_protocol import profile_bytes
 from owner_resource_contract import (SAMPLE_JOINT_GEOMETRY_PROFILE, SAMPLE_JOINT_DITHER_PROFILE,
                                      SAMPLE_JOINT_BUFFER_PROFILE, SAMPLE_JOINT_RESOURCE_PROFILE)
+from prepare_joint_geometry_rtl import ROOT, SRAM, bounded, emit_joint_rtl, git, sram_models
 from prepare_owner_executor import DEFAULT_DEPENDENCIES, driver_files
 from qualify_native_product_compiled import TOP, hierarchy_control, hierarchy_plan, simulation_inputs, tree_hashes, write_json
 
-ROOT = Path(__file__).resolve().parents[1]
-SRAM = 'depends/asap7_sram_0p0'
 DRIVER = (*driver_files('native'), 'scripts/native_verilator_initial_time.hpp')
 INCLUDES = tuple(name for name in DEFAULT_DEPENDENCIES if not name.startswith('scripts/flashsim_native/'))
 RTL_SOURCES = ('build.sbt', 'project', 'src/main', SRAM,
@@ -36,22 +35,12 @@ LOCK = '.gjp5-verilator-executor.lock'
 PREFIX = 'V' + TOP
 
 
-def git(*args, cwd=ROOT):
-    return subprocess.check_output(['git', *args], cwd=cwd)
-
-
 def check_source(revision):
     require(isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision), 'invalid GJP5 source revision')
     sources = (*RTL_SOURCES, *DRIVER, *INCLUDES)
     status = subprocess.run(['git', 'diff', '--quiet', revision, '--', *sources], cwd=ROOT)
     require(status.returncode == 0 and not git('ls-files', '--others', '--exclude-standard', '--', *sources),
             'GJP5 RTL or native driver sources differ from the recorded revision')
-
-
-def sram_models(repository, revision):
-    pin = git('ls-tree', revision, SRAM).split()[2].decode()
-    return b'\n\n'.join(git('show', f'{pin}:generated/verilog/srambank_64x4x{width}_6t122.v',
-                           cwd=repository).rstrip() for width in (32, 64)) + b'\n\n'
 
 
 def driver_makefile(target, sample_transport=False, ordered_dither=False, fragment_buffers=False, resource_bounds=False):
@@ -74,15 +63,6 @@ def driver_makefile(target, sample_transport=False, ordered_dither=False, fragme
     return path
 
 
-def bounded(command, memory_mib, timeout, log):
-    print(f'{log.stem} … {log}', flush=True)
-    with log.open('xb') as stream:
-        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/run_owner_bounded.py'),
-                                 '--memory-mib', str(memory_mib), '--timeout-seconds', str(timeout),
-                                 '--', *command], cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
-    require(result.returncode == 0, f'{log.stem} failed with status {result.returncode}. See {log}')
-
-
 def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *,
             advanced_blend=False, sample_transport=False, joint_sample_inputs=False, ordered_dither=False,
             fragment_buffers=False, resource_bounds=False, build_timeout_seconds=None):
@@ -102,9 +82,6 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
     sram_source = sram_models(sram, revision)
     driver = {str(ROOT / name): digest(regular(ROOT / name)) for name in DRIVER}
     include = {ROOT / name: digest(regular(ROOT / name)) for name in INCLUDES}
-    out.mkdir(parents=True)
-
-    firrtl, rtl = out / 'host.fir', out / 'rtl'
     host_profile = ('--joint-geometry-resource-bounds' if resource_bounds else
                     '--joint-geometry-fragment-buffers' if fragment_buffers else
                     '--joint-geometry-ordered-dither' if ordered_dither else
@@ -112,21 +89,7 @@ def prepare(out, firtool, sram, jobs, build_memory_mib, verilation_memory_mib, *
                     '--joint-geometry-samples' if sample_transport else
                     '--compact-joint-geometry-advanced-blend' if advanced_blend else
                     '--compact-joint-geometry-checked-textures')
-    heap = '-J-Xmx6g' if advanced_blend else '-J-Xmx4g'
-    bounded(['sbt', '-batch', heap, '-J-XX:ActiveProcessorCount=4', '-Dopengpu.productQualification=0',
-             'Test / runMain opengpu.system.PrepareProtectedJointOwnerHost '
-             + json.dumps(str(firrtl)) + ' ' + host_profile],
-            16384 if advanced_blend else 12288, 900, out / 'elaboration.log')
-    bounded([str(firtool), str(firrtl), '-format=fir', '--mlir-disable-threading', '--split-verilog', f'-o={rtl}',
-             '--lowering-options=disallowLocalVariables,disallowPackedArrays',
-             '--enable-layers=Verification,Verification.Assert'],
-            16384 if advanced_blend else 10240, 900, out / 'lowering.log')
-    firrtl.unlink()
-    macro_file = rtl / 'NativeFourEngineSramModels.sv'
-    with macro_file.open('xb') as stream:
-        stream.write(sram_source)
-    with (rtl / 'filelist.f').open('a') as sources:
-        sources.write(macro_file.name + '\n')
+    rtl = emit_joint_rtl(out, firtool, sram_source, host_profile, advanced_blend=advanced_blend)
     inputs, directories = simulation_inputs(rtl)
     rtl_hashes = tree_hashes(rtl)
     target = out / 'verilator'
