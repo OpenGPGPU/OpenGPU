@@ -34,7 +34,7 @@ connectivity in OpenROAD. Integrated timing, power and routability still
 need qualification. The host implementation and results here use the
 paired banks.
 
-The [loaded input fixture](../sram/vrf_1r1w/README.md#clock-slew-and-the-complementary-write-bus)
+On the previous design, the [loaded input fixture](../sram/vrf_1r1w/README.md#clock-slew-and-the-complementary-write-bus)
 exposed late write data at SS with 48 ps clock ramps. Moving one fin
 from the complement PMOS to the NMOS reduced the worst low from
 152.2 to 94.0 mV against a 126 mV limit. The footprint stayed fixed.
@@ -42,46 +42,37 @@ With 32 ps setup and 16 ps hold both end columns passed at TT, SS and
 FF for 6, 12, 24 and 48 ps ramps. At SS with 60 ps ramps, 16 ps hold
 failed and 32 ps passed. The fixture uses ideal, correlated inputs.
 
-The [full-depth column model](../sram/vrf_1r1w/README.md#full-depth-read-and-write-tests)
-exposed early wordline transitions at FF with 6 ps clock ramps.
-At a 0.25 ps maximum step, two read pulses at column 63 started before
-190 ps and four write pulses at column 0 ended before 650 ps. Resizing
-the read driver to 25 PMOS and 20 NMOS fins and the write driver to
-32 of each moved the earliest assertion from 189.74 to 191.81 ps and
-the earliest release from 649.20 to 650.17 ps. All 48 sampled edges
-passed. These shortened runs check only the wordline transitions.
+The [retuned 1R1W wordlines](../sram/vrf_1r1w/README.md#wordline-timing-and-read-margin)
+open from tap 46. Each of four write pulse gates uses a 24-fin LVT
+output stage. With uniform columns, 5.793 pF of lumped metal and
+a 6 ps clock ramp at FF, the three previously failing pulses pass
+at a 0.25 ps maximum step. The first read opens at 190.62 ps
+against a 190 ps lower limit. At 0.125 ps the first write closes
+at 650.21 ps against a 650 ps lower limit. That run covers a single
+write. These margins do not establish a clock rating.
 
-At SS with 48 ps ramps and a 2 ps step the latest release reached
-814.52 ps against an 815 ps limit. Minimum capture voltage stayed
-at 521.1 mV against 504 mV. The margins are too small to establish
-a clock rating. At TT with 12 ps ramps the latest output remained
-at 608.4 ps. Peak control energy for simultaneous access dropped from
-454.411 to 453.022 fJ and the second idle cycle stayed at 66.248 fJ.
-The model represents one column with estimated loads for the others.
-It excludes the energy to drive CLK. These experiments cannot establish
-workload power savings over the paired 1RW banks.
+The SS column model uses distributed RC trunks for one bit and
+estimated loads for the other 63. With 48 ps ramps, the retuned
+wordlines exposed a weak read of row 255 in column 0. Increasing
+the precharge and sense PMOS from six and nine fins to eight and
+twelve raises the +550 ps sample from 458.4 to 512.1 mV against
+a 504 mV minimum. The worst discharged bitline reaches 123.9 mV
+against a 126 mV maximum. Both end columns passed 863 checks each
+at a 2 ps maximum step. The last write to release in column 63
+closes at 814.01 ps against an 815 ps limit.
 
-The [full transistor schematic](../sram/vrf_1r1w/README.md#full-width-standby-power)
-at TT, 0.7 V and 25 °C draws 1.041–1.065 µW with CLK low and uniform
-stored data, or 66.6–68.2 µW across 64 macros.
-Single-macro power reaches 6.187–6.409 µW at SS
-(0.63 V, 100 °C) and 1.593–1.618 µW at FF (0.77 V, 0 °C).
+At TT, 0.7 V and 25 °C, [uniform data](../sram/vrf_1r1w/README.md#switching-with-lumped-metal-capacitance)
+and lumped metal give 0.645 pJ per cycle on average over 14 cycles
+and 1.147 pJ in the busiest concurrent access. The 0.69% increase
+in mean energy compares two 1R1W designs. This model omits wire
+resistance, coupling and external pin drivers.
 
-With [identical switching columns](../sram/vrf_1r1w/README.md#switching-with-uniform-data)
-and ideal wires, the TT model draws 0.702 pJ in the busiest concurrent
-read/write cycle and averages 0.388 pJ over the 14-cycle sequence.
-The SS run also passes. At FF all 19 pulses start and end early in this
-model. The experiment excludes interconnect and external pin drivers.
-
-The [lumped metal model](../sram/vrf_1r1w/README.md#switching-with-lumped-metal-capacitance)
-adds 5.793 pF derived from the GDS. At a 12 ps clock ramp and 2 ps step,
-the 14-cycle sequence passes at TT, SS and FF. At TT the mean energy is
-0.640 pJ per cycle and the concurrent peak is 1.135 pJ. At FF a 0.5 ps
-step exposes an early read assertion with a 12 ps clock ramp. With a
-6 ps ramp all three active pulses in the first two cycles have early
-edges. They also fail at a 0.25 ps step. Read assertion is 4.05 ps
-early and write release up to 1.00 ps early. Timing remains open.
-These estimates exclude wire resistance, coupling and external pin drivers.
+With CLK low, [uniform standby estimates](../sram/vrf_1r1w/README.md#standby-with-identical-columns)
+per macro are 1.059–1.084 µW at TT, 6.498–6.719 µW at SS
+(0.63 V, 100 °C) and 1.600–1.625 µW at FF (0.77 V, 0 °C).
+The TT increase over the previous 1R1W design is 1.17 µW across
+64 macros. Comparing the 1R1W design with the incumbent pair still
+requires matched power models and workloads.
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports

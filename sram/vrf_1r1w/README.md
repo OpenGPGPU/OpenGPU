@@ -27,12 +27,12 @@ from 256 KiB. The 16-bit predicate shadow stays outside the array.
   arms the chain when either port requests access. During idle the chain
   stays quiet while the input flops continue to clock and retire enables.
 - The physical macro uses 52 LVT delay inverters after the RVT clock
-  gate. Stages 13 and 28 have five fins per transistor, stages 34, 44
-  and 53 have four, and the others have three.
-  Taps 13 and 53 set the bitline window. Taps
-  44 and 28 start and end the wordline pulse. Capture opens from the
-  gated falling edge and closes from tap 34. The bitcells retain their
-  SRAM threshold and the remaining peripheral logic uses RVT.
+  gate. Stage 13 uses five fins per transistor. Stages 28, 29, 34, 46
+  and 53 use four each. The others use three. Taps 13 and 53 set the
+  bitline window. Taps 46 and 28 start and end the wordline pulse.
+  Capture opens from the gated falling edge and closes from tap 34.
+  The four write pulse output inverters also use LVT. The bitcells
+  retain their SRAM threshold. The remaining peripherals use RVT.
 
 ### Layout and area budget
 
@@ -40,10 +40,10 @@ The generator reads the pinned OpenROAD 6T122 write cell, extends it for
 the two three-fin read transistors and reflects the result in both axes.
 It adds well and substrate contacts, supply straps and end strips.
 The default block exposes the 192 bitlines on M2. With `--columns`,
-each read bitline terminates in a six-fin precharge PMOS and a sense
-inverter on the left. Three three-fin PMOS fingers in the inverter drive
-the shared sense track. One two-fin NMOS pulls it low on precharge.
-Sharing the remaining two PMOS fingers for precharge keeps the column
+each read bitline terminates in an eight-fin precharge PMOS and a sense
+inverter on the left. Three four-fin PMOS fingers drive the shared sense
+track. One two-fin NMOS pulls it low on precharge. Two more four-fin
+PMOS fingers precharge the read bitline within the same column
 width unchanged. The right edge drives each differential pair with
 `WBL = NAND(DINB, WE)` and `WBLB = NAND(DIN, WE)`. These circuits fit the
 432 nm bit pitch. They expose 64 sense outputs and 128 data inputs on M2,
@@ -102,10 +102,10 @@ when the other stripes provide redundant paths.
 The checker follows these nets and the shared bank interfaces through
 the control rows. It expands the control schematic independently, matches
 the terminals and total fins of parallel devices, and checks the well
-contacts. It checks that the LVT mask covers exactly the delay inverters,
-including their outer fins. The 1,120 logical control transistors use
-2,462 physical channels with 8,002 fins. The full layout has 149,662
-physical channels.
+contacts. The LVT mask must cover exactly the 52 delay inverters and
+four write pulse output inverters, including their outer fins. The
+1,120 logical control transistors use 2,462 physical channels with
+7,938 fins. The full layout has 149,662 physical channels.
 
 Redistributions of derived layouts must retain the applicable
 [upstream notices](../../depends/asap7_sram_0p0/LICENSE).
@@ -169,8 +169,8 @@ all eight row decoders and all 512 wordline drivers. The other 63 columns
 are represented by lumped loads on shared controls. Extra loads include
 4 fF per bitline before wire modeling, 14/26 fF per read/write wordline,
 26/72 fF on the read/write selects and 2 fF at the output. The omitted
-columns retain their original read-select budget even with smaller
-precharge gates. The simulated column uses the new transistor sizes.
+columns retain their estimated read-select load. Only the selected column
+uses the actual precharge and sense devices in this model.
 The default test uses a 1 ns clock, 50% duty cycle, 12 ps input edges, data stable
 168 ps before the rising edge, a 2 ps transient step and 20 aF numerical
 shunts. Storage starts from a specified pattern.
@@ -186,6 +186,9 @@ must lead wordline assertion by at least 50 ps and remain asserted at
 least 25 ps after wordline release and read latch closure.
 
 ### Input timing
+
+The following input and clock tests used the [tap 44 circuit](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#input-timing).
+They establish the input fixture's limits for that revision.
 
 An isolated input test exercises all 12 changes of one two-bit row
 predecoder. Both inputs settle 168 ps before the start of the rising
@@ -320,231 +323,128 @@ and 18.582 fF on the wordline pulse control. The existing estimates
 for omitted clock and latch loads remain in the circuit. Ideal external
 sources still exclude their drive energy from the supply measurements.
 
-The [previous design and its unloaded and bank-only results](https://github.com/OpenGPGPU/OpenGPU/blob/314b5babd2fe732dfbbd771698bdf3f8fa0b4f25/sram/vrf_1r1w/README.md#interconnect-sensitivity)
+The [earlier design and its unloaded and bank-only results](https://github.com/OpenGPGPU/OpenGPU/blob/314b5babd2fe732dfbbd771698bdf3f8fa0b4f25/sram/vrf_1r1w/README.md#interconnect-sensitivity)
 use an RVT delay line and a two-fin sense inverter. With the M3–M5
 buses, SS column 0 missed the +550 ps discharge limit (409.6 mV versus
 126 mV), the +600 ps capture minimum (343 mV versus 504 mV) and the
-+975 ps precharge check. The new layout advances wordline activation
-and capture and moves two PMOS fingers from precharge to sense.
++975 ps precharge check. The tap 44 layout advanced wordline activation
+and capture and moved two PMOS fingers from precharge to sense.
 
-### Full-depth read and write tests
+### Wordline timing and read margin
 
-The [earlier bank drivers](https://github.com/OpenGPGPU/OpenGPU/blob/3cff3978817f10e7e51c21b1568575324724775a/sram/vrf_1r1w/README.md#full-depth-read-and-write-tests)
-used 30 PMOS and 20 NMOS fins per read bank and 48 of each per write
-bank. With 12 ps clock edges at FF and a 0.25 ps maximum step, the
-earliest rise and fall were 190.93 and 650.53 ps. Shortening the clock
-edges to 6 ps exposed two early read assertions at column 63 and four
-early write releases at column 0. The earliest crossings were 189.74
-and 649.20 ps. The windows remain 190 ≤ rise < 530 ps and
-650 ≤ fall < 815 ps.
+The [previous circuit](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#switching-with-lumped-metal-capacitance)
+opened the wordlines from tap 44. With a 6 ps CLK ramp and a 0.25 ps
+step at FF, the first read opened 4.05 ps early and the first write
+closed 1.00 ps early. Tap 46 now opens the wordlines. Stage 29 adds
+one fin to each device loading release tap 28. Each write pulse gate
+retains its RVT NAND and uses eight three-fin LVT fingers per output
+transistor in place of eight four-fin RVT fingers. The read pulse
+drivers retain 25 PMOS and 20 NMOS fins each.
 
-Each read bank now uses five parallel fingers with five PMOS and four
-NMOS fins per finger. Each write bank uses eight four-fin fingers for
-both devices. The new gates retain the M2 output positions and the
-original twelve-finger footprint. The macro LEF is unchanged.
+The limits remain 190 ≤ rise < 530 ps and 650 ≤ fall < 815 ps,
+relative to 6 ps before the rising CLK midpoint. The short runs
+measure the first write to row 0 and, where shown, the next read
+of row 0 and concurrent write to row 63. Each pair gives the rise
+and fall in ps. These runs check only the wordlines.
 
-Times use the same reference as the input tests, 6 ps before the rising
-CLK midpoint. The full-depth tests keep the default 168 ps input setup.
-Any simulator warning invalidates a run. Guesses apply only to the
-initial DC solve. The transient checks use full-depth cells for the
-selected bit and lumped loads for the remaining 63 bits.
+| Model | Corner | CLK ramp (ps) | Max step (ps) | Write 0 | Read 0 | Write 63 |
+|---|---|---:|---:|---:|---:|---:|
+| Uniform | FF | 12 | 0.5 | 194.88–652.27 | 192.71–656.39 | 195.01–652.44 |
+| Uniform | FF | 6 | 0.5 | 193.69–650.92 | 191.53–655.04 | 193.83–651.09 |
+| Uniform | FF | 6 | 0.25 | 192.83–650.37 | 190.62–654.49 | 192.96–650.54 |
+| Uniform | FF | 6 | 0.125 | 192.58–650.21 | — | — |
+| Column 0 | SS | 48 | 1 | 383.82–795.24 | 390.85–808.16 | 390.89–801.69 |
+| Column 63 | SS | 48 | 2 | 402.73–812.37 | 386.88–802.54 | 404.74–813.93 |
+| Column 63 | SS | 48 | 1 | 398.22–809.43 | 382.28–799.62 | 400.22–810.99 |
+| Column 63 | SS | 48 | 0.5 | 396.65–808.38 | 380.61–798.58 | 398.59–809.94 |
 
-Both TT columns and SS column 0 used a zero guess at the read-stack
-midpoint. FF column 0 used a high CLKB guess. SS and FF column 63
-used no DC guesses. Each of the 16 full runs passed 863 checks.
+The SS runs use the four-section RC trunks described above.
+`--guess-first-write` supplies the same DC voltage guesses as the
+uniform test for the initial write, including the read stacks, CLKB
+and internal decode nodes. The guesses are released before the
+transient. They leave the initial storage values, input waveforms,
+measurement times and pass criteria unchanged.
 
-Each row combines the extremes from columns 0 and 63. All values
-after the corner are in ps. Output time is the latest first crossing
-of 80% on a rise or 20% on a fall. The two margins are the minimum
-intervals from wordline release and latch closure to bitline release.
+With the revised wordlines and the old six-fin precharge and nine-fin
+sense PMOS, SS column 0 read row 255 at only 458.4 mV at +550 ps.
+Using four fins per PMOS finger raises that sample to 512.1 mV against
+a 504 mV minimum. The highest discharged bitline also rises, from
+108.2 to 123.9 mV against a 126 mV maximum. Both samples use the
+same 48 ps CLK ramp and 2 ps step. These margins are small even
+before process variation.
 
-| Corner | CLK ramp | Max step | Wordline rises | Wordline falls | Latest output | Wordline margin | Capture margin |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| TT | 12 | 2 | 259.6–277.6 | 702.4–718.5 | 608.4 | 66.5 | 98.7 |
-| TT | 48 | 2 | 265.0–283.0 | 710.3–726.4 | 616.6 | 66.5 | 98.6 |
-| SS | 12 | 2 | 370.3–390.4 | 789.4–805.8 | 663.5 | 91.4 | 142.4 |
-| SS | 48 | 2 | 377.6–397.8 | 798.2–814.5 | 672.3 | 91.5 | 142.4 |
-| FF | 12 | 2 | 200.1–217.6 | 656.4–672.1 | 578.2 | 52.9 | 74.9 |
-| FF | 48 | 2 | 203.7–221.1 | 662.6–678.3 | 584.7 | 52.9 | 75.0 |
-| SS | 48 | 1 | 373.2–393.5 | 795.3–811.6 | 672.1 | 88.8 | 140.4 |
-| FF | 6 | 1 | 195.0–212.4 | 652.2–667.9 | 576.3 | 50.9 | 73.4 |
+At a 2 ps step and 48 ps CLK ramp, both SS columns passed all
+863 measurements over 14 cycles. The slowest write release at
+column 63 occurred at +814.01 ps while writing row 255, leaving
+0.99 ps. The latest output reached its threshold at +672.3 ps
+for both columns.
 
-Across the SS runs the discharged read bitline reached at most 83.5 mV
-and the high sense output at least 541.0 mV at +550 ps. Minimum CAP at
-+600 ps was 521.1 mV against the 504 mV limit. Precharge at +975 ps
-reached at least 613.5 mV. With 48 ps ramps the latest wordline fall
-was +814.52 ps at a 2 ps step, only 0.48 ps inside the window.
-
-With 6 ps ramps and a 0.25 ps maximum step at FF,
-`--wordline-cycles N` checks both edges on each active port during
-the first N cycles of the same stimulus. All 48 crossings passed.
-These shortened runs omit subsequent operations, data and energy.
-
-| Column | Cycles | Active pulses | Earliest rise (ps) | Earliest fall (ps) |
-|---|---:|---:|---:|---:|
-| 0 | 6 | 11 | 192.75 | 650.17 |
-| 63 | 7 | 13 | 191.81 | 651.65 |
-
-The earliest write release has just 0.17 ps of clearance. At SS the
-latest fall shifts from 814.52 to 811.60 ps when the step changes from
-2 to 1 ps. This 2.92 ps shift exceeds the smaller clearance in either
-corner. The tests do not establish a timing margin.
-
-Energy is supply voltage times integrated current for 1 ns starting
-50 ps before each edge. The column rail supplies 256 cells, their bitline
-circuits and the output latch. The control rail includes the pulse generator,
-row logic and one data register. Peak energy covers the seven concurrent
-operations. The second idle cycle holds all inputs except CLK steady.
-The table uses the 2 ps step and the larger energy from the two columns.
-
-| Corner | CLK ramp (ps) | Peak column (fJ) | Peak controls (fJ) | Second idle controls (fJ) |
-|---|---:|---:|---:|---:|
-| TT | 12 | 8.254 | 453.022 | 66.248 |
-| TT | 48 | 8.250 | 453.284 | 66.206 |
-| SS | 12 | 6.000 | 350.288 | 55.838 |
-| SS | 48 | 5.949 | 350.466 | 55.735 |
-| FF | 12 | 10.816 | 593.870 | 81.606 |
-| FF | 48 | 10.808 | 598.154 | 82.306 |
-
-At TT with 12 ps ramps the latest output stayed at +608.4 ps.
-Relative to the previous bank drivers, peak control energy fell
-from 454.411 to 453.022 fJ (0.31%). Second idle control energy
-stayed at 66.248 fJ. The energy excludes the cost of driving CLK.
-
-These are sensitivity models. They omit resistance in local branches,
-vias and shared buses, coupling, wiring inside control gates and supply
-drop. Arbitrary data, extracted timing and energy, independent
-slew and load sweeps, variation, retention and workload power remain
-unqualified. The 1 ns stimulus does not establish a clock rating.
-
-### Full-width standby power
-
-The 142,432-transistor schematic holds CLK, both enables, DIN and both
-addresses low. All 16,384 cells and the output latches hold the indicated
-value. A temporary voltage guess enables behavioral currents between
-each storage node and its intended rail during initialization. When
-ngspice releases the guess, a resistor returns the control node to zero.
-At SS and FF, extra guesses initialize the internal nodes of the
-decoder and pulse logic, including the series devices in disabled wordline
-gates. These guesses are also released before the measurements.
-The checker requires exactly zero control voltage, so all initialization
-currents vanish at the measured operating point.
-
-The probe checks 34,639 voltages against the 20% rail tolerance, including
-both nodes of every bitcell, all wordlines, bitlines, sense outputs and
-data outputs. Missing measurements, warnings or invalid supply currents
-fail the run. Power is in µW. The last column multiplies the two measured
-totals by the proposed 64 instances. It covers only the two uniform data
-patterns.
-
-| Corner | V | °C | Core Q=0 | Control Q=0 | Total Q=0 | Core Q=1 | Control Q=1 | Total Q=1 | 64 macros |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| TT | 0.70 | 25 | 0.8528 | 0.1883 | 1.0411 | 0.8771 | 0.1883 | 1.0654 | 66.63–68.19 |
-| SS | 0.63 | 100 | 3.1163 | 3.0710 | 6.1874 | 3.3375 | 3.0710 | 6.4086 | 395.99–410.15 |
-| FF | 0.77 | 0 | 1.4726 | 0.1207 | 1.5933 | 1.4970 | 0.1207 | 1.6177 | 101.97–103.53 |
-
-The DC test excludes clock activity, external pin drivers, local variation
-and supply drop. The incumbent 1RW Liberty files declare zero leakage.
-A comparison needs equivalent transistor models and bias conditions.
-
-### Switching with uniform data
-
-With ideal wiring, identical columns see identical inputs, addresses
-and stored values at every row. `uniform.py` represents the 64 columns
-by one column with an ngspice device multiplier of 64. It scales the
-bitcells, bitline circuits, data flops, complement drivers, output
-latches and 2 fF output loads. The clock, row decode, pulse and capture
-drivers appear once. Their loads come from the actual transistor gates.
-This model omits the lumped loads for the 63 absent columns, wire RC,
-numerical shunts and external pin drivers. It assumes identical devices.
-
-For a direct check the first three operations drive two columns, once
-explicitly and once with multiplier two. The comparison includes 557
-voltages, 26 crossings and six integrated rail currents on the shared
-circuit and representative column. At each of TT, SS and FF, all
-589 readings matched at ngspice print precision.
-The two-column load is too small for macro timing qualification.
-At TT both versions expose the same read pulses at 188.05–650.31 ps and
-187.71–649.71 ps, outside the macro window. Five pulses were early
-at FF and none were outside the window at SS. Across the six static
-cases the largest difference between the estimated and fully expanded
-total power was 1 pW at the reported precision.
-
-The transient uses 12 ps clock ramps, a 2 ps maximum step and the
-same 14 operations as the loaded column. Energy in fJ sums both rails
-within each 1 ns interval. The peak covers simultaneous reads and
-writes. The mean includes all 14 cycles. The second idle cycle keeps
-CLK running. Only runs passing all 863 checks contribute energy results.
-
-| Corner | Wordline rise (ps) | Wordline fall (ps) | Peak (fJ) | Mean (fJ) | Second idle (fJ) |
+| Column | Wordline rise (ps) | Wordline fall (ps) | Discharged RBL max (mV) | High sense min (mV) | Capture min (mV) |
 |---|---:|---:|---:|---:|---:|
-| TT | 193.29–198.43 | 654.37–661.08 | 702.395 | 387.804 | 15.111 |
-| SS | 261.87–269.70 | 710.50–718.23 | 521.654 | 288.026 | 16.812 |
-| FF | 156.52–160.90 | 624.42–631.29 | — | — | — |
+| 0 | 387.5–397.3 | 797.7–812.4 | 123.9 | 512.1 | 521.1 |
+| 63 | 386.6–404.8 | 802.3–814.0 | 106.7 | 560.6 | 521.1 |
 
-At FF all 19 active wordline pulses asserted before 190 ps and
-released before 650 ps. The checker rejects this run. The loaded
-single-column model passes at the same corner and clock slew. The two
-models differ in both interconnect and the loads on shared drivers.
-The disagreement calls for extracted timing over a range of loads.
-
-This experiment measures an idealized data pattern. It cannot establish
-post-layout energy, a workload average, a clock rating or power savings
-over the paired 1RW implementation.
+The shortest FF step covers only the first write. Its release is
+0.21 ps above the limit. At SS column 63, the second write
+release moves by 3.99 ps between 2 and 0.5 ps steps, larger than
+its 1.07 ps margin at the coarser step.
 
 ### Switching with lumped metal capacitance
 
-The same uniform data test can include the capacitance of the verified
-GDS while keeping all wire resistance at zero. The four banks each
-contribute 348 routes. The 730 upper-level wire loads exclude metal
-already counted in those banks. The model includes 24 internal gate
-nodes, such as the inverter input of each bank pulse driver.
+The FF runs above and the three energy tests use identical data across
+all columns. `uniform.py` applies an ngspice device multiplier of 64 to
+one column, including the data registers, bitline circuits, output
+latches and 2 fF output loads. Shared circuits appear once and drive
+the replicated gate loads. The model uses all 348 metal routes per
+bank and 730 upper-level loads, excluding overlaps. Private wires
+are summed across bits, so each column sees the mean load. The 813
+resulting capacitors total 5,793.341 fF. There are no numerical shunts.
 
-The deck sums the capacitances of private bitlines and data buses
-across all 64 bits. It counts each shared wire once per physical
-occurrence. All 813 resulting loads sum to 5,793.423 fF, including
-58.882 fF on CLK and 58.141 fF on CLKB. The electrical loads of all 64
-columns still come from the transistor model. The output load remains
-2 fF per bit. The test excludes external pin driver energy.
-
-At a 12 ps clock ramp and 2 ps maximum step, all three 14-cycle
-transients passed all 863 checks. Times in ps span 19 active pulses.
-Energy in fJ uses the same two rails and cycle definitions as the
-ideal-wire test.
+The 14-cycle tests use a 12 ps CLK ramp and 2 ps maximum step.
+Each corner passed all 863 checks. The peak sums the two rails
+within a single concurrent access. The mean includes both idle
+cycles with CLK running.
 
 | Corner | Wordline rise (ps) | Wordline fall (ps) | Peak (fJ) | Mean (fJ) | Second idle (fJ) |
 |---|---:|---:|---:|---:|---:|
-| TT | 247.00–251.90 | 696.00–702.54 | 1,134.992 | 640.110 | 46.228 |
-| SS | 346.87–356.38 | 775.49–783.14 | 851.766 | 492.641 | 41.870 |
-| FF | 193.12–196.50 | 653.20–659.78 | 1,501.689 | 856.861 | 59.044 |
+| TT | 253.3–257.0 | 697.5–704.1 | 1,146.746 | 644.512 | 46.246 |
+| SS | 355.5–361.1 | 776.0–785.1 | 861.161 | 496.059 | 42.180 |
+| FF | 198.0–201.4 | 654.4–661.0 | 1,517.103 | 862.923 | 59.051 |
 
-The 2 ps step hides early edges at FF. A shorter run keeps the same
-stimulus, load and fixed clock midpoints. It measures the write in the
-first cycle and the read and write in the second cycle. Each range in
-the table is an assertion and release time in ps for one wordline.
-The limits remain 190 ≤ rise < 530 ps and 650 ≤ fall < 815 ps.
+At TT the mean increases by 0.69% from 640.110 fJ with tap 44.
+The last output transition reaches the specified level at +582.9 ps.
 
-| CLK ramp (ps) | Max step (ps) | Cycle 1 write | Cycle 2 read | Cycle 2 write | Failed pulses |
-|---:|---:|---:|---:|---:|---:|
-| 12 | 2 | 196.22–655.10 | 194.25–659.45 | 196.36–655.40 | 0/3 |
-| 6 | 2 | 195.02–653.81 | 193.08–658.07 | 195.22–654.03 | 0/3 |
-| 12 | 0.5 | 190.33–650.89 | 188.00–655.16 | 190.47–651.08 | 1/3 |
-| 6 | 0.5 | 189.15–649.54 | 186.81–653.81 | 189.28–649.74 | 3/3 |
-| 6 | 0.25 | 188.35–649.00 | 185.95–653.26 | 188.48–649.19 | 3/3 |
+These models omit coupling, via parasitics, supply drop, device
+variation and external pin driver energy. The uniform model also
+omits wire resistance. Neither model establishes a clock rating
+or workload power savings over the incumbent 1RW pair. See the
+[previous column, standby and switching tests](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#full-depth-read-and-write-tests)
+for the tap 44 results and reproduction commands.
 
-At a fixed 12 ps ramp, reducing the step from 2 to 0.5 ps advances the
-read assertion by 6.25 ps. At a fixed 0.5 ps step, reducing the ramp
-from 12 to 6 ps advances it by another 1.19 ps. The 0.25 ps step
-reproduces all three failures. The earliest read assertion precedes the
-lower limit by 4.05 ps and the earliest write release by 1.00 ps.
-The short runs cover only the three pulses. The FF energy row describes the 2 ps run
-and cannot establish energy at a qualified operating point.
+### Standby with identical columns
 
-The summed private capacitances give each equivalent column the mean
-metal load. This approximation loses the differences between physical
-bit positions. It omits distributed resistance, coupling, via parasitics,
-device variation and supply drop. A clock rating and power comparison
-still require extraction and characterization.
+With CLK, both enables, addresses and DIN low, the cells and output
+latches store either all zeros or all ones. The uniform model checks
+DC levels and both supply currents after releasing the initialization.
+These estimates use device multiplicity. The [explicit 142,432-device
+DC results](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#full-width-standby-power)
+apply to the previous circuit.
+
+| Corner | Supply (V) | °C | Core Q=0 (µW) | Core Q=1 (µW) | Total Q=0 (µW) | Total Q=1 (µW) |
+|---|---:|---:|---:|---:|---:|---:|
+| TT | 0.70 | 25 | 0.8615 | 0.8858 | 1.0593 | 1.0836 |
+| SS | 0.63 | 100 | 3.3065 | 3.5277 | 6.4975 | 6.7187 |
+| FF | 0.77 | 0 | 1.4756 | 1.5000 | 1.6003 | 1.6247 |
+
+Using LVT for the four write pulse outputs raises their combined
+gate standby power at TT from 2.0436 to 11.5806 nW per macro,
+an increase of 0.61 µW across 64 instances. The complete uniform
+standby estimate at TT is 67.8–69.4 µW across 64 instances.
+Compared with tap 44 under the same uniform bias, the 64 macros
+add 1.17 µW at TT, 19.85 µW at SS and 0.45 µW at FF. These totals
+include the changes to the pulse gates and column circuits.
+The incumbent Liberty files declare zero leakage. A comparison
+needs equivalent models and bias conditions.
 
 ### Idle power of the changed circuits
 
@@ -566,9 +466,9 @@ output and both nodes of every cell.
 
 | Corner | Generator (nW) old → new | Column Q=0 (nW) old → new | Column Q=1 (nW) old → new | Increase for 64 macros (µW) |
 |---|---:|---:|---:|---:|
-| TT | 2.7715 → 17.4502 | 3.2101 → 3.2883 | 3.2944 → 3.3726 | 2.22 |
-| SS | 43.3538 → 199.2885 | 9.9273 → 11.6587 | 10.6687 → 12.4002 | 38.35 |
-| FF | 1.8688 → 8.9857 | 5.6904 → 5.7165 | 5.7759 → 5.8020 | 0.88 |
+| TT | 2.7715 → 17.4220 | 3.2101 → 3.3223 | 3.2944 → 3.4066 | 2.78 |
+| SS | 43.3538 → 198.3284 | 9.9273 → 12.4015 | 10.6687 → 13.1430 | 50.46 |
+| FF | 1.8688 → 8.9931 | 5.6904 → 5.7280 | 5.7759 → 5.8135 | 1.07 |
 
 The estimate adds one pulse generator change and 256 times the larger
 column change per macro. It compares two revisions of the 1R1W circuit
@@ -584,9 +484,9 @@ static measurements of just those gates, in nW per macro.
 
 | Corner | Reference read + capture | Read + capture | Reference write | Write |
 |---|---:|---:|---:|---:|
-| TT | 3.5324 | 2.3903 | 2.7869 | 2.0436 |
-| SS | 60.7730 | 37.4797 | 50.3441 | 34.4841 |
-| FF | 2.2153 | 1.7366 | 1.6304 | 1.3548 |
+| TT | 3.5324 | 2.3903 | 2.7869 | 11.5806 |
+| SS | 60.7730 | 37.4797 | 50.3441 | 155.4613 |
+| FF | 2.2153 | 1.7366 | 1.6304 | 5.3917 |
 
 The DINB test isolates the write complement inverter. It ties the input
 to ground or to the measured supply, checks the opposite output level
@@ -731,44 +631,22 @@ probe=(python3 -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs")
 "${probe[@]}" --corner TT --inventory
 for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --standby
-  for bit in 0 1; do
-    "${probe[@]}" --corner "$corner" --macro-standby "$bit" --timeout 7000
-  done
-  "${probe[@]}" --corner "$corner" --idle-power phases
-  "${probe[@]}" --corner "$corner" --idle-power column
-  "${probe[@]}" --corner "$corner" --idle-power dinb
-  "${probe[@]}" --corner "$corner" --idle-power read
-  "${probe[@]}" --corner "$corner" --idle-power write
-  "${probe[@]}" --corner "$corner" --address
-  for slew in 6 12 24 48; do
-    "${probe[@]}" --corner "$corner" --clock-power --step-ps 0.25 --clock-slew-ps "$slew"
+  for target in phases column dinb read write; do
+    "${probe[@]}" --corner "$corner" --idle-power "$target"
   done
 done
 
-uniform=(python3 -B "$M/uniform.py" --models "$R" --osdi "$R/osdilibs" --timeout 7000)
+uniform=(python3 -B "$M/uniform.py" --models "$R" --osdi "$R/osdilibs" --timeout 7600)
 for corner in TT SS FF; do
   for bit in 0 1; do
     "${uniform[@]}" --corner "$corner" --standby "$bit"
   done
-  "${uniform[@]}" --corner "$corner" --compare-pair
-done
-for corner in TT SS; do
-  "${uniform[@]}" --corner "$corner"
 done
 ```
 
-To reproduce the early wordlines with ideal wires, run the following
-check separately. It exits with a timing error for all 19 active pulses.
-
-```bash
-"${uniform[@]}" --corner FF
-```
-
-The interconnect tests also use the gdstk environment and the verified
-GDS from the layout tests. The optional `--guess-read-stack` adds a
-zero-volt DC solver guess at each read-stack midpoint. `--guess-clkb`
-starts CLKB at the supply voltage for the DC solve while CLK is low.
-Neither hint forces a transient voltage or changes the stored bits.
+Use the verified GDS and gdstk environment for these interconnect tests.
+The wordline checks stop after the indicated number of cycles. Omitting
+`--wordline-cycles` runs all 14 cycles and checks data, timing and storage.
 
 ```bash
 docker run --rm --network none --entrypoint cat opengpgpu/yosys-physical:ebf2d34fabe1 \
@@ -776,70 +654,37 @@ docker run --rm --network none --entrypoint cat opengpgpu/yosys-physical:ebf2d34
 "$R/env/bin/python" -B "$M/check_tile.py" --decoded --output "$R/rows64.gds"
 "$R/env/bin/python" -B "$M/route_loads.py" --bank-gds "$R/rows64.gds" \
   --macro-gds "$R/vrf.gds" --layer-rc "$R/setRC.tcl"
-metal=("$R/env/bin/python" -B "$M/uniform.py" --models "$R" --osdi "$R/osdilibs"
-       --macro-gds "$R/vrf.gds" --layer-rc "$R/setRC.tcl" --timeout 7000)
+args=(--models "$R" --osdi "$R/osdilibs" --macro-gds "$R/vrf.gds"
+      --layer-rc "$R/setRC.tcl" --timeout 7600)
+metal=("$R/env/bin/python" -B "$M/uniform.py" "${args[@]}")
 for corner in TT SS FF; do
-  "${metal[@]}" --corner "$corner"
+  "${metal[@]}" --corner "$corner" --clock-slew-ps 12 --step-ps 2
 done
-"${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 2 --wordline-cycles 2
-rcprobe=("$R/env/bin/python" -B "$M/probe.py" --models "$R" --osdi "$R/osdilibs" --layer-rc "$R/setRC.tcl")
-for corner in TT SS FF; do
-  step=2
-  if test "$corner" = FF; then step=1; fi
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner "$corner" --column 0 --input-sweep --step-ps "$step"
-  for bit in 0 63; do
-    opts=(--corner "$corner" --column "$bit")
-    for slew in 6 12 24 48; do
-      "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --input-window 32 16 --step-ps 1 --clock-slew-ps "$slew"
-    done
-    case "$corner$bit" in
-      SS63|FF63) ;;
-      FF0) opts+=(--guess-clkb) ;;
-      *) opts+=(--guess-read-stack) ;;
-    esac
-    for slew in 12 48; do
-      "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --clock-slew-ps "$slew" --timeout 9100
-    done
-  done
-done
-for bit in 0 63; do
-  ss=()
-  ff=()
-  if test "$bit" = 0; then ss=(--guess-read-stack); ff=(--guess-clkb); fi
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner SS --column "$bit" --clock-slew-ps 48 --step-ps 1 --timeout 9100 "${ss[@]}"
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column "$bit" --clock-slew-ps 6 --step-ps 1 --timeout 9100 "${ff[@]}"
-done
-"${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 63 --clock-slew-ps 6 \
-  --step-ps 0.25 --wordline-cycles 7 --timeout 9100
-"${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 0 --clock-slew-ps 6 \
-  --step-ps 0.25 --wordline-cycles 6 --guess-clkb --timeout 9100
-```
-
-Run each of these short FF checks separately to reproduce the timing
-failures with lumped metal loads. Each reports all three pulses and
-returns a nonzero status when an edge misses the window.
-
-```bash
 "${metal[@]}" --corner FF --clock-slew-ps 12 --step-ps 0.5 --wordline-cycles 2
 "${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 0.5 --wordline-cycles 2
 "${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 0.25 --wordline-cycles 2
+"${metal[@]}" --corner FF --clock-slew-ps 6 --step-ps 0.125 --wordline-cycles 1
+ss=("$R/env/bin/python" -B "$M/probe.py" "${args[@]}" --corner SS
+    --clock-slew-ps 48 --guess-first-write)
+for bit in 0 63; do
+  "${ss[@]}" --column "$bit" --step-ps 1 --wordline-cycles 2
+done
+for step in 2 0.5; do
+  "${ss[@]}" --column 63 --step-ps "$step" --wordline-cycles 2
+done
+for bit in 0 63; do
+  "${ss[@]}" --column "$bit" --step-ps 2
+done
 ```
 
-For the 60 ps boundary use both `--column 0` and `--column 63` in
-the input command with `--corner SS --clock-slew-ps 60 --step-ps 1`.
-Expect a voltage failure with `--input-window 32 16` and a pass with
-`--input-window 32 32`. To reproduce the original DINB failure, use
-the parent of the write driver change with the same clock option.
-To reproduce the SS capture failure, use the parent of the capture
-change and the full-depth command with 24 and 48 ps ramps. For the
-early FF read release, use the symmetric 48/48-fin driver with the
-capture changes and `--guess-read-stack`. In the column 63 deck with a
-12 ps ramp keep only the `m1_rdn` measurement, stop at 2000 ps and
-subtract the 1200 ps reference from the crossing time. For the early
-rise use the 48/24-fin driver immediately before the ten-finger change
-with `--wordline-cycles 2` and no DC guesses. Regenerate the matching
-GDS for each comparison. To reproduce the 6 ps violations, run the
-two short FF commands with the earlier bank drivers linked above.
+Use the [earlier commands](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#reproduction)
+at revision `eefd3e4db` for the input and clock sweeps, the 142,432-device
+standby solve and the earlier switching results. Regenerate the GDS
+at that revision to reproduce the early FF edges. Use the same
+`uniform.py --standby` commands on both revisions for the DC comparison.
+For the 458.4 mV reading, regenerate the GDS on the parent of the
+commit that increases the sense PMOS from nine to twelve fins. Run
+the same SS column 0 command at a 2 ps step without a cycle limit.
 
 Remove the scratch directory once reproduction is complete. Integration
 requires integration-level pin access and power checks, extracted timing
