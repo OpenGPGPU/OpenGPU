@@ -91,7 +91,7 @@ class Netlist(unittest.TestCase):
         old = list(phases(reference=True))
         self.assertEqual(len(generated), len(old))
         for i in range(2, 54):
-            strength = 4 if i in (13, 28, 34, 44, 53) else 3
+            strength = {13: 5, 28: 5, 34: 4, 44: 4, 53: 4}.get(i, 3)
             gate = f'Xt{i} t{i-1} t{i} vctrl vss'
             self.assertEqual(generated[i-1], f'{gate} delay_inv f={strength}')
             self.assertEqual(old[i-1], f'{gate} inv f=3')
@@ -101,6 +101,8 @@ class Netlist(unittest.TestCase):
         self.assertEqual(old[-2].split()[1:3], ['t32', 't46'])
         self.assertEqual(old[-1].split()[1:3], ['t5', 't36'])
         netlist = list(deck('* test', 'TT', 4))
+        self.assertIn('Xcap sample req cap vctrl vss and2 f=32 front=8', netlist)
+        self.assertIn('Xcapb cap capb vctrl vss inv f=18', netlist)
         self.assertEqual(netlist[netlist.index(generated[0]):][:len(generated)], generated)
 
 
@@ -172,6 +174,7 @@ class InputTiming(unittest.TestCase):
         self.assertIn('Xclkb clk clkb vctrl vss inv f=128', source)
         self.assertIn('Cclkb clkb vss 78f', source)
         self.assertIn('Xren ra0 clk clkb req vctrl vss posedge', source)
+        self.assertIn('Xcap vss req cap vctrl vss and2 f=32 front=8', source)
         self.assertIn('Xwen ra1 clk clkb weq vctrl vss posedge', source)
         self.assertIn('Xdata0 ra0 clk clkb d0 vctrl vss posedge f=5', source)
         self.assertIn('Xdinb0 d0 d0b vctrl vss dinb_inv', source)
@@ -250,7 +253,12 @@ class Measurements(unittest.TestCase):
         source = list(idle_deck('* test', 'TT', target))
         self.assertFalse(any(line.startswith('.ic') for line in source))
         columns = 4 if target == 'column' else 0
-        self.assertEqual(sum(line.startswith('.nodeset') for line in source), columns * 65)
+        guesses = [line for line in source if line.startswith('.nodeset')]
+        self.assertEqual(len(guesses), 2 if target == 'phases' else columns * 65)
+        if target == 'phases':
+            for tag, line in zip(('reference', 'macro'), guesses, strict=True):
+                expected = [f'v(x{tag}.t{i})={"0.7" if i % 2 else "0"}' for i in range(1, 54)]
+                self.assertEqual(line.split()[1:], expected)
         self.assertEqual(sum(line.endswith(' vrf8t') for line in source), columns * 64)
         self.assertEqual(sum(' delay_inv f=' in line for line in source), 52 if target == 'phases' else 0)
         samples = {}

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from vrf_array import array, BANKS, BITS, cells, CLOCK_DRIVER, data_register, phases, ports, predecode, ROWS
+from vrf_array import array, BANKS, BITS, CAPTURE_GATE, cells, CLOCK_DRIVER, data_register, phases, ports, predecode, ROWS
 
 CORNERS = {
     'TT': (0.70, 25, '684708eec0f7d5960be1df6a045de811c8dd2d6b0e1ed7d0f805a3f697f262fc'),
@@ -174,6 +174,9 @@ def idle_deck(model_text, corner, target):
             yield from phases(reference=tag == 'reference')
             yield f'.ends {tag}'
             yield f'X{tag} 0 0 0 {tag} {tag} 0 {tag}'
+            # Seed the static chain for the DC solve. ngspice releases
+            # these guesses before we check all stage and pulse levels.
+            yield '.nodeset ' + ' '.join(f'v(x{tag}.t{i})={(i % 2) * vdd:g}' for i in range(1, 54))
     elif target == 'dinb':
         # Include current at the input clamp when D is tied to the high rail.
         for version, inverter in (('reference', 'inv f=5'), ('macro', 'dinb_inv')):
@@ -381,7 +384,7 @@ def address_deck(model_text, corner, *, window=None, step_ps=2, loads=(), slew_p
             enable, gate = list(predecode(port))[-2:]
             yield enable.replace(f' {port}e ', f' ra{bit} ')
             yield gate.replace(' window ', ' vss ')
-        yield 'Xcap req vss cap vctrl vss and2 f=32 front=8'
+        yield CAPTURE_GATE.replace(' sample ', ' vss ')
         for line in data_register(0):
             yield line.replace(' din0 ', ' ra0 ')
         for bank in range(BANKS):
