@@ -9197,6 +9197,11 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
         if (pipe_opengpu_launch_grid_indirect_resources(ctx->cs_gpu, info->block,
                             views, textures, images, used_constants ? uniforms : NULL,
                             counter_view, indirect, ctx->fence_timeout_ms)) goto reset;
+        /* Only the version 2 indirect ioctl with a successful fence gets
+         * this marker. CPU-decoded counts take the direct path below. */
+        if (ctx->trace_draws)
+            fprintf(stderr, "opengpu: complete indirect compute offset=%llu block=%ux%ux%u\n",
+                    (unsigned long long)indirect.offset, info->block[0], info->block[1], info->block[2]);
     } else if (counter_mask) {
         if (pipe_opengpu_launch_grid_counter_source_resources(ctx->cs_gpu, grid, info->block,
                             views, textures, images, used_constants ? uniforms : NULL,
