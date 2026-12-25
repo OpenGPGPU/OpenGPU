@@ -107,6 +107,14 @@ class Netlist(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'first-write'):
                 list(deck('* test', 'TT', 4, guess_first_write=True, **opts))
 
+    def test_read_column_devices(self):
+        block = next(array()).split('.subckt column ')[1].split('.ends column')[0]
+        self.assertEqual([line for line in block.splitlines() if line.startswith('N')], [
+            'Npre rbl evaluate vp vp pmos_rvt l=21n nfin=8',
+            'Nsp sense rbl vp vp pmos_rvt l=21n nfin=12',
+            'Nsn sense rbl vn vn nmos_rvt l=21n nfin=2',
+        ])
+
     def test_pulse_output_devices(self):
         library = next(array())
         for port, threshold, pull_up, pull_down in [('read', 'rvt', 25, 20), ('write', 'lvt', 24, 24)]:
