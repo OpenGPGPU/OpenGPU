@@ -43,6 +43,9 @@ CASES = {
     'triangle': Case('gl_triangle', 2, 'native draw target=4x4 samples=1 primitives=1',
                      ('GL_ANY_SAMPLES_PASSED true', 'glReadnPixels short and exact PASS',
                       'interpolated triangle and guards PASS'), args='--offscreen'),
+    'texture': Case('gl_triangle', 2, 'native draw target=4x4 samples=1 primitives=1',
+                    ('GL_ANY_SAMPLES_PASSED true', 'glReadnPixels short and exact PASS',
+                     'clipped texture, 8 texels and 8 guards PASS'), args='--offscreen-texture'),
     'indirect': Case('gl_compute_indirect', 1, 'indirect compute offset=4092 block=2x1x1',
                      ('unaligned and truncated arguments rejected PASS', '12 invocations and guards PASS',
                       'cross-page arguments unchanged PASS')),
@@ -54,6 +57,9 @@ def check_result(output, case):
     for marker in (f'requested OpenGL ES 3.{case.minor}', *case.results):
         expected = f'{case.client}: {marker}'
         require(lines.count(expected) == 1, f'expected exactly one {expected!r}')
+    for other in CASES.values():
+        for marker in set(other.results) - set(case.results):
+            require(f'{other.client}: {marker}' not in lines, 'unexpected result from another GLES case')
     completions = [line for line in lines if line.startswith('opengpu: complete ')]
     require(completions == ['opengpu: complete ' + case.completion], 'unexpected GPU completion')
     prefix = f'{case.client}: renderer '
@@ -103,7 +109,7 @@ def guest_test(proc, port, guest, cases, log):
         raise RuntimeError('Debian guest module sync timed out')
     print(f'Debian guest module sync ready after {time.monotonic() - start:.1f} s', flush=True)
 
-    files = (*FILES, *(case.binary for case in cases))
+    files = dict.fromkeys((*FILES, *(case.binary for case in cases)))
     checks = '\n'.join(f'{digest(guest / name)}  {name}' for name in files)
     result = ssh(f"""set -eu
 cd /root
@@ -131,7 +137,8 @@ test -c /dev/dri/renderD128
         result.check_returncode()
         check_result(result.stdout, case)
         check_traffic(log, offset)
-        print(f'ARTI Debian GLES 3.{case.minor} {case.client} readback PASS in {time.monotonic() - start:.1f} s',
+        label = f'{case.client} {case.args}'.strip()
+        print(f'ARTI Debian GLES 3.{case.minor} {label} readback PASS in {time.monotonic() - start:.1f} s',
               flush=True)
     # SSH closes during power-down. Require serial confirmation and a clean
     # process exit, independently of the test command and its markers.

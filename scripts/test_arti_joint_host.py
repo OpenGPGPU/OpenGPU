@@ -226,6 +226,24 @@ exit {rc}
             with self.assertRaises(ValueError):
                 check_result(output.replace(old, new), CASES['triangle'])
 
+    def test_texture_requires_its_own_readback_and_clipped_draw(self):
+        texture = CASES['texture']
+        self.assertIn('/root/opengpu_gl_triangle.bin --offscreen-texture ', client_command(texture))
+        output = self.check_client('texture', [
+            'gl_triangle: requested OpenGL ES 3.2',
+            'gl_triangle: renderer opengpu, version OpenGL ES 3.2 Mesa 22.3.6',
+            'opengpu: complete native draw target=4x4 samples=1 primitives=1',
+            'gl_triangle: GL_ANY_SAMPLES_PASSED true',
+            'gl_triangle: glReadnPixels short and exact PASS',
+            'gl_triangle: clipped texture, 8 texels and 8 guards PASS',
+        ])
+        for old, new in [('4x4', '8x4'), ('8 texels', '4 texels'), ('samples=1', 'samples=4')]:
+            with self.assertRaises(ValueError):
+                check_result(output.replace(old, new), texture)
+        for case in (texture, CASES['triangle']):
+            with self.assertRaises(ValueError):
+                check_result(output + '\ngl_triangle: interpolated triangle and guards PASS', case)
+
     def test_indirect_requires_native_completion_and_unchanged_arguments(self):
         output = self.check_client('indirect', [
             'gl_compute_indirect: requested OpenGL ES 3.1',
