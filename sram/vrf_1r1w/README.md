@@ -104,7 +104,7 @@ the control rows. It expands the control schematic independently, matches
 the terminals and total fins of parallel devices, and checks the well
 contacts. It checks that the LVT mask covers exactly the delay inverters,
 including their outer fins. The 1,120 logical control transistors use
-2,534 physical channels with 8,150 fins. The full layout has 149,734
+2,462 physical channels with 8,002 fins. The full layout has 149,662
 physical channels.
 
 Redistributions of derived layouts must retain the applicable
@@ -329,99 +329,87 @@ and capture and moves two PMOS fingers from precharge to sense.
 
 ### Full-depth read and write tests
 
-With the revised DINB driver alone, both SS columns passed at 24 ps
-but failed ten capture checks each at 48 ps. The lowest CAP at +600 ps
-fell from 539.2 to 501.2 mV, below the 504 mV minimum. To speed up CAP,
-the later SAMPLE signal now drives the series NMOS nearest the NAND
-output. The CAPB inverter uses 18 fins per transistor instead of 24.
-The wider drivers at taps 13 and 28 advance wordline release.
+The [earlier bank drivers](https://github.com/OpenGPGPU/OpenGPU/blob/3cff3978817f10e7e51c21b1568575324724775a/sram/vrf_1r1w/README.md#full-depth-read-and-write-tests)
+used 30 PMOS and 20 NMOS fins per read bank and 48 of each per write
+bank. With 12 ps clock edges at FF and a 0.25 ps maximum step, the
+earliest rise and fall were 190.93 and 650.53 ps. Shortening the clock
+edges to 6 ps exposed two early read assertions at column 63 and four
+early write releases at column 0. The earliest crossings were 189.74
+and 649.20 ps. The windows remain 190 ≤ rise < 530 ps and
+650 ≤ fall < 815 ps.
 
-This change left too little time for the first FF read at column 63
-with a 12 ps clock ramp. On the symmetric bank driver the first read
-wordline fell at +648.96 ps and +648.39 ps with 0.5 and 0.25 ps steps,
-respectively. Both missed the +650 ps lower limit. Reducing only
-the pull-down to 24 fins delayed release but the read wordline rose
-at +188.06 ps with a 0.25 ps step, before the +190 ps limit.
-Each read bank now uses ten active fingers with three PMOS fins and
-two NMOS fins each. The M2 output track retains the twelve-finger
-gate's pin position. The write driver and macro boundary are unchanged.
+Each read bank now uses five parallel fingers with five PMOS and four
+NMOS fins per finger. Each write bank uses eight four-fin fingers for
+both devices. The new gates retain the M2 output positions and the
+original twelve-finger footprint. The macro LEF is unchanged.
 
 Times use the same reference as the input tests, 6 ps before the rising
 CLK midpoint. The full-depth tests keep the default 168 ps input setup.
+Any simulator warning invalidates a run. Guesses apply only to the
+initial DC solve. The transient checks use full-depth cells for the
+selected bit and lumped loads for the remaining 63 bits.
+
 Both TT columns and SS column 0 used a zero guess at the read-stack
 midpoint. FF column 0 used a high CLKB guess. SS and FF column 63
-used no DC guesses. The guesses apply only during the initial solve.
-Any simulator warning invalidates a run, even if ngspice exits successfully.
+used no DC guesses. Each of the 16 full runs passed 863 checks.
 
-Each row takes the worst value of each measurement over columns 0 and 63.
-Output time is the latest first crossing of 80% on a rise or 20% on a fall.
-The two margins are the minimum intervals from wordline deassertion and
-read latch closure to release of the associated bitlines.
+Each row combines the extremes from columns 0 and 63. All values
+after the corner are in ps. Output time is the latest first crossing
+of 80% on a rise or 20% on a fall. The two margins are the minimum
+intervals from wordline release and latch closure to bitline release.
 
-All 12 combinations passed 863 checks each at a 2 ps maximum step.
-Times and ramp durations in the table are in ps.
+| Corner | CLK ramp | Max step | Wordline rises | Wordline falls | Latest output | Wordline margin | Capture margin |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| TT | 12 | 2 | 259.6–277.6 | 702.4–718.5 | 608.4 | 66.5 | 98.7 |
+| TT | 48 | 2 | 265.0–283.0 | 710.3–726.4 | 616.6 | 66.5 | 98.6 |
+| SS | 12 | 2 | 370.3–390.4 | 789.4–805.8 | 663.5 | 91.4 | 142.4 |
+| SS | 48 | 2 | 377.6–397.8 | 798.2–814.5 | 672.3 | 91.5 | 142.4 |
+| FF | 12 | 2 | 200.1–217.6 | 656.4–672.1 | 578.2 | 52.9 | 74.9 |
+| FF | 48 | 2 | 203.7–221.1 | 662.6–678.3 | 584.7 | 52.9 | 75.0 |
+| SS | 48 | 1 | 373.2–393.5 | 795.3–811.6 | 672.1 | 88.8 | 140.4 |
+| FF | 6 | 1 | 195.0–212.4 | 652.2–667.9 | 576.3 | 50.9 | 73.4 |
 
-| Corner | CLK ramp | Latest wordline | Latest output | Wordline margin | Capture margin | Wordline falls |
-|---|---:|---:|---:|---:|---:|---:|
-| TT | 12 | 274.9 | 608.4 | 65.8 | 98.7 | 701.0–717.2 |
-| TT | 48 | 280.4 | 616.6 | 65.7 | 98.6 | 708.9–725.1 |
-| SS | 12 | 386.3 | 663.5 | 90.2 | 142.4 | 787.7–804.1 |
-| SS | 48 | 393.7 | 672.3 | 90.3 | 142.4 | 796.4–812.8 |
-| FF | 12 | 215.8 | 578.2 | 52.3 | 74.9 | 655.4–671.1 |
-| FF | 48 | 219.4 | 584.7 | 52.4 | 75.0 | 661.6–677.3 |
+Across the SS runs the discharged read bitline reached at most 83.5 mV
+and the high sense output at least 541.0 mV at +550 ps. Minimum CAP at
++600 ps was 521.1 mV against the 504 mV limit. Precharge at +975 ps
+reached at least 613.5 mV. With 48 ps ramps the latest wordline fall
+was +814.52 ps at a 2 ps step, only 0.48 ps inside the window.
 
-Across both SS columns and ramps, the discharged read bitline reached
-at most 74.5 mV and the high sense output at least 570.6 mV at +550 ps.
-The minimum CAP voltage at +600 ps was 521.1 mV, above the 504 mV limit.
-The precharged bitline reached at least 613.5 mV at +975 ps.
-The 650–815 ps wordline fall window has little margin. The earliest
-FF fall clears the lower limit by 5.4 ps and the latest SS fall clears
-the upper limit by 2.2 ps at the tabulated step.
+With 6 ps ramps and a 0.25 ps maximum step at FF,
+`--wordline-cycles N` checks both edges on each active port during
+the first N cycles of the same stimulus. All 48 crossings passed.
+These shortened runs omit subsequent operations, data and energy.
 
-At a 1 ps maximum step, both end columns passed all 863 checks again
-at SS with 48 ps ramps and FF with 12 ps ramps. Across those columns
-wordlines fell at +793.5 to +809.9 ps for SS and +652.7 to +668.4 ps
-for FF. The earliest FF rise was +194.1 ps at column 63.
-
-For FF with 12 ps ramps, `--wordline-cycles N` keeps the full circuit
-and original stimulus and checks both wordline edges on every active
-port during the first N cycles. The shortened runs do not check
-subsequent accesses, stored data or energy.
-
-| Column | Cycles | Step (ps) | Earliest rise (ps) | Earliest fall (ps) |
+| Column | Cycles | Active pulses | Earliest rise (ps) | Earliest fall (ps) |
 |---|---:|---:|---:|---:|
-| 0 | 6 | 0.5 | 193.06 | 651.10 |
-| 0 | 6 | 0.25 | 192.22 | 650.53 |
-| 63 | 7 | 0.5 | 191.78 | 654.14 |
-| 63 | 7 | 0.25 | 190.93 | 653.57 |
+| 0 | 6 | 11 | 192.75 | 650.17 |
+| 63 | 7 | 13 | 191.81 | 651.65 |
 
-All 96 crossings passed the original windows, 190 ≤ rise < 530 ps
-and 650 ≤ fall < 815 ps. The first column 63 read at a 0.25 ps step
-ran from +191.37 to +653.86 ps. The seventh cycle had an earlier
-read. The earliest fall was a write at column 0 in the sixth cycle.
-Its 0.53 ps clearance is smaller than the change between the two
-steps. These samples cannot establish timing margin.
+The earliest write release has just 0.17 ps of clearance. At SS the
+latest fall shifts from 814.52 to 811.60 ps when the step changes from
+2 to 1 ps. This 2.92 ps shift exceeds the smaller clearance in either
+corner. The tests do not establish a timing margin.
 
-Energy is rail voltage times integrated current for 1 ns starting
+Energy is supply voltage times integrated current for 1 ns starting
 50 ps before each edge. The column rail supplies 256 cells, their bitline
 circuits and the output latch. The control rail includes the pulse generator,
 row logic and one data register. Peak energy covers the seven concurrent
-operations. The second idle cycle holds all input signals except CLK steady.
+operations. The second idle cycle holds all inputs except CLK steady.
+The table uses the 2 ps step and the larger energy from the two columns.
 
 | Corner | CLK ramp (ps) | Peak column (fJ) | Peak controls (fJ) | Second idle controls (fJ) |
 |---|---:|---:|---:|---:|
-| TT | 12 | 8.260 | 454.411 | 66.248 |
-| TT | 48 | 8.257 | 454.681 | 66.207 |
-| SS | 12 | 6.000 | 351.322 | 55.858 |
-| SS | 48 | 5.941 | 351.499 | 55.756 |
-| FF | 12 | 10.820 | 595.904 | 81.607 |
-| FF | 48 | 10.794 | 600.099 | 82.307 |
+| TT | 12 | 8.254 | 453.022 | 66.248 |
+| TT | 48 | 8.250 | 453.284 | 66.206 |
+| SS | 12 | 6.000 | 350.288 | 55.838 |
+| SS | 48 | 5.949 | 350.466 | 55.735 |
+| FF | 12 | 10.816 | 593.870 | 81.606 |
+| FF | 48 | 10.808 | 598.154 | 82.306 |
 
-At TT column 0 with a 12 ps ramp, compared with the
-[previous write and capture circuits](https://github.com/OpenGPGPU/OpenGPU/blob/ff91be36da8bb7a2bd4e8d1cf23c2ee6294e96c7/sram/vrf_1r1w/README.md#interconnect-sensitivity),
-the latest output moved from +605.4 to +608.4 ps. Peak control energy
-fell 0.482% from 456.609 to 454.407 fJ. Second idle control energy rose
-from 66.246 to 66.248 fJ. These values exclude the cost of driving CLK.
+At TT with 12 ps ramps the latest output stayed at +608.4 ps.
+Relative to the previous bank drivers, peak control energy fell
+from 454.411 to 453.022 fJ (0.31%). Second idle control energy
+stayed at 66.248 fJ. The energy excludes the cost of driving CLK.
 
 These are sensitivity models. They omit resistance in local branches,
 vias and shared buses, coupling, wiring inside control gates and supply
@@ -459,16 +447,17 @@ under static bias. The following driver tests, other circuitry, running
 clocks and the incumbent 1RW pair are outside this estimate.
 
 The read test powers the four bank pulse gates and the shared CAP and
-CAPB gates together. It holds REQ, SAMPLE, FIRE and the four bank
-selects low and verifies all six outputs. The reference uses the
-original CAP input order, a 24-fin CAPB inverter and symmetric 48-fin
-bank drivers. These are unloaded static measurements per macro.
+CAPB gates together. The write test isolates the four write pulse gates.
+Both hold all inputs low and check the DC output levels. Both references
+use symmetric 48-fin bank drivers. The read reference also uses the
+original CAP input order and a 24-fin CAPB inverter. These are unloaded
+static measurements of just those gates, in nW per macro.
 
-| Corner | Reference (nW) | Revised (nW) |
-|---|---:|---:|
-| TT | 3.5324 | 2.6146 |
-| SS | 60.7730 | 42.4280 |
-| FF | 2.2153 | 1.8119 |
+| Corner | Reference read + capture | Read + capture | Reference write | Write |
+|---|---:|---:|---:|---:|
+| TT | 3.5324 | 2.3903 | 2.7869 | 2.0436 |
+| SS | 60.7730 | 37.4797 | 50.3441 | 34.4841 |
+| FF | 2.2153 | 1.7366 | 1.6304 | 1.3548 |
 
 The DINB test isolates the write complement inverter. It ties the input
 to ground or to the measured supply, checks the opposite output level
@@ -617,6 +606,7 @@ for corner in TT SS FF; do
   "${probe[@]}" --corner "$corner" --idle-power column
   "${probe[@]}" --corner "$corner" --idle-power dinb
   "${probe[@]}" --corner "$corner" --idle-power read
+  "${probe[@]}" --corner "$corner" --idle-power write
   "${probe[@]}" --corner "$corner" --address
   for slew in 6 12 24 48; do
     "${probe[@]}" --corner "$corner" --clock-power --step-ps 0.25 --clock-slew-ps "$slew"
@@ -652,7 +642,7 @@ for corner in TT SS FF; do
       *) opts+=(--guess-read-stack) ;;
     esac
     for slew in 12 48; do
-      "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --clock-slew-ps "$slew"
+      "${rcprobe[@]}" --macro-gds "$R/vrf.gds" "${opts[@]}" --clock-slew-ps "$slew" --timeout 9100
     done
   done
 done
@@ -660,15 +650,13 @@ for bit in 0 63; do
   ss=()
   ff=()
   if test "$bit" = 0; then ss=(--guess-read-stack); ff=(--guess-clkb); fi
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner SS --column "$bit" --clock-slew-ps 48 --step-ps 1 "${ss[@]}"
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column "$bit" --clock-slew-ps 12 --step-ps 1 "${ff[@]}"
+  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner SS --column "$bit" --clock-slew-ps 48 --step-ps 1 --timeout 9100 "${ss[@]}"
+  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column "$bit" --clock-slew-ps 6 --step-ps 1 --timeout 9100 "${ff[@]}"
 done
-for step in 0.5 0.25; do
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 63 --clock-slew-ps 12 \
-    --step-ps "$step" --wordline-cycles 7 --timeout 8100
-  "${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 0 --clock-slew-ps 12 \
-    --step-ps "$step" --wordline-cycles 6 --guess-clkb --timeout 8100
-done
+"${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 63 --clock-slew-ps 6 \
+  --step-ps 0.25 --wordline-cycles 7 --timeout 9100
+"${rcprobe[@]}" --macro-gds "$R/vrf.gds" --corner FF --column 0 --clock-slew-ps 6 \
+  --step-ps 0.25 --wordline-cycles 6 --guess-clkb --timeout 9100
 ```
 
 For the 60 ps boundary use both `--column 0` and `--column 63` in
@@ -684,7 +672,8 @@ capture changes and `--guess-read-stack`. In the column 63 deck with a
 subtract the 1200 ps reference from the crossing time. For the early
 rise use the 48/24-fin driver immediately before the ten-finger change
 with `--wordline-cycles 2` and no DC guesses. Regenerate the matching
-GDS for each comparison.
+GDS for each comparison. To reproduce the 6 ps violations, run the
+two short FF commands with the earlier bank drivers linked above.
 
 Remove the scratch directory once reproduction is complete. Integration
 requires integration-level pin access and power checks, extracted timing

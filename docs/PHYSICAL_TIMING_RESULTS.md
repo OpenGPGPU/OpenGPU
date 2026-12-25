@@ -43,27 +43,23 @@ FF for 6, 12, 24 and 48 ps ramps. At SS with 60 ps ramps, 16 ps hold
 failed and 32 ps passed. The fixture uses ideal, correlated inputs.
 
 The [full-depth column model](../sram/vrf_1r1w/README.md#full-depth-read-and-write-tests)
-also exposed late capture at SS with 48 ps ramps. Reordering the capture
-gate inputs, reducing the CAPB load and strengthening two delay taps
-raised the minimum CAP voltage at +600 ps from 501.2 to 521.1 mV.
-The limit is 504 mV. At the default 2 ps step the latest SS wordline
-fall was 812.8 ps, only 2.2 ps inside the test window. The symmetric
-bank driver released the first FF read too early. Sizing the read
-pulse driver for both edges moved this crossing from 648.39 to
-653.86 ps at column 63 with a 12 ps clock ramp and a 0.25 ps step.
-The lower limit is 650 ps. Across the short fine-step tests the
-earliest rise was 190.93 ps and the earliest fall was 650.53 ps.
-Both are within 1 ps of the test limits. The results cannot establish
-timing margin.
+exposed early wordline transitions at FF with 6 ps clock ramps.
+At a 0.25 ps maximum step, two read pulses at column 63 started before
+190 ps and four write pulses at column 0 ended before 650 ps. Resizing
+the read driver to 25 PMOS and 20 NMOS fins and the write driver to
+32 of each moved the earliest assertion from 189.74 to 191.81 ps and
+the earliest release from 649.20 to 650.17 ps. All 48 sampled edges
+passed. These shortened runs check only the wordline transitions.
 
-At TT column 0 with 12 ps ramps these changes and the write driver
-revision shifted the latest output from 605.4 to 608.4 ps. Peak control
-energy changed from 456.609 to 454.407 fJ. The complement inverter's
-static power rises with its input low and falls with its input high.
-The earlier inverted clock driver change increased isolated supply
-energy by 3.05% and CLK input charge by a factor of 2.67.
+At SS with 48 ps ramps and a 2 ps step the latest release reached
+814.52 ps against an 815 ps limit. Minimum capture voltage stayed
+at 521.1 mV against 504 mV. The margins are too small to establish
+a clock rating. At TT with 12 ps ramps the latest output remained
+at 608.4 ps. Peak control energy for simultaneous access dropped from
+454.411 to 453.022 fJ and the second idle cycle stayed at 66.248 fJ.
 The model represents one column with estimated loads for the others.
-It cannot establish a power saving over the paired 1RW banks.
+It excludes the energy to drive CLK. These experiments cannot establish
+workload power savings over the paired 1RW banks.
 
 At 0.7 V and 25 °C, the OpenROAD diagnostic holds address and data quiet,
 leaves outputs unloaded and clocks both macros. At 1 GHz each reports
