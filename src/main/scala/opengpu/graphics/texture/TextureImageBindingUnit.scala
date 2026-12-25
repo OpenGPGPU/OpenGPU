@@ -135,7 +135,11 @@ class TextureImageBindingUnit(
   private val selectedView = Reg(new TextureImageLevelView);
   private val selectedLookup = Reg(new TextureImageLevelLookup)
   private val selectedValid = RegInit(false.B); private val levelStarted = RegInit(false.B)
-  private val admittedLevels = Reg(Vec(16, new TextureImageLevelView)); private val admittedMask = RegInit(0.U(16.W))
+  // A checked miss retires the old cache key before writing any level.
+  // Hits and held replies never overlap a writer. Keep one bank of views
+  // and publish it through the mask of the completed result.
+  private val admittedLevels = Reg(Vec(16, new TextureImageLevelView))
+  private val admittedMask = RegInit(0.U(16.W))
   private val bases = Reg(Vec(16, UInt(32.W))); private val ends = Reg(Vec(16, UInt(33.W)))
   private val cached = RegInit(false.B); private val cachedKey = Reg(new TextureImageBindingRequest)
   private val cachedResult = Reg(new TextureImageBindingResult); private val noFill = RegInit(false.B);
@@ -149,6 +153,13 @@ class TextureImageBindingUnit(
   child.io.cancel := levelStarted && (io.cancel || status === TextureImageResourceStatus.cancelled.U)
   child.io.invalidate := io.invalidate || stop || noFill
   io.in.ready := phase === State.idle && !io.cancel; io.out.valid := phase === State.complete; io.out.bits := result;
+  for (i <- 0 until 16) {
+    io.out.bits.levels(i) := Mux(
+      io.out.valid && result.levelMask(i),
+      admittedLevels(i),
+      0.U.asTypeOf(new TextureImageLevelView)
+    )
+  }
   io.busy := phase =/= State.idle
   when(io.invalidate) { cached := false.B; when(active) { noFill := true.B } }
   when(io.cancel) {
@@ -236,7 +247,7 @@ class TextureImageBindingUnit(
           status := TextureImageResourceStatus.view.U; faultStage := TextureImageBindingFaultStage.layout.U;
           phase := State.finish
         }
-        .elsewhen(cacheHit) { result := cachedResult; hit := true.B; phase := State.finish }
+        .elsewhen(cacheHit) { hit := true.B; phase := State.finish }
         .otherwise { cached := false.B; phase := State.readHeader }
     }
     is(State.readHeader) {
@@ -416,6 +427,7 @@ class TextureImageBindingUnit(
         }
         .otherwise {
           bases(checked(3, 0)) := v.base; ends(checked(3, 0)) := end; checked := checked + 1.U
+          assert(!cached, "level replacement must retire the previous image binding")
           admittedLevels(currentLevel) := v; admittedMask := admittedMask | (1.U(16.W) << currentLevel)(15, 0)
           when(currentLevel === selectedLevel) {
             selectedView := v; selectedLookup := levelRequest.lookup; selectedValid := true.B
@@ -444,10 +456,7 @@ class TextureImageBindingUnit(
         fresh.baseLevel := snapshot.baseLevel; fresh.lastLevel := lastLevel
         fresh.mipChainChecked := request.requireMipChain; fresh.selected := selectedLookup; fresh.view := selectedView;
         fresh.swizzle := snapshot.swizzle
-        fresh.levelMask := admittedMask;
-        for (i <- 0 until 16) {
-          fresh.levels(i) := Mux(admittedMask(i), admittedLevels(i), 0.U.asTypeOf(new TextureImageLevelView))
-        }
+        fresh.levelMask := admittedMask
       }
       when(hit && !stop) {
         fresh := cachedResult; fresh.tag := request.tag; fresh.hit := true.B; fresh.imageReadLines := 0.U;

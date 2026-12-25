@@ -47,9 +47,11 @@ class TextureImageSamplerBindingUnit(
   private val phase = RegInit(State.idle); private val request = Reg(new TextureImageSamplerBindingRequest)
   private val sampler = Module(new TextureSamplerBindingUnit(config));
   private val image = Module(new TextureImageBindingUnit(config, p, relativeLevel = relativeLevel))
-  private val samplerResult = Reg(new TextureSamplerBindingResult);
-  private val imageResult = Reg(new TextureImageBindingResult)
   private val result = Reg(new TextureImageSamplerBindingResult); private val status = RegInit(0.U(3.W));
+  // Child replies are already stable by the compatibility check. Store
+  // them directly in the held response and publish only after both drain.
+  private val samplerResult = result.sampler
+  private val imageResult = result.image
   private val source = RegInit(0.U(2.W))
   private val samplerStarted = RegInit(false.B); private val imageStarted = RegInit(false.B);
   private val noFill = RegInit(false.B)
@@ -175,9 +177,10 @@ class TextureImageSamplerBindingUnit(
     }
     is(State.finish) {
       assert(!image.io.busy && !sampler.io.busy, "image/sampler completion escaped child drain")
-      result := 0.U.asTypeOf(result); result.identity := request.images.identity;
+      result.identity := request.images.identity
       result.imageHandle := request.imageHandle
-      result.samplerHandle := request.samplerHandle; result.level := request.level; result.tag := request.tag;
+      result.samplerHandle := request.samplerHandle; result.level := Mux(stop, request.level, imageResult.level)
+      result.tag := request.tag
       result.faultSource := source
       result.status := Mux(io.cancel && status === 0.U, TextureImageResourceStatus.cancelled.U, status)
       result.faultAddressValid := Mux(
@@ -190,9 +193,10 @@ class TextureImageSamplerBindingUnit(
         samplerResult.faultAddress,
         Mux(source === TextureImageSamplerFaultSource.image.U, imageResult.faultAddress, 0.U)
       )
-      when(!stop) {
-        result.validBinding := true.B; result.level := imageResult.level; result.sampler := samplerResult;
-        result.image := imageResult
+      result.validBinding := !stop
+      when(stop) {
+        samplerResult := 0.U.asTypeOf(samplerResult)
+        imageResult := 0.U.asTypeOf(imageResult)
       }
       phase := State.complete
     }
