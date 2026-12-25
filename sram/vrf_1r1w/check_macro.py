@@ -175,7 +175,7 @@ def verify_macro(block, routed=None):
     data = ref.cell
     macro.remove(ref)
     if data.get_polygons(layer=LVT, datatype=0) or top.get_polygons(layer=SLVT, datatype=0):
-        raise ValueError('Unexpected low threshold outside delay line')
+        raise ValueError('Unexpected low threshold on data path or SLVT in macro')
     check_pins(top, data)
     count = verify_controls(macro, data, routed)
     return count + verify_datapath(data)
@@ -232,15 +232,15 @@ def verify_controls(macro, data, routed=None):
         else:
             wire = pin_net(label.text)
         bind(label.layer, *point(label)[:2], wire)
-    delay_masks = []
+    lvt_masks = []
     for (port, tier), cells in place().items():
         sign = 1 if port == 'r' else -1
         base = (64 * Y if port == 'r' else 0) + sign * (GAP + tier * Y)
         for left, gate in cells:
             _, width, pins = gate.layout()
-            if gate.kind == 'delay_inv':
+            if gate.kind in ('delay_inv', 'write_pulse_inv'):
                 lo, hi = sorted((base, base + sign * Y))
-                delay_masks.append(rect(LVT, left, lo, left + width, hi))
+                lvt_masks.append(rect(LVT, left, lo, left + width, hi))
             for (dx, dy), wire in zip(pins, gate.signals, strict=True):
                 bind(M2, left + dx, base + sign * dy, wire)
             if gate.kind in ('nand2', 'nor'):
@@ -262,8 +262,8 @@ def verify_controls(macro, data, routed=None):
                 bind(SDT, x, y, name)
                 bind(V2, x + side * dx, y, name)
     # A marker that merely covers a channel center could miss an outer fin.
-    if len(delay_masks) != 52 or boolean(geo.shapes[LVT], delay_masks, 'xor'):
-        raise ValueError('Wrong delay line threshold coverage')
+    if len(lvt_masks) != 56 or boolean(geo.shapes[LVT], lvt_masks, 'xor'):
+        raise ValueError('Wrong control threshold coverage')
     # Compare parallel fingers by total fin count for each terminal tuple.
     actual = Counter()
     count = 0

@@ -32,13 +32,15 @@ def inverter(f, *, pulse=None):
     # Use the same size for every parallel finger on the common gate.
     if pulse:
         # Keep the original twelve-finger footprint and M2 output position.
-        fingers, fins = {'read_pulse_inv': (5, 5), 'write_pulse_inv': (8, 4)}[pulse]
+        fingers, fins = {'read_pulse_inv': (5, 5), 'write_pulse_inv': (8, 3)}[pulse]
         width = 15 * 54
     else:
         fins = next(n for n in (4, 5, 3, 2) if f % n == 0)
         fingers = f // fins
         width = (fingers + 3) * 54
     cell = base(pulse or f'inv{f}', width)
+    if pulse == 'write_pulse_inv':
+        cell.add(rect(LVT, 0, 0, width, Y))
     last = 54 * (1 + fingers)
     diffusion(cell, 54, last, 67.5 if fins == 5 else 94.5, fins)
     pull_down = 4 if pulse == 'read_pulse_inv' else fins
