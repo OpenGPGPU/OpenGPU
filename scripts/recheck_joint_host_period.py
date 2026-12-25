@@ -16,24 +16,22 @@ from verify_yosys_checkpoint import check_inputs, clean_checkout, verify_canonic
 
 
 FLOW = '/OpenROAD-flow-scripts/flow'
-BASE = f'{FLOW}/results/asap7/{TOP}/base'
-DESIGN = f'{FLOW}/designs/asap7/{TOP}'
 
 
-def period_sdc(source, old, new):
+def period_sdc(source, old, new, *, top=TOP, clock=CLOCK):
     """Scale both clocks and every explicit I/O delay, preserving the port set."""
-    ports = joint.check_constraints(source, old, writes=1)
+    ports = joint.check_constraints(source, old, writes=1, top=top, clock_port=clock)
     require(type(new) is int and new > 0, 'Expected a positive period in whole ps')
     require(all(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_$]*(?:\[\d+\])*', name) for name in ports),
             'Unsupported port name in linked SDC')
-    lines = [f'current_design {TOP}',
-             f'create_clock -name core_clock -period {new} [get_ports {{{CLOCK}}}]',
+    lines = [f'current_design {top}',
+             f'create_clock -name core_clock -period {new} [get_ports {{{clock}}}]',
              f'create_clock -name vclk_core_clock -period {new}']
     for name, direction in ports.items():
         lines.append(f'set_{direction}_delay {new / 4:.2f} -clock [get_clocks {{vclk_core_clock}}] '
                      f'-add_delay [get_ports {{{name}}}]')
     result = '\n'.join(lines) + '\n'
-    require(joint.check_constraints(result, new) == ports, 'Changed linked I/O inventory')
+    require(joint.check_constraints(result, new, top=top, clock_port=clock) == ports, 'Changed linked I/O inventory')
     return result
 
 
@@ -57,28 +55,31 @@ def path_reports(log):
     return sorted(paths)
 
 
-def measure(odb, design, image, script, constraints, period, timeout, memory, *, baseline=False):
+def measure(odb, design, image, script, constraints, period, timeout, memory, *,
+            baseline=False, top=TOP, clock=CLOCK, macros=None):
     """Each call loads a fresh database with only one set of clocks and delays."""
     # ORFS has already serialized the baseline once. The new trial is literal.
     prior_writes = 1 if baseline else 0
-    ports = joint.check_constraints(constraints, period, writes=prior_writes)
+    macros = MACROS if macros is None else macros
+    ports = joint.check_constraints(constraints, period, writes=prior_writes, top=top, clock_port=clock)
+    base = f'{FLOW}/results/asap7/{top}/base'
+    collateral = ['-v', f'{design}/macros:{FLOW}/designs/asap7/{top}/macros:ro'] if macros else []
     with tempfile.TemporaryDirectory(prefix='linked-period-', dir=ROOT / '.artifacts') as tmp:
         scratch = Path(tmp)
         (scratch / 'period.sdc').write_text(constraints)
         (scratch / 'check.tcl').write_text(script + '\nwrite_sdc -digits 4 /trial/expanded.sdc\n'
                                           + ppa.constraint_coverage_tcl())
-        command = ['docker', 'run', '--rm', '--network', 'none',
-                   '-v', f'{odb}:{BASE}/1_synth.odb:ro',
-                   '-v', f'{design}/macros:{DESIGN}/macros:ro',
-                   '-v', f'{scratch}/period.sdc:{BASE}/1_synth.sdc:ro',
+        command = ['docker', 'run', '--rm', '--pull=never', '--network', 'none',
+                   '-v', f'{odb}:{base}/1_synth.odb:ro', *collateral,
+                   '-v', f'{scratch}/period.sdc:{base}/1_synth.sdc:ro',
                    '-v', f'{scratch}:/trial', '-w', FLOW, image, 'timeout', str(timeout),
                    'openroad', '-exit', '-no_init', '-no_splash', '/trial/check.tcl']
         report, code, _, _ = ppa.run_odb_check(command, timeout, memory, 'joint-period')
         coverage = ppa.synthesis_constraint_gate(report, code)
         require(coverage['passed'], 'Linked setup coverage failed: ' + (coverage['issues'] or report[-600:]))
-        require(ppa.sram_macro_gate(report, code, MACROS)['passed'], 'Physical SRAM inventory differs')
+        require(ppa.sram_macro_gate(report, code, macros)['passed'], 'Physical SRAM inventory differs')
         actual = (scratch / 'expanded.sdc').read_text()
-        joint.check_constraints(actual, period, writes=prior_writes + 1, expected_ports=ports)
+        joint.check_constraints(actual, period, writes=prior_writes + 1, expected_ports=ports, top=top, clock_port=clock)
         path_reports(report)
         return report
 

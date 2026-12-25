@@ -169,16 +169,40 @@ def test_link_requires_both_exact_reports(tmp_path):
         link.check_link(log, 'Top', tmp_path)
 
 
-def test_link_requires_io_timing_complete_coverage_and_physical_blocks():
-    report = ('Path Group: core_clock\nPath Type: max\n  1.123 slack (MET)\n'
-              'Path Group: vclk_core_clock\nPath Type: max\n  0.113 slack (MET)\n'
-              'OPENGPU_CHECK_SETUP_BEGIN\nOPENGPU_CHECK_SETUP_END\nOPENGPU_DESIGN_AREA_UM2 120.37\n'
-              'OPENGPU_SRAM_MACROS_BEGIN\nOPENGPU_SRAM_MACRO ram 2 2\nOPENGPU_SRAM_MACROS_END\n')
-    result = link.measurements(report, {'ram': 2})
+@pytest.fixture
+def report():
+    return ('Startpoint: a\nEndpoint: b\nPath Group: core_clock\nPath Type: max\n  1.123 slack (MET)\n'
+            'Startpoint: c\nEndpoint: d\nPath Group: vclk_core_clock\nPath Type: max\n  0.113 slack (MET)\n'
+            'OPENGPU_CHECK_SETUP_BEGIN\nOPENGPU_CHECK_SETUP_END\nOPENGPU_DESIGN_AREA_UM2 120.37\n'
+            'OPENGPU_SRAM_MACROS_BEGIN\nOPENGPU_SRAM_MACRO ram 2 2\nOPENGPU_SRAM_MACROS_END\n')
+
+
+def test_link_requires_io_timing_complete_coverage_and_physical_blocks(report):
+    result = link.measurements(report, {'ram': 2}, 1000., None, None)
     assert result['setup_slack_ps'] == {'core_clock': 1.123, 'vclk_core_clock': .113}
     assert result['linked_area_um2'] == 120.37
     for bad in (report.replace('0.113', '-0.113'), report.replace('vclk_core_clock', 'other'),
                 report.replace('120.37', 'nan'), report.replace('ram 2 2', 'ram 2 1'),
                 report.replace('SETUP_BEGIN', 'SETUP_BEGIN\nmissing clock')):
         with pytest.raises((ValueError, RuntimeError)):
-            link.measurements(bad, {'ram': 2})
+            link.measurements(bad, {'ram': 2}, 1000., None, None)
+
+
+def test_recheck_measures_both_periods_without_changing_the_mapping(report):
+    failed = report.replace('0.113 slack (MET)', '-0.500 slack (VIOLATED)')
+    with pytest.raises(RuntimeError, match='Setup failed'):
+        link.measurements(failed, {'ram': 2}, 1000., None, None)
+    trials = []
+
+    def probe(target):
+        trials.append(target)
+        return report if target >= 1017 else failed
+
+    result = link.measurements(failed, {'ram': 2}, 1000., 1024, probe)
+    assert {1016, 1017} <= set(trials)
+    assert result['period_ps'] == 1017 and result['adjacent_failed_period_ps'] == 1016
+    assert result['mapping_period_ps'] == 1000 and result['service_cycles_per_frame_at_60_hz'] == 10**12 // 1017 // 60
+    for bad in (report.replace('ram 2 2', 'ram 1 1'), report.replace('120.37', '121.37'),
+                report.replace('SETUP_BEGIN', 'SETUP_BEGIN\nunconstrained')):
+        with pytest.raises(ValueError):
+            link.measurements(failed, {'ram': 2}, 1000, 1024, lambda target: bad)
