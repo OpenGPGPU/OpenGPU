@@ -4,6 +4,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 import re
 import threading
+import time
 
 from map_yosys_partitions import SAFE, run_bounded
 from verify_yosys_checkpoint import require
@@ -100,15 +101,17 @@ def analyze(args, directory, results, sizes, checked, totals, image, *, setup=No
     workers = args.setup_workers if setup else 1
     if setup:
         run += f'workers={workers}; source /out/run.sh; '
+    start = time.monotonic()
     run_bounded([f'--cpus={workers}', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
                  '-v', f'{directory}:/out', '-v', f'{source}:/reach.cpp:ro',
                  '-v', f'{header}:/yosys_setup.h:ro', *(setup.mounts if setup else []),
                  '-v', f'{args.output}/parts:/parts:ro', '--entrypoint', 'bash', image, '-ec',
                  run + 'cat /sys/fs/cgroup/memory.peak >/out/peak'],
                 directory / 'reach.log', args.timeout, threading.Event())
+    elapsed = round(time.monotonic() - start, 2)
     counts = summarize((directory / 'live').read_text().splitlines(), roots, sizes, totals)
     peak = int((directory / 'peak').read_text())
     require(peak > 0, 'Invalid reachability worker peak')
     for result in results:
-        result['reachability']['worker_peak_bytes'] = peak
+        result['reachability'].update(worker_peak_bytes=peak, worker_seconds=elapsed)
     return counts
