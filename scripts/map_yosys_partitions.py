@@ -5,6 +5,7 @@ Outputs are temporary inputs for linking. No area, STA, equivalence or
 product qualification follows from structural checks alone.
 """
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import fcntl
@@ -89,7 +90,7 @@ def run_bounded(command, log, timeout, cancel):
             raise ValueError(f'Mapping exited {status}: ' + stream.read().decode(errors='replace'))
 
 
-def map_module(origin, source, part, output, plan, config, sdc, image, args, cancel):
+def map_module(origin, source, part, output, plan, config, sdc, image, args, cancel, *, inventory_only=False):
     module = plan['module']
     target = output / module
     run_config, run_sdc = configuration(config, sdc, origin.name, plan)
@@ -100,7 +101,7 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
               f'cp results/asap7/{module}/base/1_2_yosys.v /out/mapped.v && '
               f'cp reports/asap7/{module}/base/synth_check.txt /out/check.txt')
     inputs = dict(image=image, recipe=script, config=run_config, sdc=run_sdc, partition=plan['partition_sha256'])
-    if not target.exists():
+    if not inventory_only and not target.exists():
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=module + '-') as temporary:
             tmp = Path(temporary)
             result = tmp / 'out'
@@ -129,7 +130,10 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
     require(json.loads((part / 'manifest.json').read_text()) == dict(
         plan, top=origin.name, checkpoint_sha256=args.checkpoint, physical_qualified=False),
         'Partition plan changed')
-    checked = check_partition(rtlil, part / 'manifest.json', target / 'mapped.v', rtl=args.rtl)
+    inventory = Counter() if inventory_only else None
+    checked = check_partition(rtlil, part / 'manifest.json', target / 'mapped.v', rtl=args.rtl, inventory=inventory)
+    if inventory_only:
+        checked['instance_types'] = dict(inventory)
     require(checked['module'] == module and checked['mapped_sha256'] == receipt['mapped'],
             'Mapped partition changed')
     return checked
@@ -164,7 +168,7 @@ def assemble(parts, checked, expected, netlist):
             out.write(b'\n')
 
 
-def map_all(args, batch, work, slices, provenance):
+def map_all(args, batch, work, slices, provenance, *, inventory_only=False):
     top = batch['top']
     origin = work / 'designs/asap7' / top
     config = (origin / 'config.mk').read_text()
@@ -172,14 +176,23 @@ def map_all(args, batch, work, slices, provenance):
     require(hashlib.sha256(config.encode()).hexdigest() == provenance['config_sha256'] and
             hashlib.sha256(sdc.encode()).hexdigest() == provenance['sdc_sha256'], 'Design changed')
     parts = args.output / 'parts'
-    parts.mkdir(exist_ok=True)
+    if inventory_only:
+        require(parts.is_dir() and not parts.is_symlink(), 'Missing mapping directory')
+        # Fail before scanning any large netlists if the requested subtree is incomplete.
+        for name in batch['partitions']:
+            target = parts / name
+            require(target.is_dir() and not target.is_symlink() and
+                    all((target / f).is_file() and not (target / f).is_symlink() for f in ('receipt.json', 'mapped.v')),
+                    'Missing mapped implementation: ' + name)
+    else:
+        parts.mkdir(exist_ok=True)
     checked, failed = {}, []
     plans = batch['partitions']
     cancel = threading.Event()
 
     def worker(name):
         return map_module(origin, work / 'src' / top, slices / name, parts, plans[name], config, sdc,
-                          provenance['tool_image'], args, cancel)
+                          provenance['tool_image'], args, cancel, inventory_only=inventory_only)
 
     # Start large partitions early to reduce idle time at the end.
     order = sorted(plans, key=lambda name: (slices / name / 'partition.rtlil').stat().st_size, reverse=True)
@@ -190,7 +203,8 @@ def map_all(args, batch, work, slices, provenance):
                 name = pending[future]
                 try:
                     checked[name] = future.result()
-                    print(f'Checked {len(checked)}/{len(plans)} {name}', flush=True)
+                    if not inventory_only:
+                        print(f'Checked {len(checked)}/{len(plans)} {name}', flush=True)
                 except Exception as error:
                     failed.append(name)
                     print(f'Failed {name}: {error}', flush=True)
