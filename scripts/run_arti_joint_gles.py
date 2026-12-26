@@ -73,6 +73,10 @@ def check_result(output, case):
     version = re.fullmatch(re.escape(case.client) + r': renderer opengpu, version OpenGL ES '
                            r'3\.([012]) Mesa 22\.3\.6(?: .*)?', renderer)
     require(version and int(version[1]) >= case.minor, 'unexpected GL renderer or version')
+    # gl_triangle writes these two step() diagnostics to the deferred
+    # stderr stream. Only accept the exact pair after all readbacks.
+    if case.client == 'gl_triangle' and results[-2:] == ['gl_triangle: context current', 'gl_triangle: program linked']:
+        results = results[:-2]
     require(results == [f'{case.client}: {marker}' for marker in case.results],
             'unexpected GLES readback sequence')
     completions = [line for line in lines if line.startswith('opengpu: complete ')]

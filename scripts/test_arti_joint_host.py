@@ -170,6 +170,12 @@ class JointHostTests(unittest.TestCase):
                          ('version OpenGL ES 3.', 'version OpenGL ES 2.')]:
             with self.assertRaises(ValueError):
                 check_result(output.replace(old, new), case)
+        if case.client == 'gl_triangle':
+            progress = '\ngl_triangle: context current\ngl_triangle: program linked'
+            check_result(output + progress, case)
+            for extra in (progress * 2, progress.replace('linked', 'failed'), '\ngl_triangle: program linked'):
+                with self.assertRaises(ValueError):
+                    check_result(output + extra, case)
         return output
 
     def test_guest_requires_hardware_completion_and_the_exact_readback_case(self):
