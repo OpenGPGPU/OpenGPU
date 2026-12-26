@@ -65,19 +65,19 @@ CASES = {
 
 def check_result(output, case):
     lines = output.splitlines()
-    for marker in (f'requested OpenGL ES 3.{case.minor}', *case.results):
-        expected = f'{case.client}: {marker}'
-        require(lines.count(expected) == 1, f'expected exactly one {expected!r}')
-    for other in CASES.values():
-        for marker in set(other.results) - set(case.results):
-            require(f'{other.client}: {marker}' not in lines, 'unexpected result from another GLES case')
+    # client_command collects stderr separately. Check both streams in
+    # order without assuming that a readback line follows its fence line.
+    prefixes = tuple(f'{item.client}:' for item in CASES.values())
+    request, renderer, *results = (line for line in lines if line.startswith(prefixes))
+    require(request == f'{case.client}: requested OpenGL ES 3.{case.minor}', 'unexpected GLES request')
+    version = re.fullmatch(re.escape(case.client) + r': renderer opengpu, version OpenGL ES '
+                           r'3\.([012]) Mesa 22\.3\.6(?: .*)?', renderer)
+    require(version and int(version[1]) >= case.minor, 'unexpected GL renderer or version')
+    require(results == [f'{case.client}: {marker}' for marker in case.results],
+            'unexpected GLES readback sequence')
     completions = [line for line in lines if line.startswith('opengpu: complete ')]
     require(completions == ['opengpu: complete ' + marker for marker in case.completions],
             'unexpected GPU completion sequence')
-    prefix = f'{case.client}: renderer '
-    renderer, = [line[len(prefix):] for line in lines if line.startswith(prefix)]
-    version = re.fullmatch(r'opengpu, version OpenGL ES 3\.([012]) Mesa 22\.3\.6(?: .*)?', renderer)
-    require(version and int(version[1]) >= case.minor, 'unexpected GL renderer or version')
 
 
 def check_traffic(log, offset):
