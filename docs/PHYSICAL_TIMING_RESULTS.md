@@ -1283,6 +1283,67 @@ The measured controls exclude hold checks, clock trees and routing.
 Whole-host setup, retained area and the corresponding frame budget
 remain unverified.
 
+#### Measuring fanout with inserted buffers
+
+Use `--setup-max-fanout N` with a setup probe to test balanced trees of
+non-inverting `BUFx2_ASAP7_75t_SL` cells. The limit counts connected
+receiver pins on each driven net, including repeated pins on one gate.
+The clock and other ideal inputs have no driver cells. Top-level outputs
+have no external load. The default keeps the original mapping.
+
+The probe groups receivers in occurrence order. It traces every changed
+pin back through only the new buffers and requires the original driver.
+It recounts loads on every level. The `buffering` field reports the
+largest pin count before and after insertion and the added instances and
+area. The linked area includes these buffers exactly once. Pre-link and
+reachability totals still refer to the original circuit. When comparing
+setup, OpenROAD also links the complete buffered circuit in one pass.
+The comparison uses flat endpoint IDs and reports the original hierarchy
+names. Period confirmation checks the same tree counts on every trial.
+
+The [batch controls](#mapping-individual-modules) stress multiple levels
+with a two-pin limit. The arithmetic, dead-output and packed vector-store
+controls passed at 207, 203 and 838 ps respectively and failed one ps
+below. The vector store kept 16 SRAMs and added 3,468 buffers. It passed
+at 465 ps without insertion.
+
+With the [joint host mapping](#setup-across-mapped-module-boundaries)
+at `03cf4ee4b`, a 16-pin limit gave the following results at 1,000 ps.
+The two buffered links agreed with their uncut references to the reported
+precision on all 10,394 and 31,391 timed pins respectively. OpenSTA also
+confirmed 514 constant outputs on the sampler. Constant checks resolve a
+top-level port to its timing pin before querying the propagated value.
+
+| Root | Peak pins before → after | Trees | Added cells | Added area (µm²) | Core before → after (ps) | I/O after (ps) |
+|---|---:|---:|---:|---:|---:|---:|
+| `VectorRegisterManager` | 25 → 13 | 4 | 8 | 0.5832 | +195.910 → +187.298 | +192.431 |
+| `TextureImageSamplerBindingUnit` | 1,091 → 16 | 71 | 271 | 19.7559 | −266.379 → −266.379 | +444.878 |
+
+The sampler retained all 145 core violations. Its worst path runs from the
+captured 4×4 selector to the row-byte count at the input of the product
+queue. A lower maximum fanout need not help arithmetic depth. The probe
+uses ideal wires and pin counts only. It gives no placed buffer locations,
+slew or capacitance guarantees, hold check or routed timing.
+
+Use the same complete mapping, or add `TextureImageSamplerBindingUnit` to
+the [subtree mapping commands](#setup-across-mapped-module-boundaries).
+Use the `setup` arguments above, including `--compare-setup`.
+
+```bash
+for root in VectorRegisterManager TextureImageSamplerBindingUnit; do
+  limit=14000
+  if [ "$root" = TextureImageSamplerBindingUnit ]; then limit=90000; fi
+  for bound in 0 16; do
+    opts=()
+    if [ "$bound" != 0 ]; then opts=(--setup-max-fanout "$bound"); fi
+    "$py" -B scripts/report_yosys_area.py "${setup[@]}" --module "$root" \
+      --memory-gib 5 --setup-cell-limit "$limit" --setup-period-ps 1000 "${opts[@]}"
+  done
+done
+python3 -B -m pytest -p no:cacheprovider -q scripts/test_estimate_yosys_live.py \
+  scripts/test_probe_yosys_setup.py scripts/test_probe_yosys_link.py scripts/test_qualify_joint_host_ppa.py
+```
+
 ### Recheck a completed mapping at another period
 
 Keep the original host, checkout and mapping available. For a source
