@@ -550,8 +550,8 @@ The 204 library definitions include the two SRAM cells, instantiated
 retained the full `L2MshrTable` and the libraries. No specific block
 has been established as the cause of the memory failure.
 
-The [revised L2 miss table](L2_MSHR_ELABORATION.md) preserves all
-32,850 transaction IDs per entry. Its standalone mapping reports
+The standalone [L2 miss table fixture](L2_MSHR_ELABORATION.md) exercises
+32,850 transaction IDs per entry. Its mapping reports
 130,123.79 µm², +49.981 ps in the core group and +35.320 ps in the
 output group with a 1,000 ps period and 25% I/O delays. These are
 synthesis estimates for the newer hierarchy. The earlier whole-host
@@ -916,10 +916,20 @@ lists the separate port models. Their dummy dimensions never enter
 the area sum. The cgroup peak includes file cache. All processes use
 one CPU and discard their temporary netlist, models and database.
 
+Use `--link-descendants N` to repeat the check below every boundary
+with up to N concurrent link processes. Each distinct cut module becomes
+a root once. The tool propagates instance counts through the cuts and
+requires the resulting definition counts to match the uncut hierarchy.
+It also checks the expanded cell count against the real instances in
+the successful links. Each root and each matching cut model must
+independently match the original port bits.
+
 On the two-module [control](#direct-abc-mapping-for-selected-definitions),
 a 30-cell limit linked 16 gates and two `Leaf` models with 66 boundary
 bits. A 2,000-cell limit linked all 200 gates. Both links preserved all
-49 root bits. Append each limit to the control's area command.
+49 root bits. With `--link-cell-limit 120 --link-descendants 2`, the
+two processes loaded 16 and 92 gates. The child occurs twice, giving
+the same 200 gates. Append each option to the control's area command.
 
 For the original two-CU mapping, reuse the verified inputs from
 [batch mapping](#batch-mapping-and-linked-setup).
@@ -931,6 +941,9 @@ For the original two-CU mapping, reuse the verified inputs from
   --module MemoryNativeBinnedGraphicsPipeline --module SharedL2Slice
 "$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
   --jobs 2 --memory-gib 12 --timeout 720 --link-cell-limit 5000000 --module SharedL2Cache
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --jobs 4 --memory-gib 8 --timeout 720 --link-cell-limit 1500000 \
+  --link-descendants 2 --module GpuHostSystemAxi
 ```
 
 The original speed mapping at `0a0dbf2a2` gave the following independent
@@ -945,6 +958,53 @@ real cells exclude the entire child. The two L2 roots overlap.
 | `MemoryNativeBinnedGraphicsPipeline` | 0 | 1 | 45,223 | 45,223 | 0.38 |
 | `SharedL2Slice` | 925,716 | 0 | 3,283 | 0 | 2.63 |
 | `SharedL2Cache` | 3,795,164 | 0 | 3,212 | 0 | 10.29 |
+
+The recursive host check used 140 separate links and covered all
+1,138 mapped definitions. The processes loaded 68,115,539 real
+instances in total. Expanding the verified boundary counts recovered
+184,853,066 instances, including the 1,430 SRAMs. The highest single
+worker peak was 4.72 GiB for `TessellationSystemIsolineJointGeometryVertexImage`.
+Two workers could run concurrently. This figure excludes other workers
+and the host-side verification process.
+
+#### Whole L2 before and after the response change
+
+With the [dedicated-reader change](#l2-mapping-time-and-whole-host-memory)
+in [#1538](https://github.com/OpenGPGPU/OpenGPU/pull/1538), both complete
+four-bank links used the original speed script, 1,000 ps period, 12 GiB
+link limit and no cuts. Both included the directory, queues, 33 hardware
+definitions, 3,212 root bits, 16 narrow and 128 wide SRAMs. The peak
+covers the OpenROAD process through the structural checks. The areas
+are the sums of LEF master dimensions before unused logic removal.
+
+| Two-CU L2 | Standard cells | Logic (mm²) | SRAM (mm²) | Total (mm²) | Peak (GiB) |
+|---|---:|---:|---:|---:|---:|
+| Original `0a0dbf2a2` | 3,795,020 | 0.44067 | 0.10231 | 0.54298 | 10.29 |
+| Dedicated readers `b90d44395` | 2,975,738 | 0.35015 | 0.10231 | 0.45247 | 8.26 |
+
+The new source used the identical tree at PR head `d0c3502c2`.
+The mapping saved 819,282 cells and 16.7% of the L2 area sum. The
+link peak fell by 19.7%. The independent miss entries still use four
+waiter sets per bank. Each set contains 64 full 256-bit blocks and
+an 82-bit tail. Across 16 sets the 1,024 full blocks alone contribute
+0.25157 mm², including priority and update logic. This cost is present
+in both rows and excluded from the single-definition ABC measurements.
+
+To repeat just the L2 comparison, generate the two-CU checkpoint at each
+revision and use a fresh scratch directory for each. `--subtree` maps
+each reachable hardware definition once with the original ABC script.
+It leaves a partial mapping that the area command can verify. To finish
+the host later, omit `--subtree` and add `--resume` with the same inputs
+and module recipes. Only a full run can publish an assembled netlist.
+
+```bash
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --output "$SCRATCH/l2-parts" \
+  --subtree SharedL2Cache --jobs 4 --memory-gib 6 --timeout 1200
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/l2-parts" \
+  --module SharedL2Cache --jobs 2 --memory-gib 12 --timeout 720 --link-cell-limit 5000000
+```
+
+Allow `--timeout 43200` for the original mapping as described above.
 
 These probes stop before unused logic removal, constraint coverage and
 setup analysis. Port models have no timing arcs. A successful bounded
