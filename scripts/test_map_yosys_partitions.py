@@ -34,7 +34,8 @@ def design(tmp_path, monkeypatch):
                   reachable_definitions=2, library_definitions=0, config_sha256=sha(config),
                   sdc_sha256=sha(sdc), rtl_sha256={p.name: sha(p) for p in rtl.iterdir()})
     args = SimpleNamespace(qualification=tmp_path, source_worktree=tmp_path, chipagent_dir=tmp_path,
-                           rtl=rtl, output=tmp_path / 'mapped', jobs=2, memory_gib=3, timeout=50, resume=False)
+                           rtl=rtl, output=tmp_path / 'mapped', jobs=2, memory_gib=3, timeout=50,
+                           resume=False, abc_direct=[])
     calls = []
 
     def run(command, log, timeout, cancel):
@@ -45,13 +46,21 @@ def design(tmp_path, monkeypatch):
         assert cfg[0] == 'export DESIGN_NAME = ' + name
         assert cfg[-1] == 'export SYNTH_BLACKBOXES = ' + ('Leaf' if name == 'Top' else '')
         assert (log.parent / 'constraint.sdc').read_text() == 'current_design ' + name + '\n'
+        script = log.parent / 'direct.script'
+        mounts = [option for option in command if mapper.SPEED_SCRIPT in option]
+        if name in args.abc_direct:
+            assert mounts == [f'{script}:{mapper.SPEED_SCRIPT}:ro']
+            assert script.read_text() == mapper.DIRECT_SCRIPT
+        else:
+            assert not mounts and not script.exists()
         calls.append(name)
         if name == 'Leaf' and args.fail_leaf:
             raise ValueError('interrupted worker')
         child = '  Leaf a (\n    .clock(clock)\n  );\n' if name == 'Top' else ''
         mapped = log.parent / 'out/mapped.v'
         mapped.write_text('module ' + name + '(clock);\n  input clock;\n' + child + 'endmodule\n')
-        log.write_text('1_2_yosys  .v  1  211  ' + sha(mapped, 'sha1')[:20] + '\n')
+        log.write_text(f'abc -script {mapper.SPEED_SCRIPT} -liberty cells.lib\n'
+                       '1_2_yosys  .v  1  211  ' + sha(mapped, 'sha1')[:20] + '\n')
         (mapped.parent / 'check.txt').write_text('Found and reported 0 problems.\n')
 
     args.fail_leaf = False
@@ -113,8 +122,10 @@ def test_area_rejects_unmapped_logic_and_inconsistent_children(tmp_path):
             read(changed)
 
 
-def test_area_rechecks_only_complete_selected_subtrees(design, monkeypatch):
+@pytest.mark.parametrize('direct', [[], ['Top'], ['Leaf']])
+def test_area_rechecks_only_complete_selected_subtrees(design, monkeypatch, direct):
     args, source, calls = design
+    args.abc_direct = direct
     source['source_commit'] = 'test'
     config = args.qualification / 'flow/orfs-work/designs/asap7/Top/config.mk'
     config.write_text(config.read_text() + 'export ASAP7_USE_VT = SLVT\n')
@@ -132,10 +143,16 @@ def test_area_rechecks_only_complete_selected_subtrees(design, monkeypatch):
         args.module = roots
         scratch = args.qualification / label
         scratch.mkdir()
-        return area.report(args, scratch)['roots']
+        result = area.report(args, scratch)
+        assert result['abc_direct'] == ([] if roots == ['Leaf'] and direct == ['Top'] else direct)
+        return result['roots']
 
     monkeypatch.setattr(area, 'run_bounded', count)
     assert run('all')[0]['definitions'] == 2
+    args.abc_direct = [] if direct else ['Leaf']
+    with pytest.raises(ValueError, match='partitions failed'):
+        run('changed-script')
+    args.abc_direct = direct
     with pytest.raises(ValueError, match='Repeated root'):
         run('repeat', ['Top', 'Top'])
     with pytest.raises(ValueError, match='hardware root'):
@@ -199,6 +216,57 @@ def test_resume_requires_all_definitions_and_same_source(design):
     mapped.write_text(mapped.read_text().replace('clock', 'reset'))
     with pytest.raises(ValueError, match='Assembled netlist changed'):
         link.assembled(args.output, source)
+
+
+@pytest.mark.parametrize('names', [['Leaf', 'Leaf'], ['Missing'], ['Top*'], ['../Leaf']])
+def test_bad_direct_selection_starts_no_workers(design, names):
+    args, _, calls = design
+    args.abc_direct = names
+    with pytest.raises(ValueError, match='direct ABC module'):
+        mapper.run(args)
+    assert not calls
+
+
+def test_direct_resume_changes_only_unfinished_modules(design):
+    args, source, calls = design
+    args.fail_leaf = True
+    with pytest.raises(ValueError, match='partitions failed: Leaf'):
+        mapper.run(args)
+    args.resume, args.fail_leaf = True, False
+    args.abc_direct = ['Leaf']
+    mapper.run(args)
+    assert calls.count('Top') == 1 and calls.count('Leaf') == 2
+    parts = args.output / 'parts'
+    assert 'abc_script' not in json.loads((parts / 'Top/receipt.json').read_text())['inputs']
+    assert json.loads((parts / 'Leaf/receipt.json').read_text())['inputs']['abc_script'] == mapper.DIRECT_SCRIPT
+    link.assembled(args.output, source, ['Leaf'])
+    for names in ([], ['Top']):
+        with pytest.raises(ValueError, match='Direct ABC selection differs'):
+            link.assembled(args.output, source, names)
+
+
+def test_direct_script_must_match_completed_work(design, monkeypatch, capsys):
+    args, _, calls = design
+    args.abc_direct, args.fail_leaf = ['Top'], True
+    with pytest.raises(ValueError, match='partitions failed: Leaf'):
+        mapper.run(args)
+    args.resume, args.fail_leaf = True, False
+    monkeypatch.setattr(mapper, 'DIRECT_SCRIPT', mapper.DIRECT_SCRIPT + 'stime -c\n')
+    with pytest.raises(ValueError, match='partitions failed: Top'):
+        mapper.run(args)
+    assert 'Changed mapping inputs' in capsys.readouterr().out
+    assert calls.count('Top') == 1 and not (args.output / 'assembled').exists()
+
+
+def test_direct_requires_one_speed_invocation(tmp_path):
+    log, report, mapped = [tmp_path / name for name in ('log', 'report', 'mapped')]
+    mapped.write_text('netlist')
+    report.write_text('Found and reported 0 problems.\n')
+    line = f'abc -script {mapper.SPEED_SCRIPT} -liberty cells.lib\n'
+    for script in ('', line * 2, line.replace('abc_speed', 'abc_area')):
+        log.write_text(script + '1_2_yosys  .v  1  211  ' + sha(mapped, 'sha1')[:20] + '\n')
+        with pytest.raises(ValueError, match='ABC script selection'):
+            mapper.validate_run(log, report, mapped, direct=True)
 
 
 @pytest.mark.parametrize('change,reason', [

@@ -24,11 +24,38 @@ from split_yosys_rtlil import prepare
 from verify_yosys_checkpoint import require, sha, verify
 
 FLOW = '/OpenROAD-flow-scripts/flow'
+# Keep the speed recipe's library mapper, buffering and gate sizing, without
+# the structural choice search (&dch and the repeated &synch2 passes).
+SPEED_SCRIPT = FLOW + '/scripts/abc_speed.script'
+DIRECT_SCRIPT = """\
+&get -n
+&st
+&nf
+&put
+buffer -c
+topo
+stime -c
+upsize -c
+dnsize -c
+"""
 # Module names enter Make assignments, filesystem paths and Yosys selections.
 SAFE = re.compile(r'[a-zA-Z_][a-zA-Z_0-9]*')
 BAD_LOG = re.compile(r'skipping unexpected instance type|used but has no driver|unmapped (?:cell|instance)|'
                      r'found and reported [1-9]\d* problems|^\s*error:', re.I)
 RESULT = re.compile(r'^1_2_yosys\s+\.v\s+\d+\s+\d+\s+([0-9a-f]{20})\s*$')
+
+
+def add_mapping_options(parser):
+    parser.add_argument('--abc-direct', action='append', default=[], metavar='MODULE',
+                        help='Use direct ABC mapping for this exact definition (repeat for each module)')
+
+
+def direct_modules(names, plans=None):
+    require(all(SAFE.fullmatch(name) for name in names) and len(set(names)) == len(names),
+            'Invalid or duplicate direct ABC module')
+    if plans is not None:
+        require(set(names) <= plans.keys(), 'Unknown direct ABC module')
+    return sorted(names)
 
 
 def configuration(config, sdc, top, plan):
@@ -45,17 +72,21 @@ def configuration(config, sdc, top, plan):
     return config, sdc.replace(clock, f'current_design {module}\n')
 
 
-def validate_run(log, report, mapped):
+def validate_run(log, report, mapped, *, direct=False):
     # The Make wrapper can return success even if its hash helper fails.
-    signatures = []
+    signatures, scripts = [], []
     with log.open(errors='replace') as stream:
         for line in stream:
             if BAD_LOG.search(line):
                 raise ValueError('Yosys mapping diagnostic: ' + line.strip()[:240])
+            if direct and line.startswith('abc -script '):
+                scripts.append(line.split()[2])
             match = RESULT.fullmatch(line)
             if match:
                 signatures.append(match[1])
     require(signatures == [sha(mapped, 'sha1')[:20]], 'Mapped output differs from the Yosys log')
+    if direct:
+        require(scripts == [SPEED_SCRIPT], 'Unexpected ABC script selection')
     problems = re.findall(r'(?m)^Found and reported (\d+) problems\.$', report.read_text())
     require(problems == ['0'], 'Missing or failing Yosys check')
 
@@ -90,7 +121,8 @@ def run_bounded(command, log, timeout, cancel):
             raise ValueError(f'Mapping exited {status}: ' + stream.read().decode(errors='replace'))
 
 
-def map_module(origin, source, part, output, plan, config, sdc, image, args, cancel, *, inventory_only=False):
+def map_module(origin, source, part, output, plan, config, sdc, image, args, cancel, *,
+               inventory_only=False, direct=False):
     module = plan['module']
     target = output / module
     run_config, run_sdc = configuration(config, sdc, origin.name, plan)
@@ -101,6 +133,8 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
               f'cp results/asap7/{module}/base/1_2_yosys.v /out/mapped.v && '
               f'cp reports/asap7/{module}/base/synth_check.txt /out/check.txt')
     inputs = dict(image=image, recipe=script, config=run_config, sdc=run_sdc, partition=plan['partition_sha256'])
+    if direct:
+        inputs['abc_script'] = DIRECT_SCRIPT
     if not inventory_only and not target.exists():
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=module + '-') as temporary:
             tmp = Path(temporary)
@@ -116,11 +150,18 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
                       (tmp / 'config.mk', design + '/config.mk'), (tmp / 'constraint.sdc', design + '/constraint.sdc')]
             if (origin / 'macros').is_dir():
                 mounts += [(origin / name, design + '/' + name) for name in ('macros', 'macro_placement.tcl')]
+            if direct:
+                # Override just this worker's script. The pinned image and
+                # all original ORFS constraints and library options remain intact.
+                (tmp / 'direct.script').write_text(DIRECT_SCRIPT)
+                mounts.append((tmp / 'direct.script', SPEED_SCRIPT))
             command = ['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
                        *[a for host, dest in mounts for a in ('-v', f'{host}:{dest}:ro')],
                        '-v', f'{result}:/out', '-w', FLOW, image, 'bash', '-lc', script]
             run_bounded(command, tmp / 'run.log', args.timeout, cancel)
-            validate_run(tmp / 'run.log', result / 'check.txt', result / 'mapped.v')
+            validate_run(tmp / 'run.log', result / 'check.txt', result / 'mapped.v', direct=direct)
+            if direct:
+                require((tmp / 'direct.script').read_text() == DIRECT_SCRIPT, 'ABC script changed')
             (result / 'check.txt').unlink()
             (result / 'receipt.json').write_text(json.dumps(dict(inputs=inputs, mapped=sha(result / 'mapped.v'))))
             result.rename(target)
@@ -168,7 +209,7 @@ def assemble(parts, checked, expected, netlist):
             out.write(b'\n')
 
 
-def map_all(args, batch, work, slices, provenance, *, inventory_only=False):
+def map_all(args, batch, work, slices, provenance, *, inventory_only=False, abc_direct=()):
     top = batch['top']
     origin = work / 'designs/asap7' / top
     config = (origin / 'config.mk').read_text()
@@ -188,11 +229,12 @@ def map_all(args, batch, work, slices, provenance, *, inventory_only=False):
         parts.mkdir(exist_ok=True)
     checked, failed = {}, []
     plans = batch['partitions']
+    direct = set(direct_modules(abc_direct, plans))
     cancel = threading.Event()
 
     def worker(name):
         return map_module(origin, work / 'src' / top, slices / name, parts, plans[name], config, sdc,
-                          provenance['tool_image'], args, cancel, inventory_only=inventory_only)
+                          provenance['tool_image'], args, cancel, inventory_only=inventory_only, direct=name in direct)
 
     # Start large partitions early to reduce idle time at the end.
     order = sorted(plans, key=lambda name: (slices / name / 'partition.rtlil').stat().st_size, reverse=True)
@@ -247,14 +289,15 @@ def run(args):
         batch = prepare(args.rtl, canonical, provenance['top'], None, slices)
         validate_batch(batch, provenance)
         print(f"Mapping {len(batch['partitions'])} definitions of {batch['top']}", flush=True)
-        checked = map_all(args, batch, work, slices, provenance)
+        direct = direct_modules(args.abc_direct, batch['partitions'])
+        checked = map_all(args, batch, work, slices, provenance, abc_direct=direct)
         staged = scratch / 'assembled'
         staged.mkdir()
         mapped = staged / 'mapped.v'
         assemble(args.output / 'parts', checked, batch['partitions'], mapped)
         require(verified() == provenance, 'Source inputs changed during mapping')
         result = dict(top=batch['top'], mapped_sha256=sha(mapped), checkpoint_sha256=args.checkpoint,
-                      modules=len(checked), physical_qualified=False)
+                      modules=len(checked), abc_direct=direct, physical_qualified=False)
         (staged / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         staged.rename(args.output / 'assembled')
         print(json.dumps(result), flush=True)
@@ -271,6 +314,7 @@ def main():
     parser.add_argument('--memory-gib', type=int, default=4, help='Hard memory limit per job')
     parser.add_argument('--timeout', type=int, default=7200, help='Timeout per partition in seconds')
     parser.add_argument('--resume', action='store_true', help='Recheck and reuse completed work for the same inputs')
+    add_mapping_options(parser)
     args = parser.parse_args()
     if min(args.jobs, args.memory_gib, args.timeout) < 1:
         parser.error('Job count, memory and timeout must be positive')

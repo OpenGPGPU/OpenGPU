@@ -14,7 +14,7 @@ from pathlib import Path
 import tempfile
 import threading
 
-from map_yosys_partitions import FLOW, map_all, run_bounded, validate_batch
+from map_yosys_partitions import FLOW, add_mapping_options, direct_modules, map_all, run_bounded, validate_batch
 from split_yosys_rtlil import prepare
 from verify_yosys_checkpoint import require, sha, verify
 
@@ -129,13 +129,16 @@ def report(args, scratch):
     slices = scratch / 'slices'
     batch = prepare(args.rtl, work / 'results/base/1_1_yosys_canonicalize.rtlil', top, None, slices)
     validate_batch(batch, source)
+    direct = direct_modules(args.abc_direct, batch['partitions'])
     children = definitions(batch)
     roots = args.module or [top]
     require(len(roots) == len(set(roots)), 'Repeated root')
     expansion = {root: multiplicities(children, root) for root in roots}
     selected = set().union(*expansion.values()) & children.keys()
     plans = {k: batch['partitions'][k] for k in sorted(selected)}
-    checked = map_all(args, dict(batch, partitions=plans), work, slices, source, inventory_only=True)
+    selected_direct = [name for name in direct if name in plans]
+    checked = map_all(args, dict(batch, partitions=plans), work, slices, source,
+                      inventory_only=True, abc_direct=selected_direct)
     require(checked.keys() == selected, 'Missing checked partition')
     sizes, cells = measure(args, scratch, design, source, checked, children)
     macros = source['expanded_sram_instances']
@@ -148,7 +151,7 @@ def report(args, scratch):
     for name, record in checked.items():
         require(sha(args.output / 'parts' / name / 'mapped.v') == record['mapped_sha256'],
                 'Mapped module changed: ' + name)
-    return dict(top=top, source_commit=source['source_commit'], roots=results,
+    return dict(top=top, source_commit=source['source_commit'], roots=results, abc_direct=selected_direct,
                 scope='Separate pre-link areas. Roots can overlap. No unused logic removal, timing or physical signoff.')
 
 
@@ -159,6 +162,7 @@ def main():
     parser.add_argument('--source-worktree', type=Path, required=True)
     parser.add_argument('--chipagent-dir', type=Path, required=True)
     parser.add_argument('--mapping', type=Path, required=True, dest='output')
+    add_mapping_options(parser)
     parser.add_argument('--module', action='append', help='Complete subtree to count once (default: entire host)')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
     parser.add_argument('--memory-gib', type=int, default=6)
