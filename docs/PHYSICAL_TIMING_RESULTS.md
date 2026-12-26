@@ -10,14 +10,16 @@ logic, routing and placement margins. Mapped retention requires the ODB check.
 
 | SRAM | Instances | LEF size (µm) | Capacity (KiB) | Area (mm²) |
 |---|---:|---:|---:|---:|
-| 256×32 | 824 | 9.612 × 43.20 | 824 | 0.34216 |
+| 256×32 | 872 | 9.612 × 43.20 | 872 | 0.36209 |
 | 256×64 | 606 | 9.612 × 77.76 | 1,212 | 0.45294 |
-| Total | 1,430 | | 2,036 | 0.79510 |
+| Total | 1,478 | | 2,084 | 0.81503 |
 
 Packing eight warps per 256-row page reduces the vector register files from
 528 to 128 wide macros (0.39464 to 0.09567 mm²). They hold 32 KiB of logical
-registers in 256 KiB and account for 12.0% of the new SRAM area. The whole
-host saves 0.29897 mm² of macros (27.3% of the former 1.09407 mm²).
+registers in 256 KiB and account for 11.7% of the current SRAM area.
+Packing alone saved 0.29897 mm² of macros (27.3% of the former 1.09407 mm²).
+[Tessellation patch storage](#tessellation-patch-storage) subsequently
+added 48 narrow macros to replace storage implemented in standard cells.
 Each of four operand copies has two banks. A read uses the bank holding the
 latest value and a concurrent write goes to the other bank. Only launched
 reads select SRAMs. A 16-bit v0 shadow per warp supplies the predicate.
@@ -252,6 +254,70 @@ for seed in '-DRANDOM=0' '-DRANDOM=-1' '-DRANDOM=$random'; do
 done
 ```
 
+### Tessellation patch storage
+
+The isoline, triangle and quad clients each have two 2,048 × 32 planes.
+A clear writes one word in each active plane per cycle. A regular access
+uses one plane and cannot overlap a clear. Eight 256 × 32 single-port
+banks per plane therefore keep the full capacity and the existing reply
+latency. Six tessellation levels remain in registers. The physical host
+adds 48 macros (0.01993 mm²) and removes six memories mapped to logic.
+
+One `TessellationPatchStore` from each host was synthesized with the same
+ASAP7 TC/SLVT libraries, 1,000 ps clock and 250 ps port delays. Both
+OpenDB links passed macro and constraint checks. Area includes the control
+logic, all storage and bank selection.
+
+| Mapping | 256×32 banks | OpenDB area (µm²) | Core setup (ps) | I/O setup (ps) |
+|---|---:|---:|---:|---:|
+| Logic (`03cf4ee4b`) | 0 | 87,928.97 | +127.279 | +481.918 |
+| Banked 1RW | 16 | 7,075.60 | +187.873 | +481.855 |
+
+Yosys sequential cell area fell from 38,314.49 to 89.23 µm². Total linked
+area fell 91.95% per store. Three isolated copies would save 0.24256 mm².
+Whole-host savings and timing require a new mapping. These numbers exclude
+placement, routing and hold checks.
+
+Run the following in each clean checkout with the [local tool paths](LOCAL_QUALIFICATION_ENVIRONMENT.md)
+and a fresh scratch directory. Select the exact bank wrapper from the
+emission since its numeric suffix depends on the other memories.
+
+```bash
+export CHIPAGENT_OPENROAD_IMAGE=opengpgpu/yosys-physical:ebf2d34fabe1
+PY="$CHIPAGENT_DIR/.venv/bin/python"
+mkdir -p "$PWD/.artifacts"
+R=$(mktemp -d "$PWD/.artifacts/patch-store.XXXXXXXX")
+"$PY" -B scripts/qualify_joint_host_ppa.py --emit "$R/host" --firtool "$FIRTOOL" --check-inputs
+rtl="$R/host/rtl"
+mkdir "$R/block"
+cp "$rtl/TessellationPatchStore.sv" "$R/block/"
+banks=()
+if grep -q 'mem_2048x32' "$rtl/TessellationPatchStore.sv"; then
+  cp "$rtl/mem_2048x32.sv" "$R/block/"
+else
+  bank=$(grep -Eo '^[[:space:]]+L2SramArray(_[0-9]+)?[[:space:]]+' "$rtl/TileAttachmentSram.sv" | awk '{print $1}' | sort -u)
+  cp "$rtl/TileAttachmentSram.sv" "$rtl/$bank.sv" "$R/block/"
+  banks=(--expected-sram-macro srambank_64x4x32_6t122=16)
+fi
+"$PY" -B scripts/qualify_ppa.py "$R/block" TessellationPatchStore --stage synthesis \
+  --synthesis-engine yosys --yosys-preserve-hierarchy --clock clock --io-delay .25 \
+  --period-ps 1000 --docker-cpus 1 --docker-memory-gib 5 --coverage-memory-gib 4 \
+  --timeout 3600 "${banks[@]}" --output "$R/mapped"
+```
+
+On the banked revision run the store and ownership checks with FlashSim.
+They cover both memory implementations, stalls, boundary words, level
+accesses, invalid selectors and reinitialization after a layout change.
+The two-CU test runs TCS writes and TES reads through the physical isoline
+banks, including cancellation while a read result is stalled.
+
+```sh
+sbt -batch -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=python3.13 \
+  'set Test / parallelExecution := false' \
+  'testOnly opengpu.graphics.tessellation.Tessellation*PatchStoreSpec opengpu.graphics.tessellation.Tessellation*PatchContext*Spec opengpu.graphics.tessellation.TessellationControlWarpSchedulerSpec opengpu.system.TessellationDynamicPatchElaborationSpec opengpu.system.TessellationDynamicPatchSystemSpec'
+python3 -B -m pytest -q -p no:cacheprovider scripts/test_qualify_joint_host_ppa.py scripts/test_report_ppa_sram_inventory.py
+```
+
 ### Shared L2 response directory
 
 The dual-CU host has 16,466 requester IDs. Each L2 bank can issue four load
@@ -270,7 +336,7 @@ before indexing a row. The slice retains the original requester ID.
 | Total bits | 296,388 | 420 |
 
 The two tables use asynchronous reads and map to logic. They do not
-contribute to the 1,430 physical SRAM macros above. With the two table
+contribute to the 1,478 physical SRAM macros above. With the two table
 modules alone, Yosys reported 279,922 and 360 enabled register bits
 respectively after memory mapping and full optimization. The 2:1 read muxes
 select 279,905 and 354 bits respectively. These counts exclude the
@@ -1306,7 +1372,7 @@ netlist, database and SDC. It first reproduces the original setup paths.
 A fresh OpenROAD run reads the same database at each trial with both
 clocks at the trial period and all port delays at one quarter of that
 period. Every run requires constraint readback, clean `check_setup` and the expected
-824 narrow and 606 wide SRAM blocks. A cycle budget is printed only when
+872 narrow and 606 wide SRAM blocks. A cycle budget is printed only when
 both core and virtual I/O setup pass. The original run is left intact.
 The trial period gives a synthesis operating point on a fixed mapping.
 Placement, routing, hold timing and frame rate remain separate checks.
