@@ -9212,6 +9212,11 @@ static void launch_grid(struct pipe_context *pipe, const struct pipe_grid_info *
                             views, uniforms, ctx->fence_timeout_ms) :
                          pipe_opengpu_launch_grid_storage(ctx->cs_gpu, grid, info->block,
                             views, ctx->fence_timeout_ms)) goto reset;
+    /* A CPU-decoded indirect command and a zero-sized direct grid must
+     * never count as a completed producer submission. */
+    if (ctx->trace_draws && !info->indirect && grid[0] && grid[1] && grid[2])
+        fprintf(stderr, "opengpu: complete direct compute grid=%ux%ux%u block=%ux%ux%u\n",
+                grid[0], grid[1], grid[2], info->block[0], info->block[1], info->block[2]);
     return;
 invalid:
     errno = EINVAL;
