@@ -92,11 +92,8 @@ class SharedL2Slice(
   private val state = RegInit(State.idle)
   private val request = Reg(new ComputeMemoryRequest(config, lineBytes, maxOutstanding))
   private val response = Reg(new ComputeMemoryResponse(lineBytes, maxOutstanding))
-  private val responseWaiters = RegInit(0.U(maxOutstanding.W))
-  private val waiterSharers = RegInit(0.U(numComputeUnits.W))
   private val lookupHit = RegInit(false.B)
   private val lookupHitWay = Reg(UInt(wayWidth.W))
-  private val lookupHitData = Reg(UInt(lineWidth.W))
   private val lookupVictimWay = Reg(UInt(wayWidth.W))
   private val invalidateTargets = RegInit(0.U(numComputeUnits.W))
   private val invalidateSent = RegInit(0.U(numComputeUnits.W))
@@ -391,22 +388,34 @@ class SharedL2Slice(
   }
   private val atomicMergedLine = atomicMergedBytes.asUInt
 
-  private val mergedBytes = Wire(Vec(lineBytes, UInt(8.W)))
-  private val oldBytes = lookupHitData.asTypeOf(Vec(lineBytes, UInt(8.W)))
-  private val writeBytes = request.writeData.asTypeOf(Vec(lineBytes, UInt(8.W)))
-  for (byte <- 0 until lineBytes) {
-    mergedBytes(byte) := Mux(request.byteMask(byte), writeBytes(byte), oldBytes(byte))
+  private val regularResponse = Wire(Decoupled(new ComputeMemoryResponse(lineBytes, maxOutstanding)))
+  regularResponse.valid := state === State.respond
+  regularResponse.bits := response
+
+  // Cacheable misses keep all their waiters in the MSHRs. With dedicated
+  // bypass slots the only regular response is a hit, with its ID already
+  // registered in response. Only the blocking bypass can merge more IDs.
+  private val (mergeLoad, lastRegularResponse) = if (uncachedReads.nonEmpty) {
+    assert(state =/= State.lower, "a bypass read must use a dedicated lower ID")
+    (false.B, true.B)
+  } else {
+    val responseWaiters = RegInit(0.U(maxOutstanding.W))
+    val incomingLine = Cat(io.request.bits.address(config.xLen - 1, offsetWidth), 0.U(offsetWidth.W))
+    val merge = state === State.lower && !request.isWrite &&
+      request.sizeLog2 === offsetWidth.U && !io.request.bits.isWrite &&
+      io.request.bits.sizeLog2 === offsetWidth.U && incomingLine === activeLine &&
+      (CachePolicy.isCacheable(io.request.bits.cachePolicy) === CachePolicy.isCacheable(request.cachePolicy)) &&
+      !responseWaiters(io.request.bits.transactionId)
+    when(io.request.fire) {
+      val incoming = UIntToOH(io.request.bits.transactionId, maxOutstanding)
+      responseWaiters := Mux(state === State.idle, incoming, responseWaiters | incoming)
+    }
+    regularResponse.bits.transactionId := L2PriorityEncoder(responseWaiters)
+    val remaining = responseWaiters & ~UIntToOH(regularResponse.bits.transactionId, maxOutstanding)
+    when(regularResponse.fire) { responseWaiters := remaining }
+    (merge, !remaining.orR)
   }
 
-  private val incomingLine = Cat(io.request.bits.address(config.xLen - 1, offsetWidth), 0.U(offsetWidth.W))
-  private val mergeLoad = state === State.lower && !request.isWrite &&
-    request.sizeLog2 === offsetWidth.U && !io.request.bits.isWrite &&
-    io.request.bits.sizeLog2 === offsetWidth.U && incomingLine === activeLine &&
-    (CachePolicy.isCacheable(io.request.bits.cachePolicy) === CachePolicy.isCacheable(request.cachePolicy)) &&
-    !responseWaiters(io.request.bits.transactionId)
-  private val incomingRequesterCu =
-    io.request.bits.transactionId / transactionsPerCu.U
-  private val incomingRequesterOH = UIntToOH(incomingRequesterCu, numComputeUnits)
   storeTable.io.queryAddress := io.request.bits.address
   private val incomingUncachedRead = !io.request.bits.isWrite &&
     (!incomingFullLine || !CachePolicy.isCacheable(io.request.bits.cachePolicy))
@@ -421,10 +430,6 @@ class SharedL2Slice(
     (!io.request.bits.isWrite || !loadMissesActive) &&
     (!storeTable.io.queryConflict || io.request.bits.isWrite)) ||
     mergeLoad
-  private val regularResponse = Wire(Decoupled(new ComputeMemoryResponse(lineBytes, maxOutstanding)))
-  regularResponse.valid := state === State.respond
-  regularResponse.bits := response
-  regularResponse.bits.transactionId := L2PriorityEncoder(responseWaiters)
   private val responseArbiter = Module(
     new RRArbiter(new ComputeMemoryResponse(lineBytes, maxOutstanding), 3 + uncachedReads.size)
   )
@@ -443,9 +448,6 @@ class SharedL2Slice(
   // in flight, no captured fill is still waiting for its SRAM write, and no
   // store transaction is pending or awaiting its acknowledgement (a freed
   // store-table entry means its lower-memory write was acknowledged).
-  // Store visibility - what a completion fence needs - does not depend on
-  // the responseWaiters presentation accounting, whose bits are cleared by
-  // the regular response path.
   io.drained := state === State.idle && !loadMissesActive &&
     !storeTable.io.active && uncachedIdle && !fillWriteValid && !hostInvMode &&
     !rangeActive && !fillCommitBubble && !io.hostInvalidate.valid
@@ -573,29 +575,20 @@ class SharedL2Slice(
     io.atomicResponse(cu).bits.pageFault := false.B
   }
 
-  when(io.request.fire) {
-    when(state === State.idle) {
-      missVictimRotated := false.B
-      request := io.request.bits
-      responseWaiters := UIntToOH(io.request.bits.transactionId, maxOutstanding)
-      waiterSharers := Mux(io.request.bits.cacheClient, incomingRequesterOH, 0.U)
-      atomicMode := false.B
-      hostInvMode := false.B
-      when(bypassLookup) {
-        lookupHit := false.B
-        state := Mux(
-          io.request.bits.isWrite,
-          State.storeAllocate,
-          if (uncachedReads.nonEmpty) State.idle else State.lower
-        )
-      }.otherwise {
-        state := State.lookup
-      }
+  when(io.request.fire && state === State.idle) {
+    missVictimRotated := false.B
+    request := io.request.bits
+    atomicMode := false.B
+    hostInvMode := false.B
+    when(bypassLookup) {
+      lookupHit := false.B
+      state := Mux(
+        io.request.bits.isWrite,
+        State.storeAllocate,
+        if (uncachedReads.nonEmpty) State.idle else State.lower
+      )
     }.otherwise {
-      responseWaiters := responseWaiters | UIntToOH(io.request.bits.transactionId, maxOutstanding)
-      when(io.request.bits.cacheClient) {
-        waiterSharers := waiterSharers | incomingRequesterOH
-      }
+      state := State.lookup
     }
   }
   when(atomicArbiter.io.out.fire) {
@@ -696,7 +689,6 @@ class SharedL2Slice(
   when(state === State.lookup && !fillCommitBubble && !sharerUpdateCommit) {
     lookupHit := hit
     lookupHitWay := hitWay
-    lookupHitData := hitData
     lookupVictimWay := victimWay
     when(hostInvMode) {
       when(hit) {
@@ -923,39 +915,11 @@ class SharedL2Slice(
       }
       state := State.atomicRespond
     }.otherwise {
+      // Loads that allocate use the miss engine, stores use the store table.
+      // A blocking bypass never installs data or updates the directory.
+      assert(state === State.lower && !request.isWrite && !cacheableRead)
       response := io.memoryResponse.bits
       response.transactionId := request.transactionId
-      when(
-        !io.memoryResponse.bits.fault && cacheableRead &&
-          !request.isWrite
-      ) {
-        for (way <- 0 until ways) {
-          when(lookupVictimWay === way.U) {
-            tags(way).io.writeEnable := true.B
-            tags(way).io.writeAddress := requestIndex
-            tags(way).io.writeData := requestTag
-            data(way).io.writeEnable := true.B
-            data(way).io.writeAddress := requestIndex
-            data(way).io.writeData := io.memoryResponse.bits.readData
-            valid(way) := validAfterRetirement(way).bitSet(requestIndex, true.B)
-            sharers(way)(requestIndex) := waiterSharers
-          }
-        }
-        nextVictim(requestIndex) := followingWay(lookupVictimWay)
-      }.elsewhen(
-        !io.memoryResponse.bits.fault && cacheable &&
-          request.isWrite && lookupHit
-      ) {
-        for (way <- 0 until ways) {
-          when(lookupHitWay === way.U) {
-            data(way).io.writeEnable := true.B
-            data(way).io.writeAddress := requestIndex
-            data(way).io.writeData := mergedBytes.asUInt
-            sharers(way)(requestIndex) := Mux(request.cacheClient && request.cacheResident, requesterOH, 0.U)
-          }
-        }
-        nextVictim(requestIndex) := followingWay(lookupHitWay)
-      }
       state := State.respond
     }
   }
@@ -977,12 +941,7 @@ class SharedL2Slice(
     state := State.idle
   }
 
-  when(regularResponse.fire) {
-    val remaining = responseWaiters &
-      ~UIntToOH(regularResponse.bits.transactionId, maxOutstanding)
-    responseWaiters := remaining
-    when(!remaining.orR) { state := State.idle }
-  }
+  when(regularResponse.fire && lastRegularResponse) { state := State.idle }
 
   when(missEngine.io.fill.fire) {
     fillWriteValid := true.B
