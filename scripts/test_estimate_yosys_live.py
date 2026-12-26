@@ -184,12 +184,14 @@ endmodule
 """
 
 
-def setup_cones(binary, directory, limit=4, top=FANOUT):
+def setup_cones(binary, directory, limit=4, top=FANOUT, *, ties=0):
     for name, text in [('Child', CHILD), ('Top', top)]:
         (directory / name).mkdir()
         (directory / name / 'mapped.v').write_text(text)
     pins = PINS + [f'{FF} CORE CLK INPUT', f'{FF} CORE D INPUT', f'{FF} CORE QN OUTPUT']
     checked = {'Child': dict(instance_types={'buf': 1}), 'Top': dict(instance_types={FF: 3, 'Child': 2})}
+    if ties:
+        checked['Top']['instance_types']['tie'] = ties
     plan = '\n'.join(live.plan(pins, checked, ['Top'])) + f' clock {limit}\n'
     return subprocess.run([str(binary), '.', '--setup'], cwd=directory, input=plan, text=True, capture_output=True)
 
@@ -221,6 +223,16 @@ def test_cones_keep_loads_on_both_sides_of_cut(binary, tmp_path):
 def test_cannot_cut_a_single_cone_to_fit(binary, tmp_path):
     result = setup_cones(binary, tmp_path, limit=3)
     assert result.returncode and 'single setup cone exceeds' in result.stderr
+
+
+def test_preserved_tie_must_be_in_a_link_even_without_a_live_sink(binary, tmp_path):
+    top = FANOUT.replace('endmodule', '  tie unused (\n    .Z()\n  );\nendmodule')
+    result = setup_cones(binary, tmp_path, top=top, limit=6, ties=1)
+    assert result.returncode == 0, result.stderr
+    records = [line for f in tmp_path.glob('batch*.boundary') for line in f.read_text().splitlines()]
+    assert len([line for line in records if line.endswith(' tie')]) == 1
+    assert sum(f.read_text().count('tie g') for f in tmp_path.glob('batch*.v')) == 1
+    assert 'Top tie 1' in result.stdout
 
 
 def test_data_as_clock_fails_closed(binary, tmp_path):
