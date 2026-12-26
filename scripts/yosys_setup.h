@@ -38,8 +38,15 @@ struct Circuit {
         driver.resize(top.inputs, none);
         std::vector<std::vector<Id>> ids(tree.size());
         size_t args = 0;
-        for (Id n = 0; n < tree.size(); ++n) {
+        // Assign endpoint IDs depth first. Keep a bank's control logic
+        // and descendant storage in nearby batches to reuse their cones.
+        std::vector<Id> pending{0};
+        while (!pending.empty()) {
+            Id n = pending.back();
+            pending.pop_back();
             const auto &mod = *tree[n].module;
+            for (Id k = indexOf(mod.children.size()); k > 0; --k)
+                pending.push_back(tree[n].firstChild + k - 1);
             ids[n].resize(mod.nodes.size(), none);
             for (Id v = 0; v < mod.nodes.size(); ++v) {
                 Id m = mod.nodes[v].master;
