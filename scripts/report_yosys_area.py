@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Measure pre-link mapped area one hardware definition at a time.
+
+The requested roots must be completely mapped. This does not replace OpenROAD
+linking, unused logic removal, timing checks or physical qualification.
+"""
+
+import argparse
+from collections import Counter
+from graphlib import TopologicalSorter
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import threading
+
+from map_yosys_partitions import FLOW, map_all, run_bounded, validate_batch
+from split_yosys_rtlil import prepare
+from verify_yosys_checkpoint import require, sha, verify
+
+
+# Use the same ASAP7 1x SLVT masters as the hierarchy-preserving mapping.
+# Integer nm avoid rounding at each level of a heavily reused hierarchy.
+MASTERS = """\
+set platform /OpenROAD-flow-scripts/flow/platforms/asap7
+read_lef $platform/lef/asap7_tech_1x_201209.lef
+read_lef $platform/lef/asap7sc7p5t_28_SL_1x_220121a.lef
+foreach path [glob -nocomplain /macros/*.lef] { read_lef $path }
+if {[[ord::get_db_tech] getDbUnitsPerMicron] != 1000} { error "Expected nm database units" }
+set f [open /out/masters.txt w]
+foreach lib [[ord::get_db] getLibs] {
+    foreach cell [$lib getMasters] {
+        puts $f "[$cell getName] [$cell getWidth] [$cell getHeight] [$cell isBlock]"
+    }
+}
+close $f
+"""
+
+
+def read_masters(lines, macros):
+    sizes, blocks = {}, set()
+    for line in lines:
+        name, width, height, block = line.split()
+        w, h = int(width), int(height)
+        require(w > 0 and h > 0 and name not in sizes and block in ('0', '1'), 'Invalid LEF master: ' + name)
+        if block == '1':
+            blocks.add(name)
+        sizes[name] = w * h
+    require(blocks == set(macros), 'LEF macros differ from the checkpoint')
+    return sizes
+
+
+def definitions(batch):
+    """Remove only the synthesis-empty monitors identified by checkpoint validation."""
+    monitors = set(batch['synthesis_empty_monitors'])
+    return {name: {k: v for k, v in plan['direct_child_instances'].items() if k not in monitors}
+            for name, plan in batch['partitions'].items()}
+
+
+def multiplicities(children, root):
+    """Expand aggregate counts, never a flat list of cell instances."""
+    require(root in children, 'Expected a mapped hardware root: ' + root)
+    counts = Counter({root: 1})
+    for name in reversed(list(TopologicalSorter(children).static_order())):
+        if name in children and counts[name]:
+            for child, amount in children[name].items():
+                counts[child] += counts[name] * amount
+    return counts
+
+
+def cell_counts(cells, name, children, sizes, macros):
+    external = {k: v for k, v in cells.items() if k not in sizes or k in macros}
+    require(external == children, 'Unknown master or changed child instances: ' + name)
+    return {k: v for k, v in cells.items() if k in sizes}
+
+
+def measure(args, directory, design, provenance, checked, children):
+    macros = provenance['expanded_sram_instances']
+    (directory / 'masters.tcl').write_text(MASTERS)
+    mounts = ['-v', f'{directory}:/out']
+    if macros:
+        mounts += ['-v', f'{design}/macros:/macros:ro']
+    command = ['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
+               *mounts, '-w', FLOW, '--entrypoint', 'openroad', provenance['tool_image'],
+               '-no_init', '-no_splash', '-threads', '1', '-exit', '/out/masters.tcl']
+    run_bounded(command, directory / 'measure.log', args.timeout, threading.Event())
+    sizes = read_masters((directory / 'masters.txt').read_text().splitlines(), macros)
+    require(not sizes.keys() & children.keys(), 'Hardware definition shadows a physical master')
+    cells = {name: cell_counts(record['instance_types'], name, children[name], sizes, macros)
+             for name, record in checked.items()}
+    return sizes, cells
+
+
+def summarize(root, counts, sizes, cells, macros):
+    totals = Counter()
+    local = {}
+    for name, count in counts.items():
+        if name in macros:
+            continue
+        require(name in cells, 'Incomplete subtree: ' + name)
+        local[name] = sum(n * sizes[k] for k, n in cells[name].items()) * count
+        for master, n in cells[name].items():
+            totals[master] += n * count
+    memory = {k: n for k, n in totals.items() if k in macros}
+    require(memory == {k: counts[k] for k in macros if counts[k]}, 'Expanded SRAM instances differ')
+    mem_nm2 = sum(sizes[k] * n for k, n in memory.items())
+    area = sum(local.values())
+    biggest = sorted(local, key=lambda k: (-local[k], k))[:10]
+    return dict(module=root, definitions=len(local), standard_cells=sum(totals.values()) - sum(memory.values()),
+                sram_instances=memory, standard_cell_um2=(area - mem_nm2) / 1e6, sram_um2=mem_nm2 / 1e6,
+                prelink_um2=area / 1e6, largest_direct_contributions=[
+                    dict(module=k, instances=counts[k], um2=local[k] / 1e6) for k in biggest if local[k]])
+
+
+def report(args, scratch):
+    def verified():
+        return verify(args.qualification, args.rtl, args.source_worktree, args.chipagent_dir)
+
+    source = verified()
+    args.checkpoint = source['checkpoint_sha256']
+    top = source['top']
+    marker = args.output / 'source.json'
+    require(json.loads(marker.read_text()) == source, 'Mapping source differs')
+    work = args.qualification / 'flow/orfs-work'
+    design = work / 'designs/asap7' / top
+    config = (design / 'config.mk').read_bytes()
+    require(hashlib.sha256(config).hexdigest() == source['config_sha256'] and
+            b'export ASAP7_USE_VT = SLVT' in config.splitlines(), 'Expected the verified SLVT configuration')
+    slices = scratch / 'slices'
+    batch = prepare(args.rtl, work / 'results/base/1_1_yosys_canonicalize.rtlil', top, None, slices)
+    validate_batch(batch, source)
+    children = definitions(batch)
+    roots = args.module or [top]
+    require(len(roots) == len(set(roots)), 'Repeated root')
+    expansion = {root: multiplicities(children, root) for root in roots}
+    selected = set().union(*expansion.values()) & children.keys()
+    plans = {k: batch['partitions'][k] for k in sorted(selected)}
+    checked = map_all(args, dict(batch, partitions=plans), work, slices, source, inventory_only=True)
+    require(checked.keys() == selected, 'Missing checked partition')
+    sizes, cells = measure(args, scratch, design, source, checked, children)
+    macros = source['expanded_sram_instances']
+    results = [summarize(root, counts, sizes, cells, macros) for root, counts in expansion.items()]
+    for result in results:
+        if result['module'] == top:
+            require(result['sram_instances'] == macros and result['definitions'] == len(children),
+                    'Incomplete whole-host inventory')
+    require(json.loads(marker.read_text()) == verified() == source, 'Mapping source changed')
+    for name, record in checked.items():
+        require(sha(args.output / 'parts' / name / 'mapped.v') == record['mapped_sha256'],
+                'Mapped module changed: ' + name)
+    return dict(top=top, source_commit=source['source_commit'], roots=results,
+                scope='Separate pre-link areas. Roots can overlap. No unused logic removal, timing or physical signoff.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('qualification', type=Path)
+    parser.add_argument('rtl', type=Path)
+    parser.add_argument('--source-worktree', type=Path, required=True)
+    parser.add_argument('--chipagent-dir', type=Path, required=True)
+    parser.add_argument('--mapping', type=Path, required=True, dest='output')
+    parser.add_argument('--module', action='append', help='Complete subtree to count once (default: entire host)')
+    parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
+    parser.add_argument('--memory-gib', type=int, default=6)
+    parser.add_argument('--timeout', type=int, default=7200)
+    args = parser.parse_args()
+    if min(args.jobs, args.memory_gib, args.timeout) < 1:
+        parser.error('Resource limits must be positive')
+    args.qualification, args.rtl, args.output = args.qualification.resolve(), args.rtl.resolve(), args.output.resolve()
+    parent = Path(__file__).resolve().parents[1] / '.artifacts'
+    parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent, prefix='area-') as directory:
+        print(json.dumps(report(args, Path(directory)), indent=2))
+
+
+if __name__ == '__main__':
+    main()

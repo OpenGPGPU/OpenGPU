@@ -1,11 +1,14 @@
 """Bounded checks of complete mapping, reuse and linked timing gates."""
+from collections import Counter
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from check_yosys_partition import mapped_design
 import link_yosys_partitions as link
 import map_yosys_partitions as mapper
+import report_yosys_area as area
 from verify_yosys_checkpoint import sha
 
 
@@ -55,6 +58,109 @@ def design(tmp_path, monkeypatch):
     monkeypatch.setattr(mapper, 'verify', lambda *unused: source)
     monkeypatch.setattr(mapper, 'run_bounded', run)
     return args, source, calls
+
+
+def test_area_preserves_reuse_and_separates_sram():
+    graph = area.definitions(dict(synthesis_empty_monitors=['Monitor'], partitions={
+        'Top': dict(direct_child_instances={'Mid': 3, 'Leaf': 2, 'Monitor': 5}),
+        'Mid': dict(direct_child_instances={'Leaf': 4}),
+        'Leaf': dict(direct_child_instances={'ram': 2})}))
+    counts = area.multiplicities(graph, 'Top')
+    assert counts == {'Top': 1, 'Mid': 3, 'Leaf': 14, 'ram': 28}
+    assert area.multiplicities(graph, 'Leaf') == {'Leaf': 1, 'ram': 2}
+    with pytest.raises(ValueError, match='hardware root'):
+        area.multiplicities(graph, 'Monitor')
+    sizes = area.read_masters(['inv 200 300 0', 'ram 1200 2000 1'], {'ram': 28})
+    cells = dict(Top={'inv': 3}, Mid={'inv': 5}, Leaf={'inv': 2, 'ram': 2})
+    result = area.summarize('Top', counts, sizes, cells, {'ram': 28})
+    assert result['sram_instances'] == {'ram': 28}
+    assert result['standard_cells'] == 46
+    assert (result['standard_cell_um2'], result['sram_um2'], result['prelink_um2']) == (2.76, 67.2, 69.96)
+    assert result['largest_direct_contributions'][0] == dict(module='Leaf', instances=14, um2=68.88)
+    with pytest.raises(ValueError, match='Incomplete subtree'):
+        area.summarize('Top', counts, sizes, {'Top': {}}, {'ram': 28})
+    cells['Leaf']['ram'] = 1
+    with pytest.raises(ValueError, match='SRAM instances'):
+        area.summarize('Top', counts, sizes, cells, {'ram': 28})
+    for bad in (['ram 0 1 1'], ['ram 1 2 0'], ['ram 1 2 1', 'ram 1 2 1'], ['other 1 2 1']):
+        with pytest.raises(ValueError):
+            area.read_masters(bad, {'ram': 28})
+
+
+def test_area_rejects_unmapped_logic_and_inconsistent_children(tmp_path):
+    path = tmp_path / 'mapped.v'
+    header = 'module Top(clock);\n  input clock;\n'
+    cell = '  inv gate (\n    .A(clock),\n    .Y(out)\n  );\n'
+    cells = cell + cell.replace('gate', 'gate2') + cell.replace('inv gate', 'ram mem')
+    path.write_text(header + cells + 'endmodule\n')
+    inventory = Counter()
+    mapped_design(path, {}, inventory=inventory)
+    assert inventory == {'inv': 2, 'ram': 1}
+    for bad in ('  assign out = clock;\n', '  always @* out = clock;\n', '  wire out = clock;\n',
+                cell.replace('.A(clock)', '.A(clock & in2)'),
+                '  inv gate (.A(clock));\n', '  inv gate (\n', '  inv gate (\n' + cell,
+                '  inv gate (\n    malformed\n  );\n'):
+        path.write_text(header + bad + 'endmodule\n')
+        with pytest.raises(ValueError):
+            mapped_design(path, {}, inventory=Counter())
+
+    def read(counts):
+        return area.cell_counts(counts, 'Top', {'Leaf': 2, 'ram': 1}, {'inv': 5, 'ram': 40}, {'ram': 1})
+
+    assert read(dict(inventory, Leaf=2)) == inventory
+    for changed in ({'Leaf': 2, '$add': 4, 'ram': 1}, {'Leaf': 2, 'inv': 5}, {'Leaf': 3, 'inv': 3, 'ram': 1}):
+        with pytest.raises(ValueError, match='Unknown master or changed child'):
+            read(changed)
+
+
+def test_area_rechecks_only_complete_selected_subtrees(design, monkeypatch):
+    args, source, calls = design
+    source['source_commit'] = 'test'
+    config = args.qualification / 'flow/orfs-work/designs/asap7/Top/config.mk'
+    config.write_text(config.read_text() + 'export ASAP7_USE_VT = SLVT\n')
+    source['config_sha256'] = sha(config)
+    mapper.run(args)
+    calls.clear()
+    monkeypatch.setattr(area, 'verify', lambda *unused: source)
+
+    def count(command, log, timeout, cancel):
+        assert 'openroad' in command and f'{log.parent}:/out' in command
+        assert not any('/parts' in arg for arg in command)
+        (log.parent / 'masters.txt').write_text('inv 100 200 0\n')
+
+    def run(label, roots=None):
+        args.module = roots
+        scratch = args.qualification / label
+        scratch.mkdir()
+        return area.report(args, scratch)['roots']
+
+    monkeypatch.setattr(area, 'run_bounded', count)
+    assert run('all')[0]['definitions'] == 2
+    with pytest.raises(ValueError, match='Repeated root'):
+        run('repeat', ['Top', 'Top'])
+    with pytest.raises(ValueError, match='hardware root'):
+        run('unknown', ['Unknown'])
+    netlist = args.output / 'parts/Top/mapped.v'
+    original = netlist.read_bytes()
+
+    def modify_after_check(*args):
+        count(*args)
+        netlist.write_bytes(original + b'\n')
+
+    monkeypatch.setattr(area, 'run_bounded', modify_after_check)
+    with pytest.raises(ValueError, match='Mapped module changed: Top'):
+        run('concurrent')
+    monkeypatch.setattr(area, 'run_bounded', count)
+    netlist.unlink()
+    assert run('subtree', ['Leaf'])[0]['definitions'] == 1
+    with pytest.raises(ValueError, match='Missing mapped implementation: Top'):
+        run('incomplete')
+    assert not calls and not netlist.exists()
+    leaf = args.output / 'parts/Leaf/mapped.v'
+    leaf.write_text(leaf.read_text() + '\n')
+    with pytest.raises(ValueError, match='partitions failed: Leaf'):
+        run('changed', ['Leaf'])
+    assert not calls
 
 
 def test_no_partial_result_for_missing_or_changed_inputs(design, monkeypatch):

@@ -633,6 +633,51 @@ trial. A passing result supplies a synthesis clock and a 60 Hz cycle
 budget. Whole-host RTL equivalence, physical closure and rendered frame
 rates remain separate checks.
 
+### Pre-link area by module
+
+`report_yosys_area.py` reads completed partitions without starting synthesis
+or publishing an assembly. The default root requires the entire verified
+host. Each explicit root requires all of its hardware descendants. A missing
+receipt, changed netlist, unknown master or unsupported statement fails the
+report. The tool counts instances while checking each mapped module,
+multiplies by hierarchy reuse and sums integer square nanometres from the
+pinned SLVT and SRAM LEFs. Only the LEF reader runs inside the memory-limited
+container. No flattened design is built.
+
+At source `0a0dbf2a2`, the first five rows also matched independent OpenROAD
+links of the same mapped modules before unused logic removal. Both cell
+counts and both area sums agreed exactly. The last two rows use the
+hierarchy count alone.
+
+| Root, one instance | Standard cells | SRAMs | Logic (µm²) | SRAM (µm²) | Total (µm²) |
+|---|---:|---:|---:|---:|---:|
+| `VectorRegisterManager` | 24,703 | 64 | 3,055.46 | 47,835.46 | 50,890.92 |
+| `L2SramArray_32` | 20 | 8 | 1.90 | 5,979.43 | 5,981.33 |
+| `FloatFMA` | 18,650 | 0 | 2,147.47 | 0 | 2,147.47 |
+| `TextureImageAddressUnit` | 45,293 | 0 | 4,785.54 | 0 | 4,785.54 |
+| `L2WaiterSet` | 138,056 | 0 | 16,278.92 | 0 | 16,278.92 |
+| `Fp32PreparedQuadInterpolator` | 1,468,755 | 0 | 193,755.24 | 0 | 193,755.24 |
+| `SharedShaderTaskRouter_20` | 1,359,162 | 0 | 166,959.62 | 0 | 166,959.62 |
+
+Roots overlap. For example, the manager already includes eight copies of
+`L2SramArray_32`. It uses the production paired banks and a different mapping
+boundary from the [manager comparison](../sram/vrf_1r1w/README.md#register-manager-comparison).
+These estimates exclude placement, wiring, timing and any pruning across
+module boundaries. The linked host remains the P36 acceptance check.
+
+Reuse `inputs` and the partition directory above. Omit every `--module`
+option for the whole host. Each entry in `largest_direct_contributions`
+counts only the cells owned directly by that definition across all its
+instances within the root.
+
+```bash
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --jobs 1 --memory-gib 2 --timeout 2700 \
+  --module VectorRegisterManager --module L2SramArray_32 --module FloatFMA \
+  --module TextureImageAddressUnit --module L2WaiterSet \
+  --module Fp32PreparedQuadInterpolator --module SharedShaderTaskRouter_20
+```
+
 ### Recheck a completed mapping at another period
 
 Keep the original host, checkout and mapping available. For a source
