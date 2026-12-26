@@ -1083,6 +1083,104 @@ that extra step only on uncut roots. Neither checks constraint coverage
 or setup. Port models have no timing arcs. A successful bounded link
 cannot establish a clock, final area or a frame budget.
 
+### Setup across mapped module boundaries
+
+`report_yosys_area.py --setup-cell-limit N` runs OpenROAD on batches
+of endpoints at one root of the verified mapping. It follows live
+logic through module boundaries to the actual primary inputs, launch
+flops and SRAM outputs. Each driven net keeps its other receiver pins
+as loads, including their separate rise and fall capacitances. These
+loads count against the limit. A single cone over the limit fails the run.
+Reused modules have separate connections and loads for each occurrence.
+
+This probe uses the pinned TC/SLVT libraries, direct ideal rising-edge
+clock, zero wire delay and a virtual clock with input and output
+delays of 25% of the period. Each batch constrains every nonclock root
+input. Each live sequential instance and each primary output belongs
+to one batch. An endpoint without a max path must have a constant
+value in OpenSTA. OpenDB must find each owned SRAM
+as a physical block of the expected type. The five LEF-only `sdel`
+pins on each SRAM remain unconnected. Subtree probes use their own
+ports and local `clock` input.
+
+A batch can contain extra copies of sequential cells as launch points
+or pin loads. The probe predicts which data pins on those copies are
+disconnected and requires OpenSTA's unconstrained endpoint list to
+match exactly. No owner pin is exempt. The other clock, delay and loop
+checks apply to the entire batch.
+
+`--compare-setup` separately links the complete root, removes unused
+logic and requires the same set of timed endpoints, agreement on the
+sign of each slack and at most 0.01 ps absolute error per endpoint.
+The probe separates launch clocks. A period change of Δ changes
+slack by Δ for core-to-core paths, 0.75Δ for one I/O boundary and
+0.5Δ for two. The largest required period across these classes,
+rounded up to whole ps, suggests a trial. Confirm it with
+`--setup-period-ps` and recheck the adjacent failing period.
+
+The [three batch controls](#mapping-individual-modules) reproduced the
+uncut database's setup boundary. They compared every timed endpoint at
+1,000 ps and one ps below the passing period. Both arithmetic tests
+failed at 155 ps and passed at 156 ps. The packed vector store failed
+at 464 ps and passed at 465 ps.
+
+On the joint host at `03cf4ee4b`, `VectorRegisterManager` includes 64
+paired 1RW macros and 3,525 flops. At 1,000 ps, request ready has
++192.428 ps slack and the worst SRAM address has +195.910 ps. The
+address path starts at an input and loses 0.75 ps per ps of period
+reduction. Request ready crosses both I/O boundaries and loses 0.5 ps.
+The address path limits the passing period. The full 33-definition
+`SharedL2Cache` includes 16 narrow and 128 wide SRAMs. The limiting
+register is in the sharer directory. Of 364,178 candidate pins, OpenSTA
+confirmed 352 constants. Four batches loaded 5,168,146 instances in
+total for the 2,974,963 retained instances.
+
+The uncut links agreed on every timed endpoint and violation decision
+at 1,000 ps and both adjacent trials. Maximum absolute error was below
+0.0002 ps. The table shows the worst slack per capture group.
+
+| Root | Timed pins | Trial (ps) | Core (ps) | Virtual I/O (ps) | Violations |
+|---|---:|---:|---:|---:|---:|
+| `VectorRegisterManager` | 10,394 | 738 | −0.590 | +61.428 | 216 |
+| `VectorRegisterManager` | 10,394 | 739 | +0.160 | +61.928 | 0 |
+| `SharedL2Cache` | 363,826 | 914 | −0.038 | +30.487 | 2 |
+| `SharedL2Cache` | 363,826 | 915 | +0.962 | +31.237 | 0 |
+
+At 915 ps the L2 worker peaked at 6.12 GiB and the independent
+uncut reference at 14.13 GiB. Both include setup analysis. The
+[earlier L2 links](#whole-l2-before-and-after-the-response-change)
+measured structure only.
+
+Use the [batch inputs](#batch-mapping-and-linked-setup) for the same
+source, with a new output directory. After a completed whole-host
+mapping, skip the two mapping commands and point `parts` at that
+mapping. For a whole-host probe omit both `--module` and
+`--compare-setup`. The full uncut reference needs a separate memory
+budget. Each worker peak includes its page cache and excludes the
+host-side verification step.
+
+```bash
+parts="$SCRATCH/setup-parts"
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --output "$parts" \
+  --subtree VectorRegisterManager --jobs 4 --memory-gib 5 --timeout 1500
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --output "$parts" \
+  --resume --subtree SharedL2Cache --jobs 4 --memory-gib 5 --timeout 1800
+setup=("${inputs[@]}" --mapping "$parts" --jobs 3 --timeout 2100 --compare-setup)
+for period in 1000 738 739; do
+  limit=14000
+  if [ "$period" = 739 ]; then limit=10000; fi
+  "$py" -B scripts/report_yosys_area.py "${setup[@]}" --module VectorRegisterManager \
+    --memory-gib 6 --setup-cell-limit "$limit" --setup-period-ps "$period"
+done
+for period in 1000 914 915; do
+  "$py" -B scripts/report_yosys_area.py "${setup[@]}" --module SharedL2Cache \
+    --memory-gib 18 --setup-cell-limit 1500000 --setup-period-ps "$period"
+done
+```
+
+These measurements exclude hold checks, clock trees and routing.
+They do not establish whole-host timing or a frame budget.
+
 ### Recheck a completed mapping at another period
 
 Keep the original host, checkout and mapping available. For a source
