@@ -23,6 +23,27 @@ Version `1.158.0` is the one used by the recent sessions. A working copy also
 exists at
 `.artifacts/worktrees/p22-sampler-array-model/.artifacts/chisel-firtool-1.158.0/firtool`.
 
+### AddressSanitizer on macOS arm64
+
+On macOS 27.2.1 the Apple Clang 16.0.0 ASan runtime aborts before
+`main` even for an empty C program. Its shadow memory setup re-enters
+the allocator through dyld. LLVM 23.1.8 includes the
+[Darwin fix](https://github.com/llvm/llvm-project/pull/182943).
+Use the same LLVM installation to compile and link the sanitized tests.
+Set `LLVM_BIN` to its binary directory. The local installation uses
+`$HOME/.local/opt/opengpu-asan/llvm-23.1.8/bin`.
+
+```sh
+(
+  export CC="$LLVM_BIN/clang" CXX="$LLVM_BIN/clang++" OPENGPU_TEST_SANITIZERS=1
+  python3 -B scripts/test_compute_indirect_capture.py &&
+  python3 -B scripts/test_compute_host.py --image-float-stage
+)
+```
+
+Both CPU fixtures passed with ASan and UBSan enabled. The indirect
+fixture also passed with Apple Clang 16 without sanitizers.
+
 ## Repository dependencies
 
 - Mesa source: `depends/mesa` — pinned Mesa 22.3.6, base commit

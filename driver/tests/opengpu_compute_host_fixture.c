@@ -471,12 +471,19 @@ int compute_host_context_create(struct compute_host_session *s,uint32_t *id)
  int error=opengpu_compute_context_create_ioctl(&s->drm,&request,&s->file);
  if(!error){*id=request.id;s->context_id=request.id;s->context=opengpu_context_lookup(&s->render,request.id);}return error;}
 static int compute_host_destroy_contexts(struct compute_host_session *s)
-{for(u32 id=1;id<512;id++)if(idr_find(&s->render.contexts,id)){
- struct drm_opengpu_context request={.id=id};
- int error=opengpu_compute_context_destroy_ioctl(&s->drm,&request,&s->file);
- if(error || s->gpu.hw.wedged)return error?error:-EIO;
- if(id==s->context_id)s->context=NULL;
- }return 0;}
+{
+    for (u32 id = 1; id < 512; id++) {
+        if (!idr_find(&s->render.contexts, id))
+            continue;
+        struct drm_opengpu_context request = { .id = id };
+        int error = opengpu_compute_context_destroy_ioctl(&s->drm, &request, &s->file);
+        if (error || s->gpu.hw.wedged)
+            return error ? error : -EIO;
+        if (id == s->context_id)
+            s->context = NULL;
+    }
+    return 0;
+}
 uint32_t compute_host_context_id(const struct compute_host_session *s)
 {return s?s->context_id:0;}
 void *compute_host_original_allocate(struct compute_host_session *s,uint32_t handle,uint64_t bytes)
