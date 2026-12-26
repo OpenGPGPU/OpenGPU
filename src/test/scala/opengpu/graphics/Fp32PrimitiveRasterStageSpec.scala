@@ -188,25 +188,32 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
         rasterSampleMask = true
       )
     ) { dut =>
+      var selected = 0
+      var referenceMasks = masks
       val driver = new Driver(dut) {
         override def tick(): Unit = {
           if (dut.io.out.valid.peek().litToBoolean) {
             val context = dut.io.out.bits.interpolation.get
             val coverage = dut.io.out.bits.polygonCoverage.get
-            coverage.valid.expect(true.B)
-            for ((lane, mask) <- context.quad.lanes.zip(coverage.bits)) {
-              val visible = lane.x.peek().litValue < 4 && lane.y.peek().litValue < 4
-              mask.expect((if (visible) 15 else 0).U)
+            coverage.valid.expect((selected != 0).B)
+            if (selected != 0) for ((lane, mask) <- context.quad.lanes.zip(coverage.bits)) {
+              val point = (lane.x.peek().litValue.toInt, lane.y.peek().litValue.toInt)
+              val union = referenceMasks.indices
+                .filter(i => (selected & (1 << i)) != 0)
+                .map(i => referenceMasks(i).getOrElse(point, 0))
+                .foldLeft(0)(_ | _)
+              mask.expect(union.U)
             }
           }
           super.tick()
         }
       }
-      for ((triangle, index) <- parts.zipWithIndex) {
-        driver.prepare(2, triangle, settings)
+      def launch(index: Int, enabled: Int): Unit = {
+        selected = enabled
+        driver.prepare(2, parts(index), settings)
         val polygon = dut.io.in.bits.primitive.clipPolygon.get
         polygon.count.poke(4.U)
-        polygon.parts.poke(3.U)
+        polygon.parts.poke(enabled.U)
         val points = parts.head.coords :+ parts.last.coords.last
         for ((point, (x, y)) <- polygon.points.zip(points)) {
           point.x.poke(x.S)
@@ -216,8 +223,66 @@ class Fp32PrimitiveRasterStageSpec extends AnyFlatSpec {
         dut.io.in.bits.primitive.clipped.partIndex.poke(index.U)
         dut.io.in.bits.primitive.clipped.partCount.poke(parts.size.U)
         driver.submit()
+        polygon.parts.poke(0.U)
+      }
+      for (index <- parts.indices) {
+        launch(index, 3)
         driver.finish()
       }
+      // Cancel with a published quad blocked and more work in flight. The mask
+      // must stay paired with that quad until accepted. Reuse without reset.
+      driver.hold = true
+      launch(0, 1)
+      driver.until(dut.io.out.valid.peek().litToBoolean)
+      for (_ <- 0 until 4) driver.tick()
+      dut.io.cancel.poke(true.B)
+      for (_ <- 0 until 8) driver.tick()
+      driver.hold = false
+      driver.finish(4)
+      dut.io.cancel.poke(false.B)
+      launch(1, 2)
+      driver.finish()
+      launch(0, 0)
+      driver.finish()
+
+      // Feed the same ten quads past the eight available contexts. The seven
+      // triangles consume every edge slot. Compare the same warmed arithmetic
+      // and deterministic output stalls with and without the coverage work.
+      val wide = Settings(mode = 2)
+      val points = Vector((0, 8), (0, 0), (8, 0)) ++ (1 to 6).map(y => (8, y))
+      val fan = Vector.tabulate(7)(i => part(points.head, points(i + 1), points(i + 2)))
+      referenceMasks = fan.map(t =>
+        TriangleRasterReference
+          .raster(t, wide, g)
+          .flatMap(_.samples)
+          .map(s => (s.x, s.y) -> s.mask)
+          .toMap
+      )
+      def measure(enabled: Boolean): Int = {
+        driver.cycle = 0
+        selected = if (enabled) 127 else 0
+        driver.prepare(2, fan.head, wide)
+        assert(driver.expected.size > 8)
+        val polygon = dut.io.in.bits.primitive.clipPolygon.get
+        if (enabled) {
+          polygon.count.poke(points.size.U)
+          polygon.parts.poke(selected.U)
+          for ((point, (x, y)) <- polygon.points.zip(points)) {
+            point.x.poke((x << g.subPixelBits).S)
+            point.y.poke((y << g.subPixelBits).S)
+          }
+          dut.io.in.bits.primitive.clipped.clipped.poke(true.B)
+          dut.io.in.bits.primitive.clipped.partCount.poke(fan.size.U)
+        }
+        driver.submit()
+        driver.finish()
+        driver.cycle
+      }
+      measure(false)
+      val bypass = measure(false)
+      val covered = measure(true)
+      assert(covered == bypass, s"polygon coverage increased cycles from $bypass to $covered")
+      info(s"Clipped fan quads=${driver.accepted} bypass=$bypass covered=$covered")
     }
   }
 

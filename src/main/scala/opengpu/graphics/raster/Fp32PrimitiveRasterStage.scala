@@ -198,9 +198,14 @@ class Fp32PrimitiveRasterStage(
   interpolation.io.in.bits.linearMask := descriptor.linearMask
   interpolation.io.in.bits.depthRoundTowardZero := descriptor.depthRoundTowardZero
   interpolation.io.in.bits.depthOffset := depthOffset
-  interpolation.io.cancel := active && (stop || rasterFault); interpolation.io.completion.ready := phase === State.run
-  io.out.valid := interpolation.io.out.valid; io.out.bits.values := interpolation.io.out.bits;
-  interpolation.io.out.ready := io.out.ready
+  // Coverage and interpolation take the same credit. Keep the mask through a stalled output
+  // and retire it with the corresponding completion, including quads discarded on cancellation.
+  private val coverageReady = WireDefault(true.B)
+  interpolation.io.cancel := active && (stop || rasterFault)
+  interpolation.io.completion.ready := phase === State.run && coverageReady
+  io.out.valid := interpolation.io.out.valid && coverageReady
+  io.out.bits.values := interpolation.io.out.bits
+  interpolation.io.out.ready := io.out.ready && coverageReady
   io.out.bits.frontFacing := Mux(triangle, (raster.io.planeArea >= 0.S) === settings.frontFaceCCW, true.B);
   io.out.bits.sampleMode := settings.sampleMode
   io.out.bits.interpolation.foreach { context =>
@@ -212,15 +217,19 @@ class Fp32PrimitiveRasterStage(
     if (rasterSampleMask && p.clipPolygonCoverage) {
       val polygon = descriptor.primitive.clipPolygon.get
       val usePolygon = polygon.count >= 4.U && polygon.count <= PrimitiveClipStage.MaxVertices.U &&
-        polygon.parts.orR && !io.out.bits.values.perSample && settings.sampleMode =/= 0.U
+        polygon.parts.orR && !perSample.get && settings.sampleMode =/= 0.U
       io.out.bits.polygonCoverage.get.valid := usePolygon
       val lanes = context.quad.lanes
-      val fan = Module(new ClipFanCoverage(g))
+      val fan = Module(new ClipFanCoverage(g, interpolationContexts))
       fan.io.polygon := polygon
-      fan.io.x := lanes.head.x
-      fan.io.y := lanes.head.y
       fan.io.front := raster.io.planeArea > 0.S
       fan.io.sampleMode := settings.sampleMode
+      fan.io.in.valid := interpolation.io.in.fire && usePolygon
+      fan.io.in.bits.x := plane.bits.quad.lanes.head.x
+      fan.io.in.bits.y := plane.bits.quad.lanes.head.y
+      when(fan.io.in.valid) { assert(fan.io.in.ready, "polygon coverage credit overflow") }
+      coverageReady := !usePolygon || fan.io.out.valid
+      fan.io.out.ready := usePolygon && interpolation.io.completion.fire
       for ((lane, i) <- lanes.zipWithIndex) {
         when(io.out.valid && usePolygon) {
           assert(
@@ -233,7 +242,7 @@ class Fp32PrimitiveRasterStage(
           (!settings.scissorEnable ||
             (lane.x >= settings.scissorMinX.zext && lane.x < settings.scissorMaxX.zext &&
               lane.y >= settings.scissorMinY.zext && lane.y < settings.scissorMaxY.zext))
-        val coverage = Mux(visible, fan.io.masks(i), 0.U)
+        val coverage = Mux(usePolygon && visible, fan.io.out.bits(i), 0.U)
         io.out.bits.polygonCoverage.get.bits(i) := Mux(rasterMask.get(4), coverage & rasterMask.get(3, 0), coverage)
       }
     }
