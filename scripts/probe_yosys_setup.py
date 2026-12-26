@@ -13,7 +13,8 @@ import re
 import threading
 
 from map_yosys_partitions import SAFE, run_bounded
-from probe_yosys_link import ports_for
+from probe_yosys_link import pin_bits, ports_for
+from qualify_joint_host_ppa import CLOCK, IMAGE, MACROS, TOP, delay_ports
 from verify_yosys_checkpoint import require, sha
 
 
@@ -150,16 +151,22 @@ class Probe:
 def prepare(args, directory, design, source, checked, slices, root, read_lefs):
     manifest = args.qualification / 'manifest.json'
     require(sha(manifest) == source['source_manifest_sha256'], 'Changed setup profile')
-    inputs = json.loads(manifest.read_text())['inputs']
+    record = json.loads(manifest.read_text())
+    inputs = record['inputs']
     clock = inputs['clock_port'] if root == source['top'] else 'clock'
     ports = ports_for(root, slices, checked)
     period = args.setup_period_ps or inputs['clock_period']
     require(SAFE.fullmatch(clock) and ports.get(clock) == ('input', 1) and
             inputs['cell_vt'] == 'SLVT' and inputs['corner'] == 'TC' and inputs['io_delay_percent'] == .25 and
             0 < period < math.inf and int(period) == period, 'Expected single-clock SLVT TC profile')
-    outputs = {key if width == 1 else f'{key}[{bit}]'
-               for key, (direction, width) in ports.items() if direction == 'output' for bit in range(width)}
-    input_bits = sum(width for direction, width in ports.values() if direction == 'input') - 1
+    delays = {bit: direction.lower() for bit, direction in pin_bits(ports) if bit != clock}
+    if root == source['top']:
+        require(delays == delay_ports(args.rtl / (root + '.sv'), clock=clock), 'Top-level delay ports differ')
+        if root == TOP:
+            require(clock == CLOCK and source['expanded_sram_instances'] == MACROS and
+                    record['hierarchy_profile']['base_image_id'] == IMAGE, 'Unexpected joint host setup profile')
+    outputs = {key for key, direction in delays.items() if direction == 'output'}
+    input_bits = len(delays) - len(outputs)
     settings = f'set period {int(period)}\nset clk {clock}\nset expected_inputs {input_bits}\n'
     (directory / 'setup.tcl').write_text(read_lefs + settings + STA)
     (directory / 'run.sh').write_text(RUN)
