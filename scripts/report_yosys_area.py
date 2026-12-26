@@ -15,18 +15,21 @@ import tempfile
 import threading
 
 from map_yosys_partitions import FLOW, add_mapping_options, direct_modules, map_all, run_bounded, validate_batch
+from probe_yosys_link import probe_link
 from split_yosys_rtlil import prepare
 from verify_yosys_checkpoint import require, sha, verify
 
 
 # Use the same ASAP7 1x SLVT masters as the hierarchy-preserving mapping.
 # Integer nm avoid rounding at each level of a heavily reused hierarchy.
-MASTERS = """\
+READ_LEFS = """\
 set platform /OpenROAD-flow-scripts/flow/platforms/asap7
 read_lef $platform/lef/asap7_tech_1x_201209.lef
 read_lef $platform/lef/asap7sc7p5t_28_SL_1x_220121a.lef
 foreach path [glob -nocomplain /macros/*.lef] { read_lef $path }
 if {[[ord::get_db_tech] getDbUnitsPerMicron] != 1000} { error "Expected nm database units" }
+"""
+MASTERS = READ_LEFS + """\
 set f [open /out/masters.txt w]
 foreach lib [[ord::get_db] getLibs] {
     foreach cell [$lib getMasters] {
@@ -147,6 +150,9 @@ def report(args, scratch):
         if result['module'] == top:
             require(result['sram_instances'] == macros and result['definitions'] == len(children),
                     'Incomplete whole-host inventory')
+        if getattr(args, 'link_cell_limit', None) is not None:
+            result['link_probe'] = probe_link(result['module'], children, cells, checked, slices, args,
+                                              design, source, READ_LEFS)
     require(json.loads(marker.read_text()) == verified() == source, 'Mapping source changed')
     for name, record in checked.items():
         require(sha(args.output / 'parts' / name / 'mapped.v') == record['mapped_sha256'],
@@ -164,10 +170,14 @@ def main():
     parser.add_argument('--mapping', type=Path, required=True, dest='output')
     add_mapping_options(parser)
     parser.add_argument('--module', action='append', help='Complete subtree to count once (default: entire host)')
+    parser.add_argument('--link-cell-limit', type=int,
+                        help='Also probe the structural link of each root, cutting large children to fit this many cells')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
     parser.add_argument('--memory-gib', type=int, default=6)
     parser.add_argument('--timeout', type=int, default=7200)
     args = parser.parse_args()
+    if args.link_cell_limit is not None and args.link_cell_limit < 1:
+        parser.error('Link cell limit must be positive')
     if min(args.jobs, args.memory_gib, args.timeout) < 1:
         parser.error('Resource limits must be positive')
     args.qualification, args.rtl, args.output = args.qualification.resolve(), args.rtl.resolve(), args.output.resolve()

@@ -899,6 +899,57 @@ instances within the root.
   --module Fp32PreparedQuadInterpolator --module SharedShaderTaskRouter_20
 ```
 
+### Bounded structural links
+
+Use `--link-cell-limit` on the pre-link area command to run one
+OpenROAD process per requested root. Each process loads the mapped
+definitions that fit. The tool cuts direct children in decreasing
+order of expanded cell count, accounting for reuse. Every occurrence
+of a cut definition uses the same temporary LEF and Liberty port model,
+including occurrences below retained siblings. The tool rejects a
+limit smaller than the root's own cells.
+
+The check compares master counts and every root and boundary pin name
+and direction with the verified mapping. `real_instances` counts
+standard cells and physical SRAMs in that process. `boundary_instances`
+lists the separate port models. Their dummy dimensions never enter
+the area sum. The cgroup peak includes file cache. All processes use
+one CPU and discard their temporary netlist, models and database.
+
+On the two-module [control](#direct-abc-mapping-for-selected-definitions),
+a 30-cell limit linked 16 gates and two `Leaf` models with 66 boundary
+bits. A 2,000-cell limit linked all 200 gates. Both links preserved all
+49 root bits. Append each limit to the control's area command.
+
+For the original two-CU mapping, reuse the verified inputs from
+[batch mapping](#batch-mapping-and-linked-setup).
+
+```bash
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --jobs 4 --memory-gib 8 --timeout 720 --link-cell-limit 1500000 \
+  --module GpuHostSystemAxi --module TessellationJointThreeDomainGeometryJobImage \
+  --module MemoryNativeBinnedGraphicsPipeline --module SharedL2Slice
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --jobs 2 --memory-gib 12 --timeout 720 --link-cell-limit 5000000 --module SharedL2Cache
+```
+
+The original speed mapping at `0a0dbf2a2` gave the following independent
+links. The first three rows check only the logic above the cuts. The
+binned pipeline is a wrapper around one layered pipeline. Its zero
+real cells exclude the entire child. The two L2 roots overlap.
+
+| Root | Real instances | Cut instances | Root bits | Cut bits | Peak (GiB) |
+|---|---:|---:|---:|---:|---:|
+| `GpuHostSystemAxi` | 705,319 | 5 | 6,179 | 267,674 | 2.83 |
+| `TessellationJointThreeDomainGeometryJobImage` | 673,416 | 8 | 60,862 | 683,035 | 4.04 |
+| `MemoryNativeBinnedGraphicsPipeline` | 0 | 1 | 45,223 | 45,223 | 0.38 |
+| `SharedL2Slice` | 925,716 | 0 | 3,283 | 0 | 2.63 |
+| `SharedL2Cache` | 3,795,164 | 0 | 3,212 | 0 | 10.29 |
+
+These probes stop before unused logic removal, constraint coverage and
+setup analysis. Port models have no timing arcs. A successful bounded
+link cannot establish a clock, final area or a frame budget.
+
 ### Recheck a completed mapping at another period
 
 Keep the original host, checkout and mapping available. For a source
