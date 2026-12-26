@@ -284,7 +284,7 @@ def linked_inventory(directory, retained, sizes, compare):
     return linked_area, copies, owners, captures
 
 
-def summarize(args, directory, probe, retained, sizes):
+def summarize(args, directory, probe, retained, sizes, *, coverage=None):
     linked_area, copies, cells, captures = linked_inventory(directory, retained, sizes, args.compare_setup)
     srams = {k: v for k, v in retained.items() if k.startswith('srambank_')}
     linked_instances = sum(cells.values())
@@ -310,6 +310,10 @@ def summarize(args, directory, probe, retained, sizes):
             owners += n
             planned += len(mapping)
             for pin, label in mapping.items():
+                if coverage is not None:
+                    # The record order is fixed by the checked hierarchy,
+                    # independent of when parallel workers finish.
+                    coverage.update(f'{pin} {label} {int(bool(slacks[pin]))}\n'.encode())
                 external = pin.startswith('y')
                 if external:
                     require(label not in outputs, 'Repeated primary output')
@@ -363,3 +367,42 @@ def summarize(args, directory, probe, retained, sizes):
                 reference_peak_bytes=reference_peak,
                 reference_max_error_ps=maximum_error if reference is not None else None,
                 scope='Ideal-clock max paths with 25% I/O delays. No hold or physical signoff.')
+
+
+def confirm(first, measure):
+    """Confirm the suggested period using actual setup runs on the same assembly."""
+    clocks = {'core_clock', 'vclk_core_clock'}
+    same = ('linked_instances', 'linked_area_um2', 'sequential_instances', 'input_bits',
+            'output_bits', 'target_pins', 'constant_pins', 'sram_instances')
+
+    def trial(period):
+        result = first if period == first['period_ps'] else measure(period)
+        require(result['period_ps'] == period and all(result[k] == first[k] for k in same),
+                'Changed setup trial period or inventory')
+        groups = result['groups']
+        require(groups.keys() == clocks and all(g['endpoints'] > 0 and math.isfinite(g['worst_slack_ps']) and
+                (g['violations'] > 0) == (g['worst_slack_ps'] < 0) for g in groups.values()),
+                'Expected both setup groups with consistent slacks')
+        return groups
+
+    def passes(groups):
+        return all(g['violations'] == 0 and g['worst_slack_ps'] >= 0 for g in groups.values())
+
+    period = first['suggested_trial_ps']
+    groups = trial(period)
+    # Only a measured pass and an adjacent measured failure establish
+    # the integer boundary. Allow a one-ps correction for rounding.
+    if not passes(groups):
+        shorter = groups
+        period += 1
+        groups = trial(period)
+    else:
+        shorter = trial(period - 1) if period > 1 else None
+        if shorter and passes(shorter):
+            period -= 1
+            groups = shorter
+            shorter = trial(period - 1) if period > 1 else None
+    require(passes(groups) and (shorter is None or not passes(shorter)), 'Unconfirmed setup boundary')
+    return dict(period_ps=period, groups=groups, adjacent_failed_period_ps=period - 1 if shorter else None,
+                adjacent_groups=shorter, synthesis_clock_hz=10**12 // period,
+                scope='Measured ideal-clock setup of this assembled top. No hold, routing or frame execution.')
