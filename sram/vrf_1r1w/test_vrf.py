@@ -8,7 +8,7 @@ import pin_capture
 import pin_loads
 from early_manager import specialize
 from manager_loads import read_manager
-from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
+from probe import (address_deck, address_measures, analyze, check, check_wordlines, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
                    input_sweep, inventory, macro_idle_deck, macro_idle_power, macro_levels,
                    measures, OPS, read_measurements, standby,
@@ -270,6 +270,9 @@ class ManagerLoads(unittest.TestCase):
         self.assertFalse(any(line.startswith('Cout ') for line in circuit))
         self.assertIn('.measure tran m1_load find v(receiver) at=2100p', circuit)
         self.assertEqual(sum('_arrival when v(receiver)' in line for line in circuit), 8)
+        self.assertEqual(sum('_mid when v(receiver)' in line for line in circuit), 8)
+        self.assertIn('.measure tran m1_mid when v(receiver)=0.315 rise=1 td=1200p', circuit)
+        self.assertIn('.measure tran m2_mid when v(receiver)=0.315 fall=1 td=2200p', circuit)
         self.assertEqual(sum('_begin when v(receiver)' in line and 'rise=1' in line for line in circuit), 4)
         self.assertEqual(sum('_end when v(receiver)' in line and 'fall=1' in line for line in circuit), 4)
 
@@ -950,12 +953,25 @@ class Measurements(unittest.TestCase):
                 loaded[key] = values[key.replace('_arrival', '_valid')] + 40e-12
             elif key.endswith('_begin'):
                 loaded[key] = values[key.replace('_begin', '_valid')] - 20e-12
+            elif key.endswith('_mid'):
+                loaded[key] = values[key.replace('_mid', '_valid')] + 10e-12
             elif key.endswith('_end'):
                 loaded[key] = values[key.replace('_end', '_valid')] + 60e-12
-        routed = check(output(loaded), 'TT', receiver=True)
+        # Change only one falling edge. Its slew and midpoint must stay
+        # paired, independent of the worst value on any other cycle.
+        loaded['m2_mid'] += 9e-12
+        loaded['m2_end'] -= 10e-12
+        routed, samples = analyze(output(loaded), 'TT', receiver=True)
         self.assertIn('Latest receiver threshold at 640.0 ps', routed)
         self.assertIn('maximum receiver slew 80.0 ps', routed)
+        self.assertEqual([(n, edge, round(mid, 4), round(slew, 4)) for n, edge, mid, slew in samples],
+                         [(1, 'rise', 604, 80), (2, 'fall', 613, 70), (4, 'rise', 604, 80),
+                          (5, 'fall', 604, 80), (6, 'rise', 604, 80), (7, 'fall', 604, 80),
+                          (9, 'rise', 604, 80), (12, 'fall', 604, 80)])
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            check(output({k: v for k, v in loaded.items() if k != 'm1_mid'}), 'TT', receiver=True)
         for key, bad in [('m1_load', 0), ('m1_arrival', 1.75e-9), ('m1_arrival', 2.11e-9),
+                         ('m1_mid', loaded['m1_begin']), ('m2_mid', loaded['m2_arrival']),
                          ('m1_begin', 1.85e-9), ('m1_end', 1.83e-9), ('m1_end', 2.11e-9)]:
             with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
                 check(output(loaded | {key: bad}), 'TT', receiver=True)
