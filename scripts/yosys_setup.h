@@ -19,7 +19,7 @@ struct Circuit {
     Id clock;
 
     Circuit(const std::vector<Occurrence> &t, const Library &library,
-            const std::vector<std::string> &masters, const std::string &clk)
+            const std::vector<std::string> &masters, const std::string &clk, Id fanout)
         : tree(t), names(masters) {
         const auto &top = *tree[0].module;
         const auto &port = top.ports.at(clk);
@@ -127,9 +127,8 @@ struct Circuit {
         ids.clear();
         // CSR fanout, including loads outside a target's backward cone.
         // The ideal primary inputs have no driving cell or external slew.
-        starts.resize(driver.size() + 1);
-        for (Id s : inputs)
-            if (s != none && driver[s] != none) ++starts[s + 1];
+        countLoads();
+        if (fanout) bufferLoads(fanout, library.at("BUFx2_ASAP7_75t_SL"));
         for (size_t i = 1; i < starts.size(); ++i) starts[i] += starts[i - 1];
         sinks.resize(starts.back());
         for (Id i = 0; i < gates.size(); ++i) {
@@ -141,6 +140,80 @@ struct Circuit {
         }
         starts.erase(starts.begin());
         starts.push_back(indexOf(sinks.size()));
+    }
+
+    void countLoads() {
+        starts.assign(driver.size() + 1, 0);
+        for (Id s : inputs)
+            if (s != none && driver[s] != none) ++starts[s + 1];
+    }
+
+    // Group receiver pins in occurrence order. Use equally deep paths even
+    // for the last partial group. Each level differs by at most one load.
+    static Id group(Id first, Id index, Id groups, Id loads) {
+        return first + static_cast<Id>(uint64_t(index) * groups / loads);
+    }
+
+    Id addLevel(Id root, Id width, Id limit, Id master) {
+        const Id parents = 1 + (width - 1) / limit;
+        const Id above = parents == 1 ? root : addLevel(root, parents, limit, master);
+        const Id first = indexOf(driver.size());
+        for (Id i = 0; i < width; ++i) {
+            const Id gate = indexOf(gates.size());
+            gates.push_back({master, indexOf(inputs.size()), indexOf(driver.size())});
+            driver.push_back(gate);
+            inputs.push_back(group(above, i, parents, width));
+        }
+        return first;
+    }
+
+    void bufferLoads(Id limit, const Module &buffer) {
+        const Id master = buffer.master;
+        check(master != none && clocks.at(master) == none && buffer.inputs == 1 && buffer.outputs == 1 &&
+              buffer.ports.at("A").input && !buffer.ports.at("Y").input, "unexpected buffer pins");
+        // Budget growth before touching the flat arrays. Reallocating these
+        // geometrically for even one buffer can cost several GiB on the host.
+        const Id originalNets = indexOf(driver.size()), originalPins = indexOf(inputs.size());
+        const Id before = *std::max_element(starts.begin(), starts.end());
+        size_t extra = 0;
+        for (Id n : starts)
+            while (n > limit) {
+                n = 1 + (n - 1) / limit;
+                extra += n;
+            }
+        gates.reserve(indexOf(gates.size() + extra));
+        driver.reserve(indexOf(driver.size() + extra));
+        inputs.reserve(indexOf(inputs.size() + extra));
+        struct Tree { Id first, width, next; };
+        std::unordered_map<Id, Tree> trees;
+        for (Id s = 0; s < originalNets; ++s) {
+            if (starts[s + 1] <= limit) continue;
+            const Id width = 1 + (starts[s + 1] - 1) / limit;
+            trees.emplace(s, Tree{addLevel(s, width, limit, master), width, 0});
+        }
+        check(driver.size() == originalNets + extra, "buffer count differs");
+        for (Id i = 0; i < originalPins; ++i) {
+            Id s = inputs[i];
+            if (s == none || starts[s + 1] <= limit) continue;
+            auto &t = trees.at(s);
+            inputs[i] = group(t.first, t.next++, t.width, starts[s + 1]);
+            // Check every rerouted pin by contracting only the new buffers.
+            Id net = inputs[i];
+            while (net >= originalNets) {
+                const Gate &g = gates.at(driver.at(net));
+                check(g.master == master && g.output == net && inputs.at(g.input) < net, "invalid buffer path");
+                net = inputs[g.input];
+            }
+            check(net == s, "changed driver after buffering");
+        }
+        countLoads();
+        const Id after = *std::max_element(starts.begin(), starts.end());
+        check(after <= limit, "unbounded data fanout");
+        std::ofstream log("buffering");
+        log.exceptions(std::ios::badbit | std::ios::failbit);
+        log << names[master] << ' ' << limit << ' ' << trees.size() << ' ' << extra << ' '
+            << before << ' ' << after << '\n';
+        log.close();
     }
 
     std::string label(const Target &target) const {
@@ -366,7 +439,13 @@ public:
 };
 
 void setup(const std::vector<Occurrence> &tree, const Library &library,
-           const std::vector<std::string> &masters, const std::string &clock, Id limit) {
-    Circuit circuit(tree, library, masters, clock);
+           const std::vector<std::string> &masters, const std::string &clock, Id limit, Id fanout, bool reference) {
+    Circuit circuit(tree, library, masters, clock, fanout);
+    if (reference) {
+        // The original hierarchical reference has no inserted buffers.
+        // Emit this exact buffered circuit uncut for a separate OpenROAD link.
+        Cones(circuit).emit(parent);
+        check(std::rename("batch0.v", "reference.v") == 0, "missing uncut buffer reference");
+    }
     Cones(circuit).emit(limit);
 }

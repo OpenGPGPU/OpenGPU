@@ -1,5 +1,7 @@
 """Check the compact driver graph, including separate marks per occurrence."""
+from collections import Counter
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -238,3 +240,79 @@ def test_preserved_tie_must_be_in_a_link_even_without_a_live_sink(binary, tmp_pa
 def test_data_as_clock_fails_closed(binary, tmp_path):
     result = setup_cones(binary, tmp_path, top=FANOUT.replace('.CLK(clock)', '.CLK(x)', 1))
     assert result.returncode and 'expected direct clock' in result.stderr
+
+
+BUF = 'BUFx2_ASAP7_75t_SL'
+
+
+def buffered_cones(binary, directory, count, limit=4, *, port='Y', compare=True):
+    # Two independent launched nets, plus high-fanout ideal clock and x.
+    cells = [('src0', 'x', 'a'), ('src1', 'x', 'b')]
+    for i, net in enumerate(['a'] * count + ['b'] * 5 + ['x'] * 6):
+        cells.append((f'dst{i}', net, f'y[{i}]'))
+    text = f"""module Top(clock, x, y);
+  input clock;
+  input x;
+  output [{len(cells) - 3}:0] y;
+  wire a;
+  wire b;
+"""
+    for name, d, q in cells:
+        text += f"""  {FF} {name} (
+    .CLK(clock),
+    .D({d}),
+    .QN({q})
+  );
+"""
+    (directory / 'Top').mkdir()
+    (directory / 'Top/mapped.v').write_text(text + 'endmodule\n')
+    pins = [f'{FF} CORE CLK INPUT', f'{FF} CORE D INPUT', f'{FF} CORE QN OUTPUT',
+            f'{BUF} CORE A INPUT', f'{BUF} CORE {port} OUTPUT']
+    checked = {'Top': dict(instance_types={FF: len(cells)})}
+    commands = '\n'.join(live.plan(pins, checked, ['Top'])) + f' clock 16\n{limit} {int(compare)}\n'
+    return subprocess.run([str(binary), '.', '--buffered-setup'], cwd=directory, input=commands,
+                          text=True, capture_output=True)
+
+
+@pytest.mark.parametrize('count,added,depth', [(4, 0, 0), (5, 2, 1), (17, 7, 2), (65, 24, 3)])
+def test_buffer_tree_preserves_all_drivers_and_balances_depth(binary, tmp_path, count, added, depth):
+    result = buffered_cones(binary, tmp_path, count)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f'Top {FF} {count + 13}', 'Top END 0']
+    master, bound, trees, extra, before, after = (tmp_path / 'buffering').read_text().split()
+    assert (master, int(bound), int(trees), int(extra)) == (BUF, 4, 1 + (count > 4), added + 2)
+    assert int(before) == max(5, count)
+    reference = (tmp_path / 'reference.v').read_text()
+    cells = {name: dict(re.findall(r'\.(\w+)\((\w+)\)', ports))
+             for name, ports in re.findall(r' ([eg]\d+)\((.*)\);', reference)}
+    parents = {pins['Y']: pins['A'] for pins in cells.values() if 'Y' in pins}
+    assert len(parents) == added + 2
+    loads = Counter(parents.values())
+    x = cells['e0']['D']
+    for i, (root, levels) in enumerate([(x, 0)] * 2 + [(cells['e0']['QN'], depth)] * count +
+                                       [(cells['e1']['QN'], 1)] * 5 + [(x, 0)] * 6):
+        assert cells[f'e{i}']['CLK'] == 'clock'
+        net = cells[f'e{i}']['D']
+        if net != x:
+            loads[net] += 1
+        for _ in range(levels):
+            net = parents[net]
+        assert net == root
+    assert max(loads.values()) == int(after) <= 4
+    owners = [row.split() for f in tmp_path.glob('batch*.boundary')
+              for row in f.read_text().splitlines() if ' ' in row]
+    assert len(owners) == len(cells) and dict(owners) == {
+        name: BUF if 'Y' in pins else FF for name, pins in cells.items()}
+
+
+def test_preserve_nets_at_limit_and_skip_optional_reference(binary, tmp_path):
+    result = buffered_cones(binary, tmp_path, 5, limit=5, compare=False)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'buffering').read_text().strip() == f'{BUF} 5 0 0 5 5'
+    assert not (tmp_path / 'reference.v').exists()
+
+
+@pytest.mark.parametrize('options', [{'limit': 1}, {'port': 'Z'}])
+def test_invalid_buffer_plan_is_rejected(binary, tmp_path, options):
+    result = buffered_cones(binary, tmp_path, 6, **options)
+    assert result.returncode and not result.stdout and not (tmp_path / 'buffering').exists()

@@ -109,12 +109,10 @@ if {$stem eq "reference"} {
     }
 }
 foreach pin [array names untimed] {
-    if {[string match y* $pin]} {
-        set obj [get_ports $pin]
-    } else {
-        set obj [get_pins $pin]
-    }
-    if {[llength $obj] != 1 || [sta::pin_sim_logic_value $obj] ni {0 1}} {
+    # pin_sim_logic_value requires a Pin even for a top-level output.
+    # Resolve the exact name, including literal bus indices on SRAM pins.
+    set obj [sta::get_port_pin_error endpoint $pin]
+    if {[sta::pin_sim_logic_value $obj] ni {0 1}} {
         error "Missing nonconstant max path to $pin"
     }
     puts $f "$pin constant"
@@ -184,10 +182,13 @@ def prepare(args, directory, design, source, checked, slices, root, read_lefs):
     (directory / 'run.sh').write_text(RUN)
     if args.compare_setup:
         with (directory / 'reference.tcl').open('x') as f:
-            for module in sorted(checked):
-                require(SAFE.fullmatch(module), 'Unsafe module')
-                print(f'read_verilog /parts/{module}/mapped.v', file=f)
-            print(f'link_design {root}', file=f)
+            if getattr(args, 'setup_max_fanout', None) is not None:
+                print('read_verilog /out/reference.v\nlink_design Cone\nset clk clock', file=f)
+            else:
+                for module in sorted(checked):
+                    require(SAFE.fullmatch(module), 'Unsafe module')
+                    print(f'read_verilog /parts/{module}/mapped.v', file=f)
+                print(f'link_design {root}', file=f)
     mounts = ['-v', f'{design}/macros:/macros:ro'] if source['expanded_sram_instances'] else []
     return Probe(root, clock, int(period), input_bits, outputs, mounts)
 
@@ -284,7 +285,28 @@ def linked_inventory(directory, retained, sizes, compare):
     return linked_area, copies, owners, captures
 
 
+def buffered_inventory(path, limit, retained, sizes):
+    """Extend the setup inventory without changing the original reachability estimate."""
+    master, *data = path.read_text().split()
+    bound, trees, added, before, after = map(int, data)
+    require(master == 'BUFx2_ASAP7_75t_SL' and master in sizes and bound == limit and limit >= 2,
+            'Invalid setup buffer master or limit')
+    require(0 <= after <= limit and
+            ((0 <= before <= limit and before == after and trees == added == 0) or
+             (before > limit and after >= 2 and trees > 0 and added >= 2 * trees)),
+            'Inconsistent fanout repair counts')
+    cells = Counter(retained)
+    if added:
+        cells[master] += added
+    return cells, dict(master=master, pin_limit=limit, trees=trees, added_instances=added,
+                       added_um2=added * sizes[master] / 1e6, max_before=before, max_after=after)
+
+
 def summarize(args, directory, probe, retained, sizes, *, coverage=None):
+    limit = getattr(args, 'setup_max_fanout', None)
+    buffering = None
+    if limit is not None:
+        retained, buffering = buffered_inventory(directory / 'buffering', limit, retained, sizes)
     linked_area, copies, cells, captures = linked_inventory(directory, retained, sizes, args.compare_setup)
     srams = {k: v for k, v in retained.items() if k.startswith('srambank_')}
     linked_instances = sum(cells.values())
@@ -323,8 +345,11 @@ def summarize(args, directory, probe, retained, sizes, *, coverage=None):
                 slack = min(slacks[pin].values())
                 timed += 1
                 if reference is not None:
-                    require(label in reference, 'Unexpected or repeated endpoint: ' + label)
-                    expected = reference.pop(label)
+                    # The uncut buffered link uses the flat gate and net IDs
+                    # from the same circuit. The raw reference is hierarchical.
+                    key = pin if buffering else label
+                    require(key in reference, 'Unexpected or repeated endpoint: ' + label)
+                    expected = reference.pop(key)
                     error = abs(expected - slack)
                     require(error <= .01 and (expected < 0) == (slack < 0),
                             f'Setup differs at {label}: {slack} vs {expected} ps')
@@ -356,6 +381,10 @@ def summarize(args, directory, probe, retained, sizes, *, coverage=None):
     require(planned == owners + extra, 'Sequential input pin count differs')
     require(not reference, 'Missing reference endpoints: ' + str(len(reference or {})))
     require(jobs and timed, 'No timed paths')
+    extra_fields = {'buffering': buffering} if buffering else {}
+    scope = 'Ideal-clock max paths with 25% I/O delays. No hold or physical signoff.'
+    if buffering:
+        scope = 'After synthetic BUFx2 insertion. ' + scope
     return dict(period_ps=probe.period, batches=jobs, largest_batch=largest, loaded_cells=loaded,
                 linked_instances=linked_instances, linked_area_um2=linked_area / 1e6,
                 sequential_instances=sequential, input_bits=probe.input_bits, output_bits=len(outputs),
@@ -366,7 +395,7 @@ def summarize(args, directory, probe, retained, sizes, *, coverage=None):
                 estimated_period_ps={f'{a} to {b}': v for (a, b), v in sorted(budgets.items())},
                 reference_peak_bytes=reference_peak,
                 reference_max_error_ps=maximum_error if reference is not None else None,
-                scope='Ideal-clock max paths with 25% I/O delays. No hold or physical signoff.')
+                scope=scope, **extra_fields)
 
 
 def confirm(first, measure):
@@ -377,7 +406,8 @@ def confirm(first, measure):
 
     def trial(period):
         result = first if period == first['period_ps'] else measure(period)
-        require(result['period_ps'] == period and all(result[k] == first[k] for k in same),
+        require(result['period_ps'] == period and all(result[k] == first[k] for k in same) and
+                result.get('buffering') == first.get('buffering'),
                 'Changed setup trial period or inventory')
         groups = result['groups']
         require(groups.keys() == clocks and all(g['endpoints'] > 0 and math.isfinite(g['worst_slack_ps']) and
@@ -403,6 +433,11 @@ def confirm(first, measure):
             groups = shorter
             shorter = trial(period - 1) if period > 1 else None
     require(passes(groups) and (shorter is None or not passes(shorter)), 'Unconfirmed setup boundary')
+    scope = 'Measured ideal-clock setup of this assembled top. No hold, routing or frame execution.'
+    extra_fields = {}
+    if first.get('buffering'):
+        scope = 'After synthetic BUFx2 insertion. ' + scope
+        extra_fields['buffering'] = first['buffering']
     return dict(period_ps=period, groups=groups, adjacent_failed_period_ps=period - 1 if shorter else None,
                 adjacent_groups=shorter, synthesis_clock_hz=10**12 // period,
-                scope='Measured ideal-clock setup of this assembled top. No hold, routing or frame execution.')
+                scope=scope, **extra_fields)

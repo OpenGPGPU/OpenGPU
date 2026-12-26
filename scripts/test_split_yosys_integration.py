@@ -125,8 +125,9 @@ def check_batch(output, rtl):
             raise RuntimeError('Batch link differs from unsplit synthesis: ' + name)
     linked_result = json.loads((linked / 'linked.json').read_text())
     limit = 1700 if linked_result['top'] == VRF else 90
-    command = [sys.executable, str(ROOT / 'scripts/report_yosys_area.py'), *options,
-               '--mapping', str(batch), '--setup-cell-limit', str(limit), '--compare-setup']
+    probe = [sys.executable, str(ROOT / 'scripts/report_yosys_area.py'), *options,
+             '--mapping', str(batch), '--compare-setup']
+    command = [*probe, '--setup-cell-limit', str(limit)]
     run(output, 'reachability', command)
     report = json.loads((output / 'reachability.log').read_text())['roots'][0]
     removed = re.findall(r'(?m)^Removed (\d+) unused instances and \d+ unused nets\.$',
@@ -160,6 +161,23 @@ def check_batch(output, rtl):
     if (failed['target_pins'] != setup['target_pins'] or failed['constant_pins'] or
             not any(g['violations'] for g in failed['groups'].values())):
         raise RuntimeError('Setup batches missed the adjacent failing period')
+    # Confirm the modified circuit against its own independent uncut link.
+    # The original assembly, endpoint inventory and SRAM count must survive.
+    # The small fixture cap of two adds several levels to the longest path.
+    run(output, 'buffered', [*probe, '--setup-cell-limit', str(2 * limit),
+                             '--setup-max-fanout', '2', '--confirm-setup'])
+    tree = json.loads((output / 'buffered.log').read_text())['roots'][0]
+    buffered = tree['setup_probe']
+    repair = buffered['buffering']
+    inventory = ('retained_instances', 'removed_instances', 'retained_um2')
+    if (any(tree['reachability'][k] != live[k] for k in inventory) or not buffered['assembly_checked'] or
+            not repair['trees'] or repair['max_after'] > 2 or not repair['added_instances'] or
+            tree['setup_boundary']['buffering'] != repair or buffered['reference_max_error_ps'] is None or
+            buffered['linked_instances'] != setup['linked_instances'] + repair['added_instances'] or
+            abs(buffered['linked_area_um2'] - setup['linked_area_um2'] - repair['added_um2']) > 1e-6 or
+            any(buffered[k] != setup[k] for k in ('input_bits', 'output_bits', 'target_pins', 'constant_pins',
+                                                  'sequential_instances', 'sram_instances'))):
+        raise RuntimeError('Buffered setup disagrees with the fixture inventory')
     return boundary
 
 
