@@ -259,8 +259,8 @@ and meet the gate's 320 ps Liberty limit.
 `VRF_RECEIVERS=auto` leaves standard-cell placement to OpenROAD.
 `local` fixes each receiving gate in the row containing its M2 DOUT
 contact, leaving 972 nm to the macro, including the 540 nm halo. These
-two placements have identical logical netlists. The other three modes
-also buffer the surrounding logic. All five pass placement, supply
+two placements have identical logical netlists. The other four modes
+also buffer the surrounding logic. All six pass placement, supply
 connectivity and detailed routing with no final router violations.
 The global placer reverted to saved placements after divergence
 warnings. Some contacts still draw routing-grid warnings.
@@ -272,6 +272,7 @@ warnings. Some contacts still draw routing-grid warnings.
 | buffered | 12,668 | 47,550 | 15,276 | 258,877 | 150,204 |
 | short | 13,201 | 47,610 | 15,809 | 264,431 | 156,352 |
 | driven | 15,399 | 47,763 | 18,007 | 267,442 | 168,341 |
+| tree | 15,396 | 47,767 | 18,004 | 269,792 | 169,141 |
 
 | Placement | DOUT wire median / p95 / max (fF) | Max with TT pin (fF) | Loads above 2 fF at SS / TT / FF |
 |---|---:|---:|---:|
@@ -280,6 +281,7 @@ warnings. Some contacts still draw routing-grid warnings.
 | buffered | 0.1611 / 0.2240 / 0.3531 | 0.877 | 0 / 0 / 0 |
 | short | 0.1622 / 0.2292 / 0.3712 | 0.895 | 0 / 0 / 0 |
 | driven | 0.1599 / 0.2110 / 0.3139 | 0.838 | 0 / 0 / 0 |
+| tree | 0.1613 / 0.2085 / 0.3071 | 0.831 | 0 / 0 / 0 |
 
 | Wire capacitance (fF) | DOUT to A | Enables to B | Gated outputs Y | Whole manager |
 |---|---:|---:|---:|---:|
@@ -288,13 +290,14 @@ warnings. Some contacts still draw routing-grid warnings.
 | buffered | 341.31 | 774.38 | 5,339.97 | 41,574.92 |
 | short | 343.38 | 748.65 | 5,179.73 | 42,666.32 |
 | driven | 334.40 | 783.60 | 5,497.96 | 43,364.82 |
+| tree | 336.51 | 766.38 | 5,167.78 | 42,148.96 |
 
 Relative to auto, buffered cuts DOUT wire capacitance by 87.7% while
 the whole-manager sum increases 0.39%. The A, B and Y columns include
 only the nets touching those pins. The whole-manager sum also includes
 upstream wires. Each sum counts a shared net once. Coupling contributes
 to both endpoint nets. OpenRCX warned of loops on 19 DIN nets in auto
-and 12 each in local and buffered. Short and driven had no such warnings.
+and 12 each in local and buffered. Short, driven and tree had no such warnings.
 No DOUT net had loop warnings. The DIN estimates affect the whole-manager sums,
 which cannot establish energy per access.
 
@@ -344,7 +347,7 @@ and 45% margins resizes 49 cells and adds 1,020 buffers on 663 nets.
 OpenROAD warns of higher wire delay below 144 µm.
 
 `manager_equiv.tcl` compares the surrounding logic at every external
-port, 32 macro instances and 2,497 flip-flops. The two DFF strengths
+port, 32 macro instances and 2,497 flip-flops. The three DFF strengths
 share the same rising-edge function. With all state outputs free,
 Yosys proved equivalent outputs and state inputs. Rewiring one SRAM
 read enable to the clock in a scratch copy caused the proof to fail.
@@ -476,6 +479,53 @@ and 10.1% include modeled switching, internal power and leakage. The
 macro power tables and clock tree are absent. These artificial switching
 rates cannot predict workload power.
 
+### Control tree placement
+
+`VRF_RECEIVERS=tree` keeps the local input and output cells of `driven`.
+Each quadrant contains four slices from each of two operand ports.
+Each of the ten shared signals (RE, WE and WA[7:0]) drives a BUFx8
+in each quadrant. Each branch feeds eight local drivers. The checker
+traces all 320 drivers back through any added repeaters to the expected
+fixed buffer. It rejected the original placement without branches and
+a copy with one branch displaced by one 54 nm site.
+
+The last eleven combinational levels feeding RE occupy two central
+rows. These 96 gates share the channel with the connections to the
+19 writeback, cancellation and issue-ready ports on the left edge.
+The same placement repair settings resized 77 cells and inserted 551
+buffers on 285 nets. The 40 fixed branches bring the total to 15,396
+standard cells and 47,767 µm² including all 32 macros.
+
+Yosys proved the routed logic equivalent to the placed `driven` netlist
+and repeated the writeback destination proof. All three corners had
+complete SPEF annotation, zero standard-cell slew or capacitance
+violations and no nonclock input transitions above 38.4 ps. The largest
+10–90% slews at the SRAM pins were as follows.
+
+| Corner | DIN (ps) | RA (ps) | WA (ps) | RE (ps) | WE (ps) |
+|---|---:|---:|---:|---:|---:|
+| SS | 15.2 | 22.2 | 22.2 | 17.0 | 23.9 |
+| TT | 11.4 | 16.5 | 16.2 | 12.5 | 17.2 |
+| FF | 10.4 | 15.0 | 14.5 | 11.2 | 14.8 |
+
+| Corner | Latest RE (ps) | From writeback valid (ps) | From internal registers (ps) | RE past 1 ns |
+|---|---:|---:|---:|---:|
+| SS | 1,257.7 | 1,169.3 | 1,257.7 | 32 / 32 |
+| TT | 985.2 | 946.8 | 954.7 | 0 / 32 |
+| FF | 851.6 | 820.7 | 786.1 | 0 / 32 |
+
+Compared with `driven`, the last RE arrival moved earlier by 34.2%
+at SS, 37.0% at TT and 37.7% at FF. The latest SS path starts at
+`requestBits_warpId[0]`. At TT and FF the latest paths start at
+`io_cancel_bits_vd[1]` and `io_cancel_bits_vd[3]`, respectively.
+The other 2,592 inputs all arrive before 1 ns. The remaining 14.8 ps
+at TT excludes setup time and clock uncertainty.
+
+The total wire capacitance fell 2.8% despite a 0.9% increase in wire
+length. At the same two activity settings, estimated TT standard-cell
+power was 5.597 and 8.123 mW, within 0.5% of `driven`. This estimate
+still excludes SRAM and clock-tree power.
+
 ### Input-stage stress tests
 
 `pin_capture.py` uses the input-stage circuit and GDS metal loads from
@@ -501,6 +551,31 @@ and applying those five slews together passed all 2,296 checks per
 corner. Peak errors were 12.06%, 0.84% and 0.99% at SS, TT and FF.
 The test keeps the same input midpoints. It reproduces slew samples
 without reproducing the late arrival of the read enables.
+
+For `tree`, the latest RE at all three corners belongs to port 3,
+slice 7. Use `--re-offset-ps RISE FALL` to move only that signal
+in the incoming-value pass. Each offset is the corresponding maximum
+arrival at that pin minus the 1,000 ps period, rounded to 0.1 ps.
+Positive offsets fall after the intended capture edge. The expected
+values, hold pass and other input midpoints stay fixed. Slews round
+up by group as in the `driven` case.
+
+| Corner | RE rise (ps) | RE fall (ps) | Failed voltage checks / 2,296 |
+|---|---:|---:|---:|
+| SS | +246.3 | +257.7 | 6 |
+| TT | −36.4 | −14.8 | 0 |
+| FF | −168.6 | −148.4 | 0 |
+
+At SS the read-enable register missed two assertions and two
+deassertions. The request gate also failed on the final read and
+return to idle. Restoring just the RE midpoints to 62 ps before the
+edge passed all 2,296 checks at each corner. The largest errors in
+this control were 11.98%, 0.84% and 0.99% at SS, TT and FF.
+
+The timing analysis supplies independent transition maxima.
+This stress test does not establish that one instruction
+sequence can sensitize both paths. It provides no setup or hold
+guarantee at TT or FF.
 
 At SS, applying 280, 203, 277, 133 and 343 ps to DIN, RA, WA, RE and
 WE respectively failed 57 checks. These are rounded group peaks from
@@ -988,12 +1063,12 @@ Use the same mapped netlist and native LEF for each placement. The
 two-CPU run exports the temporary netlist, database and SPEF. Each
 slew check loads the standard cells at a single corner. It checks
 annotation coverage, counts violations and rejects violations in
-the three modes with buffer insertion. For `driven`, run the slew
-check below after generating the input load views.
+the four modes with buffer insertion. Run the `driven` and `tree`
+slew checks below after generating the input load views.
 
 ```bash
 image=opengpgpu/yosys-physical:ebf2d34fabe1
-for mode in auto local buffered short driven; do
+for mode in auto local buffered short driven tree; do
   mkdir "$R/$mode"
   cat > "$R/$mode/run.tcl" <<'TCL'
 source /src/route_manager.tcl
@@ -1011,7 +1086,7 @@ TCL
       yosys -T -q -s /src/replace_operand_store.ys
       openroad -no_init -no_splash -threads 2 -exit /out/run.tcl'
   python3 -B "$M/manager_loads.py" "$R/$mode/manager.spef"
-  if [ "$mode" = driven ]; then continue; fi
+  if [ "$mode" = driven ] || [ "$mode" = tree ]; then continue; fi
   for pvt in SS TT FF; do
     docker run --rm --pull=never --network none --cpus=1 --memory=3g \
       -e PVT="$pvt" -e VRF_RECEIVERS="$mode" -v "$M:/src:ro" -v "$R/$mode:/out:ro" -w /tmp \
@@ -1019,9 +1094,10 @@ TCL
   done
 done
 cmp "$R/auto/manager.v" "$R/local/manager.v"
-for mode in buffered short driven; do
+for mode in buffered short driven tree; do
   reference=local
   if [ "$mode" = driven ]; then reference=buffered; fi
+  if [ "$mode" = tree ]; then reference=driven; fi
   docker run --rm --pull=never --network none --cpus=1 --memory=3g \
     -v "$M:/src:ro" -v "$R/$reference/manager.v:/out/local.v:ro" \
     -v "$R/$mode/manager.v:/out/buffered.v:ro" \
@@ -1105,11 +1181,11 @@ done
 "${ss[@]}" --manager-spef "$R/local/manager.spef" --column 63 --receiver 0 7 --step-ps 2
 ```
 
-Estimate input loads on the same GDS. Reuse the routed `buffered` and
-`driven` databases, SPEFs and model inputs above. Each run writes a temporary Liberty
+Estimate input loads on the same GDS. Reuse the routed `buffered`,
+`driven` and `tree` databases, SPEFs and model inputs above. Each run writes a temporary Liberty
 file containing only the sampled loads. `manager_slew.tcl` checks the
-library corner and every input on every macro. The `driven` check
-requires the matching load view and verifies the private drivers.
+library corner and every input on every macro. Both `driven` and `tree`
+require the matching load view and verify the private drivers.
 
 ```bash
 mkdir "$R/loads"
@@ -1118,8 +1194,8 @@ for ramp in 12 48; do
   for pvt in SS TT FF; do
     file="$pvt-$ramp.lib"
     "${pins[@]}" --corner "$pvt" --ramp-ps "$ramp" --output "$R/loads/$file"
-    for mode in buffered driven; do
-      if [ "$ramp" = 12 ] && [ "$mode" = driven ]; then continue; fi
+    for mode in buffered driven tree; do
+      if [ "$ramp" = 12 ] && [ "$mode" != buffered ]; then continue; fi
       docker run --rm --pull=never --network none --cpus=1 --memory=4g \
         -e PVT="$pvt" -e VRF_RECEIVERS="$mode" -e VRF_PIN_LIB="/loads/$file" \
         -v "$M:/src:ro" -v "$R/loads:/loads:ro" -v "$R/$mode:/out:ro" -w /tmp \
@@ -1138,12 +1214,20 @@ done
 "${capture[@]}" --corner SS --slew-ps 25 21 29 17 30
 "${capture[@]}" --corner TT --slew-ps 19 16 22 13 23
 "${capture[@]}" --corner FF --slew-ps 18 14 21 12 21
+# Tree, common setup and hold
+"${capture[@]}" --corner SS --slew-ps 16 23 23 18 24
+"${capture[@]}" --corner TT --slew-ps 12 17 17 13 18
+"${capture[@]}" --corner FF --slew-ps 11 15 15 12 15
+# Tree, latest RE pin at the nominal next edge
+"${capture[@]}" --corner TT --slew-ps 12 17 17 13 18 --re-offset-ps -36.4 -14.8
+"${capture[@]}" --corner FF --slew-ps 11 15 15 12 15 --re-offset-ps -168.6 -148.4
 ```
 
-Run the following negative controls separately. Expect `VoltageError`
-with 57, 1 and 56 failed measurements, respectively.
+Run the failing SS cases separately. Expect `VoltageError` with
+6, 57, 1 and 56 failed measurements, respectively.
 
 ```bash
+"${capture[@]}" --corner SS --slew-ps 16 23 23 18 24 --re-offset-ps 246.3 257.7
 "${capture[@]}" --corner SS --slew-ps 280 203 277 133 343
 "${capture[@]}" --corner SS --slew-ps 38.4 38.4 38.4 38.4 343
 "${capture[@]}" --corner SS --slew-ps 280 203 277 133 38.4
