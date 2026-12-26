@@ -38,6 +38,7 @@ create_clock -name core_clock -period $period [get_ports $clk]
 create_clock -name vclk_core_clock -period $period
 set ins [all_inputs -no_clocks]
 set outs [all_outputs]
+if {[llength $ins] != $expected_inputs} { error "Incomplete setup input inventory" }
 if {[llength $ins]} { set_input_delay [expr {$period * 0.25}] -clock vclk_core_clock $ins }
 if {[llength $outs]} { set_output_delay [expr {$period * 0.25}] -clock vclk_core_clock $outs }
 set f [open $stem.paths w]
@@ -79,11 +80,13 @@ RUN = r"""
 run_sta() {
     STEM="$1" openroad -no_init -no_splash -threads 1 -exit /out/setup.tcl
 }
-for v in batch*.v; do
-    stem=${v%.v}
+i=0
+while test -f "batch$i.v"; do
+    stem="batch$i"
     run_sta "$stem"
     cat "$stem.pins" "$stem.paths" >> /out/paths
-    rm "$v" "$stem.pins" "$stem.paths"
+    rm "$stem.v" "$stem.pins" "$stem.paths"
+    i=$((i+1))
 done
 """
 
@@ -93,6 +96,7 @@ class Probe:
     root: str
     clock: str
     period: int
+    input_bits: int
     outputs: set
     mounts: list
 
@@ -109,7 +113,9 @@ def prepare(args, directory, design, source, checked, slices, root, read_lefs):
             0 < period < math.inf and int(period) == period, 'Expected single-clock SLVT TC profile')
     outputs = {key if width == 1 else f'{key}[{bit}]'
                for key, (direction, width) in ports.items() if direction == 'output' for bit in range(width)}
-    (directory / 'setup.tcl').write_text(read_lefs + f'set period {int(period)}\nset clk {clock}\n' + STA)
+    input_bits = sum(width for direction, width in ports.values() if direction == 'input') - 1
+    settings = f'set period {int(period)}\nset clk {clock}\nset expected_inputs {input_bits}\n'
+    (directory / 'setup.tcl').write_text(read_lefs + settings + STA)
     (directory / 'run.sh').write_text(RUN)
     if args.compare_setup:
         with (directory / 'reference.tcl').open('x') as f:
@@ -118,7 +124,7 @@ def prepare(args, directory, design, source, checked, slices, root, read_lefs):
                 print(f'read_verilog /parts/{module}/mapped.v', file=f)
             print(f'link_design {root}', file=f)
     mounts = ['-v', f'{design}/macros:/macros:ro'] if source['expanded_sram_instances'] else []
-    return Probe(root, clock, int(period), outputs, mounts)
+    return Probe(root, clock, int(period), input_bits, outputs, mounts)
 
 
 def compare(args, directory, probe, image):
@@ -155,6 +161,7 @@ def paths(stream, cells, *, by_launch=False):
 
 
 def batches(stream, limit):
+    previous = -1
     for row in stream:
         tag, count, owners = row.split()
         count, owners = int(count), int(owners)
@@ -166,7 +173,14 @@ def batches(stream, limit):
             pin, label = row.split()
             require(pin not in mapping and re.fullmatch(r'e\d+/\S+|y\d+', pin), 'Invalid target')
             mapping[pin] = label
-        require(len({pin.partition('/')[0] for pin in mapping}) == owners, 'Wrong endpoint inventory')
+        # The graph enumerates sequential owners in increasing physical
+        # instance order. Check this across batches without a global pin set.
+        instances = dict.fromkeys(pin.partition('/')[0] for pin in mapping)
+        require(len(instances) == owners, 'Wrong endpoint inventory')
+        for instance in instances:
+            if instance.startswith('e'):
+                require(int(instance[1:]) > previous, 'Repeated or out-of-order sequential owner')
+                previous = int(instance[1:])
         slacks = paths(chain([row], stream), count, by_launch=True)
         require(slacks.keys() == mapping.keys(), 'Missing or unexpected setup endpoint')
         yield count, owners, mapping, slacks
@@ -230,10 +244,15 @@ def summarize(args, directory, probe, retained):
                     result.update(worst_slack_ps=slack, worst_endpoint=label)
     sequential = sum(n for name, n in retained.items() if name.startswith(('DFF', 'srambank_')))
     require(outputs == probe.outputs and owners == sequential + len(outputs), 'Setup targets differ')
+    # A flop has one data pin. Each SRAM has ADDRESS[7:0], banksel, read,
+    # write and its write bus, all checked against the rising clock.
+    extra = sum((width + 10) * retained.get(f'srambank_64x4x{width}_6t122', 0) for width in (32, 64))
+    require(planned == owners + extra, 'Sequential input pin count differs')
     require(not reference, 'Missing reference endpoints: ' + str(len(reference or {})))
     require(jobs and timed, 'No timed paths')
     return dict(period_ps=probe.period, batches=jobs, largest_batch=largest, loaded_cells=loaded,
-                sequential_instances=sequential, output_bits=len(outputs), target_pins=planned,
+                sequential_instances=sequential, input_bits=probe.input_bits, output_bits=len(outputs),
+                target_pins=planned,
                 constant_pins=planned - timed, groups=groups,
                 suggested_trial_ps=max(1, math.ceil(max(budgets.values()))),
                 estimated_period_ps={f'{a} to {b}': v for (a, b), v in sorted(budgets.items())},
