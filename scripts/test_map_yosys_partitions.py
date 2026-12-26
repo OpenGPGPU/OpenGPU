@@ -237,6 +237,42 @@ def test_no_partial_result_for_missing_or_changed_inputs(design, monkeypatch):
     assert not (args.output / 'assembled').exists()
 
 
+@pytest.mark.parametrize('root,modules', [('Leaf', ['Leaf']), ('Top', ['Leaf', 'Top'])])
+def test_subtree_maps_dependencies_once_then_resumes_full_assembly(design, root, modules, capsys):
+    args, source, calls = design
+    args.subtree, args.abc_direct = root, ['Leaf']
+    mapper.run(args)
+    assert sorted(calls) == modules
+    assert sorted(p.name for p in (args.output / 'parts').iterdir()) == modules
+    assert not (args.output / 'assembled').exists()
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == dict(
+        subtree=root, modules=len(modules), abc_direct=['Leaf'], assembled=False, physical_qualified=False)
+    args.subtree, args.resume = None, True
+    mapper.run(args)
+    assert sorted(calls) == ['Leaf', 'Top']
+    mapped, digest = link.assembled(args.output, source, args.abc_direct)
+    assert digest == sha(mapped)
+
+
+@pytest.mark.parametrize('root,direct,reason', [('Unknown', [], 'hardware root'),
+                                                ('Leaf', ['Top'], 'direct ABC module')])
+def test_invalid_subtree_request_starts_no_workers(design, root, direct, reason):
+    args, _, calls = design
+    args.subtree, args.abc_direct = root, direct
+    with pytest.raises(ValueError, match=reason):
+        mapper.run(args)
+    assert not calls
+
+
+def test_subtree_checks_inputs_again_after_mapping(design, monkeypatch):
+    args, source, calls = design
+    args.subtree = 'Leaf'
+    monkeypatch.setattr(mapper, 'verify', lambda *unused: dict(source, tool_image='changed') if calls else source)
+    with pytest.raises(ValueError, match='Source inputs changed'):
+        mapper.run(args)
+    assert calls == ['Leaf'] and not (args.output / 'assembled').exists()
+
+
 def test_resume_requires_all_definitions_and_same_source(design):
     args, source, calls = design
     args.fail_leaf = True

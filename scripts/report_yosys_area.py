@@ -7,14 +7,14 @@ linking, unused logic removal, timing checks or physical qualification.
 
 import argparse
 from collections import Counter
-from graphlib import TopologicalSorter
 import hashlib
 import json
 from pathlib import Path
 import tempfile
 import threading
 
-from map_yosys_partitions import FLOW, add_mapping_options, direct_modules, map_all, run_bounded, validate_batch
+from map_yosys_partitions import (FLOW, add_mapping_options, definitions, direct_modules, map_all,
+                                  multiplicities, run_bounded, validate_batch)
 from probe_yosys_link import probe_link
 from split_yosys_rtlil import prepare
 from verify_yosys_checkpoint import require, sha, verify
@@ -51,24 +51,6 @@ def read_masters(lines, macros):
         sizes[name] = w * h
     require(blocks == set(macros), 'LEF macros differ from the checkpoint')
     return sizes
-
-
-def definitions(batch):
-    """Remove only the synthesis-empty monitors identified by checkpoint validation."""
-    monitors = set(batch['synthesis_empty_monitors'])
-    return {name: {k: v for k, v in plan['direct_child_instances'].items() if k not in monitors}
-            for name, plan in batch['partitions'].items()}
-
-
-def multiplicities(children, root):
-    """Expand aggregate counts, never a flat list of cell instances."""
-    require(root in children, 'Expected a mapped hardware root: ' + root)
-    counts = Counter({root: 1})
-    for name in reversed(list(TopologicalSorter(children).static_order())):
-        if name in children and counts[name]:
-            for child, amount in children[name].items():
-                counts[child] += counts[name] * amount
-    return counts
 
 
 def cell_counts(cells, name, children, sizes, macros):
