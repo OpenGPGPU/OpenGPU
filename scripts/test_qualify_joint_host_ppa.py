@@ -241,7 +241,7 @@ def test_input_check_is_separate_from_mapping(model, monkeypatch):
         joint.qualify(dut, None, 1200, [])
 
 
-@pytest.mark.parametrize('counts', [(752, 992), (824, 1006)])
+@pytest.mark.parametrize('counts', [(752, 992), (824, 1006), (824, 606)])
 def test_frozen_macros_cannot_start_the_joint_flow(model, monkeypatch, counts):
     dut, output = model
     monkeypatch.setattr(joint, 'inventory', lambda rtl, top: dict(zip(joint.MACROS, counts)))

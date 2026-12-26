@@ -25,7 +25,7 @@ class TessellationPatchReply extends Bundle {
   * beginResult; shader barriers still govern concurrent access. Requests and replies are serialized, and a held reply
   * prevents reuse or patch release.
   */
-class TessellationPatchStore(zeroOnBegin: Boolean) extends Module {
+class TessellationPatchStore(zeroOnBegin: Boolean, useSramBlackBoxes: Boolean = false) extends Module {
   def this() = this(false)
   val io = IO(new Bundle {
     val begin = Flipped(Decoupled(new TessellationPatchLayout))
@@ -36,7 +36,6 @@ class TessellationPatchStore(zeroOnBegin: Boolean) extends Module {
     val busy = Output(Bool())
   })
   private val depth = TessellationLimits.maxControlOutputComponents
-  private val input = SyncReadMem(depth, UInt(32.W)); private val output = SyncReadMem(depth, UInt(32.W))
   private val levels = Reg(Vec(6, UInt(32.W)))
   private val layout = Reg(new TessellationPatchLayout)
   private val active = RegInit(false.B); private val opening = RegInit(false.B); private val openStatus = Reg(UInt(2.W))
@@ -88,18 +87,32 @@ class TessellationPatchStore(zeroOnBegin: Boolean) extends Module {
   io.end.ready := active && !opening && !responseValid && !readPending && !isClearing
   when(io.end.fire) { active := false.B }
   private val read = io.access.fire && accessValid && !req.write && !req.tessLevel
-  private val inputData = input.read(address, read && !req.output)
-  private val outputData = output.read(address, read && req.output)
   private val write = io.access.fire && accessValid && req.write && !req.tessLevel
-  // Share each bank's original write port with initialization; do not infer a
-  // second SRAM write port or increase its capacity for owner isolation.
-  if (zeroOnBegin) {
-    val a = Mux(isClearing, clearAddress.get, address); val data = Mux(isClearing, 0.U, req.data)
-    when((isClearing && clearAddress.get < inputWords.get) || (write && !req.output)) { input.write(a, data) }
-    when((isClearing && clearAddress.get < outputWords.get) || (write && req.output)) { output.write(a, data) }
+  // A clear can write both planes together. Ordinary accesses use just one
+  // plane and cannot overlap a clear, so each plane needs only one 1RW port.
+  private val writeAddress = clearAddress.map(a => Mux(isClearing, a, address)).getOrElse(address)
+  private val writeData = Mux(isClearing, 0.U, req.data)
+  private def clear(words: Option[UInt]): Bool =
+    words.map(limit => isClearing && clearAddress.get < limit).getOrElse(false.B)
+  private val writeInput = clear(inputWords) || (write && !req.output)
+  private val writeOutput = clear(outputWords) || (write && req.output)
+  private def plane(selected: Bool, enable: Bool): UInt = {
+    val memory = Module(new TileAttachmentSram(depth, useBlackBoxes = true))
+    memory.io.readEnable := read && selected
+    memory.io.readAddress := address
+    memory.io.writeEnable := enable
+    memory.io.writeAddress := writeAddress
+    memory.io.writeData := writeData
+    memory.io.readData
+  }
+  private val (inputData, outputData) = if (useSramBlackBoxes) {
+    (plane(!req.output, writeInput), plane(req.output, writeOutput))
   } else {
-    when(write && !req.output) { input.write(address, req.data) }
-    when(write && req.output) { output.write(address, req.data) }
+    val input = SyncReadMem(depth, UInt(32.W))
+    val output = SyncReadMem(depth, UInt(32.W))
+    when(writeInput) { input.write(writeAddress, writeData) }
+    when(writeOutput) { output.write(writeAddress, writeData) }
+    (input.read(address, read && !req.output), output.read(address, read && req.output))
   }
   when(io.access.fire) {
     when(!accessValid) { response.status := 1.U; response.data := 0.U; responseValid := true.B }

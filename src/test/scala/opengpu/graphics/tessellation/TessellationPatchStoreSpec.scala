@@ -4,14 +4,39 @@ import opengpu.graphics._
 import opengpu.graphics.tessellation._
 
 import chisel3._
+import chisel3.util.HasBlackBoxInline
+import java.nio.file.{Files, Paths}
 import opengpu.testutil.GpuSim._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
+private class PatchSramResources extends BlackBox with HasBlackBoxInline {
+  val io = IO(new Bundle { val present = Output(Bool()) })
+  setInline(
+    "PatchSramResources.sv",
+    "module PatchSramResources(output present); assign present=1'b1; endmodule\n" +
+      Files.readString(Paths.get("depends/asap7_sram_0p0/generated/verilog/srambank_64x4x32_6t122.v"))
+  )
+}
+
+private object PatchStoreFixture {
+  def apply(owned: Boolean, macros: Boolean): TessellationPatchStore =
+    if (macros) new TessellationPatchStore(owned, useSramBlackBoxes = true) {
+      val modelPresent = IO(Output(Bool()))
+      modelPresent := Module(new PatchSramResources).io.present
+    }
+    else new TessellationPatchStore(owned)
+}
+
 class TessellationPatchStoreSpec extends AnyFlatSpec {
-  it should "bound packed patch storage and retain replies under backpressure" in {
-    simulate(new TessellationPatchStore) { d =>
+  for (macros <- Seq(false, true))
+    it should s"bound packed patch storage and retain replies under backpressure (macros=$macros)" in {
+      exercise(macros)
+    }
+
+  private def exercise(macros: Boolean): Unit = {
+    simulate(PatchStoreFixture(owned = false, macros = macros)) { d =>
       d.io.begin.valid.poke(false.B); d.io.beginResult.ready.poke(false.B); d.io.access.valid.poke(false.B)
       d.io.reply.ready.poke(false.B); d.io.end.valid.poke(false.B); d.reset.poke(true.B); d.clock.step();
       d.reset.poke(false.B)
@@ -55,7 +80,12 @@ class TessellationPatchStoreSpec extends AnyFlatSpec {
         q.vertex.poke(v.U); q.component.poke(c.U); q.data.poke(data.U)
         d.io.access.valid.poke(true.B); d.io.access.ready.expect(true.B); d.clock.step();
         d.io.access.valid.poke(false.B)
-        var n = 0; while (!d.io.reply.valid.peek().litToBoolean && n < 4) { d.clock.step(); n += 1 };
+        if (status == 0 && !write && !level) {
+          d.io.reply.valid.expect(false.B)
+          d.io.access.ready.expect(false.B)
+          d.io.end.ready.expect(false.B)
+          d.clock.step()
+        }
         d.io.reply.valid.expect(true.B)
         d.io.reply.bits.status.expect(status.U); d.io.reply.bits.data.expect(expect.U);
         val held = d.io.reply.bits.peek().litValue
@@ -122,8 +152,13 @@ class TessellationPatchStoreSpec extends AnyFlatSpec {
 /** Cross-owner initialization, independent of shader-provided output values. */
 class TessellationOwnedPatchStoreSpec extends AnyFlatSpec {
   import opengpu.graphics.WindowRecordTest._
-  it should "initialize every newly reachable word and level before publishing an owned patch" in {
-    simulate(new TessellationPatchStore(zeroOnBegin = true)) { d =>
+  for (macros <- Seq(false, true))
+    it should s"initialize every newly reachable word and level before publishing an owned patch (macros=$macros)" in {
+      exercise(macros)
+    }
+
+  private def exercise(macros: Boolean): Unit = {
+    simulate(PatchStoreFixture(owned = true, macros = macros)) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(); d.reset.poke(false.B)
       def begin(iv: Int, ic: Int, ov: Int, oc: Int, pc: Int, status: Int = 0): Unit = {
         val l = d.io.begin.bits; l.inputVertices.poke(iv.U); l.inputComponents.poke(ic.U)
@@ -158,7 +193,12 @@ class TessellationOwnedPatchStoreSpec extends AnyFlatSpec {
         a.vertex.poke(v.U); a.component.poke(c.U); a.write.poke(write.B); a.data.poke(data.U)
         d.io.access.valid.poke(true.B); d.io.access.ready.expect(true.B); d.clock.step();
         d.io.access.valid.poke(false.B)
-        var n = 0; while (!d.io.reply.valid.peek().litToBoolean && n < 4) { d.clock.step(); n += 1 }
+        if (!write && !level) {
+          d.io.reply.valid.expect(false.B)
+          d.io.access.ready.expect(false.B)
+          d.io.end.ready.expect(false.B)
+          d.clock.step()
+        }
         d.io.reply.valid.expect(true.B); d.io.reply.bits.status.expect(0.U); d.io.reply.bits.data.expect(expected.U)
         d.io.end.valid.poke(true.B); d.clock.step(); d.io.end.ready.expect(false.B)
         d.io.reply.bits.data.expect(expected.U); d.io.end.valid.poke(false.B)

@@ -23,7 +23,8 @@ class TessellationCuQuadSharedEvaluator(
     idWidth: Int,
     numComputeUnits: Int,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    useSramBlackBoxes: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(config: GpuConfig, idWidth: Int, numComputeUnits: Int, evaluationPatchAvailable: Boolean) =
@@ -59,7 +60,9 @@ class TessellationCuQuadSharedEvaluator(
     val out = Decoupled(new EvaluatedQuadPrimitive); val completion = Decoupled(new TessellationCuQuadCompletion)
     val cancel = Input(Bool()); val busy = Output(Bool())
   })
-  private val patch = Module(new TessellationCuQuadPatch(config, zeroOnBegin = evaluationPatchAvailable))
+  private val patch = Module(
+    new TessellationCuQuadPatch(config, zeroOnBegin = evaluationPatchAvailable, useSramBlackBoxes = useSramBlackBoxes)
+  )
   private val evaluator = Module(
     new TessellationQuadCuEvaluator(
       config,

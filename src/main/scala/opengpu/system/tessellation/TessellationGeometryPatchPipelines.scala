@@ -169,7 +169,8 @@ class TessellationSystemIsolineGeometryViewportPipeline(
       evaluationPatchAvailable,
       tessellationInfoAvailable,
       sixStageTexture = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   private val owner = Module(new TessellationGeometryPatchDispatch(p, w, 0, exclusiveGsSequence))
@@ -391,7 +392,8 @@ class TessellationSystemTriangleGeometryViewportPipeline(
       evaluationPatchAvailable,
       tessellationInfoAvailable,
       sixStageTexture = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   private val owner = Module(new TessellationGeometryPatchDispatch(p, w, 1, exclusiveGsSequence))
@@ -613,7 +615,8 @@ class TessellationSystemQuadGeometryViewportPipeline(
       evaluationPatchAvailable,
       tessellationInfoAvailable,
       sixStageTexture = checkedTextures,
-      groupedTexture = groupedTexture
+      groupedTexture = groupedTexture,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   private val owner = Module(new TessellationGeometryPatchDispatch(p, w, 2, exclusiveGsSequence))
