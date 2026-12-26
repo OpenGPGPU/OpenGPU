@@ -41,6 +41,37 @@ set outs [all_outputs]
 if {[llength $ins] != $expected_inputs} { error "Incomplete setup input inventory" }
 if {[llength $ins]} { set_input_delay [expr {$period * 0.25}] -clock vclk_core_clock $ins }
 if {[llength $outs]} { set_output_delay [expr {$period * 0.25}] -clock vclk_core_clock $outs }
+if {$stem eq "reference"} {
+    if {![check_setup]} { error "Incomplete reference constraints" }
+} else {
+    if {![check_setup -no_input_delay -no_output_delay -multiple_clock -no_clock -loops -generated_clocks]} {
+        error "Incomplete batch constraints"
+    }
+    set block [ord::get_db_block]
+    set f [open $stem.boundary]
+    while {[gets $f row] >= 0} {
+        lassign [split $row] key master
+        if {$master eq ""} {
+            set omitted($key) 1
+        } else {
+            set cell [[$block findInst $key] getMaster]
+            if {![$cell isBlock] || [$cell getName] ne $master} { error "Incorrect SRAM at $key" }
+            puts "OWNED_SRAM $master"
+        }
+    }
+    close $f
+    set copies [array size omitted]
+    # Use the same unconstrained-endpoint check as check_setup. Match
+    # each pin against the missing inputs on non-owning copies only.
+    foreach warning [sta::check_timing_cmd 0 0 0 0 1 0 0] {
+        foreach pin [lrange $warning 1 end] {
+            if {![info exists omitted($pin)]} { error "Unexpected unconstrained endpoint $pin" }
+            unset omitted($pin)
+        }
+    }
+    if {[array size omitted]} { error "Unexpected connectivity on [lindex [array names omitted] 0]" }
+    puts "CHECKED_BOUNDARY $copies"
+}
 set f [open $stem.paths w]
 puts $f "LINKED [llength [[ord::get_db_block] getInsts]]"
 set opts {-path_delay max -group_path_count 2147483647 -endpoint_path_count 1}
@@ -85,7 +116,7 @@ while test -f "batch$i.v"; do
     stem="batch$i"
     run_sta "$stem"
     cat "$stem.pins" "$stem.paths" >> /out/paths
-    rm "$stem.v" "$stem.pins" "$stem.paths"
+    rm "$stem.v" "$stem.pins" "$stem.paths" "$stem.boundary"
     i=$((i+1))
 done
 """
@@ -187,9 +218,15 @@ def batches(stream, limit):
 
 
 def summarize(args, directory, probe, retained):
+    srams, copies = {}, []
     for name in (['reach', 'reference'] if args.compare_setup else ['reach']):
         with (directory / (name + '.log')).open() as stream:
             for line in stream:
+                if line.startswith('OWNED_SRAM '):
+                    cell = line.split()[1]
+                    srams[cell] = srams.get(cell, 0) + 1
+                if line.startswith('CHECKED_BOUNDARY '):
+                    copies.append(int(line.split()[1]))
                 require(not re.search(r'creating black box|module .* not found|unresolved reference|'
                                       r'skipping unexpected instance type|\[ERROR\b|^ERROR:|combinational loop',
                                       line, re.I), 'Setup link diagnostic: ' + line[:180])
@@ -243,6 +280,9 @@ def summarize(args, directory, probe, retained):
                 if slack < result['worst_slack_ps']:
                     result.update(worst_slack_ps=slack, worst_endpoint=label)
     sequential = sum(n for name, n in retained.items() if name.startswith(('DFF', 'srambank_')))
+    require(len(copies) == jobs and all(n >= 0 for n in copies), 'Incomplete setup boundary checks')
+    require(srams == {k: v for k, v in retained.items() if k.startswith('srambank_')},
+            'Setup SRAM ownership differs')
     require(outputs == probe.outputs and owners == sequential + len(outputs), 'Setup targets differ')
     # A flop has one data pin. Each SRAM has ADDRESS[7:0], banksel, read,
     # write and its write bus, all checked against the rising clock.
@@ -253,9 +293,10 @@ def summarize(args, directory, probe, retained):
     return dict(period_ps=probe.period, batches=jobs, largest_batch=largest, loaded_cells=loaded,
                 sequential_instances=sequential, input_bits=probe.input_bits, output_bits=len(outputs),
                 target_pins=planned,
-                constant_pins=planned - timed, groups=groups,
+                constant_pins=planned - timed, groups=groups, sram_instances=srams,
+                disconnected_copy_pins=sum(copies),
                 suggested_trial_ps=max(1, math.ceil(max(budgets.values()))),
                 estimated_period_ps={f'{a} to {b}': v for (a, b), v in sorted(budgets.items())},
                 reference_peak_bytes=reference_peak,
                 reference_max_error_ps=maximum_error if reference is not None else None,
-                scope='Ideal-clock max paths with 25% I/O delays. No hold, coverage proof or physical signoff.')
+                scope='Ideal-clock max paths with 25% I/O delays. No hold or physical signoff.')

@@ -204,9 +204,10 @@ class Cones {
 
     void write(Id first, Id last) {
         auto stem = "batch" + std::to_string(batch++);
-        std::ofstream v(stem + ".v"), pins(stem + ".pins");
+        std::ofstream v(stem + ".v"), pins(stem + ".pins"), boundary(stem + ".boundary");
         v.exceptions(std::ios::badbit | std::ios::failbit);
         pins.exceptions(std::ios::badbit | std::ios::failbit);
+        boundary.exceptions(std::ios::badbit | std::ios::failbit);
         auto wire = [&](Id s) {
             if (s == c.clock) v << "clock";
             else v << (output[s] ? 'y' : 'n') << s;
@@ -227,6 +228,8 @@ class Cones {
         for (Id id : cells) {
             const Gate &g = c.gates[id];
             v << c.names[g.master] << (target[id] ? " e" : " g") << id << '(';
+            if (target[id] && c.types[g.master]->keep)
+                boundary << "e" << id << ' ' << c.names[g.master] << '\n';
             bool comma = false;
             for (const auto &port : c.types[g.master]->ports) {
                 const auto &key = port.first;
@@ -238,6 +241,14 @@ class Cones {
                 for (Id i = 0; i < p.width; ++i) {
                     Id s = net(i);
                     if (s != none && active[s]) any = true;
+                    // An off-path copy of a sequential cell can have open
+                    // data inputs. Predict the exact unconstrained pin set
+                    // independently of OpenSTA. Owners have no such cuts.
+                    else if (s != none && p.input && !target[id] && c.clocks[g.master] != none) {
+                        boundary << 'g' << id << '/' << key;
+                        if (p.width > 1) boundary << '[' << i << ']';
+                        boundary << '\n';
+                    }
                 }
                 if (!any) continue;
                 if (comma) v << ',';
@@ -258,6 +269,7 @@ class Cones {
         }
         v << "endmodule\n";
         v.close();
+        boundary.close();
         pins << "COUNT " << cells.size() << ' ' << (last - first) << '\n';
         for (Id i = first; i < last; ++i) {
             const auto &end = c.targets[i];
