@@ -30,7 +30,7 @@ END
 """
 
 
-def analyze(directory, data=BATCHES, reference=REFERENCE, log=''):
+def analyze(directory, data=BATCHES, reference=REFERENCE, log='CHECKED_BOUNDARY 2\nCHECKED_BOUNDARY 1\n'):
     (directory / 'paths').write_text(data)
     (directory / 'reference').write_text(reference)
     (directory / 'reference.log').write_text('')
@@ -45,6 +45,7 @@ def test_each_target_counted_once(tmp_path):
     summary = analyze(tmp_path)
     assert summary['batches'] == 2 and summary['loaded_cells'] == 6
     assert summary['target_pins'] == 4 and summary['constant_pins'] == 1
+    assert summary['disconnected_copy_pins'] == 3
     assert summary['estimated_period_ps']['vclk_core_clock to vclk_core_clock'] == 998
     assert summary['estimated_period_ps']['vclk_core_clock to core_clock'] == pytest.approx(1000 + 1.99 / .75)
     assert summary['suggested_trial_ps'] == 1003
@@ -81,6 +82,13 @@ def test_violation_must_match_even_near_zero(tmp_path):
 def test_bad_link(tmp_path):
     with pytest.raises(ValueError, match='link diagnostic'):
         analyze(tmp_path, log='creating black box Leaf')
+
+
+def test_missing_constraint_check_or_extra_ram(tmp_path):
+    with pytest.raises(ValueError, match='boundary checks'):
+        analyze(tmp_path, log='CHECKED_BOUNDARY 1\n')
+    with pytest.raises(ValueError, match='SRAM ownership'):
+        analyze(tmp_path, log='CHECKED_BOUNDARY 1\nCHECKED_BOUNDARY 0\nOWNED_SRAM wrong_cell\n')
 
 
 def test_repeated_owner_in_different_batches(tmp_path):
