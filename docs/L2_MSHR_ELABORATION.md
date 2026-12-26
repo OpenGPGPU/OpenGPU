@@ -1,13 +1,16 @@
 # L2 miss table synthesis and tests
 
-The product configuration has four independent miss tables, one per
-bank. Each table has four entries, 32,850 transaction IDs per entry,
-three coherent requesters and 64-byte lines. A cached Chisel definition
-shares elaboration work. Each physical instance keeps its own state.
+The two-CU host has four independent miss tables, one per bank. Each
+table has four entries, three coherent requesters and 64-byte lines.
+The [joint host](PHYSICAL_TIMING_RESULTS.md#bounded-structural-links)
+uses 16,466 transaction IDs per entry. The standalone synthesis fixture
+below exercises 32,850 IDs per entry. A cached Chisel definition shares
+elaboration work. Each physical instance keeps its own state.
 
 ## Waiter selection and retirement
 
-Each entry uses 128 blocks of 256 bits and a final 82-bit block.
+Each entry uses 64 blocks of 256 bits in the joint host or 128 in
+the larger fixture. Both have a final 82-bit block.
 Each block tracks membership, selects its lowest pending ID and reports
 whether the next bitmap contains any bits. A balanced tree chooses the
 lowest nonempty block and combines its base with the local ID. The table
@@ -31,6 +34,8 @@ that invariant and inserts its first ID without broadcasting another
 clear to every bit.
 
 ## Full-capacity results
+
+All results in this section use the standalone 32,850-ID fixture.
 
 With definition reuse enabled, the four-table probe elaborated one
 table definition and four instances. The recursive command count fell
