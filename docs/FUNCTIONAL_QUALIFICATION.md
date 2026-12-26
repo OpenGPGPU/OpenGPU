@@ -147,19 +147,20 @@ separate from routine PR checks and the six-scene frame-rate qualification.
 
 ### ARTI guest cases on the joint host
 
-The triangle, blit and indirect cases passed in one Debian 12.15 ARM64
-guest running Linux 7.2.0. The two-CU GSS7/GJP6 resource host used the RTL
-from `343873b17`, ARTI `5db4e2419` and a local FlashSim build at
-`a1db0e3`. Both device trees matched all 121 discovery registers.
+All four cases passed in one Debian 12.15 ARM64 guest running Linux 7.2.0.
+The two-CU GSS7/GJP6 resource host used RTL from `0a0dbf2a2`, ARTI
+`5db4e2419` and local FlashSim commit `2dce374`. FlashSim emitted 17,595
+assertions. Both device trees matched all 121 discovery registers.
 The guest registered the 640×480 DRM device and verified the driver,
 clients and libraries. Each client reported `opengpu` and OpenGL ES
 3.2 Mesa 22.3.6 for its requested version below. Each produced a native
 completion trace, AXI reads and writes and a correct readback. QEMU
 exited cleanly after guest power-down.
 
-These results predate the L2 waiter and texture address changes and
-exclude the textured triangle. Scanout, desktop sessions and the
-remaining GLES API surface still need their own coverage.
+These offscreen cases cover the updated L2 and texture RTL. Scanout,
+desktop sessions and the remaining GLES API surface still need their own
+coverage. The device tree compiler warned about clock references on
+other virtual peripherals and the power button's GPIO reference.
 
 ### ARTI guest GLES 3.0 scissored linear blit
 
@@ -223,18 +224,21 @@ Set `ARTI_DIR`, `ARTI_WORK`, `LINUX_BUILD`, `QEMU_BUILD`, `QEMU_FW_DIR`
 and `FIRTOOL` to the corresponding local paths. Set `FLASHSIM_DIR` to a
 FlashSim checkout with CIRCT assertion support, `comb.parity` lowering,
 deep Boolean expressions, signed wide comparisons, arithmetic shift
-sign fill and truncation of 64-bit slices from wider values. The QEMU build needs
-working Ninja device compile and link commands. Use a private Mesa checkout,
-GNU patch and the AArch64 cross dependencies for the guest build.
+sign fill, truncation of 64-bit slices from wider values and clearing
+unused high bits in partial limbs. The QEMU build needs working Ninja
+device compile and link commands. On this Mac a private copy of the Ninja
+build file refers to the installed Homebrew opt paths for GLib, nettle,
+p11-kit and libusb. Use a private Mesa checkout, GNU patch and the
+AArch64 cross dependencies for the guest build.
 
-The commands exercise all four cases on the current RTL. To reproduce
-the three earlier cases in a disposable worktree with these scripts,
-first restore the RTL with `git restore --source=343873b17 -- src/main`
-in that clean worktree and omit `--case texture`.
+The commands exercise all four cases on the current RTL. To repeat the
+measured configuration use the same `src/main`, `project` and `build.sbt`
+as `0a0dbf2a2` with these scripts and guest clients.
 
 ```sh
 export ARTI_DIR ARTI_WORK LINUX_BUILD GPU_SIM=flashsim ARTI_RTL_BACKEND=flashsim
 export FLASHSIM_MODULE_JOBS=2 FLASHSIM_PREFLATTEN_WIRES=1 FLASHSIM_GC_POLICY=defer
+export FLASHSIM_CIRCT_SERIAL=1
 HOST="$PWD/.artifacts/joint-resources"
 MODEL="$PWD/.artifacts/arti-joint"
 export DRIVER_OUTPUT="$PWD/.artifacts/arti-guest"
