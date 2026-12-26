@@ -1,5 +1,5 @@
 # Run the unmodified electrical and logic checks before applying any
-# synthetic arrivals. Start at the receiver A pins so the external route
+# arrivals. Start at the receiver A pins so the external route
 # from each SRAM output is charged only in the column transient.
 source [file join [file dirname [info script]] manager_slew.tcl]
 
@@ -73,4 +73,69 @@ proc vrf_receiver_budget {slew} {
     }
 }
 
-vrf_receiver_budget $::env(VRF_A_SLEW_PS)
+# Replay each measured transition at its own receiver and issue register.
+# The column transient has already charged the routed DOUT net and A pin.
+proc vrf_sampled_budget {rows} {
+    lassign [lindex $rows 0] corner source digest
+    if {[llength $rows] != 9 || [llength [lindex $rows 0]] != 3 ||
+        $corner ne $::env(PVT) || $digest ne [lindex [exec sha256sum /out/manager.spef] 0]} {
+        error "Expected eight transitions for this corner and manager SPEF"
+    }
+    dict for {name connection} [vrf_receivers [ord::get_db_block]] {
+        lassign $connection inst output gate
+        lassign [vrf_issue_input $inst $output] end id
+        if {$id eq $source} {
+            if {[info exists pin]} { error "Duplicate receiver $source" }
+            set pin [get_pins $name/A]
+            set expected $end
+        }
+    }
+    if {![info exists pin] || [llength $pin] != 1} { error "Unknown receiver $source" }
+    # The 14-cycle column workload changes DOUT on these eight reads.
+    # Check both directions independently of the transient generator.
+    foreach row [lrange $rows 1 end] cycle {1 2 4 5 6 7 9 12} edge {rise fall rise fall rise fall rise fall} {
+        lassign $row n direction mid slew
+        if {[llength $row] != 4 || $n ne $cycle || $direction ne $edge ||
+            ![string is double -strict $mid] || !($mid > 0 && $mid < 894) ||
+            ![string is double -strict $slew] || !($slew > 0 && $slew <= 320)} {
+            error "Unexpected sample at cycle $cycle"
+        }
+        set_input_delay -clock core_clock $mid $pin
+        set_assigned_transition $slew $pin
+        foreach type {max min} {
+            set paths [find_timing_paths -${edge}_from $pin -path_delay $type \
+                -group_path_count 2 -endpoint_path_count 1]
+            if {[llength $paths] != 1} { error "Expected one $type path at $source cycle $cycle" }
+            set path [lindex $paths 0]
+            # A pin arrival query can invalidate OpenSTA's path objects.
+            # Read every path property before checking the pin annotation.
+            set start [get_property $path startpoint]
+            set endpoint [get_full_name [get_property $path endpoint]]
+            set slack($type) [get_property $path slack]
+            if {[get_full_name $start] ne [get_full_name $pin] ||
+                $endpoint ne $expected ||
+                abs([get_property $start arrival_${type}_$edge] - $mid) > 0.001 ||
+                abs([get_property $start slew_$type] - $slew) > 0.001} {
+                error "Wrong $type path, arrival or slew at $source cycle $cycle"
+            }
+            if {!($slack($type) > -Inf && $slack($type) < Inf)} { error "Missing $type slack" }
+        }
+        puts [format {%s %s cycle %d %s A midpoint %.3f ps slew %.3f ps setup %.3f ps hold %.3f ps to %s} \
+            $corner $source $cycle $edge $mid $slew $slack(max) $slack(min) $expected]
+        if {$slack(max) < 0 || $slack(min) < 0} { error "Sampled path violation at $source cycle $cycle" }
+        dict set margins $cycle [list $slack(max) $slack(min)]
+    }
+    return $margins
+}
+
+if {[info exists ::env(VRF_A_SAMPLES)]} {
+    if {[info exists ::env(VRF_A_SLEW_PS)]} { error "Choose sampled or fixed slew" }
+    set stream [open $::env(VRF_A_SAMPLES)]
+    try {
+        vrf_sampled_budget [split [string trimright [read $stream] "\n"] "\n"]
+    } finally {
+        close $stream
+    }
+} else {
+    vrf_receiver_budget $::env(VRF_A_SLEW_PS)
+}
