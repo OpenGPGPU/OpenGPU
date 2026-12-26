@@ -81,6 +81,7 @@ def summarize(lines, roots, sizes, totals):
             removed_instances=sum(totals[result['module']].values()) - sum(live.values()),
             retained_um2=sum(n * sizes[k] for k, n in live.items()) / 1e6,
             scope='Driver traversal estimate with non-CORE masters retained. No timing or OpenDB signoff.')
+    return dict(by_root)
 
 
 def analyze(args, directory, results, sizes, checked, totals, image):
@@ -95,8 +96,9 @@ def analyze(args, directory, results, sizes, checked, totals, image):
                  'c++ -std=c++17 -O2 /reach.cpp -o /tmp/reach; '
                  '/tmp/reach /parts </out/plan >/out/live; cat /sys/fs/cgroup/memory.peak >/out/peak'],
                 directory / 'reach.log', args.timeout, threading.Event())
-    summarize((directory / 'live').read_text().splitlines(), roots, sizes, totals)
+    counts = summarize((directory / 'live').read_text().splitlines(), roots, sizes, totals)
     peak = int((directory / 'peak').read_text())
     require(peak > 0, 'Invalid reachability worker peak')
     for result in results:
         result['reachability']['worker_peak_bytes'] = peak
+    return counts

@@ -131,6 +131,28 @@ close $f
 """
 
 
+PRUNE = r"""
+eliminate_dead_logic
+array set live {}
+foreach inst [$block getInsts] { incr live([[$inst getMaster] getName]) }
+set f [open /out/retained.txt w]
+foreach name [array names live] {puts $f "$name $live($name)"}
+close $f
+set f [open /sys/fs/cgroup/memory.peak r]
+puts "PRUNE_PEAK_BYTES [string trim [read $f]]"
+close $f
+"""
+
+
+def check_counts(path, expected):
+    observed = {}
+    for line in path.read_text().splitlines():
+        name, count = line.split()
+        require(name not in observed, 'Duplicate master')
+        observed[name] = int(count)
+    require(observed == dict(expected), 'Linked master counts differ in ' + path.name)
+
+
 def check_link(directory, interfaces, expected):
     log = (directory / 'link.log').read_text()
     require(not re.search(r'creating black box|module .* not found|unresolved reference|skipping unexpected '
@@ -138,12 +160,7 @@ def check_link(directory, interfaces, expected):
             'Unresolved instance or failed bounded link')
     peaks = re.findall(r'(?m)^LINK_PEAK_BYTES (\d+)$', log)
     require(len(peaks) == 1 and int(peaks[0]) > 0, 'Missing link completion or cgroup memory peak')
-    observed = {}
-    for line in (directory / 'counts.txt').read_text().splitlines():
-        name, count = line.split()
-        require(name not in observed, 'Duplicate master')
-        observed[name] = int(count)
-    require(observed == dict(expected), 'Linked master counts differ')
+    check_counts(directory / 'counts.txt', expected)
     remaining = {name: dict(pin_bits(p)) for name, p in interfaces.items()}
     with (directory / 'pins.txt').open() as stream:
         for line in stream:
@@ -153,7 +170,18 @@ def check_link(directory, interfaces, expected):
     return int(peaks[0])
 
 
-def link_partition(root, plan, cancel, checked, slices, args, design, source, read_lefs):
+def check_pruning(directory, retained, original, peak):
+    log = (directory / 'link.log').read_text()
+    removed = re.findall(r'(?m)^Removed (\d+) unused instances and \d+ unused nets\.$', log)
+    require(removed == [str(original - sum(retained.values()))], 'Unexpected removal count')
+    peaks = re.findall(r'(?m)^PRUNE_PEAK_BYTES (\d+)$', log)
+    require(len(peaks) == 1 and int(peaks[0]) >= peak, 'Missing or inconsistent pruning peak')
+    check_counts(directory / 'retained.txt', retained)
+    return dict(retained_master_types=len(retained), removed_instances=int(removed[0]),
+                cgroup_peak_bytes=int(peaks[0]))
+
+
+def link_partition(root, plan, cancel, checked, slices, args, design, source, read_lefs, retained):
     kept, cuts, masters = plan
     interfaces = {n: ports_for(n, slices, checked) for n in sorted(cuts)}
     with tempfile.TemporaryDirectory(dir=slices.parent) as scratch:
@@ -171,6 +199,9 @@ def link_partition(root, plan, cancel, checked, slices, args, design, source, re
                 require(digest.hexdigest() == checked[name]['mapped_sha256'], 'Changed module: ' + name)
                 out.write(b'\n')
         script = f"set root {root}\nset cuts {{{' '.join(sorted(cuts))}}}\n" + read_lefs + LINK
+        if retained is not None:
+            require(not cuts, 'Cannot check global liveness across a cut')
+            script += PRUNE
         (directory / 'link.tcl').write_text(script)
         mounts = ['-v', f'{directory}:/out']
         if source['expanded_sram_instances']:
@@ -180,11 +211,13 @@ def link_partition(root, plan, cancel, checked, slices, args, design, source, re
                      '-no_init', '-no_splash', '-threads', '1', '-exit', '/out/link.tcl'],
                     directory / 'link.log', args.timeout, cancel)
         peak = check_link(directory, interfaces, masters + cuts)
+        comparison = {} if retained is None else dict(
+            pruning=check_pruning(directory, retained, sum(masters.values()), peak))
     bits = {n: sum(w for _, w in p.values()) for n, p in interfaces.items()}
     return dict(real_instances=sum(masters.values()), boundary_instances=dict(cuts),
                 root_bits=bits[root], boundary_bits=sum(bits[k] * n for k, n in cuts.items()),
                 cgroup_peak_bytes=peak, physical_qualified=False,
-                scope='Structural link only. Cut models have no timing. No unused logic removal or STA.')
+                scope='Structural link. Counts precede any pruning check. No STA.', **comparison)
 
 
 def link_subtrees(root, children, cells, limit, workers, run):
@@ -229,9 +262,12 @@ def link_subtrees(root, children, cells, limit, workers, run):
         largest_worker=peak, largest_worker_peak_bytes=reports[peak]['cgroup_peak_bytes']))
 
 
-def probe_link(root, children, cells, checked, slices, args, design, source, read_lefs):
+def probe_link(root, children, cells, checked, slices, args, design, source, read_lefs, retained=None):
     def run(name, plan, cancel):
-        return link_partition(name, plan, cancel, checked, slices, args, design, source, read_lefs)
+        # A child observed as a root has different live outputs from an
+        # occurrence inside a larger hierarchy. Compare only the uncut root.
+        compare = retained if name == root and not plan[1] else None
+        return link_partition(name, plan, cancel, checked, slices, args, design, source, read_lefs, compare)
 
     workers = getattr(args, 'link_descendants', None)
     if workers is not None:
