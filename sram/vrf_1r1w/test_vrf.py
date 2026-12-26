@@ -6,6 +6,7 @@ import unittest
 
 import pin_capture
 import pin_loads
+from early_manager import specialize
 from manager_loads import read_manager
 from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
@@ -14,6 +15,49 @@ from probe import (address_deck, address_measures, check, check_wordlines, clock
                    standby_deck, TRANSITIONS, VoltageError)
 from uniform import compare_pair, transient
 from vrf_array import array, array_view, phases, ports
+
+
+class ReadGrant(unittest.TestCase):
+    manager = """
+  wire _scoreboard_io_reserve_ready;
+  wire scoreboard_io_reserve_valid = requestValid & (~readValid | moveRead)
+    & ~(io_writeback_valid & io_writeback_bits_warpId == requestBits_warpId);
+  wire launchRead = _scoreboard_io_reserve_ready & scoreboard_io_reserve_valid;
+  VectorRegisterFile registerFile (
+    .io_readEnable (launchRead));
+  VectorRegisterScoreboard scoreboard (
+    .io_reserve_ready (_scoreboard_io_reserve_ready),
+    .io_reserve_valid (scoreboard_io_reserve_valid),
+    .io_reserve_bits_warpId (requestBits_warpId),
+    .io_release_valid (io_writeback_valid),
+    .io_release_bits_warpId (io_writeback_bits_warpId));
+"""
+    board = '  input [2:0] io_reserve_bits_warpId,\n' + ''.join(
+        f'  reg [31:0] busy_{warp};\n' for warp in range(8)
+    ) + """  wire [31:0] cancelOH = 32'h1 << io_cancel_bits_vd;
+  wire io_reserve_ready_0 = !hazard;
+  wire reserveEnabled = io_reserve_ready_0 & io_reserve_valid & io_reserve_bits_writeVd;
+  assign io_reserve_ready = io_reserve_ready_0;
+"""
+
+    def test_only_the_qualified_grant_drives_reads(self):
+        manager, board = specialize(self.manager, self.board)
+        self.assertEqual(manager, self.manager.replace('(launchRead)', '(_scoreboard_io_reserve_ready)'))
+        self.assertNotIn('!hazard', board)
+        self.assertIn('assign io_reserve_ready = io_reserve_ready_0 & io_reserve_valid;', board)
+        self.assertEqual(board.count('wire reserveEnabled ='), 1)
+        self.assertIn('vrfPending & ~cancelOH', board)
+
+    def test_reject_wrong_manager_or_scoreboard(self):
+        for manager in (self.manager.replace('==', '!='),
+                        self.manager.replace('io_release_valid (io_writeback_valid)', 'io_release_valid (other)'),
+                        self.manager + 'assign observed = _scoreboard_io_reserve_ready;'):
+            with self.assertRaises(ValueError):
+                specialize(manager, self.board)
+        for board in (self.board.replace('[2:0]', '[3:0]'), self.board.replace('busy_7', 'busy_8'),
+                      self.board.replace(' & io_reserve_valid', ''), self.board.replace('cancelOH', 'other')):
+            with self.assertRaises(ValueError):
+                specialize(self.manager, board)
 
 
 class PinLoads(unittest.TestCase):
