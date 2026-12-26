@@ -726,21 +726,30 @@ multiplies by hierarchy reuse and sums integer square nanometres from the
 pinned SLVT and SRAM LEFs. Only the LEF reader runs inside the memory-limited
 container. No flattened design is built.
 
-For the two-CU `GpuHostSystemAxi` at `0a0dbf2a2`, direct ABC mapping
-completed the four `SharedL2Slice` definitions that had exceeded
-14,400 seconds each. The other 1,134 definitions kept the original
-speed script. The partial runs used the same 1,000 ps target and
-25% I/O delays. All 1,138 definitions passed the interface and
-inventory checks against regenerated partitions.
+For the two-CU `GpuHostSystemAxi` at `0a0dbf2a2`, all four
+`SharedL2Slice` definitions exceeded 14,400 seconds each on the
+original ABC speed script. With a 43,200 s limit all four finished.
+The original mapping and a control with direct ABC on just these four
+definitions each passed interface and inventory checks on all 1,138
+regenerated partitions. Both assembled with the same 1,134 other
+definitions, 1,000 ps target and 25% I/O delays.
 
-| Pre-link hierarchy | Instances | Cell area (mm²) |
-|---|---:|---:|
-| SLVT standard cells | 185,333,485 | 22.50228 |
-| 256 × 32 and 256 × 64 SRAMs | 824 + 606 | 0.79510 |
-| Whole host | 185,334,915 | 23.29738 |
+| Pre-link hierarchy | Original instances | Original (mm²) | Direct L2 instances | Direct L2 (mm²) |
+|---|---:|---:|---:|---:|
+| SLVT standard cells | 184,851,636 | 22.46047 | 185,333,485 | 22.50228 |
+| 256 × 32 and 256 × 64 SRAMs | 824 + 606 | 0.79510 | 824 + 606 | 0.79510 |
+| Whole host | 184,853,066 | 23.25557 | 185,334,915 | 23.29738 |
 
-SRAM accounts for 3.41% of this pre-link sum. The four L2 slice
-subtrees together account for 0.57483 mm² including 144 SRAMs.
+Both assemblies reached `link_design GpuHostSystemAxi` in separate
+six-CPU OpenROAD runs. Each container hit its 26 GiB memory limit
+before unused logic removal and creation of `1_synth.odb`. Neither
+run established the retained area or SRAM counts, setup slack,
+frequency or frame budget.
+
+The production paired SRAMs and other host memories account for 3.42%
+of the original pre-link sum. The four L2 slice subtrees including
+144 SRAMs occupy 0.53303 mm² with the original recipe and 0.57483 mm²
+with direct ABC. The original recipe saves 481,849 standard cells.
 Across the host, cells directly inside `FloatFMA` contribute 1.07781 mm²,
 `CSA3to2` contributes 0.90112 mm² and `Fp32PreparedQuadInterpolator`
 contributes 0.81530 mm². These direct contributions exclude each
@@ -750,6 +759,10 @@ and says nothing about clock closure or power. Use the
 above. Append `--module GpuHostSystemAxi --module SharedL2Slice
 --module SharedL2Slice_1 --module SharedL2Slice_2 --module SharedL2Slice_3`
 to the report command to obtain the individual slice totals too.
+For the original recipe use a separate scratch directory, omit
+`"${direct[@]}"` on every command, and pass `--timeout 43200` to
+the [batch mapper](#batch-mapping-and-linked-setup) when resuming
+the four timed-out slices.
 
 At source `0a0dbf2a2`, the first five rows also matched independent OpenROAD
 links of the same mapped modules before unused logic removal. Both cell
