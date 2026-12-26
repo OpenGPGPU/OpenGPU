@@ -27,7 +27,7 @@ FILES = ('gpu_drv.ko', 'opengpu_dri.so', 'libdrm.so.2', 'libEGL.so.1', 'libGLESv
 class Case:
     client: str
     minor: int
-    completion: str
+    completions: tuple[str, ...]
     results: tuple[str, ...]
     options: str = ''
     args: str = ''
@@ -37,18 +37,29 @@ class Case:
         return f'opengpu_{self.client}.bin'
 
 
+INDIRECT = 'indirect compute offset=4092 block=2x1x1'
 CASES = {
-    'blit': Case('gl_framebuffer_blit', 0, 'framebuffer blit grid=2x1',
+    'blit': Case('gl_framebuffer_blit', 0, ('framebuffer blit grid=2x1',),
                  ('scissored linear downscale PASS', 'smoke readback PASS'), options='OPENGPU_GL_BLIT_SMOKE=1'),
-    'triangle': Case('gl_triangle', 2, 'native draw target=4x4 samples=1 primitives=1',
+    'triangle': Case('gl_triangle', 2, ('native draw target=4x4 samples=1 primitives=1',),
                      ('GL_ANY_SAMPLES_PASSED true', 'glReadnPixels short and exact PASS',
                       'interpolated triangle and guards PASS'), args='--offscreen'),
-    'texture': Case('gl_triangle', 2, 'native draw target=4x4 samples=1 primitives=1',
+    'texture': Case('gl_triangle', 2, ('native draw target=4x4 samples=1 primitives=1',),
                     ('GL_ANY_SAMPLES_PASSED true', 'glReadnPixels short and exact PASS',
                      'clipped texture, 8 texels and 8 guards PASS'), args='--offscreen-texture'),
-    'indirect': Case('gl_compute_indirect', 1, 'indirect compute offset=4092 block=2x1x1',
+    'indirect': Case('gl_compute_indirect', 1, (INDIRECT,),
                      ('unaligned and truncated arguments rejected PASS', '12 invocations and guards PASS',
                       'cross-page arguments unchanged PASS')),
+    'gpu-indirect': Case(
+        'gl_compute_indirect', 1,
+        tuple(marker for phase in range(1, 6)
+              for marker in (f'direct compute grid={phase}x1x1 block=1x1x1', INDIRECT)),
+        ('GPU grid 2x1x3, 12 invocations and guards PASS',
+         'GPU grid 0x1x3, 0 invocations and guards PASS',
+         'GPU grid 2x0x3, 0 invocations and guards PASS',
+         'GPU grid 2x1x0, 0 invocations and guards PASS',
+         'GPU grid 1x2x2, 8 invocations and guards PASS'),
+        args='--gpu-counts'),
 }
 
 
@@ -61,7 +72,8 @@ def check_result(output, case):
         for marker in set(other.results) - set(case.results):
             require(f'{other.client}: {marker}' not in lines, 'unexpected result from another GLES case')
     completions = [line for line in lines if line.startswith('opengpu: complete ')]
-    require(completions == ['opengpu: complete ' + case.completion], 'unexpected GPU completion')
+    require(completions == ['opengpu: complete ' + marker for marker in case.completions],
+            'unexpected GPU completion sequence')
     prefix = f'{case.client}: renderer '
     renderer, = [line[len(prefix):] for line in lines if line.startswith(prefix)]
     version = re.fullmatch(r'opengpu, version OpenGL ES 3\.([012]) Mesa 22\.3\.6(?: .*)?', renderer)
@@ -173,7 +185,7 @@ def boot(args, work):
                OUTPUT=str(work / 'cloud-init.iso'), MODULES_ISO=str(work / 'opengpu-modules.iso'))
     subprocess.run(['bash', args.arti / 'examples/linux_arti_driver/build_cloudinit.sh'],
                    env=env, check=True, timeout=180)
-    if 'indirect' in args.case:
+    if any(CASES[name].binary == CASES['indirect'].binary for name in args.case):
         add_indirect_client(work, args.guest)
     # Keep the same RAM, vCPU and machine parameters as the DTB dump. With
     # virtio-mmio the last attached block device becomes /dev/vda.
