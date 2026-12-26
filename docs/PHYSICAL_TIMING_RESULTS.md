@@ -1109,20 +1109,40 @@ disconnected and requires OpenSTA's unconstrained endpoint list to
 match exactly. No owner pin is exempt. The other clock, delay and loop
 checks apply to the entire batch.
 
+For area, each sequential instance belongs to its capture batch.
+Each combinational cell counts once when it drives a traced net.
+Unused non-CORE tie cells retained by OpenROAD also need space in
+the last batch. The linker looks up each owner in OpenDB and checks
+its master. The type counts and integer area from the linked masters
+must match the live traversal. The field `linked_area_um2` reports the
+sum over unique owners. The total number of cells loaded across jobs
+includes repeated loads and launch cells.
+
 `--compare-setup` separately links the complete root, removes unused
 logic and requires the same set of timed endpoints, agreement on the
 sign of each slack and at most 0.01 ps absolute error per endpoint.
 The probe separates launch clocks. A period change of Δ changes
 slack by Δ for core-to-core paths, 0.75Δ for one I/O boundary and
 0.5Δ for two. The largest required period across these classes,
-rounded up to whole ps, suggests a trial. Confirm it with
-`--setup-period-ps` and recheck the adjacent failing period.
+rounded up to whole ps, suggests a trial. For subtrees, run
+`--setup-period-ps` at that period and one ps below it.
+
+For a complete top the reader also compares the assembled netlist to
+the exact stream of checked partitions and verifies every I/O name
+and direction against the emitted RTL. Use `--confirm-setup` to repeat
+setup in fresh processes at the proposed period and the adjacent
+shorter period. The first measurement is reused if it matches a trial.
+Both groups must pass, the shorter period must fail, and the retained
+masters, area, timed endpoints and constants must agree across runs.
+The joint host also requires its pinned tool image, clock and both
+SRAM counts. Only this top receives a synthesis cycle budget at 60 Hz.
 
 The [three batch controls](#mapping-individual-modules) reproduced the
 uncut database's setup boundary. They compared every timed endpoint at
-1,000 ps and one ps below the passing period. Both arithmetic tests
-failed at 155 ps and passed at 156 ps. The packed vector store failed
-at 464 ps and passed at 465 ps.
+1,000 ps and at the adjacent failing and passing periods. The
+two-worker confirmation measured 155 and 156 ps on both arithmetic
+tests and 464 and 465 ps on the packed vector store. The linked
+counts and areas matched the [uncut controls](#estimating-retained-cells).
 
 On the joint host at `03cf4ee4b`, `VectorRegisterManager` includes 64
 paired 1RW macros and 3,525 flops. At 1,000 ps, request ready has
@@ -1132,8 +1152,11 @@ reduction. Request ready crosses both I/O boundaries and loses 0.5 ps.
 The address path limits the passing period. The full 33-definition
 `SharedL2Cache` includes 16 narrow and 128 wide SRAMs. The limiting
 register is in the sharer directory. Of 364,178 candidate pins, OpenSTA
-confirmed 352 constants. Four batches loaded 5,168,146 instances in
-total for the 2,974,963 retained instances.
+confirmed 352 constants. The area check at 915 ps included 14 retained
+ties with no live receivers. Four batches loaded 5,168,160 instances
+in total. The link and uncut reference agreed on all 73 master counts,
+2,974,963 retained instances and 452,374.3161 µm² after removing
+919 unused instances.
 
 The uncut links agreed on every timed endpoint and violation decision
 at 1,000 ps and both adjacent trials. Maximum absolute error was below
@@ -1146,18 +1169,20 @@ at 1,000 ps and both adjacent trials. Maximum absolute error was below
 | `SharedL2Cache` | 363,826 | 914 | −0.038 | +30.487 | 2 |
 | `SharedL2Cache` | 363,826 | 915 | +0.962 | +31.237 | 0 |
 
-At 915 ps the L2 worker peaked at 6.12 GiB and the independent
-uncut reference at 14.13 GiB. Both include setup analysis. The
+At 915 ps the four L2 batches took about 288 s with one OpenROAD
+process at a time and 187 s with two. They peaked at 6.06 and 12.08
+GiB respectively. These are single observations during host mapping.
+They cover graph construction, batch generation, linking and setup
+inside one shared container. They exclude host verification and the
+independent uncut reference, which used about 14.2 GiB. The
 [earlier L2 links](#whole-l2-before-and-after-the-response-change)
 measured structure only.
 
 Use the [batch inputs](#batch-mapping-and-linked-setup) for the same
 source, with a new output directory. After a completed whole-host
 mapping, skip the two mapping commands and point `parts` at that
-mapping. For a whole-host probe omit both `--module` and
-`--compare-setup`. The full uncut reference needs a separate memory
-budget. Each worker peak includes its page cache and excludes the
-host-side verification step.
+mapping. Add `--setup-workers 2` to the L2 command to repeat the
+concurrent run. Each worker peak includes its page cache.
 
 ```bash
 parts="$SCRATCH/setup-parts"
@@ -1178,8 +1203,21 @@ for period in 1000 914 915; do
 done
 ```
 
-These measurements exclude hold checks, clock trees and routing.
-They do not establish whole-host timing or a frame budget.
+For a complete host, run the following after full assembly. Adjust
+the cell limit to fit each complete endpoint cone and the shared
+memory budget to accommodate both concurrent links. The timeout
+applies separately to each trial. Omit the optional uncut reference
+when a single flat database exceeds available memory.
+
+```bash
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$parts" \
+  --jobs 4 --timeout 43200 --memory-gib 26 --setup-workers 2 \
+  --setup-cell-limit 2500000 --confirm-setup
+```
+
+The measured controls exclude hold checks, clock trees and routing.
+Whole-host setup, retained area and the corresponding frame budget
+remain unverified.
 
 ### Recheck a completed mapping at another period
 
