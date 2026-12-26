@@ -825,9 +825,19 @@ This peak excludes mapping, verification and OpenROAD linking.
 | `SharedL2Slice` | 43 | 925,673 | 0.13318 |
 | `Fp32PreparedQuadInterpolator` | 227,988 | 1,240,767 | 0.16650 |
 
-An independent full `SharedL2Cache` link followed by
-`eliminate_dead_logic` matched the 924 removals and retained counts
-for all 74 master types. The joint host has no such flat comparison.
+For a direct comparison, combine the traversal with a
+[structural link](#bounded-structural-links) large enough for the
+entire root. After recording the pre-pruning peak, the link runs
+`eliminate_dead_logic` and compares removal counts and every retained
+master count. Roots with cuts have different observable outputs, so
+the tool skips this comparison for them and for individual cut models.
+The joint host has no such flat comparison.
+
+The uncut links agreed on all retained master counts for
+`SharedL2Cache` (74 types), `Fp32PreparedQuadInterpolator` (66)
+and `VectorRegisterManager` (55). In this separate comparison the
+original L2 peaked at 10.34 GiB before removal and 10.71 GiB through
+the final count. Worker peaks include file cache and can vary by run.
 
 Use the original mapping at `0a0dbf2a2` and the same verified `inputs`
 as in [batch mapping](#batch-mapping-and-linked-setup). The container
@@ -839,6 +849,9 @@ individual partition checks run separately.
   --jobs 4 --memory-gib 9 --timeout 900 --estimate-live \
   --module GpuHostSystemAxi --module SharedL2Cache --module SharedL2Slice \
   --module VectorRegisterManager --module L2WaiterSet --module Fp32PreparedQuadInterpolator
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --jobs 3 --memory-gib 17 --timeout 720 --estimate-live --link-cell-limit 5000000 \
+  --module SharedL2Cache --module Fp32PreparedQuadInterpolator --module VectorRegisterManager
 ```
 
 The estimate counts each root independently with its outputs observable.
@@ -969,6 +982,10 @@ standard cells and physical SRAMs in that process. `boundary_instances`
 lists the separate port models. Their dummy dimensions never enter
 the area sum. The cgroup peak includes file cache. All processes use
 one CPU and discard their temporary netlist, models and database.
+The [paired SRAM view discrepancies](#vector-register-manager-mapping)
+still apply. The LEFs declare five unconnected `sdel` inputs per macro
+and reference an unknown `coreSite`. These checks use master dimensions
+and the connected signal pins. They do not verify macro placement.
 
 Use `--link-descendants N` to repeat the check below every boundary
 with up to N concurrent link processes. Each distinct cut module becomes
@@ -1060,9 +1077,11 @@ and module recipes. Only a full run can publish an assembled netlist.
 
 Allow `--timeout 43200` for the original mapping as described above.
 
-These probes stop before unused logic removal, constraint coverage and
-setup analysis. Port models have no timing arcs. A successful bounded
-link cannot establish a clock, final area or a frame budget.
+The structural commands above stop before unused logic removal. The
+optional [retained cell comparison](#estimating-retained-cells) runs
+that extra step only on uncut roots. Neither checks constraint coverage
+or setup. Port models have no timing arcs. A successful bounded link
+cannot establish a clock, final area or a frame budget.
 
 ### Recheck a completed mapping at another period
 
