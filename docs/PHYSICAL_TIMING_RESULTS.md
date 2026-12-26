@@ -646,6 +646,60 @@ trial. A passing result supplies a synthesis clock and a 60 Hz cycle
 budget. Whole-host RTL equivalence, physical closure and rendered frame
 rates remain separate checks.
 
+#### Direct ABC mapping for selected definitions
+
+Use `--abc-direct MODULE` to run ABC's `&nf` library mapping, buffering
+and gate sizing without the initial `&dch` choice search or the five
+resynthesis rounds. This changes the logic optimization strategy for
+the named definition and all of its instances. Its children retain
+their own settings. The worker mounts the short script read-only over
+the speed script in its private container. It keeps the pinned image,
+RTLIL, Yosys passes, libraries, slew and load constraints, and clock
+target. The default command always uses the original ORFS script.
+
+After an interrupted run, select only previously unfinished definitions
+for a change of strategy. The driver checks the script text in each
+completed partition's receipt and rejects a changed recipe. Repeat
+the selection for assembly, area reporting and linking. A subtree
+report validates the selected definitions within that subtree.
+
+```bash
+direct=(--abc-direct SharedL2Slice --abc-direct SharedL2Slice_1
+        --abc-direct SharedL2Slice_2 --abc-direct SharedL2Slice_3)
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" "${direct[@]}" \
+  --output "$SCRATCH/parts" --resume --jobs 2 --memory-gib 6 --timeout 14400
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" "${direct[@]}" \
+  --mapping "$SCRATCH/parts" --jobs 1
+"$py" -B scripts/link_yosys_partitions.py "${inputs[@]}" "${direct[@]}" \
+  --mapping "$SCRATCH/parts" --output "$SCRATCH/direct-link" \
+  --cpus 6 --memory-gib 26 --timeout 10800 --search-limit-ps 20000
+```
+
+The two-module `timing/tests/partition_probe` control used
+`--abc-direct Leaf` with the standard top-level recipe. Its pre-link
+and linked areas both round to 27.03132 µm². At 1,000 ps the core and
+I/O setup slacks were +625.893 and +716.920 ps. Omitting the selection
+on either the inventory or the link failed. This control checks the
+mixed mapping flow. The area and timing of a different strategy need
+their own measurements.
+
+To repeat this control with a fresh scratch directory, generate the
+checkpoint from the same clean checkout used for verification.
+
+```bash
+fixture="$SOURCE/timing/tests/partition_probe"
+(cd "$SOURCE" && "$py" -B scripts/qualify_ppa.py "$fixture" HierarchyProbe \
+  --synthesis-engine yosys --yosys-preserve-hierarchy --clock clock \
+  --period-ps 1000 --io-delay .25 --timeout 180 --docker-cpus 1 \
+  --docker-memory-gib 3 --coverage-memory-gib 2 --output "$SCRATCH/base")
+probe=("$SCRATCH/base" "$fixture" --source-worktree "$SOURCE" --chipagent-dir "$CHIPAGENT_DIR"
+       --abc-direct Leaf --memory-gib 3 --timeout 200)
+"$py" -B scripts/map_yosys_partitions.py "${probe[@]}" --output "$SCRATCH/probe" --jobs 1
+"$py" -B scripts/report_yosys_area.py "${probe[@]}" --mapping "$SCRATCH/probe"
+"$py" -B scripts/link_yosys_partitions.py "${probe[@]}" --mapping "$SCRATCH/probe" \
+  --output "$SCRATCH/probe-link" --cpus 1
+```
+
 ### Pre-link area by module
 
 `report_yosys_area.py` reads completed partitions without starting synthesis
@@ -656,6 +710,31 @@ report. The tool counts instances while checking each mapped module,
 multiplies by hierarchy reuse and sums integer square nanometres from the
 pinned SLVT and SRAM LEFs. Only the LEF reader runs inside the memory-limited
 container. No flattened design is built.
+
+For the two-CU `GpuHostSystemAxi` at `0a0dbf2a2`, direct ABC mapping
+completed the four `SharedL2Slice` definitions that had exceeded
+14,400 seconds each. The other 1,134 definitions kept the original
+speed script. The partial runs used the same 1,000 ps target and
+25% I/O delays. All 1,138 definitions passed the interface and
+inventory checks against regenerated partitions.
+
+| Pre-link hierarchy | Instances | Cell area (mm²) |
+|---|---:|---:|
+| SLVT standard cells | 185,333,485 | 22.50228 |
+| 256 × 32 and 256 × 64 SRAMs | 824 + 606 | 0.79510 |
+| Whole host | 185,334,915 | 23.29738 |
+
+SRAM accounts for 3.41% of this pre-link sum. The four L2 slice
+subtrees together account for 0.57483 mm² including 144 SRAMs.
+Across the host, cells directly inside `FloatFMA` contribute 1.07781 mm²,
+`CSA3to2` contributes 0.90112 mm² and `Fp32PreparedQuadInterpolator`
+contributes 0.81530 mm². These direct contributions exclude each
+definition's children. This sum includes logic that linking may remove
+and says nothing about clock closure or power. Use the
+[per-definition commands](#direct-abc-mapping-for-selected-definitions)
+above. Append `--module GpuHostSystemAxi --module SharedL2Slice
+--module SharedL2Slice_1 --module SharedL2Slice_2 --module SharedL2Slice_3`
+to the report command to obtain the individual slice totals too.
 
 At source `0a0dbf2a2`, the first five rows also matched independent OpenROAD
 links of the same mapped modules before unused logic removal. Both cell

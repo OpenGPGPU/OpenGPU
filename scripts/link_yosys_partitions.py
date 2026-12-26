@@ -8,17 +8,18 @@ import re
 import shutil
 import threading
 
-from map_yosys_partitions import FLOW, SAFE, run_bounded
+from map_yosys_partitions import FLOW, SAFE, add_mapping_options, direct_modules, run_bounded
 from qualify_joint_host_ppa import CLOCK, IMAGE, MACROS, TOP, check_constraints, delay_ports, setup_groups
 from qualify_ppa import constraint_coverage_tcl, sram_macro_gate, synthesis_constraint_gate
 from recheck_joint_host_period import find_period, measure, path_reports, period_sdc
 from verify_yosys_checkpoint import require, sha, verify
 
 
-def assembled(mapping, source):
+def assembled(mapping, source, abc_direct=()):
     require(json.loads((mapping / 'source.json').read_text()) == source, 'Mapping source differs')
     directory = mapping / 'assembled'
     result = json.loads((directory / 'result.json').read_text())
+    require(result.get('abc_direct', []) == direct_modules(abc_direct), 'Direct ABC selection differs')
     count = source['reachable_definitions'] - len(source['synthesis_empty_monitors'])
     require(result['modules'] == count and result['top'] == source['top'] and
             result['checkpoint_sha256'] == source['checkpoint_sha256'], 'Wrong assembled hierarchy')
@@ -90,7 +91,8 @@ def link(args):
         require(clock == CLOCK and macros == MACROS and record['hierarchy_profile']['base_image_id'] == IMAGE,
                 'Unexpected joint host clock, macros or tool image')
     ports = delay_ports(args.rtl / (top + '.sv'), clock=clock)
-    mapped, digest = assembled(args.mapping, source)
+    direct = direct_modules(args.abc_direct)
+    mapped, digest = assembled(args.mapping, source, direct)
     origin = args.qualification / 'flow/orfs-work'
     design = origin / 'designs/asap7' / top
     output = args.output
@@ -141,10 +143,11 @@ def link(args):
     result = measurements(report, macros, period, args.search_limit_ps, probe)
     require((output / 'sta.tcl').read_text() == baseline and check_link(log, top, results) == linked,
             'STA inputs changed')
-    require(verified() == source and assembled(args.mapping, source) == (mapped, digest), 'Mapping inputs changed')
+    require(verified() == source and assembled(args.mapping, source, direct) == (mapped, digest), 'Mapping inputs changed')
     result.update(top=top, input_bits=list(ports.values()).count('input'),
                   output_bits=list(ports.values()).count('output'), source_commit=source['source_commit'],
-                  linked_sha256=linked, mapped_sha256=digest, physical_qualified=False, fps_qualified=False,
+                  linked_sha256=linked, mapped_sha256=digest, abc_direct=direct,
+                  physical_qualified=False, fps_qualified=False,
                   scope='Partitioned synthesis and linked setup only. No RTL equivalence or physical signoff.')
     (output / 'linked.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
@@ -155,6 +158,7 @@ def main():
     parser.add_argument('qualification', type=Path)
     parser.add_argument('rtl', type=Path)
     parser.add_argument('--mapping', type=Path, required=True)
+    add_mapping_options(parser)
     parser.add_argument('--source-worktree', type=Path, required=True)
     parser.add_argument('--chipagent-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
