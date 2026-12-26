@@ -84,17 +84,26 @@ def summarize(lines, roots, sizes, totals):
     return dict(by_root)
 
 
-def analyze(args, directory, results, sizes, checked, totals, image):
+def analyze(args, directory, results, sizes, checked, totals, image, *, setup=None):
     roots = {r['module']: r for r in results}
     with (directory / 'pins.txt').open() as pins, (directory / 'plan').open('x') as stream:
         for line in plan(pins, checked, roots):
             print(line, file=stream)
+        if setup:
+            require(list(roots) == [setup.root], 'Expected a single timing root')
+            print(setup.clock, args.setup_cell_limit, file=stream)
     source = Path(__file__).with_name('yosys_reachability.cpp').resolve()
+    header = source.with_name('yosys_setup.h')
+    option = ' --setup' if setup else ''
+    run = ('cd /tmp; c++ -std=c++17 -O2 /reach.cpp -o /tmp/reach; '
+           f'/tmp/reach /parts{option} </out/plan >/out/live; ')
+    if setup:
+        run += 'source /out/run.sh; '
     run_bounded(['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
                  '-v', f'{directory}:/out', '-v', f'{source}:/reach.cpp:ro',
+                 '-v', f'{header}:/yosys_setup.h:ro', *(setup.mounts if setup else []),
                  '-v', f'{args.output}/parts:/parts:ro', '--entrypoint', 'bash', image, '-ec',
-                 'c++ -std=c++17 -O2 /reach.cpp -o /tmp/reach; '
-                 '/tmp/reach /parts </out/plan >/out/live; cat /sys/fs/cgroup/memory.peak >/out/peak'],
+                 run + 'cat /sys/fs/cgroup/memory.peak >/out/peak'],
                 directory / 'reach.log', args.timeout, threading.Event())
     counts = summarize((directory / 'live').read_text().splitlines(), roots, sizes, totals)
     peak = int((directory / 'peak').read_text())

@@ -98,6 +98,7 @@ def main():
     if args.check_batch:
         summary['fixture_setup_boundary_ps'] = check_batch(output, rtl)
         summary['live_inventory_checked'] = True
+        summary['batched_setup_checked'] = True
     if args.vrf_rtl:
         summary.update(physical_srams=VRF_MACROS, wrong_sram_count_rejected=True, equivalence_checked=False,
                        scope='Isolated paired 1RW vector store synthesis and linked setup only')
@@ -122,10 +123,12 @@ def check_batch(output, rtl):
     for name in ('1_synth.odb', '1_synth.sdc'):
         if sha(baseline / 'flow/orfs-work/results/base' / name) != sha(linked / 'results/base' / name):
             raise RuntimeError('Batch link differs from unsplit synthesis: ' + name)
-    run(output, 'reachability', [sys.executable, str(ROOT / 'scripts/report_yosys_area.py'), *options,
-                                 '--mapping', str(batch), '--estimate-live'])
-    report = json.loads((output / 'reachability.log').read_text())['roots'][0]
     linked_result = json.loads((linked / 'linked.json').read_text())
+    limit = 1700 if linked_result['top'] == VRF else 90
+    command = [sys.executable, str(ROOT / 'scripts/report_yosys_area.py'), *options,
+               '--mapping', str(batch), '--setup-cell-limit', str(limit), '--compare-setup']
+    run(output, 'reachability', command)
+    report = json.loads((output / 'reachability.log').read_text())['roots'][0]
     removed = re.findall(r'(?m)^Removed (\d+) unused instances and \d+ unused nets\.$',
                          (linked / 'link.log').read_text())
     area = re.findall(r'(?m)^LIVE_AREA_NM2 (\d+) (\d+)$', (output / 'sta.log').read_text())
@@ -134,7 +137,21 @@ def check_batch(output, rtl):
             area != [(str(live['retained_instances']), str(round(live['retained_um2'] * 1e6)))] or
             report['sram_instances'] != linked_result['sram_instances']):
         raise RuntimeError('Structural driver traversal differs from the linked control')
-    return check_periods(baseline, linked)
+    setup = report['setup_probe']
+    if (setup['batches'] < 2 or setup['reference_max_error_ps'] is None or
+            setup['constant_pins'] or setup['output_bits'] != linked_result['output_bits'] or
+            any(abs(setup['groups'][group]['worst_slack_ps'] - slack) > .001
+                for group, slack in linked_result['setup_slack_ps'].items())):
+        raise RuntimeError('Setup batches differ from the linked database')
+    boundary = check_periods(baseline, linked)
+    if setup['suggested_trial_ps'] != boundary:
+        raise RuntimeError('Clock-pair estimate differs from the linked fixture boundary')
+    run(output, 'setup-failure', [*command, '--setup-period-ps', str(boundary - 1)])
+    failed = json.loads((output / 'setup-failure.log').read_text())['roots'][0]['setup_probe']
+    if (failed['target_pins'] != setup['target_pins'] or failed['constant_pins'] or
+            not any(g['violations'] for g in failed['groups'].values())):
+        raise RuntimeError('Setup batches missed the adjacent failing period')
+    return boundary
 
 
 def check_periods(baseline, linked):

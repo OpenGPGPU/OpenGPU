@@ -1,0 +1,242 @@
+"""Measure single-clock max paths on batches of live mapped logic.
+
+Every batch keeps the full combinational fanin across hierarchy and the
+off-path receiver pins on each driven net. Only the selected endpoints
+count. An optional uncut OpenROAD run compares all reported endpoints.
+"""
+from dataclasses import dataclass
+from itertools import chain
+import json
+import math
+import re
+import threading
+
+from map_yosys_partitions import SAFE, run_bounded
+from probe_yosys_link import ports_for
+from verify_yosys_checkpoint import require, sha
+
+
+STA = r"""
+foreach path [lsort [glob $platform/lib/NLDM/*_SLVT_TT_nldm*lib*]] { read_liberty $path }
+foreach path [lsort [glob -nocomplain /macros/*.lib]] { read_liberty $path }
+set stem $::env(STEM)
+if {$stem eq "reference"} {
+    source /out/reference.tcl
+    eliminate_dead_logic
+} else {
+    read_verilog $stem.v
+    link_design Cone
+    set clk clock
+    set pins [open $stem.pins]
+    gets $pins
+    while {[gets $pins row] >= 0} {
+        set untimed([lindex [split $row] 0]) 1
+    }
+    close $pins
+}
+create_clock -name core_clock -period $period [get_ports $clk]
+create_clock -name vclk_core_clock -period $period
+set ins [all_inputs -no_clocks]
+set outs [all_outputs]
+if {[llength $ins]} { set_input_delay [expr {$period * 0.25}] -clock vclk_core_clock $ins }
+if {[llength $outs]} { set_output_delay [expr {$period * 0.25}] -clock vclk_core_clock $outs }
+set f [open $stem.paths w]
+puts $f "LINKED [llength [[ord::get_db_block] getInsts]]"
+set opts {-path_delay max -group_path_count 2147483647 -endpoint_path_count 1}
+if {$stem eq "reference"} {
+    foreach path [find_timing_paths {*}$opts] {
+        puts $f "[get_full_name [get_property $path endpoint]] [get_property $path slack]"
+    }
+} else {
+    # Launch groups have different slopes when I/O delays scale with the
+    # period. Keep both so a path hidden at the mapped period can win.
+    foreach launch {core_clock vclk_core_clock} {
+        foreach path [find_timing_paths {*}$opts -from [get_clocks $launch]] {
+            set pin [get_full_name [get_property $path endpoint]]
+            if {[regexp {^(e[0-9]+/|y[0-9]+$)} $pin]} {
+                unset -nocomplain untimed($pin)
+                puts $f "$pin [get_property $path slack] $launch"
+            }
+        }
+    }
+}
+foreach pin [array names untimed] {
+    if {[string match y* $pin]} {
+        set obj [get_ports $pin]
+    } else {
+        set obj [get_pins $pin]
+    }
+    if {[llength $obj] != 1 || [sta::pin_sim_logic_value $obj] ni {0 1}} {
+        error "Missing nonconstant max path to $pin"
+    }
+    puts $f "$pin constant"
+}
+puts $f END
+close $f
+"""
+
+RUN = r"""
+run_sta() {
+    STEM="$1" openroad -no_init -no_splash -threads 1 -exit /out/setup.tcl
+}
+for v in batch*.v; do
+    stem=${v%.v}
+    run_sta "$stem"
+    cat "$stem.pins" "$stem.paths" >> /out/paths
+    rm "$v" "$stem.pins" "$stem.paths"
+done
+"""
+
+
+@dataclass(frozen=True)
+class Probe:
+    root: str
+    clock: str
+    period: int
+    outputs: set
+    mounts: list
+
+
+def prepare(args, directory, design, source, checked, slices, root, read_lefs):
+    manifest = args.qualification / 'manifest.json'
+    require(sha(manifest) == source['source_manifest_sha256'], 'Changed setup profile')
+    inputs = json.loads(manifest.read_text())['inputs']
+    clock = inputs['clock_port'] if root == source['top'] else 'clock'
+    ports = ports_for(root, slices, checked)
+    period = args.setup_period_ps or inputs['clock_period']
+    require(SAFE.fullmatch(clock) and ports.get(clock) == ('input', 1) and
+            inputs['cell_vt'] == 'SLVT' and inputs['corner'] == 'TC' and inputs['io_delay_percent'] == .25 and
+            0 < period < math.inf and int(period) == period, 'Expected single-clock SLVT TC profile')
+    outputs = {key if width == 1 else f'{key}[{bit}]'
+               for key, (direction, width) in ports.items() if direction == 'output' for bit in range(width)}
+    (directory / 'setup.tcl').write_text(read_lefs + f'set period {int(period)}\nset clk {clock}\n' + STA)
+    (directory / 'run.sh').write_text(RUN)
+    if args.compare_setup:
+        with (directory / 'reference.tcl').open('x') as f:
+            for module in sorted(checked):
+                require(SAFE.fullmatch(module), 'Unsafe module')
+                print(f'read_verilog /parts/{module}/mapped.v', file=f)
+            print(f'link_design {root}', file=f)
+    mounts = ['-v', f'{design}/macros:/macros:ro'] if source['expanded_sram_instances'] else []
+    return Probe(root, clock, int(period), outputs, mounts)
+
+
+def compare(args, directory, probe, image):
+    """Independently budget the uncut reference in a fresh cgroup."""
+    run_bounded(['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
+                 '-v', f'{directory}:/out', *probe.mounts, '-v', f'{args.output}/parts:/parts:ro',
+                 '-w', '/tmp', '--entrypoint', 'bash', image, '-ec',
+                 'STEM=reference openroad -no_init -no_splash -threads 1 -exit /out/setup.tcl; '
+                 'cp reference.paths /out/reference; cat /sys/fs/cgroup/memory.peak >/out/reference_peak'],
+                directory / 'reference.log', args.timeout, threading.Event())
+
+
+def paths(stream, cells, *, by_launch=False):
+    result = {}
+    header = next(stream, '').split()
+    require(header == ['LINKED', str(cells)], 'Linked setup cell count differs')
+    for row in stream:
+        if row.strip() == 'END':
+            return result
+        pin, value, *launch = row.split()
+        slack = None if value == 'constant' else float(value)
+        if not by_launch:
+            require(not launch and slack is not None and math.isfinite(slack) and pin not in result,
+                    'Bad reference endpoint')
+            result[pin] = slack
+        elif slack is None:
+            require(not launch and pin not in result, 'Invalid constant endpoint')
+            result[pin] = {}
+        else:
+            require(math.isfinite(slack) and launch in (['core_clock'], ['vclk_core_clock']), 'Invalid launch clock')
+            require(pin not in result or (result[pin] and launch[0] not in result[pin]), 'Repeated path')
+            result.setdefault(pin, {})[launch[0]] = slack
+    raise ValueError('Missing setup report terminator')
+
+
+def batches(stream, limit):
+    for row in stream:
+        tag, count, owners = row.split()
+        count, owners = int(count), int(owners)
+        require(tag == 'COUNT' and 0 < count <= limit and owners > 0, 'Invalid batch size')
+        mapping = {}
+        for row in stream:
+            if row.startswith('LINKED '):
+                break
+            pin, label = row.split()
+            require(pin not in mapping and re.fullmatch(r'e\d+/\S+|y\d+', pin), 'Invalid target')
+            mapping[pin] = label
+        require(len({pin.partition('/')[0] for pin in mapping}) == owners, 'Wrong endpoint inventory')
+        slacks = paths(chain([row], stream), count, by_launch=True)
+        require(slacks.keys() == mapping.keys(), 'Missing or unexpected setup endpoint')
+        yield count, owners, mapping, slacks
+
+
+def summarize(args, directory, probe, retained):
+    for name in (['reach', 'reference'] if args.compare_setup else ['reach']):
+        with (directory / (name + '.log')).open() as stream:
+            for line in stream:
+                require(not re.search(r'creating black box|module .* not found|unresolved reference|'
+                                      r'skipping unexpected instance type|\[ERROR\b|^ERROR:|combinational loop',
+                                      line, re.I), 'Setup link diagnostic: ' + line[:180])
+    reference = None
+    reference_peak = None
+    if args.compare_setup:
+        reference_peak = int((directory / 'reference_peak').read_text())
+        require(reference_peak > 0, 'Invalid uncut worker peak')
+        with (directory / 'reference').open() as stream:
+            reference = paths(stream, sum(retained.values()))
+            require(not stream.read(), 'Trailing reference output')
+    groups, outputs, budgets = {}, set(), {}
+    maximum_error = 0.0
+    jobs = largest = loaded = owners = planned = timed = 0
+    with (directory / 'paths').open() as stream:
+        for count, n, mapping, slacks in batches(stream, args.setup_cell_limit):
+            jobs += 1
+            largest = max(largest, count)
+            loaded += count
+            owners += n
+            planned += len(mapping)
+            for pin, label in mapping.items():
+                external = pin.startswith('y')
+                if external:
+                    require(label not in outputs, 'Repeated primary output')
+                    outputs.add(label)
+                if not slacks[pin]:
+                    continue
+                slack = min(slacks[pin].values())
+                timed += 1
+                if reference is not None:
+                    require(label in reference, 'Unexpected or repeated endpoint: ' + label)
+                    expected = reference.pop(label)
+                    error = abs(expected - slack)
+                    require(error <= .01 and (expected < 0) == (slack < 0),
+                            f'Setup differs at {label}: {slack} vs {expected} ps')
+                    maximum_error = max(maximum_error, error)
+                group = 'vclk_core_clock' if external else 'core_clock'
+                for launch, value in slacks[pin].items():
+                    # With zero wire delay and ideal clocks, each virtual
+                    # boundary consumes one quarter of every trial period.
+                    slope = 1 - .25 * (int(external) + int(launch == 'vclk_core_clock'))
+                    key = (launch, group)
+                    budgets[key] = max(budgets.get(key, 0.), probe.period - value / slope)
+                result = groups.setdefault(group, dict(worst_slack_ps=slack, worst_endpoint=label,
+                                                       endpoints=0, violations=0, total_negative_slack_ps=0.))
+                result['endpoints'] += 1
+                if slack < 0:
+                    result['violations'] += 1
+                    result['total_negative_slack_ps'] += slack
+                if slack < result['worst_slack_ps']:
+                    result.update(worst_slack_ps=slack, worst_endpoint=label)
+    sequential = sum(n for name, n in retained.items() if name.startswith(('DFF', 'srambank_')))
+    require(outputs == probe.outputs and owners == sequential + len(outputs), 'Setup targets differ')
+    require(not reference, 'Missing reference endpoints: ' + str(len(reference or {})))
+    require(jobs and timed, 'No timed paths')
+    return dict(period_ps=probe.period, batches=jobs, largest_batch=largest, loaded_cells=loaded,
+                sequential_instances=sequential, output_bits=len(outputs), target_pins=planned,
+                constant_pins=planned - timed, groups=groups,
+                suggested_trial_ps=max(1, math.ceil(max(budgets.values()))),
+                estimated_period_ps={f'{a} to {b}': v for (a, b), v in sorted(budgets.items())},
+                reference_peak_bytes=reference_peak,
+                reference_max_error_ps=maximum_error if reference is not None else None,
+                scope='Ideal-clock max paths with 25% I/O delays. No hold, coverage proof or physical signoff.')

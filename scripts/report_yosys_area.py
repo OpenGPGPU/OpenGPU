@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Measure pre-link mapped area one hardware definition at a time.
 
-The requested roots must be completely mapped. This does not replace OpenROAD
-linking, unused logic removal, timing checks or physical qualification.
+The requested roots must be completely mapped. Optional setup probes cover
+single-clock max paths. Full physical qualification is separate.
 """
 
 import argparse
@@ -14,6 +14,7 @@ import tempfile
 import threading
 
 import estimate_yosys_live
+import probe_yosys_setup
 from map_yosys_partitions import (FLOW, add_mapping_options, definitions, direct_modules, map_all,
                                   multiplicities, run_bounded, validate_batch)
 from probe_yosys_link import probe_link
@@ -135,7 +136,15 @@ def report(args, scratch):
                for root, counts in expansion.items()]
     live = {}
     if getattr(args, 'estimate_live', False):
-        live = estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories, source['tool_image'])
+        probe = None
+        if getattr(args, 'setup_cell_limit', None):
+            probe = probe_yosys_setup.prepare(args, scratch, design, source, checked, slices, roots[0], READ_LEFS)
+        live = estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories,
+                                          source['tool_image'], setup=probe)
+        if probe:
+            if args.compare_setup:
+                probe_yosys_setup.compare(args, scratch, probe, source['tool_image'])
+            results[0]['setup_probe'] = probe_yosys_setup.summarize(args, scratch, probe, live[probe.root])
     for result in results:
         if result['module'] == top:
             require(result['sram_instances'] == macros and result['definitions'] == len(children),
@@ -148,7 +157,7 @@ def report(args, scratch):
         require(sha(args.output / 'parts' / name / 'mapped.v') == record['mapped_sha256'],
                 'Mapped module changed: ' + name)
     return dict(top=top, source_commit=source['source_commit'], roots=results, abc_direct=selected_direct,
-                scope='Separate pre-link areas. Roots can overlap. No timing or physical signoff.')
+                scope='Separate pre-link areas. Roots can overlap. No physical signoff.')
 
 
 def main():
@@ -166,10 +175,23 @@ def main():
                         help='Recursively link every cut definition, with at most WORKERS concurrent containers')
     parser.add_argument('--estimate-live', action='store_true',
                         help='Trace drivers to estimate retained area. Uncut link probes also check the retained cells.')
+    parser.add_argument('--setup-cell-limit', type=int,
+                        help='Run setup cones on one root with at most this many cells, including pin loads')
+    parser.add_argument('--setup-period-ps', type=int, help='Trial period for setup cones (default: mapping period)')
+    parser.add_argument('--compare-setup', action='store_true',
+                        help='Also compare every timed endpoint against an uncut OpenROAD link of this root')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
     parser.add_argument('--memory-gib', type=int, default=6)
     parser.add_argument('--timeout', type=int, default=7200)
     args = parser.parse_args()
+    if args.setup_cell_limit is not None:
+        if args.setup_cell_limit < 1 or len(args.module or []) > 1:
+            parser.error('Expected a positive setup cell limit and one root')
+        if args.setup_period_ps is not None and args.setup_period_ps < 1:
+            parser.error('Expected a positive setup period')
+        args.estimate_live = True
+    elif args.compare_setup or args.setup_period_ps is not None:
+        parser.error('Setup options require --setup-cell-limit')
     if args.link_cell_limit is not None and args.link_cell_limit < 1:
         parser.error('Link cell limit must be positive')
     if args.link_descendants is not None and (args.link_cell_limit is None or args.link_descendants < 1):

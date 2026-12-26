@@ -1,0 +1,320 @@
+// Single-clock, zero-wire-delay setup on the checked ASAP7 mapping.
+// All identifiers below refer to physical occurrences in the live graph.
+// A net is either a primary input or a specific leaf output pin.
+struct Gate { Id master, input, output; };
+struct Target {
+    Id gate, occurrence, node;
+    // For a primary output, gate == none and node is its driver net.
+};
+
+struct Circuit {
+    const std::vector<Occurrence> &tree;
+    const std::vector<std::string> &names;
+    std::vector<const Module *> types;
+    std::vector<Id> clocks;
+    std::vector<Gate> gates;
+    std::vector<Id> inputs, driver, starts, sinks;
+    std::vector<Target> targets;
+    std::vector<std::string> outputs;
+    Id clock;
+
+    Circuit(const std::vector<Occurrence> &t, const Library &library,
+            const std::vector<std::string> &masters, const std::string &clk)
+        : tree(t), names(masters) {
+        const auto &top = *tree[0].module;
+        const auto &port = top.ports.at(clk);
+        check(port.input && port.width == 1, "expected one clock input");
+        clock = port.base;
+        for (const auto &name : names) {
+            const auto &type = library.at(name);
+            types.push_back(&type);
+            Id pin = none;
+            if (type.ports.count("CLK")) pin = type.ports.at("CLK").base;
+            if (type.ports.count("clk")) pin = type.ports.at("clk").base;
+            clocks.push_back(pin);
+        }
+        // Build dense indices in two passes. A leaf input can resolve to an
+        // output in any other occurrence, including a later sibling.
+        driver.resize(top.inputs, none);
+        std::vector<std::vector<Id>> ids(tree.size());
+        size_t args = 0;
+        for (Id n = 0; n < tree.size(); ++n) {
+            const auto &mod = *tree[n].module;
+            ids[n].resize(mod.nodes.size(), none);
+            for (Id v = 0; v < mod.nodes.size(); ++v) {
+                Id m = mod.nodes[v].master;
+                if (m == none || !tree[n].seen[v]) continue;
+                Id id = ids[n][v] = indexOf(gates.size());
+                gates.push_back({m, indexOf(args), indexOf(driver.size())});
+                args += types[m]->inputs;
+                driver.resize(indexOf(driver.size() + types[m]->outputs), id);
+                if (clocks[m] != none) targets.push_back({id, n, v});
+            }
+        }
+        auto net = [&](Id n, Id v) {
+            while (true) {
+                const auto &occ = tree.at(n);
+                const auto &mod = *occ.module;
+                Id edge = mod.nodes.at(v).edge;
+                const Edge &e = mod.edges.at(edge);
+                if (e.instance == parent) {
+                    if (n == 0) return e.bit;
+                    v = occ.binding->upstream.at(e.bit);
+                    n = occ.up;
+                } else if (e.instance != none) {
+                    v = e.bit;
+                    n = occ.firstChild + e.instance;
+                } else {
+                    const auto &gate = gates.at(ids[n].at(e.bit));
+                    Id pin = mod.pins.at(edge);
+                    check(pin < types[gate.master]->outputs, "missing driver pin");
+                    return gate.output + pin;
+                }
+            }
+        };
+        inputs.resize(indexOf(args), none);
+        for (Id n = 0; n < tree.size(); ++n) {
+            const auto &mod = *tree[n].module;
+            for (Id v = 0; v < mod.nodes.size(); ++v) {
+                if (ids[n][v] == none) continue;
+                const Gate &g = gates[ids[n][v]];
+                const auto &type = *types[g.master];
+                const auto &name = names[g.master];
+                const bool ram = name == "srambank_64x4x64_6t122" || name == "srambank_64x4x32_6t122";
+                const bool ff = name == "DFFHQNx1_ASAP7_75t_SL" || name == "DFFHQNx2_ASAP7_75t_SL" ||
+                                name == "DFFHQNx3_ASAP7_75t_SL" || name == "DFFHQx4_ASAP7_75t_SL";
+                check((clocks[g.master] != none) == (ff || ram) &&
+                      name.compare(0, 2, "DH") != 0 && name.compare(0, 2, "DL") != 0,
+                      "unsupported sequential master");
+                Id connected = 0;
+                for (Id edge = mod.nodes[v].edge; edge != none;) {
+                    const Edge &e = mod.edges.at(edge);
+                    Id signal = net(n, e.bit);
+                    Id pin = mod.pins.at(edge);
+                    check(pin < type.inputs && (signal == clock) == (pin == clocks[g.master]),
+                          "expected direct clock only at sequential clock pins");
+                    inputs.at(g.input + pin) = signal;
+                    ++connected;
+                    edge = e.next;
+                }
+                // The pinned SRAM LEF has five physical sdel pins absent
+                // from the RTL and Liberty. All timing pins are mandatory.
+                if (ram) {
+                    const auto &p = type.ports.at("sdel");
+                    for (Id i = 0; i < p.width; ++i)
+                        check(inputs.at(g.input + p.base + i) == none, "unexpected sdel connection");
+                    connected += p.width;
+                }
+                check(connected == type.inputs, "missing live cell input");
+            }
+        }
+        for (const auto &[key, p] : top.ports) {
+            if (p.input) continue;
+            for (Id i = 0; i < p.width; ++i) {
+                Id signal = net(0, p.base + i);
+                check(driver[signal] != none, "unsupported output alias");
+                targets.push_back({none, indexOf(outputs.size()), signal});
+                outputs.push_back(key + (p.width == 1 ? "" : "[" + std::to_string(i) + "]"));
+            }
+        }
+        ids.clear();
+        // CSR fanout, including loads outside a target's backward cone.
+        // The ideal primary inputs have no driving cell or external slew.
+        starts.resize(driver.size() + 1);
+        for (Id s : inputs)
+            if (s != none && driver[s] != none) ++starts[s + 1];
+        for (size_t i = 1; i < starts.size(); ++i) starts[i] += starts[i - 1];
+        sinks.resize(starts.back());
+        for (Id i = 0; i < gates.size(); ++i) {
+            const Gate &g = gates[i];
+            for (Id j = g.input; j < g.input + types[g.master]->inputs; ++j) {
+                Id s = inputs[j];
+                if (s != none && driver[s] != none) sinks[--starts[s + 1]] = i;
+            }
+        }
+        starts.erase(starts.begin());
+        starts.push_back(indexOf(sinks.size()));
+    }
+
+    std::string label(const Target &target) const {
+        if (target.gate == none) return outputs[target.occurrence];
+        Id n = target.occurrence;
+        std::string path = tree[n].module->registers.at(target.node);
+        for (; n != 0; n = tree[n].up) path = tree[n].binding->name + "/" + path;
+        return path;
+    }
+};
+
+// Each batch owns complete sequential instances and/or primary outputs.
+// Launch flops and SRAMs need only their clock for this library. Other
+// receivers of a driven net remain as real pin loads with no paths back
+// into the cone. Only explicitly owned endpoints contribute to the result.
+class Cones {
+    const Circuit &c;
+    std::vector<bool> present, active, target, output;
+    std::vector<Id> cells, nets, work;
+    Id batch = 0;
+
+    void include(Id g) {
+        if (!present[g]) {
+            cells.push_back(g);
+            present[g] = true;
+        }
+    }
+
+    void fanin(Id id) {
+        const Gate &g = c.gates[id];
+        for (Id pin = 0; pin < c.types[g.master]->inputs; ++pin) {
+            Id net = c.inputs[g.input + pin];
+            if (net != none) work.push_back(net);
+        }
+    }
+
+    bool add(const Target &end, Id limit) {
+        work.push_back(c.clock);
+        if (end.gate != none) {
+            target[end.gate] = true;
+            include(end.gate);
+            fanin(end.gate);
+        } else {
+            check(!output[end.node], "multiple output aliases");
+            output[end.node] = true;
+            work.push_back(end.node);
+        }
+        while (!work.empty() && cells.size() <= limit) {
+            Id net = work.back();
+            work.pop_back();
+            if (active[net]) continue;
+            active[net] = true;
+            nets.push_back(net);
+            Id gate = c.driver[net];
+            if (gate == none) continue;
+            include(gate);
+            for (Id i = c.starts[net]; i < c.starts[net + 1]; ++i) include(c.sinks[i]);
+            if (c.clocks[c.gates[gate].master] == none) fanin(gate);
+        }
+        return cells.size() <= limit;
+    }
+
+    void write(Id first, Id last) {
+        auto stem = "batch" + std::to_string(batch++);
+        std::ofstream v(stem + ".v"), pins(stem + ".pins");
+        v.exceptions(std::ios::badbit | std::ios::failbit);
+        pins.exceptions(std::ios::badbit | std::ios::failbit);
+        auto wire = [&](Id s) {
+            if (s == c.clock) v << "clock";
+            else v << (output[s] ? 'y' : 'n') << s;
+        };
+        v << "module Cone(clock";
+        for (Id s : nets) {
+            if (s != c.clock && (output[s] || c.driver[s] == none)) {
+                v << ',';
+                wire(s);
+            }
+        }
+        v << ");\nwire floating;\n";
+        for (Id s : nets) {
+            v << (output[s] ? "output " : c.driver[s] == none ? "input " : "wire ");
+            wire(s);
+            v << ";\n";
+        }
+        for (Id id : cells) {
+            const Gate &g = c.gates[id];
+            v << c.names[g.master] << (target[id] ? " e" : " g") << id << '(';
+            bool comma = false;
+            for (const auto &port : c.types[g.master]->ports) {
+                const auto &key = port.first;
+                const Port &p = port.second;
+                auto net = [&](Id i) {
+                    return p.input ? c.inputs[g.input + p.base + i] : g.output + p.base + i;
+                };
+                bool any = false;
+                for (Id i = 0; i < p.width; ++i) {
+                    Id s = net(i);
+                    if (s != none && active[s]) any = true;
+                }
+                if (!any) continue;
+                if (comma) v << ',';
+                comma = true;
+                v << '.' << key << '(';
+                if (p.width > 1) v << '{';
+                for (Id i = p.width; i > 0; --i) {
+                    Id s = net(i - 1);
+                    if (i != p.width) v << ',';
+                    if (active.at(s)) wire(s);
+                    else if (p.input) v << "floating";
+                    else v << "unused" << s;
+                }
+                if (p.width > 1) v << '}';
+                v << ')';
+            }
+            v << ");\n";
+        }
+        v << "endmodule\n";
+        v.close();
+        pins << "COUNT " << cells.size() << ' ' << (last - first) << '\n';
+        for (Id i = first; i < last; ++i) {
+            const auto &end = c.targets[i];
+            auto path = c.label(end);
+            if (end.gate == none) {
+                pins << 'y' << end.node << ' ' << path << '\n';
+                continue;
+            }
+            const Gate &g = c.gates[end.gate];
+            for (const auto &[key, p] : c.types[g.master]->ports) {
+                if (!p.input || p.base == c.clocks[g.master] || key == "sdel") continue;
+                for (Id bit = 0; bit < p.width; ++bit) {
+                    std::string pin = "/" + key + (p.width == 1 ? "" : "[" + std::to_string(bit) + "]");
+                    pins << 'e' << end.gate << pin << ' ' << path << pin << '\n';
+                }
+            }
+        }
+        pins.close();
+    }
+
+public:
+    explicit Cones(const Circuit &c) : c(c), present(c.gates.size()), active(c.driver.size()),
+                                      target(c.gates.size()), output(c.driver.size()) {}
+
+    void emit(Id limit) {
+        Id first = 0;
+        while (first < c.targets.size()) {
+            Id last = first;
+            while (last < c.targets.size()) {
+                const auto &end = c.targets[last];
+                size_t nc = cells.size(), nn = nets.size();
+                if (add(end, limit)) {
+                    ++last;
+                    continue;
+                }
+                check(first != last, "single setup cone exceeds cell limit");
+                // Roll back this endpoint only. Try it in a fresh batch.
+                if (end.gate == none) output[end.node] = false;
+                else target[end.gate] = false;
+                work.clear();
+                while (cells.size() > nc) {
+                    present[cells.back()] = false;
+                    cells.pop_back();
+                }
+                while (nets.size() > nn) {
+                    active[nets.back()] = false;
+                    nets.pop_back();
+                }
+                break;
+            }
+            write(first, last);
+            for (Id g : cells) present[g] = target[g] = false;
+            for (Id s : nets) active[s] = output[s] = false;
+            cells.clear();
+            nets.clear();
+            first = last;
+        }
+        check(batch != 0, "no setup targets");
+    }
+};
+
+void setup(const std::vector<Occurrence> &tree, const Library &library,
+           const std::vector<std::string> &masters, const std::string &clock, Id limit) {
+    Circuit circuit(tree, library, masters, clock);
+    Cones(circuit).emit(limit);
+}
