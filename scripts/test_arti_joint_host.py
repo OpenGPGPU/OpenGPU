@@ -260,6 +260,30 @@ exit {rc}
             with self.assertRaises(ValueError):
                 check_result(output.replace(old, new), CASES['indirect'])
 
+    def test_gpu_counts_need_five_ordered_native_pairs_and_all_readbacks(self):
+        case = CASES['gpu-indirect']
+        self.assertIn('/root/opengpu_gl_compute_indirect.bin --gpu-counts ', client_command(case))
+        indirect = 'opengpu: complete indirect compute offset=4092 block=2x1x1'
+        traces = []
+        for phase in range(1, 6):
+            traces.extend([f'opengpu: complete direct compute grid={phase}x1x1 block=1x1x1', indirect])
+        output = self.check_client('gpu-indirect', [
+            'gl_compute_indirect: requested OpenGL ES 3.1',
+            'gl_compute_indirect: renderer opengpu, version OpenGL ES 3.2 Mesa 22.3.6',
+            'gl_compute_indirect: GPU grid 2x1x3, 12 invocations and guards PASS',
+            'gl_compute_indirect: GPU grid 0x1x3, 0 invocations and guards PASS',
+            'gl_compute_indirect: GPU grid 2x0x3, 0 invocations and guards PASS',
+            'gl_compute_indirect: GPU grid 2x1x0, 0 invocations and guards PASS',
+            'gl_compute_indirect: GPU grid 1x2x2, 8 invocations and guards PASS',
+            *traces,
+        ])
+        for old, new in [(indirect, ''), (indirect, traces[0]),
+                         ('offset=4092', 'offset=0'), ('grid=3x1x1', 'grid=4x1x1'),
+                         ('2x0x3, 0', '2x0x3, 12'), ('1x2x2, 8', '1x2x2, 0'),
+                         ('\r\n'.join(traces[:2]), '\r\n'.join(reversed(traces[:2])))]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check_result(output.replace(old, new, 1), case)
+
     def test_each_client_needs_its_own_bus_traffic(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'device.log'
