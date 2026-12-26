@@ -128,9 +128,10 @@ def check_batch(output, rtl):
     linked_result = json.loads((linked / 'linked.json').read_text())
     removed = re.findall(r'(?m)^Removed (\d+) unused instances and \d+ unused nets\.$',
                          (linked / 'link.log').read_text())
+    area = re.findall(r'(?m)^LIVE_AREA_NM2 (\d+) (\d+)$', (output / 'sta.log').read_text())
     live = report['reachability']
     if (removed != [str(live['removed_instances'])] or
-            abs(live['retained_um2'] - linked_result['linked_area_um2']) > 1e-5 or
+            area != [(str(live['retained_instances']), str(round(live['retained_um2'] * 1e6)))] or
             report['sram_instances'] != linked_result['sram_instances']):
         raise RuntimeError('Structural driver traversal differs from the linked control')
     return check_periods(baseline, linked)
@@ -251,6 +252,19 @@ def map_and_link(args, output, rtl, root, leaf):
     sta_script = (baseline / 'flow/synthesis_sta.tcl').read_text()
     if args.vrf_rtl:
         sta_script += '\n' + sram_macro_tcl()
+    if args.check_batch:
+        # Sum integer OpenDB dimensions. Converting the floating design area
+        # back from square metres loses precision on the large memory blocks.
+        sta_script += """
+if {[[ord::get_db_tech] getDbUnitsPerMicron] != 1000} { error "Expected nm database units" }
+set instances [[ord::get_db_block] getInsts]
+set nm2 0
+foreach inst $instances {
+    set master [$inst getMaster]
+    incr nm2 [expr {wide([$master getWidth]) * [$master getHeight]}]
+}
+puts "LIVE_AREA_NM2 [llength $instances] $nm2"
+"""
     (directory / 'designs/linked_sta.tcl').write_text(sta_script)
     run(output, 'sta', docker(image, directory, root, 'openroad', '-exit', '-no_init', '-no_splash',
                              f'./designs/asap7/{root}/linked_sta.tcl'))
