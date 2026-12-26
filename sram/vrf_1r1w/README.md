@@ -313,8 +313,9 @@ which cannot establish energy per access.
 At SS with a 48 ps clock ramp and a 2 ps maximum step, the probe
 compares the same physical output across layouts and also selects
 the largest wire capacitance in each layout. Times start 6 ps before
-the rising CLK midpoint. Each extracted case passed 901 measurements,
-including 14 receiver samples and three thresholds per transition.
+the rising CLK midpoint. Each extracted case in this comparison passed
+901 measurements, including 14 receiver samples and three thresholds per
+transition. The current probe also records eight 50% crossings.
 The last column sums the column rail over 14 cycles, excluding the
 shared controls and the other 63 data bits.
 
@@ -366,6 +367,55 @@ probe uses 20% or 80% crossings measured from 6 ps before the rising
 clock midpoint. These differ from the 50% crossings here. Neither
 an assigned slew nor a passing column sample supplies a characterized
 clock-to-output arc.
+
+### Sampled read paths to the issue register
+
+For the `early` layout, the column transient drives the extracted wire
+and the receiving gate's A-pin capacitance. The probe measures the A
+midpoint at 50% VDD and the 10–90% slew of that same edge. The stimulus
+clock crosses 50% exactly 6 ps after the start of each measurement window.
+Subtracting those 6 ps from the A midpoint gives the arrival relative to
+CLK. The original 20% and 80% data checks still apply.
+
+The [replay](manager_budget.tcl) checks the SPEF digest, corner and
+eight read transitions for that receiver. It starts timing at A, so the
+DOUT route is charged once. For each
+polarity it verifies the annotated arrival and slew in OpenSTA and
+requires the max and min paths to reach the corresponding operand bit.
+A negative setup or hold slack fails the check. The
+[controls](receiver_tests.tcl) move the A midpoint by 5 ps at fixed
+slew. Setup slack decreases by 5 ps and hold slack increases by 5 ps
+on both edges. A separate rising edge at 880 ps with 18 ps slew fails
+setup by 2.54 ps at SS.
+
+The table uses a 1 ns ideal clock, 48 ps full CLK ramps and a 2 ps
+maximum transient step. Port 1, slice 7, bit 63 feeds vs2 lane 15,
+bit 31. Port 0, slice 5, bit 62 feeds vs1 lane 11, bit 30. These
+select the tightest fixed-slew setup limit and the largest DOUT wire
+capacitance, respectively. Each 14-cycle run checks 909 measurements.
+The ranges and minimum slacks below use four rising and four falling
+edges per row.
+
+| Corner | Port / slice / bit | A midpoint (ps) | A slew (ps) | Min setup slack (ps) | Min hold slack (ps) |
+|---|---|---:|---:|---:|---:|
+| SS | 1 / 7 / 63 | 605.27–644.93 | 11.40–14.42 | +232.91 | +704.78 |
+| TT | 1 / 7 / 63 | 573.00–597.81 | 8.17–9.75 | +312.54 | +649.93 |
+| FF | 1 / 7 / 63 | 554.20–570.20 | 6.74–7.49 | +355.44 | +620.47 |
+| SS | 0 / 5 / 62 | 606.10–646.00 | 12.70–16.51 | +297.93 | +636.54 |
+| TT | 0 / 5 / 62 | 573.60–598.45 | 9.09–10.94 | +364.83 | +593.82 |
+| FF | 0 / 5 / 62 | 554.60–570.64 | 7.30–8.33 | +400.92 | +570.97 |
+
+At SS the latest midpoint on the larger load occurs 1.07 ps later.
+That path still has 65.02 ps more minimum setup slack because it needs
+less time from A to the issue register.
+
+These samples exercise two of 2,048 outputs under one access pattern.
+The input slews at the receiver replace the fixed-slew assumptions for
+those events only. The test assumes quiet coupled neighbors, nominal
+supply at each corner and an ideal clock. It omits clock distribution,
+pin skew and process variation within a corner. The [column model](#electrical-test-scope)
+and the downstream standard-cell timing use separate simulations.
+Full SRAM timing arcs and manager frequency remain unqualified.
 
 ### Read enables and standard-cell limits
 
@@ -1365,6 +1415,28 @@ for pvt in SS TT FF; do
       -e VRF_PIN_LIB="/loads/$pvt-48.lib" -v "$R/loads:/loads:ro" \
       -v "$M:/src:ro" -v "$R/early:/out:ro" -w /tmp --entrypoint openroad \
       "$image" -no_init -no_splash -threads 1 -exit /src/manager_budget.tcl
+  done
+done
+# Test synthetic shifts and rejection cases on the SS timing database.
+docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+  -e PVT=SS -e VRF_RECEIVERS=early -e VRF_PIN_LIB=/loads/SS-48.lib \
+  -v "$R/loads:/loads:ro" -v "$M:/src:ro" -v "$R/early:/out:ro" -w /tmp \
+  --entrypoint openroad "$image" -no_init -no_splash -threads 1 -exit /src/receiver_tests.tcl
+# Replay measured transitions with the same routed receiver at each corner.
+mkdir "$R/samples"
+for pvt in SS TT FF; do
+  for wire in largest tight; do
+    where=()
+    if [ "$wire" = tight ]; then where=(--column 63 --receiver 1 7); fi
+    file="$pvt-$wire.txt"
+    "$R/env/bin/python" -B "$M/probe.py" "${args[@]}" --corner "$pvt" \
+      --clock-slew-ps 48 --guess-first-write --step-ps 2 \
+      --manager-spef "$R/early/manager.spef" "${where[@]}" --receiver-samples "$R/samples/$file"
+    docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+      -e PVT="$pvt" -e VRF_RECEIVERS=early -e VRF_A_SAMPLES="/samples/$file" \
+      -e VRF_PIN_LIB="/loads/$pvt-48.lib" -v "$R/loads:/loads:ro" \
+      -v "$M:/src:ro" -v "$R/early:/out:ro" -v "$R/samples:/samples:ro" \
+      -w /tmp --entrypoint openroad "$image" -no_init -no_splash -threads 1 -exit /src/manager_budget.tcl
   done
 done
 capture=("$R/env/bin/python" -B "$M/pin_capture.py" "${args[@]}")

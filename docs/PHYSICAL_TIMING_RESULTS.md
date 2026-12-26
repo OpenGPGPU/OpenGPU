@@ -195,7 +195,16 @@ places its midpoint by +873.6 ps on port 1, slice 7, bit 63.
 That bit and the largest output load on port 0, slice 5, bit 62
 each passed 901 column checks. Their receivers reached 20% or 80%
 at +656.3 and +658.2 ps at the latest. These column samples use a
-reference 6 ps before the clock midpoint and cover only two outputs.
+reference 6 ps before the clock midpoint.
+
+[Replaying measured receiver transitions](../sram/vrf_1r1w/README.md#sampled-read-paths-to-the-issue-register)
+at SS, TT and FF checks the two paths to their issue registers. At
+1 ns the 48 transitions have minimum setup slack of +232.9 ps at SS
+on port 1 and minimum hold slack of +571.0 ps at FF on port 0.
+The largest DOUT load has 65.0 ps more setup margin at SS than the
+other sampled bit. This covers two of 2,048 outputs with an ideal
+clock. The SS request-ready path still has only +11.7 ps of setup
+slack. The complete manager with SRAM timing arcs remains unqualified.
 
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
