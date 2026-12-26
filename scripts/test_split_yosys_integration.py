@@ -140,6 +140,7 @@ def check_batch(output, rtl):
     setup = report['setup_probe']
     if (setup['batches'] < 2 or setup['reference_max_error_ps'] is None or
             setup['constant_pins'] or setup['output_bits'] != linked_result['output_bits'] or
+            setup['input_bits'] != linked_result['input_bits'] or
             any(abs(setup['groups'][group]['worst_slack_ps'] - slack) > .001
                 for group, slack in linked_result['setup_slack_ps'].items())):
         raise RuntimeError('Setup batches differ from the linked database')

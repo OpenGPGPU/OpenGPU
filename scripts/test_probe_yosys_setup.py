@@ -36,7 +36,7 @@ def analyze(directory, data=BATCHES, reference=REFERENCE, log=''):
     (directory / 'reference.log').write_text('')
     (directory / 'reference_peak').write_text('123456')
     (directory / 'reach.log').write_text(log)
-    probe = Probe('Top', 'clock', 1000, {'y[0]', 'y[1]'}, [])
+    probe = Probe('Top', 'clock', 1000, 1, {'y[0]', 'y[1]'}, [])
     return summarize(SimpleNamespace(compare_setup=True, setup_cell_limit=4), directory, probe,
                      {'DFFHQNx1_ASAP7_75t_SL': 2, 'buf': 3})
 
@@ -81,3 +81,9 @@ def test_violation_must_match_even_near_zero(tmp_path):
 def test_bad_link(tmp_path):
     with pytest.raises(ValueError, match='link diagnostic'):
         analyze(tmp_path, log='creating black box Leaf')
+
+
+def test_repeated_owner_in_different_batches(tmp_path):
+    data = BATCHES.replace('y2', 'e0/D')
+    with pytest.raises(ValueError, match='sequential owner'):
+        analyze(tmp_path, data)

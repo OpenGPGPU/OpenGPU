@@ -171,7 +171,6 @@ class Cones {
     }
 
     bool add(const Target &end, Id limit) {
-        work.push_back(c.clock);
         if (end.gate != none) {
             target[end.gate] = true;
             include(end.gate);
@@ -279,6 +278,12 @@ public:
     void emit(Id limit) {
         Id first = 0;
         while (first < c.targets.size()) {
+            // Keep every root input, including unused ports, so every batch
+            // applies the same clock and complete input delay inventory.
+            for (Id s = 0; s < c.tree[0].module->inputs; ++s) {
+                active[s] = true;
+                nets.push_back(s);
+            }
             Id last = first;
             while (last < c.targets.size()) {
                 const auto &end = c.targets[last];
@@ -287,7 +292,8 @@ public:
                     ++last;
                     continue;
                 }
-                check(first != last, "single setup cone exceeds cell limit");
+                if (first == last)
+                    throw std::runtime_error("single setup cone exceeds cell limit at " + c.label(end));
                 // Roll back this endpoint only. Try it in a fresh batch.
                 if (end.gate == none) output[end.node] = false;
                 else target[end.gate] = false;
