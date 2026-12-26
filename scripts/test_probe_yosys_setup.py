@@ -1,9 +1,12 @@
 """Negative controls for endpoint ownership and the uncut reference."""
+import json
 from types import SimpleNamespace
 
 import pytest
 
+import probe_yosys_setup as setup
 from probe_yosys_setup import Probe, summarize
+from verify_yosys_checkpoint import sha
 
 
 BATCHES = """COUNT 4 2
@@ -122,3 +125,31 @@ def test_repeated_owner_in_different_batches(tmp_path):
     data = BATCHES.replace('y2', 'e0/D')
     with pytest.raises(ValueError, match='sequential owner'):
         analyze(tmp_path, data)
+
+
+@pytest.mark.parametrize('change', ['input', 'output', 'image', 'sram', None])
+def test_joint_profile_and_delay_ports_match_the_actual_rtl(tmp_path, monkeypatch, change):
+    inputs = dict(clock_port=setup.CLOCK, clock_period=1000, cell_vt='SLVT', corner='TC', io_delay_percent=.25)
+    manifest = tmp_path / 'manifest.json'
+    image = setup.IMAGE if change != 'image' else 'other'
+    manifest.write_text(json.dumps(dict(inputs=inputs, hierarchy_profile=dict(base_image_id=image))))
+    macros = dict(setup.MACROS)
+    if change == 'sram':
+        narrow, wide = macros
+        macros[narrow] -= 1
+        macros[wide] += 1
+    source = dict(top=setup.TOP, expanded_sram_instances=macros, source_manifest_sha256=sha(manifest))
+    (tmp_path / (setup.TOP + '.sv')).write_text(
+        f'module {setup.TOP}(input {setup.CLOCK}, input [1:0] d, output y); endmodule\n')
+    ports = {setup.CLOCK: ('input', 1), 'd': ('input', 2), 'y': ('output', 1)}
+    if change in ('input', 'output'):
+        ports['renamed'] = ports.pop('d' if change == 'input' else 'y')
+    monkeypatch.setattr(setup, 'ports_for', lambda *unused: ports)
+    args = SimpleNamespace(qualification=tmp_path, rtl=tmp_path, setup_period_ps=None, compare_setup=False)
+    parameters = (args, tmp_path, tmp_path, source, {}, tmp_path, setup.TOP, '')
+    if change:
+        with pytest.raises(ValueError, match='delay ports differ|setup profile'):
+            setup.prepare(*parameters)
+    else:
+        probe = setup.prepare(*parameters)
+        assert probe.clock == setup.CLOCK and probe.input_bits == 2 and probe.outputs == {'y'}

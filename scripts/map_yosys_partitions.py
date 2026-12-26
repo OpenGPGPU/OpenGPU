@@ -239,18 +239,24 @@ def multiplicities(children, root):
     return counts
 
 
-def assemble(parts, checked, expected, netlist):
+def assembly_bytes(parts, checked, expected):
+    """Stream the exact checked netlist in the order used by the full linker."""
     require(set(checked) == set(expected) == {p.name for p in parts.iterdir()}, 'Missing or extra implementation')
+    for name in sorted(expected):
+        digest = hashlib.sha256()
+        with (parts / name / 'mapped.v').open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+                yield chunk
+        require(checked[name]['module'] == name and digest.hexdigest() == checked[name]['mapped_sha256'],
+                'Mapped module changed during assembly: ' + name)
+        yield b'\n'
+
+
+def assemble(parts, checked, expected, netlist):
     with netlist.open('xb') as out:
-        for name in sorted(expected):
-            digest = hashlib.sha256()
-            with (parts / name / 'mapped.v').open('rb') as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                    digest.update(chunk)
-                    out.write(chunk)
-            require(checked[name]['module'] == name and digest.hexdigest() == checked[name]['mapped_sha256'],
-                    'Mapped module changed during assembly: ' + name)
-            out.write(b'\n')
+        for chunk in assembly_bytes(parts, checked, expected):
+            out.write(chunk)
 
 
 def map_all(args, batch, work, slices, provenance, *, inventory_only=False, abc_direct=(), probe=False):

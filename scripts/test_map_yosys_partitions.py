@@ -324,6 +324,22 @@ def test_direct_resume_changes_only_unfinished_modules(design):
             link.assembled(args.output, source, names)
 
 
+@pytest.mark.parametrize('extra', [b'changed', b'\n'])
+def test_setup_assembly_must_be_the_checked_netlist(design, extra):
+    args, source, _ = design
+    mapper.run(args)
+    parts = args.output / 'parts'
+    checked = {p.name: dict(module=p.name, mapped_sha256=sha(p / 'mapped.v')) for p in parts.iterdir()}
+    netlist, digest = area.check_assembly(args.output, source, checked, [])
+    assert digest == sha(netlist)
+    data = netlist.read_bytes()
+    netlist.write_bytes(data + extra if extra == b'\n' else extra + data)
+    result = netlist.with_name('result.json')
+    result.write_text(json.dumps(dict(json.loads(result.read_text()), mapped_sha256=sha(netlist))))
+    with pytest.raises(ValueError, match='Assembly differs|Trailing bytes'):
+        area.check_assembly(args.output, source, checked, [])
+
+
 def test_direct_script_must_match_completed_work(design, monkeypatch, capsys):
     args, _, calls = design
     args.abc_direct, args.fail_leaf = ['Top'], True

@@ -15,7 +15,8 @@ import threading
 
 import estimate_yosys_live
 import probe_yosys_setup
-from map_yosys_partitions import (FLOW, add_mapping_options, definitions, direct_modules, map_all,
+from link_yosys_partitions import assembled
+from map_yosys_partitions import (FLOW, add_mapping_options, assembly_bytes, definitions, direct_modules, map_all,
                                   multiplicities, run_bounded, validate_batch)
 from probe_yosys_link import probe_link
 from split_yosys_rtlil import prepare
@@ -101,6 +102,16 @@ def summarize(root, counts, sizes, cells, macros, *, totals=None):
                     dict(module=k, instances=counts[k], um2=local[k] / 1e6) for k in biggest if local[k]])
 
 
+def check_assembly(mapping, source, checked, direct):
+    """Bind the partition readers to the same bytes used by an uncut top-level link."""
+    path, digest = assembled(mapping, source, direct)
+    with path.open('rb') as stream:
+        for chunk in assembly_bytes(mapping / 'parts', checked, checked):
+            require(stream.read(len(chunk)) == chunk, 'Assembly differs from checked partitions')
+        require(not stream.read(1), 'Trailing bytes in assembly')
+    return path, digest
+
+
 def report(args, scratch):
     def verified():
         return verify(args.qualification, args.rtl, args.source_worktree, args.chipagent_dir)
@@ -135,9 +146,12 @@ def report(args, scratch):
     results = [summarize(root, counts, sizes, cells, macros, totals=inventories[root])
                for root, counts in expansion.items()]
     live = {}
+    assembly = None
     if getattr(args, 'estimate_live', False):
         probe = None
         if getattr(args, 'setup_cell_limit', None):
+            if roots == [top]:
+                assembly = check_assembly(args.output, source, checked, selected_direct)
             probe = probe_yosys_setup.prepare(args, scratch, design, source, checked, slices, roots[0], READ_LEFS)
         live = estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories,
                                           source['tool_image'], setup=probe)
@@ -153,6 +167,9 @@ def report(args, scratch):
             result['link_probe'] = probe_link(result['module'], children, cells, checked, slices, args,
                                               design, source, READ_LEFS, live.get(result['module']))
     require(json.loads(marker.read_text()) == verified() == source, 'Mapping source changed')
+    if assembly is not None:
+        require(assembled(args.output, source, selected_direct) == assembly, 'Assembly changed during setup')
+        results[0]['setup_probe']['assembly_checked'] = True
     for name, record in checked.items():
         require(sha(args.output / 'parts' / name / 'mapped.v') == record['mapped_sha256'],
                 'Mapped module changed: ' + name)

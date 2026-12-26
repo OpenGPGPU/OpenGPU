@@ -138,7 +138,7 @@ def check_batch(output, rtl):
             report['sram_instances'] != linked_result['sram_instances']):
         raise RuntimeError('Structural driver traversal differs from the linked control')
     setup = report['setup_probe']
-    if (setup['batches'] < 2 or setup['reference_max_error_ps'] is None or
+    if (not setup['assembly_checked'] or setup['batches'] < 2 or setup['reference_max_error_ps'] is None or
             setup['linked_instances'] != live['retained_instances'] or
             setup['linked_area_um2'] != live['retained_um2'] or
             setup['constant_pins'] or setup['output_bits'] != linked_result['output_bits'] or
