@@ -31,7 +31,11 @@ private class DynamicPatchSystemHarness extends Module {
       vectorCacheWays = 1
     )
   )
-  private val client = Module(new TessellationCuIsolineSystemClient(config, 8, 2, evaluationPatchAvailable = true))
+  private val client = Module(
+    new TessellationCuIsolineSystemClient(config, 8, 2, evaluationPatchAvailable = true, useSramBlackBoxes = true)
+  )
+  val modelPresent = IO(Output(Bool()))
+  modelPresent := Module(new PatchSramResources).io.present
   val io = IO(new Bundle {
     val system = chiselTypeOf(gpu.io)
     val task = Flipped(Decoupled(new TessellationCuIsolineSystemTask(config, 8)))
@@ -115,6 +119,7 @@ class TessellationDynamicPatchSystemSpec extends AnyFlatSpec {
   it should "drain real TES patch reads and reject invalid selectors before reuse while CU0 awaits memory" in {
     simulate(new DynamicPatchSystemHarness) { d =>
       zero(d.io); d.reset.poke(true.B); d.clock.step(2); d.reset.poke(false.B)
+      d.modelPresent.expect(true.B)
       d.io.system.graphicsDrained.poke(true.B); d.io.system.graphicsShaderL1Invalidate.ready.poke(true.B);
       d.io.trap.ready.poke(true.B)
       val memory = new Memory(

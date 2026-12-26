@@ -11,12 +11,13 @@ import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import scala.util.Random
 
-private class PatchSramResources extends BlackBox with HasBlackBoxInline {
+private[opengpu] class PatchSramResources extends BlackBox with HasBlackBoxInline {
   val io = IO(new Bundle { val present = Output(Bool()) })
+  private val root = Paths.get(sys.props.getOrElse("opengpu.testSramRoot", "depends/asap7_sram_0p0/generated/verilog"))
   setInline(
     "PatchSramResources.sv",
     "module PatchSramResources(output present); assign present=1'b1; endmodule\n" +
-      Files.readString(Paths.get("depends/asap7_sram_0p0/generated/verilog/srambank_64x4x32_6t122.v"))
+      Files.readString(root.resolve("srambank_64x4x32_6t122.v"))
   )
 }
 
