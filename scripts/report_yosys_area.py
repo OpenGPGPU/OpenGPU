@@ -154,12 +154,16 @@ def main():
     parser.add_argument('--module', action='append', help='Complete subtree to count once (default: entire host)')
     parser.add_argument('--link-cell-limit', type=int,
                         help='Also probe the structural link of each root, cutting large children to fit this many cells')
+    parser.add_argument('--link-descendants', type=int, metavar='WORKERS',
+                        help='Recursively link every cut definition, with at most WORKERS concurrent containers')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
     parser.add_argument('--memory-gib', type=int, default=6)
     parser.add_argument('--timeout', type=int, default=7200)
     args = parser.parse_args()
     if args.link_cell_limit is not None and args.link_cell_limit < 1:
         parser.error('Link cell limit must be positive')
+    if args.link_descendants is not None and (args.link_cell_limit is None or args.link_descendants < 1):
+        parser.error('--link-descendants requires a positive worker count and --link-cell-limit')
     if min(args.jobs, args.memory_gib, args.timeout) < 1:
         parser.error('Resource limits must be positive')
     args.qualification, args.rtl, args.output = args.qualification.resolve(), args.rtl.resolve(), args.output.resolve()

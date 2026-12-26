@@ -4,15 +4,17 @@ No delays or geometry are inferred for a boundary. Only the instances
 actually loaded by this worker and the cut interfaces are checked here.
 """
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from graphlib import TopologicalSorter
 import hashlib
 from pathlib import Path
 import re
+import sys
 import tempfile
 import threading
 
 from check_yosys_partition import il_block
-from map_yosys_partitions import FLOW, SAFE, run_bounded
+from map_yosys_partitions import FLOW, SAFE, multiplicities, run_bounded
 from split_yosys_rtlil import index_checkpoint
 from verify_yosys_checkpoint import require
 
@@ -151,8 +153,8 @@ def check_link(directory, interfaces, expected):
     return int(peaks[0])
 
 
-def probe_link(root, children, cells, checked, slices, args, design, source, read_lefs):
-    kept, cuts, masters = plan_link(root, children, cells, args.link_cell_limit)
+def link_partition(root, plan, cancel, checked, slices, args, design, source, read_lefs):
+    kept, cuts, masters = plan
     interfaces = {n: ports_for(n, slices, checked) for n in sorted(cuts)}
     with tempfile.TemporaryDirectory(dir=slices.parent) as scratch:
         directory = Path(scratch)
@@ -176,10 +178,62 @@ def probe_link(root, children, cells, checked, slices, args, design, source, rea
         run_bounded(['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
                      *mounts, '-w', FLOW, '--entrypoint', 'openroad', source['tool_image'],
                      '-no_init', '-no_splash', '-threads', '1', '-exit', '/out/link.tcl'],
-                    directory / 'link.log', args.timeout, threading.Event())
+                    directory / 'link.log', args.timeout, cancel)
         peak = check_link(directory, interfaces, masters + cuts)
     bits = {n: sum(w for _, w in p.values()) for n, p in interfaces.items()}
     return dict(real_instances=sum(masters.values()), boundary_instances=dict(cuts),
                 root_bits=bits[root], boundary_bits=sum(bits[k] * n for k, n in cuts.items()),
                 cgroup_peak_bytes=peak, physical_qualified=False,
                 scope='Structural link only. Cut models have no timing. No unused logic removal or STA.')
+
+
+def link_subtrees(root, children, cells, limit, workers, run):
+    """Link each cut definition once. Recount every occurrence through the cuts."""
+    plans = {}
+    pending = [root]
+    while pending:
+        name = pending.pop()
+        if name not in plans:
+            plans[name] = plan_link(name, children, cells, limit)
+            pending.extend(plans[name][1])
+    weights = multiplicities({k: cuts for k, (_, cuts, _) in plans.items()}, root)
+    covered = Counter()
+    for name, (kept, _, _) in plans.items():
+        covered.update({k: n * weights[name] for k, n in kept.items()})
+    expected = multiplicities(children, root)
+    require(covered == {k: n for k, n in expected.items() if k in children}, 'Incomplete hierarchy coverage')
+
+    # Each worker checks the master histogram and both sides of every cut
+    # independently against the same verified RTLIL port definitions.
+    reports = {}
+    cancel = threading.Event()
+    order = sorted(plans, key=lambda k: -sum(plans[k][2].values()))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            futures = {pool.submit(run, k, plans[k], cancel): k for k in order}
+            for future in as_completed(futures):
+                name = futures[future]
+                reports[name] = future.result()
+                print(f'Linked {len(reports)}/{len(plans)} {name}', file=sys.stderr, flush=True)
+        except BaseException:
+            cancel.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    expanded = sum(weights[k] * p['real_instances'] for k, p in reports.items())
+    require(expanded == sum(n * sum(cells[k].values()) for k, n in covered.items()),
+            'Expanded link count differs')
+    peak = max(order, key=lambda k: reports[k]['cgroup_peak_bytes'])
+    return dict(reports[root], hierarchy=dict(
+        definitions=len(covered), processes=len(reports), expanded_instances=expanded,
+        loaded_instances=sum(p['real_instances'] for p in reports.values()),
+        largest_worker=peak, largest_worker_peak_bytes=reports[peak]['cgroup_peak_bytes']))
+
+
+def probe_link(root, children, cells, checked, slices, args, design, source, read_lefs):
+    def run(name, plan, cancel):
+        return link_partition(name, plan, cancel, checked, slices, args, design, source, read_lefs)
+
+    workers = getattr(args, 'link_descendants', None)
+    if workers is not None:
+        return link_subtrees(root, children, cells, args.link_cell_limit, workers, run)
+    return run(root, plan_link(root, children, cells, args.link_cell_limit), threading.Event())

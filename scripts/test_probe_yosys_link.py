@@ -22,6 +22,45 @@ def test_reused_cut_below_a_retained_sibling_counts_both_occurrences():
         probe.plan_link('Leaf', children, cells, 9)
 
 
+def test_recursive_links_expand_repeated_children_and_count_each_worker_once():
+    children = {'Top': {'Mid': 3, 'Leaf': 1}, 'Mid': {'Leaf': 2}, 'Leaf': {'ram': 1}}
+    cells = {'Top': {'buf': 1}, 'Mid': {'buf': 2}, 'Leaf': {'ram': 1, 'buf': 3}}
+    seen = []
+
+    def run(name, plan, cancel):
+        assert not cancel.is_set()
+        seen.append(name)
+        _, cuts, real = plan
+        return dict(real_instances=sum(real.values()), boundary_instances=dict(cuts),
+                    cgroup_peak_bytes=900 if name == 'Mid' else 20)
+
+    report = probe.link_subtrees('Top', children, cells, 5, 2, run)
+    assert sorted(seen) == ['Leaf', 'Mid', 'Top']
+    assert report['boundary_instances'] == {'Mid': 3} and report['real_instances'] == 5
+    assert report['hierarchy'] == dict(definitions=3, processes=3, expanded_instances=35,
+                                       loaded_instances=11, largest_worker='Mid', largest_worker_peak_bytes=900)
+    seen.clear()
+    report = probe.link_subtrees('Top', children, cells, 35, 1, run)
+    assert seen == ['Top'] and report['hierarchy']['expanded_instances'] == report['real_instances'] == 35
+
+
+def test_recursive_link_requires_every_cut_to_pass():
+    children = {'Top': {'Leaf': 3}, 'Leaf': {}}
+    cells = {'Top': {'buf': 1}, 'Leaf': {'buf': 4}}
+
+    def broken(name, plan, cancel):
+        if name == 'Leaf':
+            raise ValueError('Child failed')
+        return dict(real_instances=1, cgroup_peak_bytes=20)
+
+    with pytest.raises(ValueError, match='Child failed'):
+        probe.link_subtrees('Top', children, cells, 4, 1, broken)
+    with pytest.raises(ValueError, match='Local cell count'):
+        probe.link_subtrees('Top', children, cells, 3, 1, broken)
+    with pytest.raises(ValueError, match='Expanded link count'):
+        probe.link_subtrees('Top', children, cells, 4, 1, lambda *args: dict(real_instances=1))
+
+
 def test_only_checked_zero_based_buses_are_modelled(tmp_path):
     module = tmp_path / 'Child'
     module.mkdir()
