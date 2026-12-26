@@ -155,6 +155,21 @@ request warp register path reaches 1,573 ps. These are
 unconstrained arrival estimates. The load-only Liberty view supplies
 no setup, hold, clock-to-output or power data.
 
+The [four-quadrant control tree](../sram/vrf_1r1w/README.md#control-tree-placement)
+reduces the latest RE arrival from 1,912 to 1,258 ps at SS and from
+1,563 to 985 ps at TT. The SS critical path starts at the request warp
+register. All 32 RE pins remain late there. At TT the remaining 15 ps
+excludes setup and clock uncertainty. The manager occupies 47,767 µm²
+of cells including macros, up 4 µm² from the individual-driver layout.
+Standard-cell power changes by less than 0.5% at the same two activity
+settings. All 18,004 nets routed without final router violations.
+Applying the latest RE pin's separate rise and fall times to the
+[input-stage circuit](../sram/vrf_1r1w/README.md#input-stage-stress-tests)
+passed 2,296 voltage checks at each of TT and FF. At SS four RE
+captures and two request-gate checks failed. The stress test uses
+independent arrival maxima and leaves the other pin timings fixed.
+Restoring RE to 62 ps before the sampling edge cleared all six failures.
+
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
 For the historical model substitute `VectorRegisterBank.sv` for the two

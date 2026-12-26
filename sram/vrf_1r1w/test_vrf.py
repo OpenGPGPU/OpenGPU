@@ -131,6 +131,23 @@ class PinCapture(unittest.TestCase):
         self.assertIn('223.62500000p 0.0 652.37500000p 0.63', we)
         self.assertIn('7319.62500000p 0.0 7748.37500000p 0.63', we)
 
+    def test_read_enable_offsets_only_move_incoming_transitions(self):
+        def signals(offsets):
+            return dict(line.split(' ', 1) for line in pin_capture.stimuli(.63, [16]*5, 62, 34, offsets))
+
+        nominal = signals(None)
+        self.assertEqual(nominal, signals((-62, -62)))
+        shifted = signals((145, -32))
+        self.assertEqual([name for name in shifted if shifted[name] != nominal[name]], ['Vre'])
+        waveform = shifted['Vre'].split('PWL(')[1].removesuffix(')').split()
+        times = [float(t.removesuffix('p')) for t in waveform[2::2]]
+        self.assertEqual([b-a for a, b in zip(times[::2], times[1::2])], [20]*8)
+        self.assertEqual([(a+b)/2 for a, b in zip(times[::2], times[1::2])],
+                         [2645, 4468, 5645, 6468, 9534, 11534, 12534, 13534])
+        for invalid in [(), (10,), (1, 2, 3), (490, 0), (0, -490), (float('nan'), 0), (0, float('inf'))]:
+            with self.assertRaisesRegex(ValueError, 'RE ramps'):
+                signals(invalid)
+
     def test_reject_incomplete_and_overlapping_waves(self):
         for slews, setup, hold in [([12] * 4, 62, 34), ([0] * 5, 62, 34), ([float('nan')] * 5, 62, 34),
                                    ([12] * 5, 0, 34), ([12] * 5, 62, -1), ([800] * 5, 62, 34)]:

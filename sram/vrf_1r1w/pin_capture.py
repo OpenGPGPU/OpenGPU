@@ -25,13 +25,16 @@ def events(setup, hold):
             old = new
 
 
-def stimuli(vdd, slews, setup, hold):
+def stimuli(vdd, slews, setup, hold, re_offsets=None):
     if len(slews) != len(GROUPS) or not all(math.isfinite(s) and s > 0 for s in (*slews, setup, hold)):
         raise ValueError('Expected five positive slews and positive setup and hold intervals')
     # Full linear ramp duration is 1.25 times the 10%-90% transition.
     half = dict(zip(GROUPS, (s / 1.6 for s in slews)))
     if max(half.values()) + max(setup, hold) >= 500:
         raise ValueError('Input ramp leaves its clock cycle')
+    if re_offsets is not None and (len(re_offsets) != 2 or
+                                   not all(abs(offset) + half['re'] < 500 for offset in re_offsets)):
+        raise ValueError('Expected rising and falling RE ramps inside their clock cycles')
     yield f'Vclk clk 0 {clock_pulse(vdd, 494, 48)}'
     for pin in INPUTS:
         if pin == 'clk':
@@ -39,9 +42,13 @@ def stimuli(vdd, slews, setup, hold):
         width = half[pin.rstrip('0123456789')]
         last = level(pin, 0)
         points = [f'0 {last * vdd}']
-        for _, center, new, _ in events(setup, hold):
+        for edge, center, new, _ in events(setup, hold):
             value = level(pin, new)
             if value != last:
+                # Shift only the incoming-value pass. A late transition
+                # must still capture the new value on the intended edge.
+                if pin == 're' and re_offsets is not None and center < edge:
+                    center = edge + re_offsets[0 if value else 1]
                 points.extend([f'{center-width:.8f}p {last*vdd}', f'{center+width:.8f}p {value*vdd}'])
                 last = value
         yield f'V{pin} {pin} 0 PWL({" ".join(points)})'
@@ -70,6 +77,8 @@ def main():
     parser.add_argument('--slew-ps', type=float, nargs=5, required=True, metavar=tuple(g.upper() for g in GROUPS))
     parser.add_argument('--setup-ps', type=float, default=62, help='input midpoint before clock midpoint')
     parser.add_argument('--hold-ps', type=float, default=34, help='input midpoint after clock midpoint')
+    parser.add_argument('--re-offset-ps', type=float, nargs=2, metavar=('RISE', 'FALL'),
+                        help='override first-pass RE midpoints relative to capture (positive is late)')
     parser.add_argument('--step-ps', type=float, default=2)
     args = parser.parse_args()
     if not 0 < args.step_ps <= 2:
@@ -80,7 +89,7 @@ def main():
     model = models(args.models, args.corner)
     vdd = CORNERS[args.corner][0]
     window = args.setup_ps, args.hold_ps
-    inputs = list(stimuli(vdd, args.slew_ps, *window))
+    inputs = list(stimuli(vdd, args.slew_ps, *window, re_offsets=args.re_offset_ps))
     checks = list(measures(*window))
     _, buses = read_routes(args.macro_gds, args.layer_rc, macro=True)
     lines = input_deck(model, args.corner, buses, args.step_ps, inputs, checks, 2000 * len(SEQUENCE) + 400)

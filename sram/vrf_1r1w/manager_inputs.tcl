@@ -22,6 +22,7 @@ proc check_vrf_driver {pin group} {
         [$gate getPlacementStatus] ne "FIRM"} {
         error "Unexpected input driver on [get_full_name $pin]"
     }
+    return $gate
 }
 
 # Terminate long address, enable and write-data wires in standard cells.

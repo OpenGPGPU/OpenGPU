@@ -109,7 +109,7 @@ create_clock -name core_clock -period 1000 [get_ports clock]
 set_routing_layers -signal M2-M9 -clock M4-M9
 set mode auto
 if {[info exists ::env(VRF_RECEIVERS)]} { set mode $::env(VRF_RECEIVERS) }
-if {$mode ni {auto local buffered short driven}} { error "Unexpected VRF receiver mode" }
+if {$mode ni {auto local buffered short driven tree}} { error "Unexpected VRF receiver mode" }
 set fixed {}
 if {$mode ne "auto"} {
     # Leave 18 sites between gate and macro, including the 10-site halo.
@@ -135,14 +135,18 @@ if {$mode ne "auto"} {
     puts "Fixed [dict size $fixed] read data receivers."
 }
 set drivers {}
-if {$mode eq "driven"} {
+if {$mode in {driven tree}} {
     source [file join [file dirname [info script]] manager_inputs.tcl]
     set drivers [vrf_input_drivers $block]
+    if {$mode eq "tree"} {
+        source [file join [file dirname [info script]] manager_tree.tcl]
+        set drivers [dict merge $drivers [vrf_control_tree $block]]
+    }
 }
 global_placement -skip_io -density 0.35
 place_pins -hor_layers M8 -ver_layers M9
 global_placement -density 0.35
-if {$mode in {buffered short driven}} {
+if {$mode in {buffered short driven tree}} {
     # Keep the clock and every SRAM-to-A wire intact. The shared enables
     # on B must remain free to take repeater buffers.
     source $platform/setRC.tcl
@@ -152,7 +156,7 @@ if {$mode in {buffered short driven}} {
         set_dont_touch [get_nets -of_objects [get_pins $name/A]]
     }
     estimate_parasitics -placement
-    if {$mode in {buffered driven}} {
+    if {$mode in {buffered driven tree}} {
         repair_design -slew_margin 65 -cap_margin 50 -max_wire_length 160
     } else {
         # More repeaters to split long writeback nets, at a wire-delay cost.

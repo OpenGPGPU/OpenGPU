@@ -7,8 +7,8 @@ yosys read_liberty -lib asap7sc7p5t_SEQ_SLVT_TT_nldm_220123.lib
 yosys read_verilog -sv -lib /src/vrf256x64_model.sv
 yosys design -save cells
 set top VectorRegisterManager
-# Both drive strengths have QN = !D on the rising edge of CLK.
-set flops [list $top/t:DFFHQNx1_ASAP7_75t_SL $top/t:DFFHQNx3_ASAP7_75t_SL]
+# All three drive strengths have QN = !D on the rising edge of CLK.
+set flops [list $top/t:DFFHQNx1_ASAP7_75t_SL $top/t:DFFHQNx2_ASAP7_75t_SL $top/t:DFFHQNx3_ASAP7_75t_SL]
 foreach mode {local buffered} {
     yosys design -load cells
     yosys read_verilog /out/$mode.v
@@ -30,7 +30,7 @@ yosys opt -full
 yosys check -assert
 yosys sat -verify -prove trigger 0 equiv
 
-# Isolate the latest static read-enable path. Compare all RE pins with
+# Check the writeback destination path. Compare all RE pins with
 # the same logic at a fixed writeback destination, keeping other inputs
 # and all state arbitrary. This checks steady values only, never glitches.
 yosys design -reset

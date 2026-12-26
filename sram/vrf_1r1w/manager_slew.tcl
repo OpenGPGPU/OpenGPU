@@ -8,7 +8,10 @@ foreach family {AO INVBUF OA SEQ SIMPLE} {
     read_liberty [lindex $libs 0]
 }
 set with_loads [info exists ::env(VRF_PIN_LIB)]
-set driven [expr {[info exists ::env(VRF_RECEIVERS)] && $::env(VRF_RECEIVERS) eq "driven"}]
+set mode auto
+if {[info exists ::env(VRF_RECEIVERS)]} { set mode $::env(VRF_RECEIVERS) }
+if {$mode ni {auto local buffered short driven tree}} { error "Unexpected VRF receiver mode" }
+set driven [expr {$mode in {driven tree}}]
 if {$driven && !$with_loads} { error "Expected the VRF load library for local input drivers" }
 if {$with_loads} {
     read_liberty $::env(VRF_PIN_LIB)
@@ -65,7 +68,7 @@ puts "$::env(PVT) enable slews above 320 ps: $failures of 2048, worst $worst ps.
 
 # Check each bound terminal, not just the library pin definitions. Count the
 # clock separately because the ideal tree cannot predict its slew or power.
-proc report_vrf_inputs {driven} {
+proc report_vrf_inputs {driven tree} {
     set instances [get_cells -hierarchical * -filter "ref_name == gpu_vrf256x64"]
     if {[llength $instances] != 32} { error "Expected 32 native macros" }
     set scene [sta::cmd_scene]
@@ -75,6 +78,7 @@ proc report_vrf_inputs {driven} {
     set first {}
     set last {}
     set late_count {}
+    set branches {}
     set read_enables {}
     set clock 0
     set above_fast 0
@@ -98,7 +102,11 @@ proc report_vrf_inputs {driven} {
             }
             dict incr count $group
             if {$group eq "RE"} { lappend read_enables $pin }
-            if {$driven} { check_vrf_driver $pin $group }
+            if {$driven} { set driver [check_vrf_driver $pin $group] }
+            if {$tree && $group in {RE WA WE}} {
+                set key [vrf_control_group $pin]
+                dict incr branches [vrf_trace_branch $driver $key]
+            }
             set slew [get_property $pin slew_max]
             if {!($slew > 0 && $slew < Inf)} { error "No slew on [get_full_name $pin]" }
             # Measure arrival relative to the ideal launch edge. These
@@ -115,6 +123,7 @@ proc report_vrf_inputs {driven} {
                 }
                 if {![dict exists $last $group] || $late > [dict get $last $group]} {
                     dict set last $group $late
+                    if {$group eq "RE"} { set latest_re $pin }
                 }
                 if {$late > 1000} { set past_edge 1 }
             }
@@ -130,6 +139,12 @@ proc report_vrf_inputs {driven} {
         }
         if {$inputs != 83} { error "Expected 83 loaded inputs per instance" }
     }
+    if {$tree} {
+        if {[dict size $branches] != 40 || [lsort -unique [dict values $branches]] ne "8"} {
+            error "Expected 40 branches of 8 drivers"
+        }
+        puts "$::env(PVT) verified 40 control branches feeding 320 local drivers"
+    }
     puts "$::env(PVT) 32 CLK inputs, $clock fF without clock tree"
     puts "$::env(PVT) $above_fast / $above_slow of 2624 input slews exceed 9.6 / 38.4 ps"
     foreach {group n} {DIN 2048 RA 256 WA 256 RE 32 WE 32} {
@@ -138,6 +153,11 @@ proc report_vrf_inputs {driven} {
         puts "$::env(PVT) $group arrivals [dict get $first $group] to [dict get $last $group] ps, [dict get $late_count $group] past 1 ns"
         puts "$::env(PVT) $n $group inputs, worst [dict get $worst $group] ps on [get_full_name $pin]"
     }
+    # Keep both transitions on one physical pin. Use the nominal next
+    # sampling edge for pin_capture.py, without assigning setup slack.
+    set rise [expr {[get_property $latest_re arrival_max_rise] - 1000}]
+    set fall [expr {[get_property $latest_re arrival_max_fall] - 1000}]
+    puts "$::env(PVT) RE rise/fall offsets $rise $fall ps on [get_full_name $latest_re]"
     # A legal standard-cell output can drive a much slower write-enable
     # edge at the far end of a shared net.
     set net [[dict get $slowest WE] net]
@@ -159,14 +179,14 @@ proc report_vrf_inputs {driven} {
         -unconstrained -path_delay max -digits 2 -group_path_count 1
 }
 if {$driven} { source [file join [file dirname [info script]] manager_inputs.tcl] }
-if {$with_loads} { report_vrf_inputs $driven }
+if {$mode eq "tree"} { source [file join [file dirname [info script]] manager_tree.tcl] }
+if {$with_loads} { report_vrf_inputs $driven [expr {$mode eq "tree"}] }
 
-if {[info exists ::env(VRF_RECEIVERS)] && $::env(VRF_RECEIVERS) in {buffered short driven} &&
-    ($total || $failures)} {
+if {$mode in {buffered short driven tree} && ($total || $failures)} {
     error "Standard-cell limits exceeded after buffer insertion"
 }
 
-# Compare the two placements with identical artificial switching. The
+# Compare placements with identical artificial switching. The
 # input-only SRAM views contain no macro power tables. The clock is ideal.
 if {$with_loads && $::env(PVT) eq "TT"} {
     foreach activity {0.1 0.2} {
