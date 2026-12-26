@@ -417,8 +417,39 @@ sbt -batch -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=python3.13 \
 
 ### Clipped triangle fan coverage
 
+The raster stage at `da8076604` starts coverage when a 2×2 quad enters
+interpolation. One nine-stage pipeline evaluates one directed edge per
+cycle. It retains signed 65-bit coordinate differences and combines
+13-bit digits in a 132-bit carry-save reduction. The first spoke and
+two more edges per triangle take five issue cycles for a two-triangle
+fan and fifteen for a full seven-triangle fan. A reserved result slot per
+outstanding quad keeps masks in order across stalls and cancellation.
+
+FlashSim checked 5,520 lane masks against independent integer equations
+and exercised a full eight-entry queue, wraparound and sparse fans.
+In the raster stage, ten quads on an 8×8 frame took 1,007 cycles both
+with coverage enabled and with coverage bypassed, including the same
+output stalls and drain. This comparison covers one workload. A producer
+faster than the edge pipeline can still stall.
+
+The eight-context `ClipFanCoverage` block passed mapping and constraint
+coverage at 1 ns with ASAP7 TC/SLVT, 25% I/O delays and no SRAM. The
+hierarchical mapping uses 8,005.85 µm² including both queues.
+
+| Period (ps) | Core setup slack (ps) | I/O setup slack (ps) |
+|---:|---:|---:|
+| 1,000 | +365.059 | +596.193 |
+| 634 | −0.941 | +321.693 |
+| 635 | +0.059 | +322.443 |
+
+The earlier fixture registered both sides of a parallel combinational
+fan. The interfaces and cycle counts differ. The new block result
+leaves setup through the full raster stage and the host to be measured.
+
+#### Earlier parallel fan at `0a0dbf2a2`
+
 The seven triangles in a clipped fan share eight spokes. Each of the
-15 distinct edges now uses two signed 65 × 65 products at the first
+15 distinct edges used two signed 65 × 65 products at the first
 sample and exact half-pixel increments across the quad. A constant bias
 applies the top-left rule before the sign tests. Reversing a nonzero
 edge complements the result. A zero-length edge rejects both directions.
@@ -445,9 +476,11 @@ with +0.802 ps core and +3,396.670 ps I/O slack. The edge cell mixes
 differ. These block measurements leave whole-host setup, placement,
 routing and product throughput open.
 
-Use a clean checkout and the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md).
-The first synthesis misses its 1 ns setup target and returns 2. Check
-the mapping result before using its canonical checkpoint.
+#### Reproducing the fan checks
+
+Use the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md) and a clean
+checkout of `da8076604` or `0a0dbf2a2`. Run these tests and emit the
+corresponding design in each checkout.
 
 ```bash
 mkdir -p .artifacts
@@ -458,6 +491,22 @@ sbt -batch -J-Xmx8g -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=pytho
   'testOnly opengpu.graphics.ClipFanCoverageSpec' \
   'testOnly opengpu.graphics.Fp32PrimitiveRasterStageSpec -- -z "internal edge of a clipped fan"' \
   "Test / runMain opengpu.graphics.EmitClipFanCoverage $R/rtl"
+```
+
+For the pipelined unit run
+
+```bash
+"$py" -B scripts/qualify_ppa.py "$R/rtl" ClipFanCoverage \
+  --stage synthesis --synthesis-engine yosys --yosys-preserve-hierarchy --clock clock \
+  --io-delay .25 --period-ps 1000 --docker-cpus 1 --docker-memory-gib 4 \
+  --coverage-memory-gib 4 --timeout 3600 --output "$R/mapping"
+```
+
+For the earlier parallel unit run the following instead. Its first
+synthesis misses 1 ns setup and returns 2. Check the mapping result
+before using the canonical checkpoint.
+
+```bash
 "$py" -B scripts/qualify_ppa.py "$R/rtl" ClipFanCoverageTiming \
   --stage synthesis --synthesis-engine yosys --yosys-preserve-hierarchy --clock clock \
   --io-delay .25 --period-ps 1000 --docker-cpus 1 --docker-memory-gib 5 \
@@ -470,8 +519,8 @@ inputs=("$R/mapping" "$R/rtl" --source-worktree "$PWD" --chipagent-dir "$CHIPAGE
 cmp "$R/mapping/flow/orfs-work/results/base/1_synth.sdc" "$R/linked/results/base/1_synth.sdc"
 ```
 
-To check the two adjacent periods for the unsplit run, reuse its original
-OpenDB file and the same period measurement routine.
+For either unit, check the adjacent periods of the unsplit run with
+its original OpenDB and the same period measurement routine.
 
 ```bash
 PYTHONPATH="scripts:$CHIPAGENT_DIR" "$py" -B - "$R/mapping" <<'PY'
@@ -480,17 +529,20 @@ from pathlib import Path
 import recheck_joint_host_period as replay
 from link_yosys_partitions import checked_area
 run = Path(sys.argv[1])
-top = 'ClipFanCoverageTiming'
-image = json.loads((run / 'manifest.json').read_text())['tool_image_id']
+manifest = json.loads((run / 'manifest.json').read_text())
+top = manifest['inputs']['module_name']
+image = manifest['tool_image_id']
+periods, memory = {'ClipFanCoverage': ((1000, 634, 635), 4),
+                   'ClipFanCoverageTiming': ((4574, 4575), 5)}[top]
 work = run / 'flow/orfs-work'
 odb = work / 'results/base/1_synth.odb'
 sdc = odb.with_suffix('.sdc').read_text()
 sta = (run / 'flow/synthesis_sta.tcl').read_text()
 sta += '\nputs "OPENGPU_DESIGN_AREA_UM2 [expr {[rsz::design_area] * 1.0e12}]"\n'
-for ps in (4574, 4575):
+for ps in periods:
     trial = replay.period_sdc(sdc, 1000, ps, top=top, clock='clock')
     report = replay.measure(odb, work / 'designs/asap7' / top, image, sta, trial, ps,
-                            1200, 5, top=top, clock='clock', macros={})
+                            1200, memory, top=top, clock='clock', macros={})
     print(ps, checked_area(report, {}), replay.ppa.synthesis_setup_gate(report))
 PY
 ```
