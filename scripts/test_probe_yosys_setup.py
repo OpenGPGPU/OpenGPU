@@ -1,5 +1,6 @@
 """Negative controls for endpoint ownership and the uncut reference."""
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -153,3 +154,37 @@ def test_joint_profile_and_delay_ports_match_the_actual_rtl(tmp_path, monkeypatc
     else:
         probe = setup.prepare(*parameters)
         assert probe.clock == setup.CLOCK and probe.input_bits == 2 and probe.outputs == {'y'}
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_parallel_setup_collects_in_order_and_propagates_failure(tmp_path, fail):
+    for i in range(3):
+        stem = f'batch{i}'
+        (tmp_path / (stem + '.pins')).write_text(f'p{i}\n')
+        for suffix in ('.v', '.boundary'):
+            (tmp_path / (stem + suffix)).touch()
+    # Force batch 1 to reach the end before batch 0 without depending
+    # on the relative speed of the workers.
+    fake = """
+workers=2
+openroad() {
+    if test "$STEM" = batch0; then
+        while ! test -e completed; do sleep .01; done
+    fi
+    echo "$STEM"
+    echo "$STEM" > "$STEM.paths"
+    if test "$STEM" = batch1; then
+        touch completed
+        return "$result"
+    fi
+}
+"""
+    script = fake + f'result={int(fail)}\n' + setup.RUN.replace('/out/paths', 'all')
+    process = subprocess.run(['bash', '-ec', script], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+    if fail:
+        assert process.returncode and 'batch1' in process.stderr
+        assert (tmp_path / 'all').read_text().splitlines() == ['p0', 'batch0']
+    else:
+        assert process.returncode == 0, process.stderr
+        assert process.stdout.splitlines() == ['batch0', 'batch1', 'batch2']
+        assert (tmp_path / 'all').read_text().splitlines() == ['p0', 'batch0', 'p1', 'batch1', 'p2', 'batch2']

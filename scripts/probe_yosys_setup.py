@@ -127,12 +127,24 @@ RUN = r"""
 run_sta() {
     STEM="$1" openroad -no_init -no_splash -threads 1 -exit /out/setup.tcl
 }
+# A single cgroup bounds the entire window. Collect in owner order even
+# when a smaller later batch finishes first. Keep log streams separate.
 i=0
+next=0
 while test -f "batch$i.v"; do
+    while (( next - i < workers )) && test -f "batch$next.v"; do
+        run_sta "batch$next" > "batch$next.log" 2>&1 &
+        pids[next]=$!
+        next=$((next+1))
+    done
     stem="batch$i"
-    run_sta "$stem"
+    if ! wait "${pids[i]}"; then
+        tail -40 "$stem.log" >&2
+        exit 1
+    fi
+    cat "$stem.log"
     cat "$stem.pins" "$stem.paths" >> /out/paths
-    rm "$stem.v" "$stem.pins" "$stem.paths" "$stem.boundary"
+    rm "$stem.log" "$stem.v" "$stem.pins" "$stem.paths" "$stem.boundary"
     i=$((i+1))
 done
 """

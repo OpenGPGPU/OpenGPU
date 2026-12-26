@@ -195,6 +195,7 @@ def main():
     parser.add_argument('--setup-cell-limit', type=int,
                         help='Run setup cones on one root with at most this many cells, including pin loads')
     parser.add_argument('--setup-period-ps', type=int, help='Trial period for setup cones (default: mapping period)')
+    parser.add_argument('--setup-workers', type=int, help='Concurrent setup links sharing one memory limit (default: 1)')
     parser.add_argument('--compare-setup', action='store_true',
                         help='Also compare every timed endpoint against an uncut OpenROAD link of this root')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
@@ -202,12 +203,16 @@ def main():
     parser.add_argument('--timeout', type=int, default=7200)
     args = parser.parse_args()
     if args.setup_cell_limit is not None:
+        if args.setup_workers is None:
+            args.setup_workers = 1
+        if args.setup_workers < 1:
+            parser.error('Expected a positive setup worker count')
         if args.setup_cell_limit < 1 or len(args.module or []) > 1:
             parser.error('Expected a positive setup cell limit and one root')
         if args.setup_period_ps is not None and args.setup_period_ps < 1:
             parser.error('Expected a positive setup period')
         args.estimate_live = True
-    elif args.compare_setup or args.setup_period_ps is not None:
+    elif args.compare_setup or args.setup_period_ps is not None or args.setup_workers is not None:
         parser.error('Setup options require --setup-cell-limit')
     if args.link_cell_limit is not None and args.link_cell_limit < 1:
         parser.error('Link cell limit must be positive')
