@@ -750,8 +750,8 @@ host. Each explicit root requires all of its hardware descendants. A missing
 receipt, changed netlist, unknown master or unsupported statement fails the
 report. The tool counts instances while checking each mapped module,
 multiplies by hierarchy reuse and sums integer square nanometres from the
-pinned SLVT and SRAM LEFs. Only the LEF reader runs inside the memory-limited
-container. No flattened design is built.
+pinned SLVT and SRAM LEFs. By default only the LEF reader runs inside
+the memory-limited container. The default count never flattens the design.
 
 For the two-CU `GpuHostSystemAxi` at `0a0dbf2a2`, all four
 `SharedL2Slice` definitions exceeded 14,400 seconds each on the
@@ -790,6 +790,60 @@ For the original recipe use a separate scratch directory, omit
 `"${direct[@]}"` on every command, and pass `--timeout 43200` to
 the [batch mapper](#batch-mapping-and-linked-setup) when resuming
 the four timed-out slices.
+
+#### Estimating retained cells
+
+The optional `--estimate-live` pass traces drivers from primary outputs
+and every master whose OpenDB type differs from `CORE`, including SRAM
+and tie cells. It follows all inputs of each retained cell, including
+sequential feedback. The C++ reader stores each definition once and
+marks live bits and cells separately for each instance. A live output
+can therefore retain different inputs in two uses of the same module.
+This uses the checked, assignment-free Yosys writer format, the pinned
+master directions and the original constraints without additional
+preservation directives. The pass rejects unsupported connectivity.
+
+The [batch controls](#mapping-individual-modules) compare the traversal
+with OpenROAD after `eliminate_dead_logic`. All three agreed on removal
+counts, retained counts, SRAM inventory and area in integer nm².
+
+| Control | Removed | Retained | Retained area (µm²) |
+|---|---:|---:|---:|
+| Arithmetic | 0 | 152 | 22.48236 |
+| Unused child output | 70 | 162 | 23.15304 |
+| Packed vector store with 16 SRAMs | 0 | 3,046 | 12,296.14506 |
+
+On the original two-CU mapping the traversal retained all 824 narrow
+and 606 wide SRAMs. It removed 11.48% of the host's instances from
+the estimate. The worker peaked at 5.14 GiB including file cache.
+This peak excludes mapping, verification and OpenROAD linking.
+
+| Original root | Removed | Retained | Estimated retained area (mm²) |
+|---|---:|---:|---:|
+| `GpuHostSystemAxi` | 21,227,679 | 163,625,387 | 20.68864 |
+| `SharedL2Cache` | 924 | 3,794,240 | 0.54289 |
+| `SharedL2Slice` | 43 | 925,673 | 0.13318 |
+| `Fp32PreparedQuadInterpolator` | 227,988 | 1,240,767 | 0.16650 |
+
+An independent full `SharedL2Cache` link followed by
+`eliminate_dead_logic` matched the 924 removals and retained counts
+for all 74 master types. The joint host has no such flat comparison.
+
+Use the original mapping at `0a0dbf2a2` and the same verified `inputs`
+as in [batch mapping](#batch-mapping-and-linked-setup). The container
+limit applies to the compiler and traversal. Input verification and
+individual partition checks run separately.
+
+```bash
+"$py" -B scripts/report_yosys_area.py "${inputs[@]}" --mapping "$SCRATCH/parts" \
+  --jobs 4 --memory-gib 9 --timeout 900 --estimate-live \
+  --module GpuHostSystemAxi --module SharedL2Cache --module SharedL2Slice \
+  --module VectorRegisterManager --module L2WaiterSet --module Fp32PreparedQuadInterpolator
+```
+
+The estimate counts each root independently with its outputs observable.
+Do not add overlapping roots. The traversal builds no linked database
+or timing graph. It supplies neither constraint coverage nor a clock.
 
 #### L2 mapping time and whole-host memory
 
