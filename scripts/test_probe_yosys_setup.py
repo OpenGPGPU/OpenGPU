@@ -30,20 +30,31 @@ END
 """
 
 
-def analyze(directory, data=BATCHES, reference=REFERENCE, log='CHECKED_BOUNDARY 2\nCHECKED_BOUNDARY 1\n'):
+INVENTORY = """LINKED_MASTER batch0 DFFHQNx1_ASAP7_75t_SL 2 120
+LINKED_MASTER batch0 buf 2 24
+LINKED_MASTER batch1 buf 1 24
+"""
+UNCUT = """LINKED_MASTER reference DFFHQNx1_ASAP7_75t_SL 2 120
+LINKED_MASTER reference buf 3 24
+"""
+
+
+def analyze(directory, data=BATCHES, reference=REFERENCE, log='CHECKED_BOUNDARY 2\nCHECKED_BOUNDARY 1\n',
+            inventory=INVENTORY, uncut=UNCUT, compare=True):
     (directory / 'paths').write_text(data)
     (directory / 'reference').write_text(reference)
-    (directory / 'reference.log').write_text('')
+    (directory / 'reference.log').write_text(uncut)
     (directory / 'reference_peak').write_text('123456')
-    (directory / 'reach.log').write_text(log)
+    (directory / 'reach.log').write_text(inventory + log)
     probe = Probe('Top', 'clock', 1000, 1, {'y[0]', 'y[1]'}, [])
-    return summarize(SimpleNamespace(compare_setup=True, setup_cell_limit=4), directory, probe,
-                     {'DFFHQNx1_ASAP7_75t_SL': 2, 'buf': 3})
+    return summarize(SimpleNamespace(compare_setup=compare, setup_cell_limit=4), directory, probe,
+                     {'DFFHQNx1_ASAP7_75t_SL': 2, 'buf': 3}, {'DFFHQNx1_ASAP7_75t_SL': 120, 'buf': 24})
 
 
 def test_each_target_counted_once(tmp_path):
     summary = analyze(tmp_path)
     assert summary['batches'] == 2 and summary['loaded_cells'] == 6
+    assert summary['linked_instances'] == 5 and summary['linked_area_um2'] == 312 / 1e6
     assert summary['target_pins'] == 4 and summary['constant_pins'] == 1
     assert summary['disconnected_copy_pins'] == 3
     assert summary['estimated_period_ps']['vclk_core_clock to vclk_core_clock'] == 998
@@ -84,11 +95,27 @@ def test_bad_link(tmp_path):
         analyze(tmp_path, log='creating black box Leaf')
 
 
-def test_missing_constraint_check_or_extra_ram(tmp_path):
+def test_missing_constraint_check(tmp_path):
     with pytest.raises(ValueError, match='boundary checks'):
         analyze(tmp_path, log='CHECKED_BOUNDARY 1\n')
-    with pytest.raises(ValueError, match='SRAM ownership'):
-        analyze(tmp_path, log='CHECKED_BOUNDARY 1\nCHECKED_BOUNDARY 0\nOWNED_SRAM wrong_cell\n')
+
+
+@pytest.mark.parametrize('change', [
+    INVENTORY.replace('buf 2', 'buf 1'),
+    INVENTORY.replace('buf 2 24', 'buf 2 25'),
+    INVENTORY.replace('batch1', 'batch0'),
+    INVENTORY.replace('buf 1', 'srambank_unknown 1'),
+    INVENTORY.replace('batch1', 'reference'),
+    INVENTORY.replace('buf 1', 'buf 2').replace('SL 2', 'SL 1'),
+])
+def test_linked_counts_are_mandatory_without_a_flat_reference(tmp_path, change):
+    with pytest.raises(ValueError):
+        analyze(tmp_path, inventory=change, compare=False)
+
+
+def test_linked_reference_masters_are_checked_independently(tmp_path):
+    with pytest.raises(ValueError, match='inventory differs in reference'):
+        analyze(tmp_path, uncut=UNCUT.replace('buf 3', 'buf 4').replace('SL 2', 'SL 1'))
 
 
 def test_repeated_owner_in_different_batches(tmp_path):

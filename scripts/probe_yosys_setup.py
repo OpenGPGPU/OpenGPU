@@ -1,9 +1,10 @@
-"""Measure single-clock max paths on batches of live mapped logic.
+"""Measure single-clock max paths and cell area on batches of live mapped logic.
 
 Every batch keeps the full combinational fanin across hierarchy and the
 off-path receiver pins on each driven net. Only the selected endpoints
 count. An optional uncut OpenROAD run compares all reported endpoints.
 """
+from collections import Counter
 from dataclasses import dataclass
 from itertools import chain
 import json
@@ -41,13 +42,24 @@ set outs [all_outputs]
 if {[llength $ins] != $expected_inputs} { error "Incomplete setup input inventory" }
 if {[llength $ins]} { set_input_delay [expr {$period * 0.25}] -clock vclk_core_clock $ins }
 if {[llength $outs]} { set_output_delay [expr {$period * 0.25}] -clock vclk_core_clock $outs }
+set block [ord::get_db_block]
+proc count_cell {cell name} {
+    global counts sizes
+    if {[incr counts($name)] == 1} {
+        if {[$cell isBlock] != [string match srambank_* $name]} { error "Wrong block class at $name" }
+        set sizes($name) [expr {[$cell getWidth] * [$cell getHeight]}]
+    }
+}
 if {$stem eq "reference"} {
     if {![check_setup]} { error "Incomplete reference constraints" }
+    foreach inst [$block getInsts] {
+        set cell [$inst getMaster]
+        count_cell $cell [$cell getName]
+    }
 } else {
     if {![check_setup -no_input_delay -no_output_delay -multiple_clock -no_clock -loops -generated_clocks]} {
         error "Incomplete batch constraints"
     }
-    set block [ord::get_db_block]
     set f [open $stem.boundary]
     while {[gets $f row] >= 0} {
         lassign [split $row] key master
@@ -55,8 +67,8 @@ if {$stem eq "reference"} {
             set omitted($key) 1
         } else {
             set cell [[$block findInst $key] getMaster]
-            if {![$cell isBlock] || [$cell getName] ne $master} { error "Incorrect SRAM at $key" }
-            puts "OWNED_SRAM $master"
+            if {[$cell getName] ne $master} { error "Incorrect cell master at $key" }
+            count_cell $cell $master
         }
     }
     close $f
@@ -71,6 +83,9 @@ if {$stem eq "reference"} {
     }
     if {[array size omitted]} { error "Unexpected connectivity on [lindex [array names omitted] 0]" }
     puts "CHECKED_BOUNDARY $copies"
+}
+foreach name [array names counts] {
+    puts "LINKED_MASTER $stem $name $counts($name) $sizes($name)"
 }
 set f [open $stem.paths w]
 puts $f "LINKED [llength [[ord::get_db_block] getInsts]]"
@@ -217,19 +232,33 @@ def batches(stream, limit):
         yield count, owners, mapping, slacks
 
 
-def summarize(args, directory, probe, retained):
-    srams, copies = {}, []
+def summarize(args, directory, probe, retained, sizes):
+    copies = []
+    srams = {k: v for k, v in retained.items() if k.startswith('srambank_')}
     for name in (['reach', 'reference'] if args.compare_setup else ['reach']):
+        inventory = Counter()
+        seen = set()
+        area = 0
         with (directory / (name + '.log')).open() as stream:
             for line in stream:
-                if line.startswith('OWNED_SRAM '):
-                    cell = line.split()[1]
-                    srams[cell] = srams.get(cell, 0) + 1
+                if line.startswith('LINKED_MASTER '):
+                    _, stem, cell, count, nm2 = line.split()
+                    count, nm2 = int(count), int(nm2)
+                    require(stem == 'reference' if name == 'reference' else re.fullmatch(r'batch\d+', stem),
+                            'Bad setup link name')
+                    require((stem, cell) not in seen and count > 0 and sizes.get(cell) == nm2,
+                            'Unexpected linked master or dimensions')
+                    seen.add((stem, cell))
+                    inventory[cell] += count
+                    area += count * nm2
                 if line.startswith('CHECKED_BOUNDARY '):
                     copies.append(int(line.split()[1]))
                 require(not re.search(r'creating black box|module .* not found|unresolved reference|'
                                       r'skipping unexpected instance type|\[ERROR\b|^ERROR:|combinational loop',
                                       line, re.I), 'Setup link diagnostic: ' + line[:180])
+        require(inventory == retained, 'Linked master inventory differs in ' + name)
+        if name == 'reach':
+            linked_area = area
     reference = None
     reference_peak = None
     if args.compare_setup:
@@ -281,8 +310,6 @@ def summarize(args, directory, probe, retained):
                     result.update(worst_slack_ps=slack, worst_endpoint=label)
     sequential = sum(n for name, n in retained.items() if name.startswith(('DFF', 'srambank_')))
     require(len(copies) == jobs and all(n >= 0 for n in copies), 'Incomplete setup boundary checks')
-    require(srams == {k: v for k, v in retained.items() if k.startswith('srambank_')},
-            'Setup SRAM ownership differs')
     require(outputs == probe.outputs and owners == sequential + len(outputs), 'Setup targets differ')
     # A flop has one data pin. Each SRAM has ADDRESS[7:0], banksel, read,
     # write and its write bus, all checked against the rising clock.
@@ -291,6 +318,7 @@ def summarize(args, directory, probe, retained):
     require(not reference, 'Missing reference endpoints: ' + str(len(reference or {})))
     require(jobs and timed, 'No timed paths')
     return dict(period_ps=probe.period, batches=jobs, largest_batch=largest, loaded_cells=loaded,
+                linked_instances=sum(retained.values()), linked_area_um2=linked_area / 1e6,
                 sequential_instances=sequential, input_bits=probe.input_bits, output_bits=len(outputs),
                 target_pins=planned,
                 constant_pins=planned - timed, groups=groups, sram_instances=srams,

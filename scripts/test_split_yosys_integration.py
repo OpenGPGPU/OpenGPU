@@ -139,6 +139,8 @@ def check_batch(output, rtl):
         raise RuntimeError('Structural driver traversal differs from the linked control')
     setup = report['setup_probe']
     if (setup['batches'] < 2 or setup['reference_max_error_ps'] is None or
+            setup['linked_instances'] != live['retained_instances'] or
+            setup['linked_area_um2'] != live['retained_um2'] or
             setup['constant_pins'] or setup['output_bits'] != linked_result['output_bits'] or
             setup['input_bits'] != linked_result['input_bits'] or
             any(abs(setup['groups'][group]['worst_slack_ps'] - slack) > .001
