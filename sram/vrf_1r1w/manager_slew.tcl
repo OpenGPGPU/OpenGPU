@@ -1,5 +1,5 @@
 # SRAM timing arcs and the clock tree are absent even with input loads.
-# This diagnostic only checks electrical limits and reports input slews.
+# Report electrical limits, input arrivals and standard-cell power sensitivity.
 if {$::env(PVT) ni {SS TT FF}} { error "Expected SS, TT or FF" }
 set platform /OpenROAD-flow-scripts/flow/platforms/asap7
 foreach family {AO INVBUF OA SEQ SIMPLE} {
@@ -8,6 +8,8 @@ foreach family {AO INVBUF OA SEQ SIMPLE} {
     read_liberty [lindex $libs 0]
 }
 set with_loads [info exists ::env(VRF_PIN_LIB)]
+set driven [expr {[info exists ::env(VRF_RECEIVERS)] && $::env(VRF_RECEIVERS) eq "driven"}]
+if {$driven && !$with_loads} { error "Expected the VRF load library for local input drivers" }
 if {$with_loads} {
     read_liberty $::env(VRF_PIN_LIB)
     if {[llength [get_lib_cells -quiet vrf_loads_$::env(PVT)/gpu_vrf256x64]] != 1} {
@@ -63,13 +65,17 @@ puts "$::env(PVT) enable slews above 320 ps: $failures of 2048, worst $worst ps.
 
 # Check each bound terminal, not just the library pin definitions. Count the
 # clock separately because the ideal tree cannot predict its slew or power.
-proc report_vrf_inputs {} {
+proc report_vrf_inputs {driven} {
     set instances [get_cells -hierarchical * -filter "ref_name == gpu_vrf256x64"]
     if {[llength $instances] != 32} { error "Expected 32 native macros" }
     set scene [sta::cmd_scene]
     set count {}
     set worst {}
     set slowest {}
+    set first {}
+    set last {}
+    set late_count {}
+    set read_enables {}
     set clock 0
     set above_fast 0
     set above_slow 0
@@ -91,8 +97,28 @@ proc report_vrf_inputs {} {
                 error "Unexpected macro input $name"
             }
             dict incr count $group
+            if {$group eq "RE"} { lappend read_enables $pin }
+            if {$driven} { check_vrf_driver $pin $group }
             set slew [get_property $pin slew_max]
             if {!($slew > 0 && $slew < Inf)} { error "No slew on [get_full_name $pin]" }
+            # Measure arrival relative to the ideal launch edge. These
+            # values exclude SRAM setup and hold constraints and clock skew.
+            set past_edge 0
+            foreach edge {rise fall} {
+                set early [get_property $pin arrival_min_$edge]
+                set late [get_property $pin arrival_max_$edge]
+                if {!($early > -Inf && $early <= $late && $late < Inf)} {
+                    error "No $edge arrivals at [get_full_name $pin]"
+                }
+                if {![dict exists $first $group] || $early < [dict get $first $group]} {
+                    dict set first $group $early
+                }
+                if {![dict exists $last $group] || $late > [dict get $last $group]} {
+                    dict set last $group $late
+                }
+                if {$late > 1000} { set past_edge 1 }
+            }
+            dict incr late_count $group $past_edge
             # Compare the two full ramps at the 10% and 90% Liberty
             # thresholds. Neither sample is a maximum transition limit.
             if {$slew > 9.6} { incr above_fast }
@@ -109,6 +135,7 @@ proc report_vrf_inputs {} {
     foreach {group n} {DIN 2048 RA 256 WA 256 RE 32 WE 32} {
         if {[dict get $count $group] != $n} { error "Missing $group pins" }
         set pin [dict get $slowest $group]
+        puts "$::env(PVT) $group arrivals [dict get $first $group] to [dict get $last $group] ps, [dict get $late_count $group] past 1 ns"
         puts "$::env(PVT) $n $group inputs, worst [dict get $worst $group] ps on [get_full_name $pin]"
     }
     # A legal standard-cell output can drive a much slower write-enable
@@ -120,10 +147,31 @@ proc report_vrf_inputs {} {
         }
     }
     report_net -digits 4 [get_full_name $net]
+    # The load-only Liberty intentionally leaves the receiving pin
+    # unconstrained. Trace the worst RE arrival without assigning it slack.
+    report_checks -to $read_enables -unconstrained -path_delay max \
+        -fields {slew net capacitance fanout} -digits 2 -group_path_count 1
+    report_checks -from [get_ports io_writeback_valid] -to $read_enables \
+        -unconstrained -path_delay max -digits 2 -group_path_count 1
+    # Separate the internal launch from the external writeback path.
+    # This comparison has no input delay and still includes the scoreboard.
+    report_checks -from [all_registers -clock_pins] -to $read_enables \
+        -unconstrained -path_delay max -digits 2 -group_path_count 1
 }
-if {$with_loads} { report_vrf_inputs }
+if {$driven} { source [file join [file dirname [info script]] manager_inputs.tcl] }
+if {$with_loads} { report_vrf_inputs $driven }
 
-if {[info exists ::env(VRF_RECEIVERS)] && $::env(VRF_RECEIVERS) in {buffered short} &&
+if {[info exists ::env(VRF_RECEIVERS)] && $::env(VRF_RECEIVERS) in {buffered short driven} &&
     ($total || $failures)} {
     error "Standard-cell limits exceeded after buffer insertion"
+}
+
+# Compare the two placements with identical artificial switching. The
+# input-only SRAM views contain no macro power tables. The clock is ideal.
+if {$with_loads && $::env(PVT) eq "TT"} {
+    foreach activity {0.1 0.2} {
+        set_power_activity -global -activity $activity -duty 0.5
+        puts "TT standard-cell sensitivity, global activity $activity per 1 ns cycle"
+        report_power -digits 7
+    }
 }
