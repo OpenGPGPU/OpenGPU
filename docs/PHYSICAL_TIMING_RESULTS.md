@@ -417,7 +417,7 @@ sbt -batch -Dopengpu.simBackend=flashsim -Dopengpu.flashsimPython=python3.13 \
 
 ### Clipped triangle fan coverage
 
-The raster stage at `da8076604` starts coverage when a 2×2 quad enters
+The pipelined raster stage starts coverage when a 2×2 quad enters
 interpolation. One nine-stage pipeline evaluates one directed edge per
 cycle. It retains signed 65-bit coordinate differences and combines
 13-bit digits in a 132-bit carry-save reduction. The first spoke and
@@ -427,6 +427,8 @@ outstanding quad keeps masks in order across stalls and cancellation.
 
 FlashSim checked 5,520 lane masks against independent integer equations
 and exercised a full eight-entry queue, wraparound and sparse fans.
+Reset during a held result flushed all eight reservations, including
+unfinished edges. The next group of requests used fresh masks.
 In the raster stage, ten quads on an 8×8 frame took 1,007 cycles both
 with coverage enabled and with coverage bypassed, including the same
 output stalls and drain. This comparison covers one workload. A producer
@@ -479,7 +481,8 @@ routing and product throughput open.
 #### Reproducing the fan checks
 
 Use the [local toolchain](LOCAL_QUALIFICATION_ENVIRONMENT.md) and a clean
-checkout of `da8076604` or `0a0dbf2a2`. Run these tests and emit the
+checkout with the pipelined RTL of `3c1a9e0bd` and its reset tests,
+or `0a0dbf2a2` for the earlier design. Run these tests and emit the
 corresponding design in each checkout.
 
 ```bash
