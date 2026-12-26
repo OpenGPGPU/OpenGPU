@@ -283,6 +283,14 @@ exit {rc}
                          ('\r\n'.join(traces[:2]), '\r\n'.join(reversed(traces[:2])))]:
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 check_result(output.replace(old, new, 1), case)
+        # stdout and the driver's stderr arrive separately. The five grid
+        # results must be in order even when every fence trace is correct.
+        lines = output.splitlines()
+        lines[3], lines[4] = lines[4], lines[3]
+        with self.assertRaises(ValueError):
+            check_result('\n'.join(lines), case)
+        with self.assertRaises(ValueError):
+            check_result(output + '\ngl_compute_indirect: GPU grid 3x1x1, 6 invocations and guards PASS', case)
 
     def test_each_client_needs_its_own_bus_traffic(self):
         with tempfile.TemporaryDirectory() as tmp:
