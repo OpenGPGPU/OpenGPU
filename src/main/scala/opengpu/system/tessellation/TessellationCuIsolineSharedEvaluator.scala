@@ -23,7 +23,8 @@ class TessellationCuIsolineSharedEvaluator(
     idWidth: Int,
     numComputeUnits: Int,
     evaluationPatchAvailable: Boolean = false,
-    tessellationInfoAvailable: Boolean = false
+    tessellationInfoAvailable: Boolean = false,
+    useSramBlackBoxes: Boolean = false
 ) extends Module {
   // Preserve the previous full JVM constructor with the language service disabled.
   def this(config: GpuConfig, idWidth: Int, numComputeUnits: Int, evaluationPatchAvailable: Boolean) =
@@ -59,7 +60,13 @@ class TessellationCuIsolineSharedEvaluator(
     val out = Decoupled(new EvaluatedIsolinePrimitive); val completion = Decoupled(new TessellationCuIsolineCompletion)
     val cancel = Input(Bool()); val busy = Output(Bool())
   })
-  private val patch = Module(new TessellationCuIsolinePatch(config, zeroOnBegin = evaluationPatchAvailable))
+  private val patch = Module(
+    new TessellationCuIsolinePatch(
+      config,
+      zeroOnBegin = evaluationPatchAvailable,
+      useSramBlackBoxes = useSramBlackBoxes
+    )
+  )
   private val reader = Module(new IsolinePatchInputReader(config, idWidth))
   private val executor = Module(
     new IsolineGeometryCuExecutor(config, idWidth, numComputeUnits, evaluationPatchAvailable, tessellationInfoAvailable)

@@ -106,7 +106,8 @@ class TessellationSystemQuadViewport(
       numComputeUnits,
       tessellationUniforms,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   protected val mapper = Module(new TessellationQuadPrimitiveMapper(p, flatShading = !transformFeedback))

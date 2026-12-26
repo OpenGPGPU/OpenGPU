@@ -107,7 +107,8 @@ class TessellationSystemTriangleViewport(
       numComputeUnits,
       tessellationUniforms,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   protected val mapper = Module(new TessellationTrianglePrimitiveMapper(p, flatShading = !transformFeedback))

@@ -107,7 +107,8 @@ class TessellationSystemIsolineViewport(
       numComputeUnits,
       tessellationUniforms,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   protected val mapper = Module(new TessellationIsolinePrimitiveMapper(p, flatShading = !transformFeedback))

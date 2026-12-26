@@ -26,7 +26,8 @@ class TessellationCuQuadSystemClient(
     evaluationPatchAvailable: Boolean = false,
     tessellationInfoAvailable: Boolean = false,
     sixStageTexture: Boolean = false,
-    groupedTexture: Boolean = false
+    groupedTexture: Boolean = false,
+    useSramBlackBoxes: Boolean = false
 ) extends Module {
   def this(
       config: GpuConfig,
@@ -97,7 +98,8 @@ class TessellationCuQuadSystemClient(
       idWidth,
       numComputeUnits,
       evaluationPatchAvailable,
-      tessellationInfoAvailable
+      tessellationInfoAvailable,
+      useSramBlackBoxes = useSramBlackBoxes
     )
   )
   private val tag = Reg(UInt(idWidth.W)); private val native = Reg(Bool()); private val uniform = Reg(Bool())

@@ -6,7 +6,8 @@ import opengpu.core.memory.L2SramArray
 
 /** One synchronous single-port word service over characterized 256x32 banks. Bank = high word-index bits, row = low
   * eight bits. This H1 service issues one operation/cycle; H3 will provide independent pixel-bank request ports. The
-  * behavioral path has the same read latency and write priority.
+  * behavioral path has the same read latency and write priority. The 2,048-word configuration also backs each
+  * tessellation patch plane.
   */
 class TileAttachmentSramIO(words: Int) extends Bundle {
   private val addressBits = log2Ceil(words)
@@ -19,7 +20,7 @@ class TileAttachmentSramIO(words: Int) extends Bundle {
 }
 
 class TileAttachmentSram(words: Int, useBlackBoxes: Boolean = false) extends Module {
-  require(Set(256, 512, 1024)(words))
+  require(Set(256, 512, 1024, 2048)(words))
   private val banks = words / 256
   private val addressBits = log2Ceil(words)
   val io = IO(new TileAttachmentSramIO(words))
@@ -36,5 +37,5 @@ class TileAttachmentSram(words: Int, useBlackBoxes: Boolean = false) extends Mod
   }
   io.readData := (if (banks == 1) memories.head.io.readData
                   else VecInit(memories.map(_.io.readData))(heldBank))
-  assert(!(io.readEnable && io.writeEnable), "tile service must serialize single-port SRAM operations")
+  assert(!(io.readEnable && io.writeEnable), "word service must serialize single-port SRAM operations")
 }
