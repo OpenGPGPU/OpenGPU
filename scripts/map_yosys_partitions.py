@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Map every hardware definition in a verified hierarchical Yosys checkpoint.
+"""Map a complete design or a subtree of a verified hierarchical Yosys checkpoint.
 
 Outputs are temporary inputs for linking. No area, STA, equivalence or
 product qualification follows from structural checks alone.
@@ -9,6 +9,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import fcntl
+from graphlib import TopologicalSorter
 import hashlib
 import json
 from pathlib import Path
@@ -220,6 +221,24 @@ def validate_batch(batch, provenance):
                 and children <= plans.keys() | monitors, 'Unexpected child boundary: ' + name)
 
 
+def definitions(batch):
+    """Remove only the synthesis-empty monitors identified by checkpoint validation."""
+    monitors = set(batch['synthesis_empty_monitors'])
+    return {name: {k: v for k, v in plan['direct_child_instances'].items() if k not in monitors}
+            for name, plan in batch['partitions'].items()}
+
+
+def multiplicities(children, root):
+    """Expand aggregate counts, never a flat list of cell instances."""
+    require(root in children, 'Expected a mapped hardware root: ' + root)
+    counts = Counter({root: 1})
+    for name in reversed(list(TopologicalSorter(children).static_order())):
+        if name in children and counts[name]:
+            for child, amount in children[name].items():
+                counts[child] += counts[name] * amount
+    return counts
+
+
 def assemble(parts, checked, expected, netlist):
     require(set(checked) == set(expected) == {p.name for p in parts.iterdir()}, 'Missing or extra implementation')
     with netlist.open('xb') as out:
@@ -321,9 +340,20 @@ def run(args):
             checked = map_all(args, selected, work, slices, provenance, abc_direct=args.abc_direct, probe=True)
             require(verified() == provenance, 'Source inputs changed during probe')
             return dict(module=name, abc_direct=bool(args.abc_direct), physical_qualified=False, **checked[name]['probe'])
-        print(f"Mapping {len(batch['partitions'])} definitions of {batch['top']}", flush=True)
+        subtree = getattr(args, 'subtree', None)
+        if subtree is not None:
+            children = definitions(batch)
+            selected = multiplicities(children, subtree).keys() & children.keys()
+            batch = dict(batch, partitions={k: batch['partitions'][k] for k in sorted(selected)})
+        print(f"Mapping {len(batch['partitions'])} definitions of {subtree or batch['top']}", flush=True)
         direct = direct_modules(args.abc_direct, batch['partitions'])
         checked = map_all(args, batch, work, slices, provenance, abc_direct=direct)
+        if subtree is not None:
+            require(checked.keys() == batch['partitions'].keys(), 'Missing checked partition')
+            require(verified() == provenance, 'Source inputs changed during subtree mapping')
+            print(json.dumps(dict(subtree=subtree, modules=len(checked), abc_direct=direct,
+                                  assembled=False, physical_qualified=False)), flush=True)
+            return
         staged = scratch / 'assembled'
         staged.mkdir()
         mapped = staged / 'mapped.v'
@@ -345,6 +375,8 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--output', type=Path)
     action.add_argument('--probe', metavar='MODULE', help='Time and measure one fresh worker, then discard its outputs')
+    parser.add_argument('--subtree', metavar='MODULE',
+                        help='Map this module and all dependencies without assembling a whole-host netlist')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--memory-gib', type=int, default=4, help='Hard memory limit per job')
     parser.add_argument('--timeout', type=int, default=7200, help='Timeout per partition in seconds')
@@ -355,6 +387,8 @@ def main():
         parser.error('Job count, memory and timeout must be positive')
     args.qualification, args.rtl = args.qualification.resolve(), args.rtl.resolve()
     if args.probe is not None:
+        if args.subtree is not None:
+            parser.error('--subtree requires --output')
         if args.resume:
             parser.error('--probe cannot reuse a prior mapping')
         parent = Path(__file__).resolve().parents[1] / '.artifacts'
