@@ -133,21 +133,22 @@ def report(args, scratch):
     inventories = {root: Counter() for root in roots}
     results = [summarize(root, counts, sizes, cells, macros, totals=inventories[root])
                for root, counts in expansion.items()]
+    live = {}
     if getattr(args, 'estimate_live', False):
-        estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories, source['tool_image'])
+        live = estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories, source['tool_image'])
     for result in results:
         if result['module'] == top:
             require(result['sram_instances'] == macros and result['definitions'] == len(children),
                     'Incomplete whole-host inventory')
         if getattr(args, 'link_cell_limit', None) is not None:
             result['link_probe'] = probe_link(result['module'], children, cells, checked, slices, args,
-                                              design, source, READ_LEFS)
+                                              design, source, READ_LEFS, live.get(result['module']))
     require(json.loads(marker.read_text()) == verified() == source, 'Mapping source changed')
     for name, record in checked.items():
         require(sha(args.output / 'parts' / name / 'mapped.v') == record['mapped_sha256'],
                 'Mapped module changed: ' + name)
     return dict(top=top, source_commit=source['source_commit'], roots=results, abc_direct=selected_direct,
-                scope='Separate pre-link areas. Roots can overlap. No unused logic removal, timing or physical signoff.')
+                scope='Separate pre-link areas. Roots can overlap. No timing or physical signoff.')
 
 
 def main():
@@ -164,7 +165,7 @@ def main():
     parser.add_argument('--link-descendants', type=int, metavar='WORKERS',
                         help='Recursively link every cut definition, with at most WORKERS concurrent containers')
     parser.add_argument('--estimate-live', action='store_true',
-                        help='Also estimate retained area by following drivers across instantiated module boundaries')
+                        help='Trace drivers to estimate retained area. Uncut link probes also check the retained cells.')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
     parser.add_argument('--memory-gib', type=int, default=6)
     parser.add_argument('--timeout', type=int, default=7200)

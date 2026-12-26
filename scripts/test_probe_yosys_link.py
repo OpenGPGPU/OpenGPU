@@ -1,10 +1,49 @@
 """A structural link may only omit the explicitly modelled child instances."""
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
 import probe_yosys_link as probe
 from verify_yosys_checkpoint import sha
+
+
+def test_pruning_must_match_the_retained_histogram_and_peak(tmp_path):
+    log = 'Removed 4 unused instances and 3 unused nets.\nPRUNE_PEAK_BYTES 120\n'
+
+    def check(text=log, cells='inv 3\nbuf 2\n'):
+        (tmp_path / 'link.log').write_text(text)
+        (tmp_path / 'retained.txt').write_text(cells)
+        return probe.check_pruning(tmp_path, {'inv': 3, 'buf': 2}, 9, 100)
+
+    assert check() == dict(retained_master_types=2, removed_instances=4, cgroup_peak_bytes=120)
+    for bad in [log * 2, log.replace('120', '99'), log.replace('4 unused', '0 unused')]:
+        with pytest.raises(ValueError):
+            check(text=bad)
+    with pytest.raises(ValueError, match='master counts'):
+        check(cells='inv 2\nbuf 3\n')
+
+
+def test_whole_root_liveness_is_never_applied_to_a_cut_or_its_children(monkeypatch):
+    children = {'Top': {'Leaf': 2}, 'Leaf': {}}
+    cells = {'Top': {'buf': 1}, 'Leaf': {'buf': 3}}
+    args = SimpleNamespace(link_cell_limit=4, link_descendants=1)
+    seen = {}
+
+    def partition(name, plan, *rest):
+        seen[name] = rest[-1]
+        return dict(real_instances=sum(plan[2].values()), cgroup_peak_bytes=30)
+
+    monkeypatch.setattr(probe, 'link_partition', partition)
+    def run():
+        probe.probe_link('Top', children, cells, {}, None, args, None, None, '', {'buf': 5})
+
+    run()
+    assert seen == {'Top': None, 'Leaf': None}
+    seen.clear()
+    args.link_cell_limit = 7
+    run()
+    assert seen == {'Top': {'buf': 5}}
 
 
 def test_reused_cut_below_a_retained_sibling_counts_both_occurrences():
