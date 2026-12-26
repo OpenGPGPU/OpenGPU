@@ -11,6 +11,16 @@ class ClipFanCoverageSpec extends AnyFlatSpec {
   private val vertices = PrimitiveClipStage.MaxVertices
   private val allParts = (1 << (vertices - 2)) - 1
 
+  private def resetCoverage(dut: ClipFanCoverage): Unit = {
+    dut.io.in.valid.poke(false.B)
+    dut.io.out.ready.poke(false.B)
+    dut.reset.poke(true.B)
+    dut.clock.step()
+    dut.reset.poke(false.B)
+    dut.io.in.ready.expect(true.B)
+    dut.io.out.valid.expect(false.B)
+  }
+
   // Evaluate all three directed edges of each selected triangle independently at each sample.
   private def reference(
       points: Vector[Point],
@@ -46,7 +56,7 @@ class ClipFanCoverageSpec extends AnyFlatSpec {
     it should s"preserve signed fan coverage with $bits subpixel bits and up to $samples samples" in {
       val g = GraphicsConfig(screenWidth = 8, screenHeight = 8, subPixelBits = bits, maxSampleCount = samples)
       simulate(new ClipFanCoverage(g, 8)) { dut =>
-        dut.io.in.valid.poke(false.B)
+        resetCoverage(dut)
         dut.io.out.ready.poke(true.B)
         val rng = new Random(0xc11f + bits)
         val quarter = BigInt(1) << (bits - 2)
@@ -104,6 +114,7 @@ class ClipFanCoverageSpec extends AnyFlatSpec {
   it should "reserve all eight results through stalls, wrap and back-to-back spoke boundaries" in {
     val g = GraphicsConfig(screenWidth = 8, screenHeight = 8, subPixelBits = 8, maxSampleCount = 4)
     simulate(new ClipFanCoverage(g, 8)) { dut =>
+      resetCoverage(dut)
       val points = Vector((0, 5), (1, 1), (4, 0), (6, 1), (8, 3), (8, 5), (6, 7), (3, 8), (1, 7))
         .map { case (x, y) => Point(x << 8, y << 8) }
       for ((port, point) <- dut.io.polygon.points.zip(points)) {
@@ -113,6 +124,22 @@ class ClipFanCoverageSpec extends AnyFlatSpec {
       dut.io.polygon.count.poke(vertices.U)
       dut.io.sampleMode.poke(2.U)
       dut.io.front.poke(true.B)
+      // Cancel a full set of reservations while one output is held and
+      // later edges are still in flight. No pre-reset mask may retire.
+      dut.io.polygon.parts.poke(allParts.U)
+      dut.io.in.bits.x.poke(0.S)
+      dut.io.in.bits.y.poke(0.S)
+      dut.io.in.valid.poke(true.B)
+      dut.clock.step(8)
+      dut.io.in.ready.expect(false.B)
+      dut.io.in.valid.poke(false.B)
+      dut.clock.step(24)
+      dut.io.out.valid.expect(true.B)
+      resetCoverage(dut)
+      for (_ <- 0 until 32) {
+        dut.io.out.valid.expect(false.B)
+        dut.clock.step()
+      }
       val requests = Vector.tabulate(32)(i => ((i % 8) - 1, (i / 8) * 2))
       for ((parts, interval) <- Seq((allParts, 15), (0x45, 15), (3, 5), (0, 1))) {
         dut.io.polygon.parts.poke(parts.U)
