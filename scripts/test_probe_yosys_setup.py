@@ -110,6 +110,8 @@ def test_missing_constraint_check(tmp_path):
     INVENTORY.replace('batch1', 'batch0'),
     INVENTORY.replace('buf 1', 'srambank_unknown 1'),
     INVENTORY.replace('batch1', 'reference'),
+    INVENTORY.replace('batch1', 'batch2'),
+    INVENTORY.replace('batch0 DFF', 'batch1 DFF'),
     INVENTORY.replace('buf 1', 'buf 2').replace('SL 2', 'SL 1'),
 ])
 def test_linked_counts_are_mandatory_without_a_flat_reference(tmp_path, change):

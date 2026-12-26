@@ -251,13 +251,13 @@ def batches(stream, limit):
         yield count, owners, mapping, slacks
 
 
-def summarize(args, directory, probe, retained, sizes):
-    copies = []
-    srams = {k: v for k, v in retained.items() if k.startswith('srambank_')}
-    for name in (['reach', 'reference'] if args.compare_setup else ['reach']):
+def linked_inventory(directory, retained, sizes, compare):
+    """Collect area from the linked owners, alongside the endpoint boundary checks."""
+    copies, owners, captures = [], Counter(), Counter()
+    linked_area = 0
+    for name in (['reach', 'reference'] if compare else ['reach']):
         inventory = Counter()
         seen = set()
-        area = 0
         with (directory / (name + '.log')).open() as stream:
             for line in stream:
                 if line.startswith('LINKED_MASTER '):
@@ -269,15 +269,25 @@ def summarize(args, directory, probe, retained, sizes):
                             'Unexpected linked master or dimensions')
                     seen.add((stem, cell))
                     inventory[cell] += count
-                    area += count * nm2
+                    if name == 'reach':
+                        owners[stem] += count
+                        if cell.startswith(('DFF', 'srambank_')):
+                            captures[stem] += count
+                        linked_area += count * nm2
                 if line.startswith('CHECKED_BOUNDARY '):
+                    require(name == 'reach', 'Unexpected reference boundary')
                     copies.append(int(line.split()[1]))
                 require(not re.search(r'creating black box|module .* not found|unresolved reference|'
                                       r'skipping unexpected instance type|\[ERROR\b|^ERROR:|combinational loop',
                                       line, re.I), 'Setup link diagnostic: ' + line[:180])
         require(inventory == retained, 'Linked master inventory differs in ' + name)
-        if name == 'reach':
-            linked_area = area
+    return linked_area, copies, owners, captures
+
+
+def summarize(args, directory, probe, retained, sizes):
+    linked_area, copies, cells, captures = linked_inventory(directory, retained, sizes, args.compare_setup)
+    srams = {k: v for k, v in retained.items() if k.startswith('srambank_')}
+    linked_instances = sum(cells.values())
     reference = None
     reference_peak = None
     if args.compare_setup:
@@ -291,6 +301,9 @@ def summarize(args, directory, probe, retained, sizes):
     jobs = largest = loaded = owners = planned = timed = 0
     with (directory / 'paths').open() as stream:
         for count, n, mapping, slacks in batches(stream, args.setup_cell_limit):
+            stem = f'batch{jobs}'
+            require(cells.pop(stem, 0) <= count, 'Too many area owners in batch')
+            initial_outputs = len(outputs)
             jobs += 1
             largest = max(largest, count)
             loaded += count
@@ -327,6 +340,9 @@ def summarize(args, directory, probe, retained, sizes):
                     result['total_negative_slack_ps'] += slack
                 if slack < result['worst_slack_ps']:
                     result.update(worst_slack_ps=slack, worst_endpoint=label)
+            require(captures.pop(stem, 0) + len(outputs) - initial_outputs == n,
+                    'Linked sequential owner count differs in ' + stem)
+    require(not cells and not captures, 'Unexpected linked batch')
     sequential = sum(n for name, n in retained.items() if name.startswith(('DFF', 'srambank_')))
     require(len(copies) == jobs and all(n >= 0 for n in copies), 'Incomplete setup boundary checks')
     require(outputs == probe.outputs and owners == sequential + len(outputs), 'Setup targets differ')
@@ -337,7 +353,7 @@ def summarize(args, directory, probe, retained, sizes):
     require(not reference, 'Missing reference endpoints: ' + str(len(reference or {})))
     require(jobs and timed, 'No timed paths')
     return dict(period_ps=probe.period, batches=jobs, largest_batch=largest, loaded_cells=loaded,
-                linked_instances=sum(retained.values()), linked_area_um2=linked_area / 1e6,
+                linked_instances=linked_instances, linked_area_um2=linked_area / 1e6,
                 sequential_instances=sequential, input_bits=probe.input_bits, output_bits=len(outputs),
                 target_pins=planned,
                 constant_pins=planned - timed, groups=groups, sram_instances=srams,
