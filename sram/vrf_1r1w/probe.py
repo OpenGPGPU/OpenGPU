@@ -17,6 +17,7 @@ CORNERS = {
     'FF': (0.77, 0, 'cdb1f67e81cbfb49cd9f570c276dcdbab860cd1f06deb1878d0e1137911c5b56'),
 }
 OSDI_SHA = '58a7f8b2e8746f26531b23529e60f7a6ed4181dc5a4e3f92f7fd0f0a5a296d35'
+CLK_MIDPOINT_PS = 6
 DIAGNOSTIC = re.compile(r'\b(error|warning|aborted|failed|ignored|unrecognized)\b', re.I)
 # Read address, write address and data. Exercise opposite polarities, simultaneous
 # accesses both within and across subarrays, write-only hold, read-only and idle.
@@ -442,7 +443,7 @@ def clock_pulse(vdd, reference_ps, slew_ps):
     # starts after it, at +976 ps. Keep data and all sample times fixed.
     if not 0 < slew_ps <= 60:
         raise ValueError('CLK ramp must be positive and at most 60 ps')
-    start = reference_ps + 6 - slew_ps / 2
+    start = reference_ps + CLK_MIDPOINT_PS - slew_ps / 2
     return f'PULSE(0 {vdd} {start:g}p {slew_ps:g}p {slew_ps:g}p {500 - slew_ps:g}p 1n)'
 
 
@@ -715,6 +716,7 @@ def measures(vdd, *, operations=OPS, receiver=False):
                 # The receiving gate's SLVT Liberty measures slew at 10% and 90%.
                 begin, end = (.1, .9) if output else (.9, .1)
                 yield f'm{t}_begin', f'when v(receiver)={begin * vdd} {edge}=1 td={start}p', None
+                yield f'm{t}_mid', f'when v(receiver)={.5 * vdd} {edge}=1 td={start}p', None
                 yield f'm{t}_end', f'when v(receiver)={end * vdd} {edge}=1 td={start}p', None
         for port, address in zip('rw', (ra, wa)):
             for other in range(BANKS):
@@ -899,6 +901,11 @@ def check_wordlines(log, corner, cycles, *, include_passing=False):
 
 
 def check(log, corner, *, uniform=False, receiver=False):
+    return analyze(log, corner, uniform=uniform, receiver=receiver)[0]
+
+
+def analyze(log, corner, *, uniform=False, receiver=False):
+    """Check the complete transient before returning any receiver samples."""
     vdd = CORNERS[corner][0]
     queries = list(measures(vdd, receiver=receiver))
     values = read_measurements(log, vdd, queries)
@@ -907,6 +914,7 @@ def check(log, corner, *, uniform=False, receiver=False):
     latest_data = 0
     arrivals = []
     slews = []
+    samples = []
     release = math.inf
     capture = math.inf
     for cycle, (ra, wa, _) in enumerate(OPS):
@@ -923,10 +931,15 @@ def check(log, corner, *, uniform=False, receiver=False):
                 if not valid <= arrival < 900:
                     errors.append(f'{cycle} receiver crossing at {arrival:.2f} ps after pin at {valid:.2f} ps')
                 arrivals.append((arrival, arrival - valid))
-                begin, end = crossing('begin'), crossing('end')
-                if not (crossing('capup') < begin < arrival < end < 1000 and end - begin <= 320):
-                    errors.append(f'{cycle} receiver slew {end - begin:.2f} ps over {begin:.2f}..{end:.2f} ps')
+                begin, mid, end = crossing('begin'), crossing('mid'), crossing('end')
+                if not (crossing('capup') < begin < mid < arrival < end < 1000 and end - begin <= 320):
+                    errors.append(f'{cycle} receiver slew {end - begin:.2f} ps over {begin:.2f}..{end:.2f} ps, '
+                                  f'midpoint {mid:.2f} ps')
                 slews.append(end - begin)
+                # OpenSTA uses the 50% crossing of both A and CLK. Keep the
+                # arrival and slew from the same transition in both directions.
+                edge = 'rise' if values[f'm{cycle}_load'] > vdd / 2 else 'fall'
+                samples.append((cycle, edge, mid - CLK_MIDPOINT_PS, end - begin))
 
         for port, addr in zip('rw', (ra, wa)):
             if addr is not None:
@@ -979,7 +992,7 @@ def check(log, corner, *, uniform=False, receiver=False):
         peak = max(totals[i] for i, (r, w, _) in enumerate(OPS) if r is not None and w is not None)
         lines.append(f'Uniform data, combined rails in fJ, concurrent peak {peak:.3f}, '
                      f'mean {sum(totals) / len(OPS):.3f}, second idle {totals[11]:.3f}')
-    return '\n'.join(lines)
+    return '\n'.join(lines), samples
 
 
 def simulate(args, lines):
@@ -1061,6 +1074,8 @@ def main():
     parser.add_argument('--column', type=int, choices=range(BITS), help='physical bit position for the GDS test')
     parser.add_argument('--manager-spef', type=Path,
                         help='test the largest DOUT wire capacitance, optionally restricted to --column')
+    parser.add_argument('--receiver-samples', type=Path,
+                        help='write checked A-pin transitions for manager_budget.tcl to a new file')
     parser.add_argument('--receiver', type=int, nargs=2, metavar=('PORT', 'SLICE'),
                         help='track a specific --column on this receiver across different layouts')
     parser.add_argument('--guess-read-stack', action='store_true',
@@ -1092,6 +1107,8 @@ def main():
                         args.address or args.bank_gds or args.bitline_ff is not None or guesses):
         parser.error('Input timing can only be combined with the complete --macro-gds load model')
     output_load = None
+    if args.receiver_samples and (not args.manager_spef or args.receiver_samples.exists()):
+        parser.error('--receiver-samples requires --manager-spef and a new file')
     if args.receiver and (not args.manager_spef or args.column is None or
                           args.receiver[0] not in range(4) or args.receiver[1] not in range(8)):
         parser.error('--receiver needs port 0..3, slice 0..7, --manager-spef and --column')
@@ -1099,6 +1116,8 @@ def main():
         if not args.macro_gds or test_inputs or args.wordline_cycles:
             parser.error('--manager-spef requires a complete --macro-gds column transient')
         from manager_loads import read_manager
+        if args.receiver_samples:
+            route = hashlib.sha256(args.manager_spef.read_bytes()).hexdigest()
         output_load = read_manager(args.manager_spef).select(args.column, args.receiver)
         args.column = output_load.bit
     if gds:
@@ -1184,7 +1203,14 @@ def main():
     elif args.wordline_cycles:
         print(check_wordlines(log, args.corner, args.wordline_cycles))
     else:
-        print(check(log, args.corner, receiver=output_load is not None))
+        report, samples = analyze(log, args.corner, receiver=output_load is not None)
+        if args.receiver_samples:
+            verified(args.manager_spef, route)
+            with args.receiver_samples.open('x') as stream:
+                print(args.corner, f'{output_load.port}/{output_load.slice}/{output_load.bit}', route, file=stream)
+                for cycle, edge, midpoint, transition in samples:
+                    print(cycle, edge, f'{midpoint:.6f}', f'{transition:.6f}', file=stream)
+        print(report)
 
 
 if __name__ == '__main__':
