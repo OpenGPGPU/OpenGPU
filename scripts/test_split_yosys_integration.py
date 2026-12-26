@@ -149,7 +149,7 @@ def check_batch(output, rtl):
     boundary = check_periods(baseline, linked)
     if setup['suggested_trial_ps'] != boundary:
         raise RuntimeError('Clock-pair estimate differs from the linked fixture boundary')
-    run(output, 'setup-failure', [*command, '--setup-period-ps', str(boundary - 1)])
+    run(output, 'setup-failure', [*command, '--setup-workers', '2', '--setup-period-ps', str(boundary - 1)])
     failed = json.loads((output / 'setup-failure.log').read_text())['roots'][0]['setup_probe']
     if (failed['target_pins'] != setup['target_pins'] or failed['constant_pins'] or
             not any(g['violations'] for g in failed['groups'].values())):

@@ -97,9 +97,10 @@ def analyze(args, directory, results, sizes, checked, totals, image, *, setup=No
     option = ' --setup' if setup else ''
     run = ('cd /tmp; c++ -std=c++17 -O2 /reach.cpp -o /tmp/reach; '
            f'/tmp/reach /parts{option} </out/plan >/out/live; ')
+    workers = args.setup_workers if setup else 1
     if setup:
-        run += 'source /out/run.sh; '
-    run_bounded(['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
+        run += f'workers={workers}; source /out/run.sh; '
+    run_bounded([f'--cpus={workers}', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
                  '-v', f'{directory}:/out', '-v', f'{source}:/reach.cpp:ro',
                  '-v', f'{header}:/yosys_setup.h:ro', *(setup.mounts if setup else []),
                  '-v', f'{args.output}/parts:/parts:ro', '--entrypoint', 'bash', image, '-ec',
