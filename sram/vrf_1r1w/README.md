@@ -326,11 +326,46 @@ shared controls and the other 63 data bits.
 | local, largest | 3 / 0 / 13 | 658.1 | 658.2 | 16.5 | 32.97 |
 | buffered, largest | 2 / 4 / 58 | 658.9 | 659.0 | 17.4 | 33.17 |
 | short, largest | 1 / 4 / 54 | 659.1 | 659.3 | 17.7 | 33.17 |
+| early, largest | 0 / 5 / 62 | 658.1 | 658.2 | 16.5 | 33.06 |
+| early, tightest setup at A | 1 / 7 / 63 | 656.3 | 656.3 | 14.4 | 32.83 |
 
 The largest wire capacitance selects a stress case. It need not have
 the longest delay. These are external wires only. The GDS-derived
 column model below still approximates the internal loads. The tests
 omit receiver setup, clock skew, other switching wires and rail noise.
+
+### Timing from the receiver to the issue register
+
+`manager_budget.tcl` measures how much of the 1 ns cycle the logic
+after each A pin needs. After the ordinary checks it starts a path
+at each receiver input with an assigned 10–90% slew. It checks that
+each of the 2,048 bits terminates at the expected operand, lane and
+bit of the issue register for both edges and both delay types. The
+path includes the AND gate, downstream logic, extracted interconnect
+and the destination register's setup or hold time. The macro and the
+wire up to A are outside this path.
+
+The latest allowable A midpoint equals a 900 ps test arrival plus setup
+slack. The earliest equals a 0 ps test arrival minus hold slack.
+The table gives the tightest limits relative to an ideal rising clock
+edge in `early`. The last column counts rising and falling paths with
+negative setup slack **if** the A midpoint occurs at 900 ps.
+
+| Corner | Slew (ps) | Latest rise / fall (ps) | Earliest rise / fall (ps) | Late rise / fall at 900 ps |
+|---|---:|---:|---:|---:|
+| SS | 12 | 878.1 / 875.2 | −30.3 / −23.1 | 5 / 1 |
+| SS | 18 | 877.5 / 873.6 | −31.1 / −24.8 | 5 / 2 |
+| SS | 24 | 877.0 / 872.0 | −31.6 / −26.3 | 6 / 5 |
+| TT | 18 | 909.7 / 901.4 | −22.5 / −17.7 | 0 / 0 |
+| FF | 18 | 925.1 / 916.6 | −17.2 / −15.0 | 0 / 0 |
+
+All five cases place the tightest setup limit on port 1, slice 7,
+bit 63, feeding vs2 lane 15, bit 31. Its wire capacitance is 0.1820 fF.
+The largest wire capacitance belongs to a different bit. The column
+probe uses 20% or 80% crossings measured from 6 ps before the rising
+clock midpoint. These differ from the 50% crossings here. Neither
+an assigned slew nor a passing column sample supplies a characterized
+clock-to-output arc.
 
 ### Read enables and standard-cell limits
 
@@ -1289,10 +1324,11 @@ done
 for bit in 0 63; do
   "${ss[@]}" --column "$bit" --step-ps 2
 done
-for mode in auto local buffered short; do
+for mode in auto local buffered short early; do
   "${ss[@]}" --manager-spef "$R/$mode/manager.spef" --step-ps 2
 done
 "${ss[@]}" --manager-spef "$R/local/manager.spef" --column 63 --receiver 0 7 --step-ps 2
+"${ss[@]}" --manager-spef "$R/early/manager.spef" --column 63 --receiver 1 7 --step-ps 2
 ```
 
 Estimate input loads on the same GDS. Reuse the routed `buffered`,
@@ -1320,6 +1356,17 @@ for ramp in 12 48; do
   done
 done
 "${pins[@]}" --corner SS --step-ps 0.5 --output "$R/loads/SS-half.lib"
+# Separate process for each hypothetical receiver slew and corner.
+for pvt in SS TT FF; do
+  for slew in 12 18 24; do
+    if [ "$pvt" != SS ] && [ "$slew" != 18 ]; then continue; fi
+    docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+      -e PVT="$pvt" -e VRF_RECEIVERS=early -e VRF_A_SLEW_PS="$slew" \
+      -e VRF_PIN_LIB="/loads/$pvt-48.lib" -v "$R/loads:/loads:ro" \
+      -v "$M:/src:ro" -v "$R/early:/out:ro" -w /tmp --entrypoint openroad \
+      "$image" -no_init -no_splash -threads 1 -exit /src/manager_budget.tcl
+  done
+done
 capture=("$R/env/bin/python" -B "$M/pin_capture.py" "${args[@]}")
 for pvt in SS TT FF; do
   for slew in 9.6 38.4; do

@@ -189,6 +189,14 @@ Estimated TT standard-cell power rises by 2.6–3.6% at the two activity setting
 The estimate excludes the macros. The two-CU host still uses paired
 1RW banks and the original scoreboard.
 
+At SS with an assumed 18 ps receiver slew the tightest
+[setup requirement after the receiver input](../sram/vrf_1r1w/README.md#timing-from-the-receiver-to-the-issue-register)
+places its midpoint by +873.6 ps on port 1, slice 7, bit 63.
+That bit and the largest output load on port 0, slice 5, bit 62
+each passed 901 column checks. Their receivers reached 20% or 80%
+at +656.3 and +658.2 ps at the latest. These column samples use a
+reference 6 ps before the clock midpoint and cover only two outputs.
+
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
 For the historical model substitute `VectorRegisterBank.sv` for the two
