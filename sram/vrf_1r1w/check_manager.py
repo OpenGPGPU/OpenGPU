@@ -1,4 +1,4 @@
-"""Compare both storage implementations in the emitted joint vector register manager."""
+"""Compare both read grants on paired and native vector register storage in FlashSim."""
 
 import argparse
 import os
@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from early_manager import prepare
 
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +29,8 @@ OUTPUTS = ['io_request_ready', 'io_issue_valid', 'io_issue_bits_request_warpId',
 def build(rtl, work, native):
     from flashsim.compile import compile_file
 
-    # Keep the manager, scoreboard, v0 shadow, clock and pipeline common.
+    # Each source directory supplies its own grant logic. Only the
+    # operand stores change here, preserving v0 and the read pipeline.
     work.mkdir()
     for name in [TOP, 'VectorRegisterScoreboard']:
         shutil.copyfile(rtl / f'{name}.sv', work / f'{name}.sv')
@@ -149,6 +152,22 @@ def trace():
     step(write=(3, 31))
     step(write=(3, 0))
     drain()
+    # Cancelling the same address in a different warp must not clear a
+    # dependency. Clearing vs1 still leaves the odd half of vs2 pending.
+    step((5, 1, 4, 31, True))
+    step((5, 1, 4, 7, True))
+    step((4, 1, 4, 7, True))
+    step((5, 7, 30, 9, False))
+    step(cancel=(4, 7))
+    step(cancel=(5, 7))
+    step(cancel=(5, 31))
+    drain()
+    # Only the predicate depends on v0 here.
+    step((6, 1, 4, 0, True))
+    step((6, 1, 4, 12, False))
+    step()
+    step(cancel=(6, 0))
+    drain()
     # Reset discards a stalled issue, a response, a queued request and a reservation.
     for w in (2, 4, 6):
         step((w, 0, 30, 1, True), ready=False)
@@ -184,11 +203,16 @@ def main():
     scratch = HERE.parents[1] / '.artifacts'
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch, prefix='vrf-manager-') as tmp:
-        for name in ('paired', 'native'):
-            exe = build(args.rtl, Path(tmp) / name, name == 'native')
-            check(exe, inputs, expected)
-            valid = sum(bool(row and row[1]) for row in expected)
-            print(f'{name} passed {len(expected)} cycles, {valid} valid issue cycles')
+        early = Path(tmp) / 'early-rtl'
+        prepare(args.rtl, early)
+        shutil.copy(args.rtl / 'NativeFourEngineSramModels.sv', early)
+        valid = sum(bool(row and row[1]) for row in expected)
+        for prefix, rtl in (('', args.rtl), ('early-', early)):
+            for store in ('paired', 'native'):
+                name = prefix + store
+                exe = build(rtl, Path(tmp) / name, store == 'native')
+                check(exe, inputs, expected)
+                print(f'{name} passed {len(expected)} cycles, {valid} valid issue cycles')
 
 
 if __name__ == '__main__':
