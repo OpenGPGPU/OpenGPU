@@ -124,6 +124,54 @@ def test_linked_reference_masters_are_checked_independently(tmp_path):
         analyze(tmp_path, uncut=UNCUT.replace('buf 3', 'buf 4').replace('SL 2', 'SL 1'))
 
 
+def measured(period, estimate=915):
+    slack = period - 914.04
+    return dict(period_ps=period, suggested_trial_ps=estimate, linked_instances=4, linked_area_um2=0.3,
+                sequential_instances=2, input_bits=1, output_bits=1, target_pins=3, constant_pins=0,
+                sram_instances={}, groups={
+                    'core_clock': dict(endpoints=2, worst_slack_ps=slack, violations=int(slack < 0)),
+                    'vclk_core_clock': dict(endpoints=1, worst_slack_ps=slack + 100, violations=0)})
+
+
+@pytest.mark.parametrize('start,estimate,reruns', [
+    (1000, 915, [915, 914]), (914, 915, [915]), (915, 915, [914]),
+    (1000, 916, [916, 915, 914]), (1000, 914, [914, 915]),
+])
+def test_confirmation_measures_both_periods_and_reuses_the_first(start, estimate, reruns):
+    visits = []
+
+    def trial(period):
+        visits.append(period)
+        return measured(period)
+
+    result = setup.confirm(measured(start, estimate), trial)
+    assert visits == reruns
+    assert result['period_ps'] == 915 and result['adjacent_failed_period_ps'] == 914
+    assert result['synthesis_clock_hz'] == 10**12 // 915
+    assert result['adjacent_groups']['core_clock']['violations'] == 1
+    assert result['groups']['core_clock']['violations'] == 0
+
+
+@pytest.mark.parametrize('bad', ['no-io', 'sram', 'area', 'period', 'all-positive', 'all-negative'])
+def test_unconfirmed_boundary_rejected(bad):
+    def trial(period):
+        result = measured(period)
+        if bad == 'no-io':
+            del result['groups']['vclk_core_clock']
+        elif bad == 'sram':
+            result['sram_instances'] = {'wrong': 1}
+        elif bad == 'area':
+            result['linked_area_um2'] += 1
+        elif bad == 'period':
+            result['period_ps'] += 1
+        else:
+            result['groups'] = measured(1000 if bad == 'all-positive' else 900)['groups']
+        return result
+
+    with pytest.raises(ValueError):
+        setup.confirm(measured(1000), trial)
+
+
 def test_repeated_owner_in_different_batches(tmp_path):
     data = BATCHES.replace('y2', 'e0/D')
     with pytest.raises(ValueError, match='sequential owner'):

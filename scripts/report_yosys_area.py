@@ -7,9 +7,11 @@ single-clock max paths. Full physical qualification is separate.
 
 import argparse
 from collections import Counter
+from copy import copy
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 
@@ -147,18 +149,44 @@ def report(args, scratch):
                for root, counts in expansion.items()]
     live = {}
     assembly = None
-    if getattr(args, 'estimate_live', False):
-        probe = None
-        if getattr(args, 'setup_cell_limit', None):
-            if roots == [top]:
-                assembly = check_assembly(args.output, source, checked, selected_direct)
-            probe = probe_yosys_setup.prepare(args, scratch, design, source, checked, slices, roots[0], READ_LEFS)
-        live = estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories,
-                                          source['tool_image'], setup=probe)
-        if probe:
-            if args.compare_setup:
-                probe_yosys_setup.compare(args, scratch, probe, source['tool_image'])
-            results[0]['setup_probe'] = probe_yosys_setup.summarize(args, scratch, probe, live[probe.root], sizes)
+    if getattr(args, 'setup_cell_limit', None):
+        if roots == [top]:
+            assembly = check_assembly(args.output, source, checked, selected_direct)
+        image = source['tool_image']
+        result = results[0]
+
+        def measure_setup(options, directory, current):
+            probe = probe_yosys_setup.prepare(options, directory, design, source, checked, slices, roots[0], READ_LEFS)
+            counts = estimate_yosys_live.analyze(options, directory, [current], sizes, checked, inventories,
+                                                 image, setup=probe)
+            if options.compare_setup:
+                probe_yosys_setup.compare(options, directory, probe, image)
+            coverage = hashlib.sha256() if options.confirm_setup else None
+            setup = probe_yosys_setup.summarize(options, directory, probe, counts[probe.root], sizes,
+                                                coverage=coverage)
+            return counts, setup, coverage.digest() if coverage is not None else None
+
+        live, first, endpoints = measure_setup(args, scratch, result)
+        result['setup_probe'] = first
+        if args.confirm_setup:
+            require(assembly is not None, 'Boundary confirmation needs the assembled top')
+
+            def rerun(period):
+                options = copy(args)
+                options.setup_period_ps = period
+                with tempfile.TemporaryDirectory(dir=scratch) as temporary:
+                    directory = Path(temporary)
+                    shutil.copyfile(scratch / 'pins.txt', directory / 'pins.txt')
+                    counts, trial, observed = measure_setup(options, directory, result.copy())
+                    require(counts == live and observed == endpoints, 'Changed trial cells or endpoints')
+                    return trial
+
+            boundary = probe_yosys_setup.confirm(first, rerun)
+            if top == probe_yosys_setup.TOP:
+                boundary['service_cycles_per_frame_at_60_hz'] = boundary['synthesis_clock_hz'] // 60
+            result['setup_boundary'] = boundary
+    elif getattr(args, 'estimate_live', False):
+        live = estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories, source['tool_image'])
     for result in results:
         if result['module'] == top:
             require(result['sram_instances'] == macros and result['definitions'] == len(children),
@@ -196,6 +224,8 @@ def main():
                         help='Run setup cones on one root with at most this many cells, including pin loads')
     parser.add_argument('--setup-period-ps', type=int, help='Trial period for setup cones (default: mapping period)')
     parser.add_argument('--setup-workers', type=int, help='Concurrent setup links sharing one memory limit (default: 1)')
+    parser.add_argument('--confirm-setup', action='store_true',
+                        help='Recheck the assembled top at the suggested setup period and one ps below')
     parser.add_argument('--compare-setup', action='store_true',
                         help='Also compare every timed endpoint against an uncut OpenROAD link of this root')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
@@ -203,6 +233,8 @@ def main():
     parser.add_argument('--timeout', type=int, default=7200)
     args = parser.parse_args()
     if args.setup_cell_limit is not None:
+        if args.confirm_setup and args.module:
+            parser.error('Confirm setup at the assembled top without --module')
         if args.setup_workers is None:
             args.setup_workers = 1
         if args.setup_workers < 1:
@@ -212,7 +244,7 @@ def main():
         if args.setup_period_ps is not None and args.setup_period_ps < 1:
             parser.error('Expected a positive setup period')
         args.estimate_live = True
-    elif args.compare_setup or args.setup_period_ps is not None or args.setup_workers is not None:
+    elif args.compare_setup or args.confirm_setup or args.setup_period_ps is not None or args.setup_workers is not None:
         parser.error('Setup options require --setup-cell-limit')
     if args.link_cell_limit is not None and args.link_cell_limit < 1:
         parser.error('Link cell limit must be positive')

@@ -149,8 +149,14 @@ def check_batch(output, rtl):
     boundary = check_periods(baseline, linked)
     if setup['suggested_trial_ps'] != boundary:
         raise RuntimeError('Clock-pair estimate differs from the linked fixture boundary')
-    run(output, 'setup-failure', [*command, '--setup-workers', '2', '--setup-period-ps', str(boundary - 1)])
-    failed = json.loads((output / 'setup-failure.log').read_text())['roots'][0]['setup_probe']
+    run(output, 'setup-failure', [*command, '--setup-workers', '2', '--confirm-setup',
+                                  '--setup-period-ps', str(boundary - 1)])
+    trials = json.loads((output / 'setup-failure.log').read_text())['roots'][0]
+    failed = trials['setup_probe']
+    measured = trials['setup_boundary']
+    if (measured['period_ps'] != boundary or measured['adjacent_failed_period_ps'] != boundary - 1 or
+            measured['adjacent_groups'] != failed['groups'] or 'service_cycles_per_frame_at_60_hz' in measured):
+        raise RuntimeError('Measured setup boundary differs from the uncut search')
     if (failed['target_pins'] != setup['target_pins'] or failed['constant_pins'] or
             not any(g['violations'] for g in failed['groups'].values())):
         raise RuntimeError('Setup batches missed the adjacent failing period')
