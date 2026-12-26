@@ -13,6 +13,7 @@ from pathlib import Path
 import tempfile
 import threading
 
+import estimate_yosys_live
 from map_yosys_partitions import (FLOW, add_mapping_options, definitions, direct_modules, map_all,
                                   multiplicities, run_bounded, validate_batch)
 from probe_yosys_link import probe_link
@@ -61,7 +62,8 @@ def cell_counts(cells, name, children, sizes, macros):
 
 def measure(args, directory, design, provenance, checked, children):
     macros = provenance['expanded_sram_instances']
-    (directory / 'masters.tcl').write_text(MASTERS)
+    pins = estimate_yosys_live.PINS if getattr(args, 'estimate_live', False) else ''
+    (directory / 'masters.tcl').write_text(MASTERS + pins)
     mounts = ['-v', f'{directory}:/out']
     if macros:
         mounts += ['-v', f'{design}/macros:/macros:ro']
@@ -76,8 +78,9 @@ def measure(args, directory, design, provenance, checked, children):
     return sizes, cells
 
 
-def summarize(root, counts, sizes, cells, macros):
-    totals = Counter()
+def summarize(root, counts, sizes, cells, macros, *, totals=None):
+    if totals is None:
+        totals = Counter()
     local = {}
     for name, count in counts.items():
         if name in macros:
@@ -127,7 +130,11 @@ def report(args, scratch):
     require(checked.keys() == selected, 'Missing checked partition')
     sizes, cells = measure(args, scratch, design, source, checked, children)
     macros = source['expanded_sram_instances']
-    results = [summarize(root, counts, sizes, cells, macros) for root, counts in expansion.items()]
+    inventories = {root: Counter() for root in roots}
+    results = [summarize(root, counts, sizes, cells, macros, totals=inventories[root])
+               for root, counts in expansion.items()]
+    if getattr(args, 'estimate_live', False):
+        estimate_yosys_live.analyze(args, scratch, results, sizes, checked, inventories, source['tool_image'])
     for result in results:
         if result['module'] == top:
             require(result['sram_instances'] == macros and result['definitions'] == len(children),
@@ -156,6 +163,8 @@ def main():
                         help='Also probe the structural link of each root, cutting large children to fit this many cells')
     parser.add_argument('--link-descendants', type=int, metavar='WORKERS',
                         help='Recursively link every cut definition, with at most WORKERS concurrent containers')
+    parser.add_argument('--estimate-live', action='store_true',
+                        help='Also estimate retained area by following drivers across instantiated module boundaries')
     parser.add_argument('--jobs', type=int, default=1, help='Parallel structural checks')
     parser.add_argument('--memory-gib', type=int, default=6)
     parser.add_argument('--timeout', type=int, default=7200)

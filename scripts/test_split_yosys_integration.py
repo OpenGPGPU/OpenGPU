@@ -97,6 +97,7 @@ def main():
                    missing_output_delay_rejected=True, missing_child_rejected=True)
     if args.check_batch:
         summary['fixture_setup_boundary_ps'] = check_batch(output, rtl)
+        summary['live_inventory_checked'] = True
     if args.vrf_rtl:
         summary.update(physical_srams=VRF_MACROS, wrong_sram_count_rejected=True, equivalence_checked=False,
                        scope='Isolated paired 1RW vector store synthesis and linked setup only')
@@ -121,6 +122,17 @@ def check_batch(output, rtl):
     for name in ('1_synth.odb', '1_synth.sdc'):
         if sha(baseline / 'flow/orfs-work/results/base' / name) != sha(linked / 'results/base' / name):
             raise RuntimeError('Batch link differs from unsplit synthesis: ' + name)
+    run(output, 'reachability', [sys.executable, str(ROOT / 'scripts/report_yosys_area.py'), *options,
+                                 '--mapping', str(batch), '--estimate-live'])
+    report = json.loads((output / 'reachability.log').read_text())['roots'][0]
+    linked_result = json.loads((linked / 'linked.json').read_text())
+    removed = re.findall(r'(?m)^Removed (\d+) unused instances and \d+ unused nets\.$',
+                         (linked / 'link.log').read_text())
+    live = report['reachability']
+    if (removed != [str(live['removed_instances'])] or
+            abs(live['retained_um2'] - linked_result['linked_area_um2']) > 1e-5 or
+            report['sram_instances'] != linked_result['sram_instances']):
+        raise RuntimeError('Structural driver traversal differs from the linked control')
     return check_periods(baseline, linked)
 
 

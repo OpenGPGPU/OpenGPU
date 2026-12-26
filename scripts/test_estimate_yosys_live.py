@@ -1,0 +1,140 @@
+"""Check the compact driver graph, including separate marks per occurrence."""
+from pathlib import Path
+import subprocess
+
+import pytest
+
+import estimate_yosys_live as live
+
+
+@pytest.fixture(scope='module')
+def binary(tmp_path_factory):
+    program = tmp_path_factory.mktemp('reach') / 'trace'
+    source = Path(live.__file__).with_name('yosys_reachability.cpp')
+    subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(program)], check=True)
+    return program
+
+
+PINS = """buf CORE A INPUT
+buf CORE Y OUTPUT
+inv CORE A INPUT
+inv CORE Y OUTPUT
+tie CORE_TIEHI Z OUTPUT
+mem BLOCK D[1] INPUT
+mem BLOCK D[0] INPUT
+mem BLOCK Q OUTPUT
+""".splitlines()
+
+LEAF = """module Leaf(d, q);
+  input [1:0] d;
+  wire [1:0] d;
+  output [1:0] q;
+  buf b (
+    .A(d[1]),
+    .Y(q[1])
+  );
+  inv i (
+    .A(d[0]),
+    .Y(q[0])
+  );
+endmodule
+"""
+TOP = r"""module Top(x, out);
+  input x;
+  output out;
+  wire [1:0] first;
+  wire [1:0] second;
+  wire \source[0] ;
+  wire unused;
+  wire dead;
+  wire loose;
+  buf inputDriver (
+    .A(x),
+    .Y(\source[0] )
+  );
+  Leaf a (
+    .d({ \source[0] , x }),
+    .q(first)
+  );
+  Leaf b (
+    .d(first[1:0]),
+    .q(second)
+  );
+  inv last (
+    .A(second[0]),
+    .Y(out)
+  );
+  mem ram (
+    .D({ first[0], x }),
+    .Q()
+  );
+  tie unusedTie (
+    .Z(unused)
+  );
+  buf feedback (
+    .A(dead),
+    .Y(dead)
+  );
+endmodule
+"""
+CHECKED = dict(Top=dict(instance_types=dict(Leaf=2, buf=2, inv=1, mem=1, tie=1)),
+               Leaf=dict(instance_types=dict(buf=1, inv=1)))
+
+
+def trace(binary, tmp_path, top=TOP):
+    for name, text in [('Leaf', LEAF), ('Top', top)]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / 'mapped.v').write_text(text)
+    commands = '\n'.join(live.plan(PINS, CHECKED, ['Top', 'Leaf'])) + '\n'
+    return subprocess.run([str(binary), str(tmp_path)], input=commands, capture_output=True, text=True)
+
+
+def test_cross_boundary_bit_order_and_live_storage(binary, tmp_path):
+    # Only bit 0 from each child is live. The unobserved feedback loop is dead.
+    result = trace(binary, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        'Top inv 3', 'Top mem 1', 'Top tie 1', 'Top END 0', 'Leaf buf 1', 'Leaf inv 1', 'Leaf END 0']
+
+
+def test_two_occurrences_need_different_output_bits(binary, tmp_path):
+    # b[1] needs a[1] and the escaped input driver. Only the RAM needs a[0].
+    result = trace(binary, tmp_path, TOP.replace('.A(second[0])', '.A(second[1])'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:5] == ['Top buf 3', 'Top inv 2', 'Top mem 1', 'Top tie 1', 'Top END 0']
+
+
+@pytest.mark.parametrize('change,reason', [
+    (('first[1:0]', 'first[2:1]'), 'out-of-range'),
+    (('first[1:0]', 'first[0]'), 'width mismatch'),
+    (('.Q()', '.Q(out)'), 'multiple drivers'),
+    (('.Q()', '.NotAPin()'), 'unknown pin'),
+    (('.Q()', '.Q(),\n    .Q()'), 'duplicate pin'),
+    (('inv last', 'buf last'), 'inventory differs'),
+    (('wire unused;', '(* dont_touch = 1 *)\n  wire unused;'), 'preservation constraint'),
+    (('second[0]', 'missing'), 'undeclared net'),
+    (('second[0]', 'loose'), 'undriven net'),
+])
+def test_bad_graph_is_rejected(binary, tmp_path, change, reason):
+    result = trace(binary, tmp_path, TOP.replace(*change))
+    assert result.returncode and reason in result.stderr and not result.stdout
+
+
+def test_check_counts_area_and_sram_retention():
+    roots = {'Top': dict(module='Top', sram_instances={'mem': 1})}
+    sizes = dict(buf=1500, mem=25000)
+    totals = dict(Top=dict(buf=6, mem=1))
+    lines = ['Top buf 4', 'Top mem 1', 'Top END 0']
+    live.summarize(lines, roots, sizes, totals)
+    report = roots['Top']['reachability']
+    assert report['retained_instances'] == 5 and report['removed_instances'] == 2
+    assert report['retained_um2'] == .031
+    for invalid in [lines[:-1], lines[::2], lines + lines, ['Top buf 7', *lines[1:]], ['Top bad 1', *lines]]:
+        with pytest.raises(ValueError):
+            live.summarize(invalid, roots, sizes, totals)
+
+
+def test_unsupported_lef_pin_lists_are_rejected():
+    for invalid in [PINS + [PINS[0]], PINS + ['buf CORE Z INOUT'], PINS + ['mem BLOCK D[3] INPUT']]:
+        with pytest.raises(ValueError):
+            list(live.inventory(invalid))
