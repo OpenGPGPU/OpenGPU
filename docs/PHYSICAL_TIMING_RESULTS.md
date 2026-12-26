@@ -796,13 +796,49 @@ the four timed-out slices.
 The original four L2 slice subtrees contain 3,710,995 instances
 including SRAMs, or 2.01% of the host. During each slice's own ABC
 run the child modules are black boxes. Directly in each slice,
-16,466 of 20,293 mapped flip-flops store `responseWaiters`.
-The [regular response path](../src/main/scala/opengpu/core/memory/SharedL2Cache.scala)
-checks an incoming ID, selects the lowest pending ID, clears it on
-acceptance and checks for an empty bitmap. Tags and data use SRAMs.
-The four separate miss entries per slice also use waiter bitmaps,
-mapped in child modules. The flip-flop count describes the logic
-under optimization. No per-slice peak memory measurement is available.
+16,466 of 20,293 mapped flip-flops stored `responseWaiters`. A dynamic
+membership test, lowest-ID encoder, one-hot clear and empty test
+operated on that vector. Tags and data use SRAMs.
+
+With one or two dedicated uncached readers, the
+[regular response path](../src/main/scala/opengpu/core/memory/SharedL2Cache.scala)
+only returns a hit. It now uses the registered transaction ID. Configurations
+without a dedicated reader retain blocking merges, duplicate rejection
+and lowest-ID retirement. The four independent miss entries retain their
+full waiter sets. The emitted miss engine, table, waiter set and both
+block definitions were byte-identical across the two host emissions.
+
+The table measures one `SharedL2Slice` definition from each two-CU host
+at 1,000 ps, with one CPU and a 6 GiB limit per worker. The original
+host used `0a0dbf2a2`. Direct ABC holds the recipe constant for the
+before/after comparison. Elapsed time and memory exclude host RTL
+generation, checkpoint verification and partition preparation. The
+cgroup peak includes the worker's file cache and subprocesses.
+
+| RTL and ABC recipe | Local cells | DFFs | Yosys process (MiB) | Container (MiB) | Worker (s) |
+|---|---:|---:|---:|---:|---:|
+| Original, direct | 352,311 | 20,293 | 2,842.2 | 3,099.2 | 416.45 |
+| Dedicated readers, direct | 53,419 | 3,327 | 302.6 | 399.8 | 81.80 |
+| Dedicated readers, original speed script | 36,806 | 3,327 | 310.7 | 374.0 | 146.18 |
+
+The direct worker's peak fell 87.1%. The counts exclude child
+implementations. The new canonical checkpoint retained all 824 narrow
+and 606 wide SRAM instances. The 330-second host run stopped after
+canonicalization. These worker measurements establish no whole-host
+memory limit, linked area or clock.
+
+Set `inputs` to the verified checkpoint and its clean source for each
+revision as above. Run the current mapper with `--probe` to validate
+and discard a fresh worker. Omit `--abc-direct SharedL2Slice` for the
+speed script. FlashSim `cf224b5` passed 100 focused checks across the
+17 suites below, including 82-bit tails and simultaneous retirement.
+
+```bash
+"$py" -B scripts/map_yosys_partitions.py "${inputs[@]}" --probe SharedL2Slice \
+  --abc-direct SharedL2Slice --memory-gib 6 --timeout 1000
+sbt -batch -Dopengpu.simBackend=flashsim -Dopengpu.simJobs=2 \
+  'testOnly opengpu.core.memory.L2*Spec opengpu.core.memory.SharedL2CacheSpec opengpu.system.ComputeMemoryAxiMasterSpec'
+```
 
 The 26 GiB limit applies to linking the expanded hierarchy. Two
 disjoint top-level children account for 88.9% of pre-link instances.

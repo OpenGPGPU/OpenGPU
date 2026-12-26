@@ -61,12 +61,55 @@ def design(tmp_path, monkeypatch):
         mapped.write_text('module ' + name + '(clock);\n  input clock;\n' + child + 'endmodule\n')
         log.write_text(f'abc -script {mapper.SPEED_SCRIPT} -liberty cells.lib\n'
                        '1_2_yosys  .v  1  211  ' + sha(mapped, 'sha1')[:20] + '\n')
+        if '/sys/fs/cgroup/memory.peak' in command[-1]:
+            assert command[-1].endswith('exit "$rc"')
+            with log.open('a') as stream:
+                stream.write('CPU time: user 4.23 sys 0.12 (98%). Peak memory: 10240KB.\n'
+                             'OPENGPU_WORKER_PEAK_BYTES 16777216\n')
         (mapped.parent / 'check.txt').write_text('Found and reported 0 problems.\n')
 
     args.fail_leaf = False
     monkeypatch.setattr(mapper, 'verify', lambda *unused: source)
     monkeypatch.setattr(mapper, 'run_bounded', run)
     return args, source, calls
+
+
+@pytest.mark.parametrize('direct', [[], ['Top']])
+def test_probe_runs_one_fresh_worker_without_assembling(design, direct):
+    args, _, calls = design
+    args.probe = 'Top'
+    args.abc_direct = direct
+    result = mapper.run(args)
+    assert calls == ['Top'] and not (args.output / 'assembled').exists()
+    assert result.pop('worker_seconds') >= 0
+    assert result == dict(module='Top', abc_direct=bool(direct), physical_qualified=False,
+                          yosys_peak_kib=10240, cgroup_peak_bytes=16777216, local_cells=0, local_dffs=0)
+
+
+@pytest.mark.parametrize('bad', ['', 'OPENGPU_WORKER_PEAK_BYTES 0\n',
+                                 'OPENGPU_WORKER_PEAK_BYTES 99\n' * 2])
+def test_probe_requires_a_unique_positive_container_peak(tmp_path, bad):
+    log = tmp_path / 'probe.log'
+    log.write_text('Peak memory: 7KB.\n' + bad)
+    with pytest.raises(ValueError, match='peak'):
+        mapper.worker_peaks(log)
+
+
+@pytest.mark.parametrize('bad', ['', 'Peak memory: 0KB.\n', 'Peak memory: 99KB.\n' * 2])
+def test_probe_requires_a_unique_positive_process_peak(tmp_path, bad):
+    log = tmp_path / 'probe.log'
+    log.write_text('OPENGPU_WORKER_PEAK_BYTES 65536\n' + bad)
+    with pytest.raises(ValueError, match='peak'):
+        mapper.worker_peaks(log)
+
+
+def test_probe_rejects_a_different_worker_recipe(design):
+    args, _, calls = design
+    args.probe = 'Top'
+    args.abc_direct = ['Leaf']
+    with pytest.raises(ValueError, match='Unknown direct ABC module'):
+        mapper.run(args)
+    assert calls == []
 
 
 def test_area_preserves_reuse_and_separates_sram():
