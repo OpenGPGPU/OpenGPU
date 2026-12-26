@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -316,7 +317,7 @@ std::vector<uint64_t> trace(const Module &top, size_t masters, std::vector<Occur
 
 // The plan lists physical masters and their signal pins first, followed
 // by hardware definitions in child-before-parent order and requested roots.
-void run(const std::string &parts, bool timing) {
+void run(const std::string &parts, bool timing, bool buffered) {
     Library library;
     std::vector<std::string> masters;
     std::string command, key;
@@ -328,7 +329,11 @@ void run(const std::string &parts, bool timing) {
                 Id limit;
                 std::string clock;
                 check(bool(std::cin >> clock >> limit) && limit > 0, "missing cone limit");
-                setup(tree, library, masters, clock, limit);
+                Id fanout = 0, reference = 0;
+                if (buffered)
+                    check(bool(std::cin >> fanout >> reference) && fanout >= 2 && fanout < parent &&
+                          reference <= 1, "invalid buffer plan");
+                setup(tree, library, masters, clock, limit, fanout, reference != 0);
             }
             for (Id i = 0; i < counts.size(); ++i)
                 if (counts[i]) std::cout << key << ' ' << masters[i] << ' ' << counts[i] << '\n';
@@ -374,8 +379,10 @@ void run(const std::string &parts, bool timing) {
 
 int main(int argc, char **argv) {
     try {
-        check(argc == 2 || (argc == 3 && Text(argv[2]) == "--setup"), "usage: reachability parts [--setup] < plan");
-        run(argv[1], argc == 3);
+        const bool buffered = argc == 3 && Text(argv[2]) == "--buffered-setup";
+        check(argc == 2 || buffered || (argc == 3 && Text(argv[2]) == "--setup"),
+              "usage: reachability parts [--setup|--buffered-setup] < plan");
+        run(argv[1], argc == 3, buffered);
     } catch (const std::exception &e) {
         std::cerr << "Reachability check failed: " << e.what() << '\n';
         return 1;

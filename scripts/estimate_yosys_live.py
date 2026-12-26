@@ -87,17 +87,27 @@ def summarize(lines, roots, sizes, totals):
 
 def analyze(args, directory, results, sizes, checked, totals, image, *, setup=None):
     roots = {r['module']: r for r in results}
+    fanout = getattr(args, 'setup_max_fanout', None)
     with (directory / 'pins.txt').open() as pins, (directory / 'plan').open('x') as stream:
         for line in plan(pins, checked, roots):
             print(line, file=stream)
         if setup:
             require(list(roots) == [setup.root], 'Expected a single timing root')
             print(setup.clock, args.setup_cell_limit, file=stream)
+            if fanout is not None:
+                print(fanout, int(args.compare_setup), file=stream)
     source = Path(__file__).with_name('yosys_reachability.cpp').resolve()
     header = source.with_name('yosys_setup.h')
     option = ' --setup' if setup else ''
+    if fanout is not None:
+        require(setup is not None, 'Buffer trees require timing')
+        option = ' --buffered-setup'
     run = ('cd /tmp; c++ -std=c++17 -O2 /reach.cpp -o /tmp/reach; '
            f'/tmp/reach /parts{option} </out/plan >/out/live; ')
+    if fanout is not None:
+        run += 'mv buffering /out/; '
+        if args.compare_setup:
+            run += 'mv reference.v /out/; '
     workers = args.setup_workers if setup else 1
     if setup:
         run += f'workers={workers}; source /out/run.sh; '

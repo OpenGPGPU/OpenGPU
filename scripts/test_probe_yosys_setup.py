@@ -1,6 +1,8 @@
 """Negative controls for endpoint ownership and the uncut reference."""
 import json
+from pathlib import Path
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -44,19 +46,26 @@ LINKED_MASTER reference buf 3 24
 
 
 def analyze(directory, data=BATCHES, reference=REFERENCE, log='CHECKED_BOUNDARY 2\nCHECKED_BOUNDARY 1\n',
-            inventory=INVENTORY, uncut=UNCUT, compare=True):
+            inventory=INVENTORY, uncut=UNCUT, compare=True, buffering=None):
     (directory / 'paths').write_text(data)
     (directory / 'reference').write_text(reference)
     (directory / 'reference.log').write_text(uncut)
     (directory / 'reference_peak').write_text('123456')
     (directory / 'reach.log').write_text(inventory + log)
     probe = Probe('Top', 'clock', 1000, 1, {'y[0]', 'y[1]'}, [])
-    return summarize(SimpleNamespace(compare_setup=compare, setup_cell_limit=4), directory, probe,
-                     {'DFFHQNx1_ASAP7_75t_SL': 2, 'buf': 3}, {'DFFHQNx1_ASAP7_75t_SL': 120, 'buf': 24})
+    args = SimpleNamespace(compare_setup=compare, setup_cell_limit=4)
+    buf = 'buf'
+    if buffering:
+        buf = 'BUFx2_ASAP7_75t_SL'
+        args.setup_max_fanout = 4
+        (directory / 'buffering').write_text(buffering)
+    return summarize(args, directory, probe, {'DFFHQNx1_ASAP7_75t_SL': 2, buf: 1 if buffering else 3},
+                     {'DFFHQNx1_ASAP7_75t_SL': 120, buf: 24})
 
 
 def test_each_target_counted_once(tmp_path):
     summary = analyze(tmp_path)
+    assert 'buffering' not in summary
     assert summary['batches'] == 2 and summary['loaded_cells'] == 6
     assert summary['linked_instances'] == 5 and summary['linked_area_um2'] == 312 / 1e6
     assert summary['target_pins'] == 4 and summary['constant_pins'] == 1
@@ -238,3 +247,49 @@ openroad() {
         assert process.returncode == 0, process.stderr
         assert process.stdout.splitlines() == ['batch0', 'batch1', 'batch2']
         assert (tmp_path / 'all').read_text().splitlines() == ['p0', 'batch0', 'p1', 'batch1', 'p2', 'batch2']
+
+
+def test_buffered_counts_and_flat_reference(tmp_path):
+    buf = 'BUFx2_ASAP7_75t_SL'
+    reference = REFERENCE.replace('launch/D', 'e0/D').replace('capture/D', 'e1/D').replace('y[0]', 'y2')
+    options = dict(inventory=INVENTORY.replace('buf', buf), uncut=UNCUT.replace('buf', buf),
+                   buffering=f'{buf} 4 1 2 5 3')
+    summary = analyze(tmp_path, reference=reference, **options)
+    assert summary['linked_instances'] == 5 and summary['linked_area_um2'] == 312 / 1e6
+    assert summary['buffering'] == dict(master=buf, pin_limit=4, trees=1, added_instances=2,
+                                        added_um2=48 / 1e6, max_before=5, max_after=3)
+    assert summary['groups']['core_clock']['worst_endpoint'] == 'capture/D'
+    assert summary['reference_max_error_ps'] == pytest.approx(.0001)
+    with pytest.raises(ValueError, match='Unexpected or repeated endpoint'):
+        analyze(tmp_path, **options)
+    # Still require the linked owners to match if the uncut link is disabled.
+    options['buffering'] = f'{buf} 4 1 3 9 3'
+    with pytest.raises(ValueError, match='inventory differs'):
+        analyze(tmp_path, compare=False, **options)
+
+
+@pytest.mark.parametrize('record', ['4 0 0 5 5', '4 0 0 4 3', '4 2 2 5 3', '3 1 2 5 3', '4 1 2 5 6'])
+def test_bad_repair_counts_rejected(tmp_path, record):
+    with pytest.raises(ValueError, match='fanout repair|buffer master'):
+        analyze(tmp_path, buffering='BUFx2_ASAP7_75t_SL ' + record)
+
+
+def test_buffered_trial_cannot_confirm_another_tree():
+    tree = {'pin_limit': 4, 'added_instances': 2}
+    initial = dict(measured(1000), buffering=tree)
+    result = setup.confirm(initial, lambda ps: dict(measured(ps), buffering=tree))
+    assert result['buffering'] == tree and 'BUFx2' in result['scope']
+    with pytest.raises(ValueError, match='trial period or inventory'):
+        setup.confirm(initial, lambda ps: dict(measured(ps), buffering=dict(tree, pin_limit=5)))
+
+
+@pytest.mark.parametrize('options,reason', [
+    (['--setup-max-fanout', '4'], 'require --setup-cell-limit'),
+    (['--setup-max-fanout', '1', '--setup-cell-limit', '16'], 'fanout bound'),
+])
+def test_fanout_option_requires_timing_and_valid_limit(tmp_path, options, reason):
+    script = Path(setup.__file__).with_name('report_yosys_area.py')
+    command = [sys.executable, '-B', str(script), '.', '.', '--mapping', '.', '--source-worktree', '.',
+               '--chipagent-dir', '.', *options]
+    result = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True)
+    assert result.returncode == 2 and reason in result.stderr

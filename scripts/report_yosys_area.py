@@ -222,6 +222,8 @@ def main():
                         help='Trace drivers to estimate retained area. Uncut link probes also check the retained cells.')
     parser.add_argument('--setup-cell-limit', type=int,
                         help='Run setup cones on one root with at most this many cells, including pin loads')
+    parser.add_argument('--setup-max-fanout', type=int, metavar='PINS',
+                        help='Insert balanced BUFx2 trees on cell outputs before linking setup cones')
     parser.add_argument('--setup-period-ps', type=int, help='Trial period for setup cones (default: mapping period)')
     parser.add_argument('--setup-workers', type=int, help='Concurrent setup links sharing one memory limit (default: 1)')
     parser.add_argument('--confirm-setup', action='store_true',
@@ -235,6 +237,8 @@ def main():
     if args.setup_cell_limit is not None:
         if args.confirm_setup and args.module:
             parser.error('Confirm setup at the assembled top without --module')
+        if args.setup_max_fanout is not None and not 2 <= args.setup_max_fanout < 2**32 - 2:
+            parser.error('Expected a fanout bound of at least two within the setup graph range')
         if args.setup_workers is None:
             args.setup_workers = 1
         if args.setup_workers < 1:
@@ -244,7 +248,8 @@ def main():
         if args.setup_period_ps is not None and args.setup_period_ps < 1:
             parser.error('Expected a positive setup period')
         args.estimate_live = True
-    elif args.compare_setup or args.confirm_setup or args.setup_period_ps is not None or args.setup_workers is not None:
+    elif (args.compare_setup or args.confirm_setup or args.setup_period_ps is not None or
+          args.setup_workers is not None or args.setup_max_fanout is not None):
         parser.error('Setup options require --setup-cell-limit')
     if args.link_cell_limit is not None and args.link_cell_limit < 1:
         parser.error('Link cell limit must be positive')
