@@ -10,8 +10,9 @@ foreach family {AO INVBUF OA SEQ SIMPLE} {
 set with_loads [info exists ::env(VRF_PIN_LIB)]
 set mode auto
 if {[info exists ::env(VRF_RECEIVERS)]} { set mode $::env(VRF_RECEIVERS) }
-if {$mode ni {auto local buffered short driven tree}} { error "Unexpected VRF receiver mode" }
-set driven [expr {$mode in {driven tree}}]
+if {$mode ni {auto local buffered short driven tree early}} { error "Unexpected VRF receiver mode" }
+set driven [expr {$mode in {driven tree early}}]
+set tree [expr {$mode in {tree early}}]
 if {$driven && !$with_loads} { error "Expected the VRF load library for local input drivers" }
 if {$with_loads} {
     read_liberty $::env(VRF_PIN_LIB)
@@ -147,8 +148,10 @@ proc report_vrf_inputs {driven tree} {
     }
     puts "$::env(PVT) 32 CLK inputs, $clock fF without clock tree"
     puts "$::env(PVT) $above_fast / $above_slow of 2624 input slews exceed 9.6 / 38.4 ps"
+    set slews {}
     foreach {group n} {DIN 2048 RA 256 WA 256 RE 32 WE 32} {
         if {[dict get $count $group] != $n} { error "Missing $group pins" }
+        lappend slews [expr {int(ceil([dict get $worst $group]))}]
         set pin [dict get $slowest $group]
         puts "$::env(PVT) $group arrivals [dict get $first $group] to [dict get $last $group] ps, [dict get $late_count $group] past 1 ns"
         puts "$::env(PVT) $n $group inputs, worst [dict get $worst $group] ps on [get_full_name $pin]"
@@ -158,6 +161,12 @@ proc report_vrf_inputs {driven tree} {
     set rise [expr {[get_property $latest_re arrival_max_rise] - 1000}]
     set fall [expr {[get_property $latest_re arrival_max_fall] - 1000}]
     puts "$::env(PVT) RE rise/fall offsets $rise $fall ps on [get_full_name $latest_re]"
+    if {$tree} {
+        # Include both RE edges from this pin. Other groups use the
+        # fixed setup/hold stimulus in pin_capture.py.
+        puts [format {pin_capture.py --corner %s --slew-ps %s --re-offset-ps %.1f %.1f} \
+            $::env(PVT) $slews $rise $fall]
+    }
     # A legal standard-cell output can drive a much slower write-enable
     # edge at the far end of a shared net.
     set net [[dict get $slowest WE] net]
@@ -179,11 +188,19 @@ proc report_vrf_inputs {driven tree} {
         -unconstrained -path_delay max -digits 2 -group_path_count 1
 }
 if {$driven} { source [file join [file dirname [info script]] manager_inputs.tcl] }
-if {$mode eq "tree"} { source [file join [file dirname [info script]] manager_tree.tcl] }
-if {$with_loads} { report_vrf_inputs $driven [expr {$mode eq "tree"}] }
+if {$tree} { source [file join [file dirname [info script]] manager_tree.tcl] }
+if {$with_loads} { report_vrf_inputs $driven $tree }
 
-if {$mode in {buffered short driven tree} && ($total || $failures)} {
+if {$mode in {buffered short driven tree early} && ($total || $failures)} {
     error "Standard-cell limits exceeded after buffer insertion"
+}
+
+# The RE placement target is deliberately absent. These reports cover
+# constrained logic paths only, with ideal clocks and no macro arcs.
+if {$with_loads} {
+    puts "$::env(PVT) constrained paths excluding SRAM timing"
+    report_worst_slack -max -digits 3
+    report_worst_slack -min -digits 3
 }
 
 # Compare placements with identical artificial switching. The

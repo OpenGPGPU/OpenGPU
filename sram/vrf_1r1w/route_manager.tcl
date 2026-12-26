@@ -109,7 +109,7 @@ create_clock -name core_clock -period 1000 [get_ports clock]
 set_routing_layers -signal M2-M9 -clock M4-M9
 set mode auto
 if {[info exists ::env(VRF_RECEIVERS)]} { set mode $::env(VRF_RECEIVERS) }
-if {$mode ni {auto local buffered short driven tree}} { error "Unexpected VRF receiver mode" }
+if {$mode ni {auto local buffered short driven tree early}} { error "Unexpected VRF receiver mode" }
 set fixed {}
 if {$mode ne "auto"} {
     # Leave 18 sites between gate and macro, including the 10-site halo.
@@ -135,18 +135,20 @@ if {$mode ne "auto"} {
     puts "Fixed [dict size $fixed] read data receivers."
 }
 set drivers {}
-if {$mode in {driven tree}} {
+if {$mode in {driven tree early}} {
     source [file join [file dirname [info script]] manager_inputs.tcl]
     set drivers [vrf_input_drivers $block]
-    if {$mode eq "tree"} {
+    if {$mode in {tree early}} {
         source [file join [file dirname [info script]] manager_tree.tcl]
-        set drivers [dict merge $drivers [vrf_control_tree $block]]
+        lassign [vrf_control_tree $block [expr {$mode eq "early"}]] branches gates
+        set drivers [dict merge $drivers $branches]
+        if {$mode eq "tree"} { set drivers [dict merge $drivers $gates] }
     }
 }
 global_placement -skip_io -density 0.35
 place_pins -hor_layers M8 -ver_layers M9
 global_placement -density 0.35
-if {$mode in {buffered short driven tree}} {
+if {$mode in {buffered short driven tree early}} {
     # Keep the clock and every SRAM-to-A wire intact. The shared enables
     # on B must remain free to take repeater buffers.
     source $platform/setRC.tcl
@@ -156,8 +158,9 @@ if {$mode in {buffered short driven tree}} {
         set_dont_touch [get_nets -of_objects [get_pins $name/A]]
     }
     estimate_parasitics -placement
-    if {$mode in {buffered driven tree}} {
+    if {$mode in {buffered driven tree early}} {
         repair_design -slew_margin 65 -cap_margin 50 -max_wire_length 160
+        if {$mode eq "early"} { vrf_size_read $block $gates }
     } else {
         # More repeaters to split long writeback nets, at a wire-delay cost.
         repair_design -slew_margin 60 -cap_margin 45 -max_wire_length 100
@@ -167,24 +170,34 @@ if {$mode in {buffered short driven tree}} {
     set cells [expr {[llength [$block getInsts]]-$macros}]
     report_design_area
 }
+proc check_manager_placement {block interfaces macros cells} {
+    check_placement -verbose
+    dict for {name target} $interfaces {
+        set gate [$block findInst $name]
+        if {[$gate getPlacementStatus] ne "FIRM" || [$gate getLocation] ne $target} {
+            error "Displaced interface cell $name"
+        }
+    }
+    foreach rail {VDD VSS VCTRL} {
+        set net [$block findNet $rail]
+        set expected [expr {$rail eq "VCTRL" ? $macros : $macros+$cells}]
+        if {[llength [$net getITerms]] != $expected || ![llength [$net getBTerms]]} {
+            error "Missing supply pin on $rail"
+        }
+        check_power_grid -net $rail
+    }
+}
+set interfaces [dict merge $fixed $drivers]
 detailed_placement
-check_placement -verbose
-dict for {name target} [dict merge $fixed $drivers] {
-    set gate [$block findInst $name]
-    if {[$gate getPlacementStatus] ne "FIRM" || [$gate getLocation] ne $target} {
-        error "Displaced interface cell $name"
-    }
-}
-foreach rail {VDD VSS VCTRL} {
-    set net [$block findNet $rail]
-    set expected [expr {$rail eq "VCTRL" ? $macros : $macros+$cells}]
-    if {[llength [$net getITerms]] != $expected || ![llength [$net getBTerms]]} {
-        error "Missing supply pin on $rail"
-    }
-    check_power_grid -net $rail
-}
+check_manager_placement $block $interfaces $macros $cells
 pin_access -verbose 2
-global_route -verbose
+if {$mode eq "early"} {
+    vrf_route_grant $block $interfaces
+    set cells [expr {[llength [$block getInsts]]-$macros}]
+    check_manager_placement $block $interfaces $macros $cells
+} else {
+    global_route -verbose
+}
 set f [file tempfile report]
 close $f
 try {

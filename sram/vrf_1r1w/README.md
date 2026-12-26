@@ -147,21 +147,23 @@ parasitic extraction open.
 `VectorOperandStore1R1W.sv` connects eight slices by the signal names of
 the generated LEF. On a copy of the two-CU host RTL at `0a0dbf2a2`,
 `check_manager.py` substitutes this module at all four operand ports of
-one CU. It preserves the emitted scoreboard, register file including
-the predicate shadow, and request and response pipeline. The production
-configuration continues to use paired 1RW banks.
+one CU. The baseline substitution preserves the emitted scoreboard,
+register file including the predicate shadow, and request and response
+pipeline. Both stores also run with the [early read grant](#early-read-grant).
+Production continues to use paired 1RW banks.
 
-In FlashSim, both managers passed the same 805 cycles. A software model
+In FlashSim, all four managers passed the same 824 cycles. A software model
 checked request readiness and issue validity outside reset, and the
-warp, four 512-bit operands and 16-bit predicate on all 522 valid issue
+warp, four 512-bit operands and 16-bit predicate on all 528 valid issue
 cycles, including stalls. The trace writes and reads all 256 rows, issues
 back-to-back reads with concurrent cross-warp writes, overwrites stalled
 operands and v0, cancels a reservation, releases a dependent read and
-checks retention after a pipeline reset. The 32 native slices retain
-their same-row collision checks. The model assumes a one-cycle read
+checks retention after a pipeline reset. It also checks cancellation in
+another warp, clearing one of two hazards, and a dependency on v0 alone.
+The 32 native slices retain their same-row collision checks. The model assumes a one-cycle read
 and stable output on disabled reads.
 
-The area comparison keeps the same mapped gates above the operand
+For each grant, the area comparison keeps the same mapped gates above the operand
 stores. Yosys replaces only the two levels implementing the paired
 banks with a wire-only wrapper around eight black boxes per port.
 OpenROAD links each manager with its own LEF. The totals use the summed
@@ -171,9 +173,13 @@ master dimensions of every linked instance.
 |---|---:|---:|---:|---:|---:|
 | Paired 1RW | 64 | 24,301 | 47,835.46 | 2,859.59 | 50,695.05 |
 | Experimental 1R1W | 32 | 12,181 | 45,979.49 | 1,510.47 | 47,489.96 |
+| Paired 1RW, early | 64 | 23,838 | 47,835.46 | 2,804.96 | 50,640.42 |
+| Experimental 1R1W, early | 32 | 11,718 | 45,979.49 | 1,455.84 | 47,435.33 |
 
-Removing the bank selection logic saves another 1,349.12 µm² per CU.
-The total falls by 6.32%, or 0.00641 mm² for two copies of this manager.
+The early grant removes 463 standard cells and 54.63 µm² under either
+storage choice. Removing the bank selection logic saves another
+1,349.12 µm² per CU. For the original grant, switching stores reduces
+total area by 6.32%, or 0.00641 mm² for two copies of this manager.
 The link checks the clock, signal connections and slice count for each
 operand. All 147 signals of every native slice have connections. The
 reference LEF has five additional `sdel[0:4]` inputs per macro. They have
@@ -259,8 +265,8 @@ and meet the gate's 320 ps Liberty limit.
 `VRF_RECEIVERS=auto` leaves standard-cell placement to OpenROAD.
 `local` fixes each receiving gate in the row containing its M2 DOUT
 contact, leaving 972 nm to the macro, including the 540 nm halo. These
-two placements have identical logical netlists. The other four modes
-also buffer the surrounding logic. All six pass placement, supply
+two placements have identical logical netlists. The other five modes
+also buffer the surrounding logic. All seven pass placement, supply
 connectivity and detailed routing with no final router violations.
 The global placer reverted to saved placements after divergence
 warnings. Some contacts still draw routing-grid warnings.
@@ -273,6 +279,7 @@ warnings. Some contacts still draw routing-grid warnings.
 | short | 13,201 | 47,610 | 15,809 | 264,431 | 156,352 |
 | driven | 15,399 | 47,763 | 18,007 | 267,442 | 168,341 |
 | tree | 15,396 | 47,767 | 18,004 | 269,792 | 169,141 |
+| early | 15,174 | 47,749 | 17,781 | 307,322 | 177,894 |
 
 | Placement | DOUT wire median / p95 / max (fF) | Max with TT pin (fF) | Loads above 2 fF at SS / TT / FF |
 |---|---:|---:|---:|
@@ -282,6 +289,7 @@ warnings. Some contacts still draw routing-grid warnings.
 | short | 0.1622 / 0.2292 / 0.3712 | 0.895 | 0 / 0 / 0 |
 | driven | 0.1599 / 0.2110 / 0.3139 | 0.838 | 0 / 0 / 0 |
 | tree | 0.1613 / 0.2085 / 0.3071 | 0.831 | 0 / 0 / 0 |
+| early | 0.1581 / 0.2010 / 0.2853 | 0.810 | 0 / 0 / 0 |
 
 | Wire capacitance (fF) | DOUT to A | Enables to B | Gated outputs Y | Whole manager |
 |---|---:|---:|---:|---:|
@@ -291,13 +299,14 @@ warnings. Some contacts still draw routing-grid warnings.
 | short | 343.38 | 748.65 | 5,179.73 | 42,666.32 |
 | driven | 334.40 | 783.60 | 5,497.96 | 43,364.82 |
 | tree | 336.51 | 766.38 | 5,167.78 | 42,148.96 |
+| early | 329.74 | 722.06 | 5,272.42 | 48,595.68 |
 
 Relative to auto, buffered cuts DOUT wire capacitance by 87.7% while
 the whole-manager sum increases 0.39%. The A, B and Y columns include
 only the nets touching those pins. The whole-manager sum also includes
 upstream wires. Each sum counts a shared net once. Coupling contributes
 to both endpoint nets. OpenRCX warned of loops on 19 DIN nets in auto
-and 12 each in local and buffered. Short, driven and tree had no such warnings.
+and 12 each in local and buffered. Short, driven, tree and early had no such warnings.
 No DOUT net had loop warnings. The DIN estimates affect the whole-manager sums,
 which cannot establish energy per access.
 
@@ -526,6 +535,74 @@ length. At the same two activity settings, estimated TT standard-cell
 power was 5.597 and 8.123 mW, within 0.5% of `driven`. This estimate
 still excludes SRAM and clock-tree power.
 
+### Early read grant
+
+`early_manager.py` prepares a separate copy of the five emitted manager
+files. This specialization relies on the joint manager's eight 32-bit
+busy words. A writeback to the requesting warp already blocks reservation.
+The scoreboard still releases that destination in its state update.
+The read grant can omit writeback destination decoding.
+
+`read_grant.svh` decodes the sources, destination and predicate in parallel
+with selecting a warp. Rotating the decoded vs2 mask selects its odd
+partner. A cancellation can unblock the read only when it clears the
+last pending hazard in that warp. The internal ready signal now includes
+reservation validity and feeds the register file directly. The manager
+still uses it with valid to advance the pipeline. This change is specific
+to that connection and does not preserve standalone scoreboard semantics.
+The register file retains its own write-conflict check.
+
+Yosys proved the two grants equivalent separately for each store, at
+the manager outputs and every register and macro boundary with arbitrary
+common state. The paired comparison uses the mapped RTL interfaces
+before LEF import (64 banks and 3,525 flops). The native comparison
+uses 32 macros and 2,497 flops. Both also passed the writeback
+destination independence check on all read enables. These proofs
+compare steady logic values and cannot exclude glitches.
+
+`VRF_RECEIVERS=early` starts 1,087 gates and launching registers for
+RE and request ready in six central rows near the request-ready pin.
+After placement repair the resizer can move and enlarge this logic.
+The 40 branch buffers and local drivers retain their fixed sites.
+With a 250 ps input delay at TT, the optimizer targets 620 ps after
+launch for RE and 490 ps for request ready. It uses a same-edge
+data check for RE and a 510 ps output delay for request ready.
+
+Global routing reserves a quarter of the M2–M9 tracks for detailed
+routing and prioritizes the most critical 8% of nets. The resizer
+uses the global routes to repair transitions and loads with 70% and
+50% margins and a 160 µm wire limit. It can add repeaters ahead of
+the fixed buffers. A second pass repairs setup with the interface
+cells protected. Each pass legalizes placement and updates the routes.
+Post-route analysis starts a fresh process with the sampled input
+capacitances, the extracted SPEF, 250 ps I/O delays and no data check.
+
+The last global route missed the tighter optimization target by 4.26 ps.
+After detailed routing the original and early grants still passed both
+Yosys proofs. All three corners had complete SPEF annotation, zero
+standard-cell slew or capacitance violations and zero B inputs above
+320 ps. At all 2,624 nonclock SRAM pins transitions stayed below 38.4 ps
+and both edges arrived before 1 ns.
+
+| Corner | Latest RE (ps) | From writeback valid (ps) | From internal registers (ps) | Logic setup slack (ps) | Logic hold slack (ps) |
+|---|---:|---:|---:|---:|---:|
+| SS | 896.6 | 620.6 | 896.6 | +11.7 | +45.1 |
+| TT | 657.1 | 535.5 | 657.1 | +216.1 | +31.4 |
+| FF | 558.1 | 490.4 | 535.4 | +297.0 | +25.5 |
+
+The slowest SS path to RE starts at `requestBits_vd[1]`. That register
+also drives the worst constrained setup path to `io_request_ready`.
+The slack columns cover only constrained logic paths with ideal clocks.
+They exclude SRAM setup, hold and clock-to-output arcs. The 103.4 ps
+between the latest SS enable and the next clock edge is time available
+for setup and clock uncertainty.
+
+Compared with `tree`, the SS enable arrives 28.7% earlier. Cell area falls
+by 18 µm². Wire length increases 13.9% and wire capacitance increases
+15.3%. At TT, estimated standard-cell power rises to 5.744 and 8.418 mW
+for 0.1 and 0.2 transitions per cycle, up 2.6% and 3.6% respectively.
+The estimates omit the clock tree and all 32 SRAMs.
+
 ### Input-stage stress tests
 
 `pin_capture.py` uses the input-stage circuit and GDS metal loads from
@@ -572,10 +649,30 @@ return to idle. Restoring just the RE midpoints to 62 ps before the
 edge passed all 2,296 checks at each corner. The largest errors in
 this control were 11.98%, 0.84% and 0.99% at SS, TT and FF.
 
+With the same `tree` SS slews, moving both RE midpoints to 28 ps
+before the edge failed just the write-to-read request gate (`m5_gate`).
+At 29 ps and 30 ps all 2,296 checks passed. Both 2 ps and 1 ps maximum
+transient steps gave this split. The result applies to the specified
+waveforms and voltage windows only.
+
+With `early`, all 2,296 checks passed at each corner using the new
+slews and the offsets of the latest RE pin. All six prior SS failures
+cleared with the same capture edge, voltage tolerance and pulse windows.
+
+| Corner | Port / slice | RE rise (ps) | RE fall (ps) | Worst error (% of VDD) |
+|---|---:|---:|---:|---:|
+| SS | 1 / 7 | −128.7 | −103.4 | 11.98 |
+| TT | 2 / 7 | −347.9 | −342.9 | 0.84 |
+| FF | 2 / 7 | −441.9 | −443.0 | 0.99 |
+
+Repeating the three `early` tests with the common 62 ps setup and
+34 ps hold offsets also passed, with the same peak errors to two
+decimal places.
+
 The timing analysis supplies independent transition maxima.
 This stress test does not establish that one instruction
 sequence can sensitize both paths. It provides no setup or hold
-guarantee at TT or FF.
+guarantee at any corner.
 
 At SS, applying 280, 203, 277, 133 and 343 ps to DIN, RA, WA, RE and
 WE respectively failed 57 checks. These are rounded group peaks from
@@ -1038,37 +1135,53 @@ Use the same `DUT`, `R` and `M` for the register manager comparison.
 Set `CHIPAGENT_DIR` to the ChipAgent checkout and run the
 [paired manager mapping](../../docs/PHYSICAL_TIMING_RESULTS.md#vector-register-manager-mapping)
 to produce `$R/mapped` and the GDS and LEF commands above to produce
-`$R/vrf.lef`. The container uses its temporary filesystem for the
-replacement netlist.
+`$R/vrf.lef`. Map the early grant separately with the same paired
+memory count. The replacement script swaps in native macros after
+mapping. The container keeps the replacement netlist in temporary storage.
 
 ```bash
 export FLASHSIM_DIR="$PWD/../FlashSim"
 export CIRCT_VERILOG="$FLASHSIM_DIR/third_party/circt-release/firtool-1.158.0/bin/circt-verilog"
 export FLASHSIM_MODULE_JOBS=2 FLASHSIM_CIRCT_SERIAL=1 FLASHSIM_PREFLATTEN_WIRES=1
 python3.13 -B "$M/check_manager.py" "$DUT/rtl"
+image=opengpgpu/yosys-physical:ebf2d34fabe1
+export CHIPAGENT_OPENROAD_IMAGE="$image"
+python3.13 -B "$M/early_manager.py" "$DUT/rtl" "$R/early-rtl"
+"$CHIPAGENT_DIR/.venv/bin/python" -B scripts/qualify_ppa.py "$R/early-rtl" VectorRegisterManager \
+  --clock clock --io-delay .25 --period-ps 1000 --synthesis-engine yosys --yosys-preserve-hierarchy \
+  --expected-sram-macro srambank_64x4x64_6t122=64 --output "$R/early-mapped"
 V="$R/mapped/flow/orfs-work/results/base/1_2_yosys.v"
+early="$R/early-mapped/flow/orfs-work/results/base/1_2_yosys.v"
 old="$PWD/depends/asap7_sram_0p0/generated/LEF/srambank_64x4x64_6t122.lef"
+for mapped in "$V" "$early"; do
+  docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+    -v "$M:/src:ro" -v "$mapped:/manager.v:ro" -v "$old:/paired.lef:ro" \
+    -v "$R/vrf.lef:/native.lef:ro" -w /tmp "$image" bash -lc 'set -e
+      source /OpenROAD-flow-scripts/env.sh >/dev/null
+      yosys -T -s /src/replace_operand_store.ys
+      for v in 0 1; do
+        VRF_NATIVE=$v openroad -no_init -no_splash -threads 1 -exit /src/link_manager.tcl
+      done'
+done
 docker run --rm --pull=never --network none --cpus=1 --memory=3g \
-  -v "$M:/src:ro" -v "$V:/manager.v:ro" -v "$old:/paired.lef:ro" \
-  -v "$R/vrf.lef:/native.lef:ro" -w /tmp opengpgpu/yosys-physical:ebf2d34fabe1 \
-  bash -lc 'set -e
+  -v "$M:/src:ro" -v "$V:/out/local.v:ro" -v "$early:/out/buffered.v:ro" \
+  -e VRF_PAIRED_MODEL=/banks.sv -v "$DUT/rtl/NativeFourEngineSramModels.sv:/banks.sv:ro" \
+  -w /OpenROAD-flow-scripts/flow/platforms/asap7/lib/NLDM "$image" bash -lc 'set -e
     source /OpenROAD-flow-scripts/env.sh >/dev/null
-    yosys -T -s /src/replace_operand_store.ys
-    for v in 0 1; do
-      VRF_NATIVE=$v openroad -no_init -no_splash -threads 1 -exit /src/link_manager.tcl
-    done'
+    yosys -T -c /src/manager_equiv.tcl'
 ```
 
-Use the same mapped netlist and native LEF for each placement. The
+Use the original mapped netlist for all placements except `early`. The
 two-CPU run exports the temporary netlist, database and SPEF. Each
 slew check loads the standard cells at a single corner. It checks
 annotation coverage, counts violations and rejects violations in
-the four modes with buffer insertion. Run the `driven` and `tree`
+the modes with buffer insertion. Run the `driven`, `tree` and `early`
 slew checks below after generating the input load views.
 
 ```bash
-image=opengpgpu/yosys-physical:ebf2d34fabe1
-for mode in auto local buffered short driven tree; do
+for mode in auto local buffered short driven tree early; do
+  mapped="$V"
+  if [ "$mode" = early ]; then mapped="$early"; fi
   mkdir "$R/$mode"
   cat > "$R/$mode/run.tcl" <<'TCL'
 source /src/route_manager.tcl
@@ -1080,13 +1193,13 @@ extract_parasitics -coupling_threshold 0.0
 write_spef /out/manager.spef
 TCL
   docker run --rm --pull=never --network none --cpus=2 --memory=12g \
-    -e VRF_RECEIVERS="$mode" -v "$M:/src:ro" -v "$V:/manager.v:ro" \
+    -e VRF_RECEIVERS="$mode" -v "$M:/src:ro" -v "$mapped:/manager.v:ro" \
     -v "$R/vrf.lef:/native.lef:ro" -v "$R/$mode:/out" -w /tmp "$image" bash -lc 'set -e
       source /OpenROAD-flow-scripts/env.sh >/dev/null
       yosys -T -q -s /src/replace_operand_store.ys
       openroad -no_init -no_splash -threads 2 -exit /out/run.tcl'
   python3 -B "$M/manager_loads.py" "$R/$mode/manager.spef"
-  if [ "$mode" = driven ] || [ "$mode" = tree ]; then continue; fi
+  case "$mode" in driven|tree|early) continue ;; esac
   for pvt in SS TT FF; do
     docker run --rm --pull=never --network none --cpus=1 --memory=3g \
       -e PVT="$pvt" -e VRF_RECEIVERS="$mode" -v "$M:/src:ro" -v "$R/$mode:/out:ro" -w /tmp \
@@ -1094,10 +1207,11 @@ TCL
   done
 done
 cmp "$R/auto/manager.v" "$R/local/manager.v"
-for mode in buffered short driven tree; do
+for mode in buffered short driven tree early; do
   reference=local
   if [ "$mode" = driven ]; then reference=buffered; fi
   if [ "$mode" = tree ]; then reference=driven; fi
+  if [ "$mode" = early ]; then reference=tree; fi
   docker run --rm --pull=never --network none --cpus=1 --memory=3g \
     -v "$M:/src:ro" -v "$R/$reference/manager.v:/out/local.v:ro" \
     -v "$R/$mode/manager.v:/out/buffered.v:ro" \
@@ -1182,10 +1296,12 @@ done
 ```
 
 Estimate input loads on the same GDS. Reuse the routed `buffered`,
-`driven` and `tree` databases, SPEFs and model inputs above. Each run writes a temporary Liberty
-file containing only the sampled loads. `manager_slew.tcl` checks the
-library corner and every input on every macro. Both `driven` and `tree`
-require the matching load view and verify the private drivers.
+`driven`, `tree` and `early` databases, SPEFs and model inputs above.
+Each run writes a temporary Liberty file containing only the sampled
+loads. `manager_slew.tcl` checks the library corner and every input on
+every macro. The last three modes require the matching load view and
+verify the private drivers. For `tree` and `early` the report prints
+the corner, group slews and signed RE offsets for `pin_capture.py`.
 
 ```bash
 mkdir "$R/loads"
@@ -1194,7 +1310,7 @@ for ramp in 12 48; do
   for pvt in SS TT FF; do
     file="$pvt-$ramp.lib"
     "${pins[@]}" --corner "$pvt" --ramp-ps "$ramp" --output "$R/loads/$file"
-    for mode in buffered driven tree; do
+    for mode in buffered driven tree early; do
       if [ "$ramp" = 12 ] && [ "$mode" != buffered ]; then continue; fi
       docker run --rm --pull=never --network none --cpus=1 --memory=4g \
         -e PVT="$pvt" -e VRF_RECEIVERS="$mode" -e VRF_PIN_LIB="/loads/$file" \
@@ -1221,16 +1337,33 @@ done
 # Tree, latest RE pin at the nominal next edge
 "${capture[@]}" --corner TT --slew-ps 12 17 17 13 18 --re-offset-ps -36.4 -14.8
 "${capture[@]}" --corner FF --slew-ps 11 15 15 12 15 --re-offset-ps -168.6 -148.4
+# Early grant, common setup and hold
+"${capture[@]}" --corner SS --slew-ps 18 21 21 17 23
+"${capture[@]}" --corner TT --slew-ps 13 16 15 13 17
+"${capture[@]}" --corner FF --slew-ps 12 14 14 12 15
+# Early grant, latest RE pin
+"${capture[@]}" --corner SS --slew-ps 18 21 21 17 23 --re-offset-ps -128.7 -103.4
+"${capture[@]}" --corner TT --slew-ps 13 16 15 13 17 --re-offset-ps -347.9 -342.9
+"${capture[@]}" --corner FF --slew-ps 12 14 14 12 15 --re-offset-ps -441.9 -443.0
+# Tree, paired SS boundary samples
+for step in 1 2; do
+  for lead in 29 30; do
+    "${capture[@]}" --corner SS --step-ps "$step" --slew-ps 16 23 23 18 24 --re-offset-ps "-$lead" "-$lead"
+  done
+done
 ```
 
 Run the failing SS cases separately. Expect `VoltageError` with
-6, 57, 1 and 56 failed measurements, respectively.
+6, 57, 1 and 56 failed measurements, respectively. The last two commands
+should each fail only `m5_gate`.
 
 ```bash
 "${capture[@]}" --corner SS --slew-ps 16 23 23 18 24 --re-offset-ps 246.3 257.7
 "${capture[@]}" --corner SS --slew-ps 280 203 277 133 343
 "${capture[@]}" --corner SS --slew-ps 38.4 38.4 38.4 38.4 343
 "${capture[@]}" --corner SS --slew-ps 280 203 277 133 38.4
+"${capture[@]}" --corner SS --step-ps 2 --slew-ps 16 23 23 18 24 --re-offset-ps -28 -28
+"${capture[@]}" --corner SS --step-ps 1 --slew-ps 16 23 23 18 24 --re-offset-ps -28 -28
 ```
 
 Use the [earlier commands](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#reproduction)

@@ -84,7 +84,7 @@ power, leakage or the benefit of disabling unselected reads.
 ### Vector register manager mapping
 
 One CU's `VectorRegisterManager` was extracted from each two-CU host.
-Both used hierarchy-preserving Yosys and OpenROAD synthesis STA at ASAP7
+All mappings used hierarchy-preserving Yosys and OpenROAD synthesis STA at ASAP7
 TC/SLVT with a 1,000 ps clock and 250 ps I/O delays. OpenDB macro counts
 and constraint coverage passed. The area includes macros and standard cells.
 
@@ -92,14 +92,20 @@ and constraint coverage passed. The area includes macros and standard cells.
 |---|---:|---:|---:|---:|
 | Per warp (`20ac00131`) | 264 | 202,300.93 | +429.915 | +206.950 |
 | Packed | 64 | 50,695.05 | +208.037 | +203.215 |
+| Packed with experimental early grant | 64 | 50,640.42 | +307.907 | +254.720 |
 
-Area falls 74.9% with less core setup margin. These block results exclude
-placement and routing and leave whole-host timing open.
+Packing saves 74.9% of the original area with less core setup margin.
+On the same 64 paired banks the [early grant](../sram/vrf_1r1w/README.md#early-read-grant)
+cuts another 54.63 µm² and adds 99.87 ps of core setup margin. Both
+critical paths start at cancellation inputs. The core path ends at a
+bank and the I/O path at request ready. The production grant remains
+unchanged. These block results exclude placement and routing and leave
+whole-host timing open.
 
 In an [experimental 1R1W substitution](../sram/vrf_1r1w/README.md#register-manager-comparison),
 the same manager with 32 native macros links at 47,489.96 µm², a further
 6.32% reduction including the removed bank selection logic. Both storage
-models passed 805 manager cycles in FlashSim. This comparison has no
+models passed 824 manager cycles in FlashSim. This comparison has no
 characterized 1R1W timing or power model. The paired macro LEF also
 exposes five unconnected `sdel` inputs absent from its RTL and Liberty.
 
@@ -169,6 +175,19 @@ passed 2,296 voltage checks at each of TT and FF. At SS four RE
 captures and two request-gate checks failed. The stress test uses
 independent arrival maxima and leaves the other pin timings fixed.
 Restoring RE to 62 ps before the sampling edge cleared all six failures.
+
+With [parallel hazard decoding and a new placement](../sram/vrf_1r1w/README.md#early-read-grant)
+the latest RE arrives at 897 ps at SS, 657 ps at TT and 558 ps at FF.
+The 17,781 routed nets have zero final router violations. All 2,624
+nonclock macro inputs arrive before 1 ns at all three corners. Replaying
+the latest RE pin with the new group slews passes all 2,296 input-stage
+voltage checks per corner, including the six prior SS failures.
+At SS the worst setup slack on constrained logic is +11.7 ps at
+request ready. There are no SRAM timing arcs or clock tree.
+The manager occupies 47,749 µm² of cells. Wire length increases by 13.9%.
+Estimated TT standard-cell power rises by 2.6–3.6% at the two activity settings.
+The estimate excludes the macros. The two-CU host still uses paired
+1RW banks and the original scoreboard.
 
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
