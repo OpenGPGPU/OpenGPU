@@ -791,6 +791,44 @@ For the original recipe use a separate scratch directory, omit
 the [batch mapper](#batch-mapping-and-linked-setup) when resuming
 the four timed-out slices.
 
+#### L2 mapping time and whole-host memory
+
+The original four L2 slice subtrees contain 3,710,995 instances
+including SRAMs, or 2.01% of the host. During each slice's own ABC
+run the child modules are black boxes. Directly in each slice,
+16,466 of 20,293 mapped flip-flops store `responseWaiters`.
+The [regular response path](../src/main/scala/opengpu/core/memory/SharedL2Cache.scala)
+checks an incoming ID, selects the lowest pending ID, clears it on
+acceptance and checks for an empty bitmap. Tags and data use SRAMs.
+The four separate miss entries per slice also use waiter bitmaps,
+mapped in child modules. The flip-flop count describes the logic
+under optimization. No per-slice peak memory measurement is available.
+
+The 26 GiB limit applies to linking the expanded hierarchy. Two
+disjoint top-level children account for 88.9% of pre-link instances.
+Instance share does not measure a tool's memory usage.
+
+| Original subtree | Instances including SRAM | SRAM count | SRAM (mm²) | Total (mm²) |
+|---|---:|---:|---:|---:|
+| `TessellationJointThreeDomainGeometryJobImage` | 98,226,324 | 306 | 0.19682 | 12.18443 |
+| `MemoryNativeBinnedGraphicsPipeline` | 66,118,001 | 166 | 0.11344 | 8.08221 |
+| Four `SharedL2Slice` subtrees combined | 3,710,995 | 144 | 0.10231 | 0.53303 |
+
+Add `--module TessellationJointThreeDomainGeometryJobImage --module
+MemoryNativeBinnedGraphicsPipeline` to the original area report above.
+For direct flip-flop counts in the original Yosys netlists, run the
+following before cleaning the partitions.
+
+```bash
+for part in SharedL2Slice{,_1,_2,_3}; do
+  file="$SCRATCH/parts/parts/$part/mapped.v"
+  grep -c '^  DFF' "$file"
+  grep -c '^  DFF[^ ]* \\responseWaiters\[' "$file"
+done
+```
+
+#### Individual mapped blocks
+
 At source `0a0dbf2a2`, the first five rows also matched independent OpenROAD
 links of the same mapped modules before unused logic removal. Both cell
 counts and both area sums agreed exactly. The last two rows use the
