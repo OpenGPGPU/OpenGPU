@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import pin_capture
 import pin_loads
 from manager_loads import read_manager
 from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
@@ -106,6 +107,56 @@ class PinLoads(unittest.TestCase):
         del values['m_ra0_100']
         with self.assertRaisesRegex(ValueError, 'Missing'):
             read()
+
+
+class PinCapture(unittest.TestCase):
+    def test_clock_and_input_midpoints(self):
+        slews = (280, 203, 277, 133, 343)
+        signals = list(pin_capture.stimuli(.63, slews, 62, 34))
+        self.assertEqual(len(signals), 83)
+        self.assertEqual(signals[0], 'Vclk clk 0 PULSE(0 0.63 476p 48p 48p 452p 1n)')
+        for pin, slew in zip(('din63', 'ra1', 'wa7', 're', 'we'), slews):
+            line, = [s for s in signals if s.startswith(f'V{pin} ')]
+            waveform = line.split('PWL(')[1].removesuffix(')').split()
+            times = [float(t.removesuffix('p')) for t in waveform[::2]]
+            self.assertTrue(all(a < b for a, b in zip(times, times[1:])))
+            self.assertLess(times[-1], 14000)
+            for i in range(1, len(times), 2):
+                # ngspice's ramp runs from rail to rail. The measured slew
+                # covers the central 80%, and the midpoint sets setup or hold.
+                self.assertAlmostEqual((times[i+1] - times[i]) * .8, slew)
+                midpoint = (times[i+1] + times[i]) / 2
+                self.assertEqual(midpoint % 1000, 438 if midpoint < 7000 else 534)
+        we = next(s for s in signals if s.startswith('Vwe '))
+        self.assertIn('223.62500000p 0.0 652.37500000p 0.63', we)
+        self.assertIn('7319.62500000p 0.0 7748.37500000p 0.63', we)
+
+    def test_reject_incomplete_and_overlapping_waves(self):
+        for slews, setup, hold in [([12] * 4, 62, 34), ([0] * 5, 62, 34), ([float('nan')] * 5, 62, 34),
+                                   ([12] * 5, 0, 34), ([12] * 5, 62, -1), ([800] * 5, 62, 34)]:
+            with self.assertRaises(ValueError):
+                list(pin_capture.stimuli(.63, slews, setup, hold))
+
+    def test_captures_incoming_then_outgoing_values(self):
+        events = list(pin_capture.events(62, 34))
+        self.assertEqual([e[3] for e in events], [2, 0, 3, 1, 2, 1, 0, 0, 2, 0, 3, 1, 2, 1])
+        checks = list(pin_capture.measures(62, 34))
+        self.assertEqual(len(checks), 14 * (98 + 64 + 2))
+        self.assertEqual(len({name for name, _, _ in checks}), len(checks))
+        by_name = {name: (query, target) for name, query, target in checks}
+        self.assertEqual(by_name['m0_weq'], ('min v(xpins.weq) from=644p to=1344p', 1))
+        self.assertEqual(by_name['m7_weq'], ('max v(xpins.weq) from=7644p to=8344p', 0))
+        self.assertEqual(by_name['m0_gate'], ('max v(xpins.t1) from=539p to=984p', 0))
+        self.assertEqual(by_name['m7_gate'][1], 1)
+        self.assertEqual(by_name['m0_d63b'][1], 0)
+        self.assertEqual(by_name['m7_d63b'][1], 1)
+        log = '\n'.join(f'{name} = {target*.63}' for name, _, target in checks)
+        read_measurements(log, .63, checks)
+        for key in ('m0_weq', 'm7_gate', 'm10_wp3_1q', 'm8_d63b'):
+            old = by_name[key][1]
+            bad = log.replace(f'{key} = {old*.63}', f'{key} = {(1-old)*.63}')
+            with self.assertRaisesRegex(VoltageError, key):
+                read_measurements(bad, .63, checks)
 
 
 class ManagerLoads(unittest.TestCase):

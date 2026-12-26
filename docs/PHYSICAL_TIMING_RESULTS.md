@@ -139,8 +139,21 @@ buffered layout still passes standard-cell slew and capacitance checks
 at all three corners. At SS the slowest write enable transitions in
 122.1 ps at the buffer output and 342.6 ps at the SRAM pin. Of 2,624
 nonclock inputs, 1,748 exceed the slower load sample's 38.4 ps slew.
-Reliable capture at these transitions remains unverified. The load-only
-Liberty view supplies no setup, hold, clock-to-output or power data.
+Applying rounded SS group maxima together failed 57 of 2,296 input-stage
+voltage checks, 56 in address predecode and one in the request gate.
+
+[Local input drivers](../sram/vrf_1r1w/README.md#input-drivers-and-capture)
+cut the worst SS write-enable transition to 29.5 ps. At fixed input
+midpoints the rounded slews passed all 2,296 checks at each corner.
+All 18,007 nets routed without final router violations. Cell area rose 0.45% and TT
+standard-cell power rose 7.4–10.1% at two uniform switching rates.
+All 32 read enables still have a latest arrival past 1 ns at every
+corner. The SS maximum grew from 1,813 to 1,912 ps. The latter depends
+on a writeback destination with no effect on settled read enables.
+The writeback valid path still reaches 1,728 ps and the internal
+request warp register path reaches 1,573 ps. These are
+unconstrained arrival estimates. The load-only Liberty view supplies
+no setup, hold, clock-to-output or power data.
 
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.

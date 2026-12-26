@@ -29,3 +29,28 @@ yosys hierarchy -check -top equiv
 yosys opt -full
 yosys check -assert
 yosys sat -verify -prove trigger 0 equiv
+
+# Isolate the latest static read-enable path. Compare all RE pins with
+# the same logic at a fixed writeback destination, keeping other inputs
+# and all state arbitrary. This checks steady values only, never glitches.
+yosys design -reset
+yosys design -copy-from buffered buffered
+yosys hierarchy -check -top buffered
+yosys select -assert-count 32 buffered/o:*.mem.RE
+yosys delete -output buffered/o:* buffered/o:*.mem.RE %d
+yosys select -assert-count 32 buffered/o:*
+yosys opt_clean -purge
+yosys design -save re_inputs
+yosys cd buffered
+yosys rename io_writeback_bits_vd fixed_vd
+yosys delete -input w:fixed_vd
+yosys connect -set fixed_vd 5'b0
+yosys add -input io_writeback_bits_vd 5
+yosys cd ..
+yosys rename -top fixed
+yosys design -copy-from re_inputs buffered
+yosys miter -equiv -flatten buffered fixed check_re
+yosys hierarchy -check -top check_re
+yosys opt -full
+yosys check -assert
+yosys sat -verify -prove trigger 0 check_re

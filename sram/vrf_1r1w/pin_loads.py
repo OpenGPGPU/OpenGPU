@@ -103,11 +103,7 @@ def metal(buses):
         yield f'Cbus_{name} {node} vss {ff:.10g}f'
 
 
-def deck(model, corner, buses, step, *, ramp=12):
-    # Half the widest ramp fits before the current integration midpoint.
-    if ramp not in (12, 48):
-        raise ValueError('Expected a 12 or 48 ps full ramp')
-    half = ramp // 2
+def input_deck(model, corner, buses, step, stimuli, measures, stop_ps):
     vdd, temp, _ = CORNERS[corner]
     yield f'VRF input loads {corner}'
     yield model
@@ -115,6 +111,29 @@ def deck(model, corner, buses, step, *, ramp=12):
     yield '.options method=gear maxord=2 reltol=0.001 num_threads=1 klu'
     yield f'.temp {temp}'
     yield f'Vctrl vctrl 0 {vdd}'
+    yield from stimuli
+    pins = ' '.join(INPUTS)
+    yield f'.subckt inputs {pins} vctrl vss'
+    yield from fixture()
+    yield from metal(buses)
+    yield '.ends inputs'
+    yield f'Xpins {pins} vctrl 0 inputs'
+    for name, value in captures(0):
+        yield f'.ic v(xpins.{name})={value * vdd}'
+    yield f'.tran {step:g}p {stop_ps}p'
+    for name, measure, _ in measures:
+        yield f'.measure tran {name} {measure}'
+    yield '.control'
+    yield 'pre_osdi ./bsimcmg.osdi'
+    yield '.endc'
+    yield '.end'
+
+
+def load_stimuli(vdd, ramp):
+    # Half the widest ramp fits before the current integration midpoint.
+    if ramp not in (12, 48):
+        raise ValueError('Expected a 12 or 48 ps full ramp')
+    half = ramp // 2
     for name, pin in sources():
         old = 0 if pin == 'clk' else level(pin, 0)
         points = [f'0 {old * vdd}']
@@ -124,21 +143,10 @@ def deck(model, corner, buses, step, *, ramp=12):
         yield f'V{name} {name} 0 PWL({" ".join(points)})'
         if name != pin:
             yield f'C{name} {name} 0 1f'
-    pins = ' '.join(INPUTS)
-    yield f'.subckt inputs {pins} vctrl vss'
-    yield from fixture()
-    yield from metal(buses)
-    yield '.ends inputs'
-    yield f'Xpins {pins} vctrl 0 inputs'
-    for name, value in captures(0):
-        yield f'.ic v(xpins.{name})={value * vdd}'
-    yield f'.tran {step:g}p 2200p'
-    for name, measure, _ in queries():
-        yield f'.measure tran {name} {measure}'
-    yield '.control'
-    yield 'pre_osdi ./bsimcmg.osdi'
-    yield '.endc'
-    yield '.end'
+
+
+def deck(model, corner, buses, step, *, ramp=12):
+    yield from input_deck(model, corner, buses, step, load_stimuli(CORNERS[corner][0], ramp), queries(), 2200)
 
 
 def loads(log, corner):
