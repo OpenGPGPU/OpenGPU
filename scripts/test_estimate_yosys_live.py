@@ -138,3 +138,84 @@ def test_unsupported_lef_pin_lists_are_rejected():
     for invalid in [PINS + [PINS[0]], PINS + ['buf CORE Z INOUT'], PINS + ['mem BLOCK D[3] INPUT']]:
         with pytest.raises(ValueError):
             list(live.inventory(invalid))
+
+
+FF = 'DFFHQNx1_ASAP7_75t_SL'
+FANOUT = f"""module Top(clock, x, y);
+  input clock;
+  input x;
+  output [1:0] y;
+  wire launch;
+  wire a;
+  wire b;
+  {FF} src (
+    .CLK(clock),
+    .D(x),
+    .QN(launch)
+  );
+  Child left (
+    .d(launch),
+    .q(a)
+  );
+  Child right (
+    .d(launch),
+    .q(b)
+  );
+  {FF} dst0 (
+    .CLK(clock),
+    .D(a),
+    .QN(y[0])
+  );
+  {FF} dst1 (
+    .CLK(clock),
+    .D(b),
+    .QN(y[1])
+  );
+endmodule
+"""
+CHILD = """module Child(d, q);
+  input d;
+  output q;
+  buf load (
+    .A(d),
+    .Y(q)
+  );
+endmodule
+"""
+
+
+def setup_cones(binary, directory, limit=4, top=FANOUT):
+    for name, text in [('Child', CHILD), ('Top', top)]:
+        (directory / name).mkdir()
+        (directory / name / 'mapped.v').write_text(text)
+    pins = PINS + [f'{FF} CORE CLK INPUT', f'{FF} CORE D INPUT', f'{FF} CORE QN OUTPUT']
+    checked = {'Child': dict(instance_types={'buf': 1}), 'Top': dict(instance_types={FF: 3, 'Child': 2})}
+    plan = '\n'.join(live.plan(pins, checked, ['Top'])) + f' clock {limit}\n'
+    return subprocess.run([str(binary), '.', '--setup'], cwd=directory, input=plan, text=True, capture_output=True)
+
+
+def test_cones_keep_loads_on_both_sides_of_cut(binary, tmp_path):
+    result = setup_cones(binary, tmp_path)
+    assert result.returncode == 0, result.stderr
+    owners = []
+    for path in tmp_path.glob('batch*.pins'):
+        header, *rows = path.read_text().splitlines()
+        assert int(header.split()[1]) <= 4
+        names = [row.split()[1] for row in rows]
+        owners.extend(names)
+        if any(name.startswith('dst') for name in names):
+            # One capture cell, one launch cell, both loads on the launch pin.
+            netlist = path.with_suffix('.v').read_text()
+            assert netlist.count(FF) == 2 and netlist.count('buf ') == 2
+            assert netlist.count('.A(n2)') == 2
+    assert sorted(owners) == ['dst0/D', 'dst1/D', 'src/D', 'y[0]', 'y[1]']
+
+
+def test_cannot_cut_a_single_cone_to_fit(binary, tmp_path):
+    result = setup_cones(binary, tmp_path, limit=3)
+    assert result.returncode and 'single setup cone exceeds' in result.stderr
+
+
+def test_data_as_clock_fails_closed(binary, tmp_path):
+    result = setup_cones(binary, tmp_path, top=FANOUT.replace('.CLK(clock)', '.CLK(x)', 1))
+    assert result.returncode and 'expected direct clock' in result.stderr

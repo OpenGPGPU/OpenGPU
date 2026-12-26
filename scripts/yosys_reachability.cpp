@@ -77,15 +77,19 @@ struct Module;
 struct Binding {
     const Module *module;
     std::vector<Id> upstream;
+    std::string name;
 };
 struct Module {
-    Id master = none, inputs = 0;
-    bool keep = false;
+    Id master = none, inputs = 0, outputs = 0;
+    bool keep = false, timing = false;
     std::unordered_map<std::string, Port> ports;
     std::vector<Binding> children;
     std::vector<Node> nodes;
     std::vector<Edge> edges;
     std::vector<Id> seeds;
+    // Pay for the pin indices and endpoint labels only for timing.
+    std::vector<Id> pins;
+    std::unordered_map<Id, std::string> registers;
 
     Id allocate(Id width) {
         Id base = indexOf(nodes.size());
@@ -93,10 +97,11 @@ struct Module {
         return base;
     }
 
-    void connect(Id src, Id instance, Id bit) {
+    void connect(Id src, Id instance, Id bit, Id pin = none) {
         auto &head = nodes.at(src).edge;
         if (nodes[src].master == none) check(head == none, "net has multiple drivers");
         edges.push_back({head, instance, bit});
+        if (timing) pins.push_back(pin);
         head = indexOf(edges.size() - 1);
     }
 };
@@ -175,8 +180,8 @@ class Reader {
             for (Id i = 0; i < p.width; ++i) {
                 const Id bit = bits[p.width - i - 1];
                 if (cell->master != none) {
-                    if (p.input) mod.connect(instance, none, bit);
-                    else mod.connect(bit, none, instance);
+                    if (p.input) mod.connect(instance, none, bit, p.base + i);
+                    else mod.connect(bit, none, instance, p.base + i);
                 } else if (p.input) {
                     mod.children.at(instance).upstream.at(p.base + i) = bit;
                 } else {
@@ -233,14 +238,18 @@ public:
                     } else {
                         cell = &library.at(kind);
                         ++instances[kind];
-                        name(s);
+                        std::string label = name(s);
+                        if (!mod.timing) label.clear();
+                        else if (label.front() == '\\') label.erase(0, 1);
                         need(s, "(");
                         if (cell->master == none) {
                             instance = indexOf(mod.children.size());
-                            mod.children.push_back({cell, std::vector<Id>(cell->inputs, none)});
+                            mod.children.push_back({cell, std::vector<Id>(cell->inputs, none), label});
                         } else {
                             instance = mod.allocate(1);
                             mod.nodes[instance].master = cell->master;
+                            if (mod.timing && (cell->ports.count("CLK") || cell->ports.count("clk")))
+                                mod.registers.emplace(instance, std::move(label));
                             if (cell->keep) mod.seeds.push_back(instance);
                         }
                     }
@@ -262,10 +271,10 @@ struct Occurrence {
     std::vector<bool> seen;
 };
 
-std::vector<uint64_t> trace(const Module &top, size_t masters) {
+std::vector<uint64_t> trace(const Module &top, size_t masters, std::vector<Occurrence> &tree) {
     // Child indices are relative to the occurrence, so a path crossing a
     // module boundary always reaches the correct caller and actual input.
-    std::vector<Occurrence> tree{{&top, nullptr, none, 0, {}}};
+    tree.push_back({&top, nullptr, none, 0, {}});
     std::vector<std::pair<Id, Id>> todo;
     for (Id n = 0; n < tree.size(); ++n) {
         const Module &mod = *tree[n].module;
@@ -303,21 +312,31 @@ std::vector<uint64_t> trace(const Module &top, size_t masters) {
     return counts;
 }
 
+#include "yosys_setup.h"
+
 // The plan lists physical masters and their signal pins first, followed
 // by hardware definitions in child-before-parent order and requested roots.
-void run(const std::string &parts) {
+void run(const std::string &parts, bool timing) {
     Library library;
     std::vector<std::string> masters;
     std::string command, key;
     while (std::cin >> command >> key) {
         if (command == "ROOT") {
-            auto counts = trace(library.at(key), masters.size());
+            std::vector<Occurrence> tree;
+            auto counts = trace(library.at(key), masters.size(), tree);
+            if (timing) {
+                Id limit;
+                std::string clock;
+                check(bool(std::cin >> clock >> limit) && limit > 0, "missing cone limit");
+                setup(tree, library, masters, clock, limit);
+            }
             for (Id i = 0; i < counts.size(); ++i)
                 if (counts[i]) std::cout << key << ' ' << masters[i] << ' ' << counts[i] << '\n';
             std::cout << key << " END 0\n";
             continue;
         }
         Module current;
+        current.timing = timing;
         if (command == "MASTER") {
             std::string type, port, direction;
             size_t pins;
@@ -329,7 +348,10 @@ void run(const std::string &parts) {
                 Id width;
                 check(bool(std::cin >> port >> direction >> width) && width > 0 &&
                       (direction == "INPUT" || direction == "OUTPUT"), "unsupported master pin");
-                check(current.ports.emplace(port, Port{0, width, direction == "INPUT"}).second, "duplicate pin");
+                bool input = direction == "INPUT";
+                Id &base = input ? current.inputs : current.outputs;
+                check(current.ports.emplace(port, Port{base, width, input}).second, "duplicate pin");
+                base = indexOf(size_t(base) + width);
             }
         } else {
             check(command == "MODULE", "bad plan command");
@@ -352,8 +374,8 @@ void run(const std::string &parts) {
 
 int main(int argc, char **argv) {
     try {
-        check(argc == 2, "usage: reachability parts < plan");
-        run(argv[1]);
+        check(argc == 2 || (argc == 3 && Text(argv[2]) == "--setup"), "usage: reachability parts [--setup] < plan");
+        run(argv[1], argc == 3);
     } catch (const std::exception &e) {
         std::cerr << "Reachability check failed: " << e.what() << '\n';
         return 1;
