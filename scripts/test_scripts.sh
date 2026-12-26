@@ -88,6 +88,7 @@ with tempfile.TemporaryDirectory(prefix='ppa-host-tests-', dir=temporary) as dir
                           'scripts/test_qualify_joint_host_ppa.py',
                           'scripts/test_map_yosys_partitions.py',
                           'scripts/test_probe_yosys_link.py',
+                          'scripts/test_estimate_yosys_live.py',
                           'scripts/test_recheck_joint_host_period.py'])
 raise SystemExit(result)
 PY
