@@ -121,8 +121,22 @@ def run_bounded(command, log, timeout, cancel):
             raise ValueError(f'Mapping exited {status}: ' + stream.read().decode(errors='replace'))
 
 
+def worker_peaks(log):
+    peaks, rss = [], []
+    with log.open(errors='replace') as stream:
+        for line in stream:
+            if line.startswith('OPENGPU_WORKER_PEAK_BYTES '):
+                peaks.append(int(line.split(maxsplit=1)[1]))
+            match = re.search(r'Peak memory: (\d+)KB\.', line)
+            if match:
+                rss.append(int(match[1]))
+    require(len(peaks) == 1 and peaks[0] > 0 and len(rss) == 1 and rss[0] > 0,
+            'Expected one cgroup v2 peak and one timed Yosys process')
+    return dict(cgroup_peak_bytes=peaks[0], yosys_peak_kib=rss[0])
+
+
 def map_module(origin, source, part, output, plan, config, sdc, image, args, cancel, *,
-               inventory_only=False, direct=False):
+               inventory_only=False, direct=False, probe=False):
     module = plan['module']
     target = output / module
     run_config, run_sdc = configuration(config, sdc, origin.name, plan)
@@ -135,6 +149,10 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
     inputs = dict(image=image, recipe=script, config=run_config, sdc=run_sdc, partition=plan['partition_sha256'])
     if direct:
         inputs['abc_script'] = DIRECT_SCRIPT
+    if probe:
+        require(not inventory_only and not target.exists(), 'A probe requires a fresh mapping')
+        # Measure this container only. Preserve the Make recipe's exit status.
+        script += '; rc=$?; echo "OPENGPU_WORKER_PEAK_BYTES $(cat /sys/fs/cgroup/memory.peak)"; exit "$rc"'
     if not inventory_only and not target.exists():
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=module + '-') as temporary:
             tmp = Path(temporary)
@@ -158,7 +176,10 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
             command = ['--cpus=1', f'--memory={args.memory_gib}g', f'--memory-swap={args.memory_gib}g',
                        *[a for host, dest in mounts for a in ('-v', f'{host}:{dest}:ro')],
                        '-v', f'{result}:/out', '-w', FLOW, image, 'bash', '-lc', script]
+            start = time.monotonic()
             run_bounded(command, tmp / 'run.log', args.timeout, cancel)
+            if probe:
+                stats = dict(worker_seconds=round(time.monotonic() - start, 2), **worker_peaks(tmp / 'run.log'))
             validate_run(tmp / 'run.log', result / 'check.txt', result / 'mapped.v', direct=direct)
             if direct:
                 require((tmp / 'direct.script').read_text() == DIRECT_SCRIPT, 'ABC script changed')
@@ -171,10 +192,14 @@ def map_module(origin, source, part, output, plan, config, sdc, image, args, can
     require(json.loads((part / 'manifest.json').read_text()) == dict(
         plan, top=origin.name, checkpoint_sha256=args.checkpoint, physical_qualified=False),
         'Partition plan changed')
-    inventory = Counter() if inventory_only else None
+    inventory = Counter() if inventory_only or probe else None
     checked = check_partition(rtlil, part / 'manifest.json', target / 'mapped.v', rtl=args.rtl, inventory=inventory)
     if inventory_only:
         checked['instance_types'] = dict(inventory)
+    if probe:
+        cells = {k: n for k, n in inventory.items() if k not in plan['direct_child_instances']}
+        checked['probe'] = dict(stats, local_cells=sum(cells.values()),
+                                local_dffs=sum(n for k, n in cells.items() if k.startswith('DFF')))
     require(checked['module'] == module and checked['mapped_sha256'] == receipt['mapped'],
             'Mapped partition changed')
     return checked
@@ -209,7 +234,7 @@ def assemble(parts, checked, expected, netlist):
             out.write(b'\n')
 
 
-def map_all(args, batch, work, slices, provenance, *, inventory_only=False, abc_direct=()):
+def map_all(args, batch, work, slices, provenance, *, inventory_only=False, abc_direct=(), probe=False):
     top = batch['top']
     origin = work / 'designs/asap7' / top
     config = (origin / 'config.mk').read_text()
@@ -234,7 +259,8 @@ def map_all(args, batch, work, slices, provenance, *, inventory_only=False, abc_
 
     def worker(name):
         return map_module(origin, work / 'src' / top, slices / name, parts, plans[name], config, sdc,
-                          provenance['tool_image'], args, cancel, inventory_only=inventory_only, direct=name in direct)
+                          provenance['tool_image'], args, cancel, inventory_only=inventory_only, direct=name in direct,
+                          probe=probe)
 
     # Start large partitions early to reduce idle time at the end.
     order = sorted(plans, key=lambda name: (slices / name / 'partition.rtlil').stat().st_size, reverse=True)
@@ -245,7 +271,7 @@ def map_all(args, batch, work, slices, provenance, *, inventory_only=False, abc_
                 name = pending[future]
                 try:
                     checked[name] = future.result()
-                    if not inventory_only:
+                    if not inventory_only and not probe:
                         print(f'Checked {len(checked)}/{len(plans)} {name}', flush=True)
                 except Exception as error:
                     failed.append(name)
@@ -288,6 +314,13 @@ def run(args):
         slices = scratch / 'slices'
         batch = prepare(args.rtl, canonical, provenance['top'], None, slices)
         validate_batch(batch, provenance)
+        name = getattr(args, 'probe', None)
+        if name is not None:
+            require(name in batch['partitions'] and SAFE.fullmatch(name), 'Unknown hardware definition')
+            selected = dict(batch, partitions={name: batch['partitions'][name]})
+            checked = map_all(args, selected, work, slices, provenance, abc_direct=args.abc_direct, probe=True)
+            require(verified() == provenance, 'Source inputs changed during probe')
+            return dict(module=name, abc_direct=bool(args.abc_direct), physical_qualified=False, **checked[name]['probe'])
         print(f"Mapping {len(batch['partitions'])} definitions of {batch['top']}", flush=True)
         direct = direct_modules(args.abc_direct, batch['partitions'])
         checked = map_all(args, batch, work, slices, provenance, abc_direct=direct)
@@ -309,7 +342,9 @@ def main():
     parser.add_argument('rtl', type=Path)
     parser.add_argument('--source-worktree', type=Path, required=True)
     parser.add_argument('--chipagent-dir', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--output', type=Path)
+    action.add_argument('--probe', metavar='MODULE', help='Time and measure one fresh worker, then discard its outputs')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--memory-gib', type=int, default=4, help='Hard memory limit per job')
     parser.add_argument('--timeout', type=int, default=7200, help='Timeout per partition in seconds')
@@ -318,8 +353,18 @@ def main():
     args = parser.parse_args()
     if min(args.jobs, args.memory_gib, args.timeout) < 1:
         parser.error('Job count, memory and timeout must be positive')
-    args.output, args.qualification, args.rtl = args.output.resolve(), args.qualification.resolve(), args.rtl.resolve()
-    run(args)
+    args.qualification, args.rtl = args.qualification.resolve(), args.rtl.resolve()
+    if args.probe is not None:
+        if args.resume:
+            parser.error('--probe cannot reuse a prior mapping')
+        parent = Path(__file__).resolve().parents[1] / '.artifacts'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as scratch:
+            args.output = Path(scratch) / 'probe'
+            print(json.dumps(run(args)))
+    else:
+        args.output = args.output.resolve()
+        run(args)
 
 
 if __name__ == '__main__':
