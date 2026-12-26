@@ -1,11 +1,18 @@
-# Diagnostic for the manager's standard cells only. SRAM timing arcs and
-# the clock tree are absent, so setup slack is not a meaningful result.
+# SRAM timing arcs and the clock tree are absent even with input loads.
+# This diagnostic only checks electrical limits and reports input slews.
 if {$::env(PVT) ni {SS TT FF}} { error "Expected SS, TT or FF" }
 set platform /OpenROAD-flow-scripts/flow/platforms/asap7
 foreach family {AO INVBUF OA SEQ SIMPLE} {
     set libs [glob $platform/lib/NLDM/asap7sc7p5t_${family}_SLVT_$::env(PVT)_nldm_*.lib*]
     if {[llength $libs] != 1} { error "Unexpected $family liberty set" }
     read_liberty [lindex $libs 0]
+}
+set with_loads [info exists ::env(VRF_PIN_LIB)]
+if {$with_loads} {
+    read_liberty $::env(VRF_PIN_LIB)
+    if {[llength [get_lib_cells -quiet vrf_loads_$::env(PVT)/gpu_vrf256x64]] != 1} {
+        error "Expected the matching VRF load library"
+    }
 }
 read_db /out/manager.odb
 read_spef /out/manager.spef
@@ -53,6 +60,69 @@ dict for {name connection} [vrf_receivers [ord::get_db_block]] {
     set worst [expr {max($worst, $slew)}]
 }
 puts "$::env(PVT) enable slews above 320 ps: $failures of 2048, worst $worst ps."
+
+# Check each bound terminal, not just the library pin definitions. Count the
+# clock separately because the ideal tree cannot predict its slew or power.
+proc report_vrf_inputs {} {
+    set instances [get_cells -hierarchical * -filter "ref_name == gpu_vrf256x64"]
+    if {[llength $instances] != 32} { error "Expected 32 native macros" }
+    set scene [sta::cmd_scene]
+    set count {}
+    set worst {}
+    set slowest {}
+    set clock 0
+    set above_fast 0
+    set above_slow 0
+    foreach inst $instances {
+        set inputs 0
+        foreach pin [get_pins -of_objects $inst] {
+            if {![$pin is_load] || [$pin is_pwr_gnd]} { continue }
+            set port [$pin liberty_port]
+            if {$port eq "NULL" || $port eq ""} { error "Unbound pin [get_full_name $pin]" }
+            set name [$port name]
+            set ff [sta::capacitance_sta_ui [$port capacitance $scene max]]
+            if {!($ff > 0 && $ff < Inf)} { error "Missing load on $name" }
+            incr inputs
+            if {$name eq "CLK"} {
+                set clock [expr {$clock + $ff}]
+                continue
+            }
+            if {![regexp {^(DIN|RA|WA|RE|WE)(\[[0-9]+\])?$} $name _ group]} {
+                error "Unexpected macro input $name"
+            }
+            dict incr count $group
+            set slew [get_property $pin slew_max]
+            if {!($slew > 0 && $slew < Inf)} { error "No slew on [get_full_name $pin]" }
+            # Compare the two full ramps at the 10% and 90% Liberty
+            # thresholds. Neither sample is a maximum transition limit.
+            if {$slew > 9.6} { incr above_fast }
+            if {$slew > 38.4} { incr above_slow }
+            if {![dict exists $worst $group] || $slew > [dict get $worst $group]} {
+                dict set worst $group $slew
+                dict set slowest $group $pin
+            }
+        }
+        if {$inputs != 83} { error "Expected 83 loaded inputs per instance" }
+    }
+    puts "$::env(PVT) 32 CLK inputs, $clock fF without clock tree"
+    puts "$::env(PVT) $above_fast / $above_slow of 2624 input slews exceed 9.6 / 38.4 ps"
+    foreach {group n} {DIN 2048 RA 256 WA 256 RE 32 WE 32} {
+        if {[dict get $count $group] != $n} { error "Missing $group pins" }
+        set pin [dict get $slowest $group]
+        puts "$::env(PVT) $n $group inputs, worst [dict get $worst $group] ps on [get_full_name $pin]"
+    }
+    # A legal standard-cell output can drive a much slower write-enable
+    # edge at the far end of a shared net.
+    set net [[dict get $slowest WE] net]
+    foreach driver [get_pins -of_objects $net] {
+        if {[$driver is_driver]} {
+            puts "WE driver [get_full_name $driver] slew [get_property $driver slew_max] ps"
+        }
+    }
+    report_net -digits 4 [get_full_name $net]
+}
+if {$with_loads} { report_vrf_inputs }
+
 if {[info exists ::env(VRF_RECEIVERS)] && $::env(VRF_RECEIVERS) in {buffered short} &&
     ($total || $failures)} {
     error "Standard-cell limits exceeded after buffer insertion"

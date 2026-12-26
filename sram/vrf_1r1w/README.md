@@ -345,10 +345,71 @@ port, 32 macro instances and 2,497 flip-flops. The two DFF strengths
 share the same rising-edge function. With all state outputs free,
 Yosys proved equivalent outputs and state inputs. Rewiring one SRAM
 read enable to the clock in a scratch copy caused the proof to fail.
-The standard-cell checks omit SRAM timing arcs and macro input pin
+The standard-cell checks above omit SRAM timing arcs and macro input pin
 capacitances. Only the column transients drive the A inputs from an
 electrical SRAM model. These checks cannot qualify the block's clock
 frequency. Automatic placement remains the default.
+
+### Input load estimates
+
+`pin_loads.py` drives each of the 83 signal inputs with its own voltage
+source. The fixture includes the 98 rising-edge registers, clock inverter,
+request gate, address predecoders and write-data drivers. Both NAND inputs
+driven by each data bit in each bank remain as loads. The write selects are
+held low. Metal capacitance on M3–M5 comes from the verified macro GDS.
+The experiment omits the array, most of the phase generator, distributed
+wire resistance, coupling and the external drivers.
+
+Two cycles capture simultaneous read and write requests to different warps,
+then idle ports. Each address pair and the enable pair change one bit at
+a time. Every nonclock input switches in both directions with its partner
+high and low during both clock phases. For each edge, integrate the signed
+source current from 24 ps before to 72 ps after the ramp midpoint, then
+divide the delivered or removed charge by the supply voltage. Use the
+largest sampled load on each pin in both directions. Each run checks 660
+charges, 196 captured values, four inverted clock levels and 20 reference
+charges on known 1 fF capacitors. A reference error over 1% invalidates the run.
+
+For 12 ps linear ramps on all inputs with a 1 ps maximum step, the
+estimated input loads are as follows. Ranges cover the bits in each bus.
+The rightmost column sums only the 32 clock inputs in one CU.
+
+| Corner | CLK (fF) | RE (fF) | WE (fF) | RA (fF) | WA (fF) | DIN (fF) | 32 CLK (pF) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SS | 92.372 | 1.371 | 7.609 | 1.952–2.731 | 1.952–2.743 | 0.685 | 2.956 |
+| TT | 96.982 | 1.466 | 7.702 | 2.054–2.852 | 2.054–2.864 | 0.741 | 3.103 |
+| FF | 104.096 | 1.616 | 7.852 | 2.212–3.048 | 2.212–3.060 | 0.827 | 3.331 |
+
+The estimated metal contributions to CLK, RE and WE are 58.882, 0.715
+and 6.962 fF per macro, respectively. At SS halving the step to 0.5 ps
+raises CLK to 92.448 fF. No input estimate changes by more than 0.13%.
+At a 1 ps step, increasing the full ramps to 48 ps changes the estimated
+loads by at most 0.30% across the three corners.
+
+On the same `buffered` layout the 12 ps load estimates give the following
+worst 10%–90% transitions at the macro pins. A 48 ps linear ramp covers
+38.4 ps between those thresholds. The last column counts nonclock inputs
+above that sample to identify where more characterization is needed.
+
+| Corner | DIN (ps) | RA (ps) | WA (ps) | RE (ps) | WE (ps) | Above 38.4 ps / 2,624 |
+|---|---:|---:|---:|---:|---:|---:|
+| SS | 279.1 | 202.3 | 276.2 | 133.0 | 342.6 | 1,748 |
+| TT | 271.6 | 192.6 | 264.6 | 125.8 | 325.2 | 1,745 |
+| FF | 270.9 | 190.4 | 263.5 | 124.7 | 317.7 | 1,750 |
+
+All 2,624 transitions exceed the 9.6 ps sample from the 12 ps ramps.
+Using the 48 ps loads leaves both counts unchanged. Both sets of loads
+pass the standard-cell slew and capacitance checks. At SS the buffer
+driving the slowest WE has a 122.1 ps output slew. The wire contributes
+31.48 fF and drives four WE pins and a buffer input. Total load reaches
+63.12 fF. The farthest receiver is port 3, slice 3. The check rejects
+a mismatched library corner and a zero load on DIN[63].
+
+The input-only Liberty view has no timing arcs, macro transition limits
+or power tables. It approximates loading outside the sampled range. The
+clock stays ideal and the 12 DIN loop warnings still apply. Sampling the
+input current does not establish successful writes or setup and hold
+margins at the routed slews.
 
 ### Electrical test scope
 
@@ -936,6 +997,28 @@ for mode in auto local buffered short; do
   "${ss[@]}" --manager-spef "$R/$mode/manager.spef" --step-ps 2
 done
 "${ss[@]}" --manager-spef "$R/local/manager.spef" --column 63 --receiver 0 7 --step-ps 2
+```
+
+Estimate input loads on the same GDS. Reuse the routed `buffered` database,
+SPEF and model inputs above. Each run writes a fresh temporary Liberty
+file containing only the sampled loads. `manager_slew.tcl` checks the
+library corner and every input on every macro. Leave `VRF_PIN_LIB` unset
+to repeat the original standard-cell check.
+
+```bash
+mkdir "$R/loads"
+pins=("$R/env/bin/python" -B "$M/pin_loads.py" "${args[@]}")
+for ramp in 12 48; do
+  for pvt in SS TT FF; do
+    file="$pvt-$ramp.lib"
+    "${pins[@]}" --corner "$pvt" --ramp-ps "$ramp" --output "$R/loads/$file"
+    docker run --rm --pull=never --network none --cpus=1 --memory=3g \
+      -e PVT="$pvt" -e VRF_RECEIVERS=buffered -e VRF_PIN_LIB="/loads/$file" \
+      -v "$M:/src:ro" -v "$R/loads:/loads:ro" -v "$R/buffered:/out:ro" -w /tmp \
+      --entrypoint openroad "$image" -no_init -no_splash -threads 1 -exit /src/manager_slew.tcl
+  done
+done
+"${pins[@]}" --corner SS --step-ps 0.5 --output "$R/loads/SS-half.lib"
 ```
 
 Use the [earlier commands](https://github.com/OpenGPGPU/OpenGPU/blob/eefd3e4db15d5eb9895b2e895115323247b7232a/sram/vrf_1r1w/README.md#reproduction)

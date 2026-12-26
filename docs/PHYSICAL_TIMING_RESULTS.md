@@ -133,6 +133,15 @@ nets. A second layout with 1,020 buffers avoids those warnings at a
 3.02% increase in the wire sum. Both omit macro input capacitances,
 SRAM timing arcs and a clock tree. Power savings remain unverified.
 
+With [estimated input loads](../sram/vrf_1r1w/README.md#input-load-estimates)
+the 32 clock inputs alone total 3.10 pF at TT with 12 ps ramps. The
+buffered layout still passes standard-cell slew and capacitance checks
+at all three corners. At SS the slowest write enable transitions in
+122.1 ps at the buffer output and 342.6 ps at the SRAM pin. Of 2,624
+nonclock inputs, 1,748 exceed the slower load sample's 38.4 ps slew.
+Reliable capture at these transitions remains unverified. The load-only
+Liberty view supplies no setup, hold, clock-to-output or power data.
+
 To repeat, point `DUT` at a joint resource-bounds model, `R` at a fresh
 scratch directory under `.artifacts/` and `CHIPAGENT_DIR` at ChipAgent.
 For the historical model substitute `VectorRegisterBank.sv` for the two

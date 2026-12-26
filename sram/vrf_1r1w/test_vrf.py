@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import pin_loads
 from manager_loads import read_manager
 from probe import (address_deck, address_measures, check, check_wordlines, clock_deck, clock_measures,
                    clock_power, clock_pulse, deck, dinb_limits, idle_deck, idle_levels, idle_power, input_loads,
@@ -12,6 +13,99 @@ from probe import (address_deck, address_measures, check, check_wordlines, clock
                    standby_deck, TRANSITIONS, VoltageError)
 from uniform import compare_pair, transient
 from vrf_array import array, array_view, phases, ports
+
+
+class PinLoads(unittest.TestCase):
+    def test_input_stage_and_capture(self):
+        self.assertEqual(len(pin_loads.INPUTS), 83)
+        self.assertEqual(len(set(pin_loads.INPUTS)), 83)
+        pins = set(pin_loads.INPUTS)
+        attached = [line for line in array() if line.startswith('X') and set(line.split()) & pins]
+        self.assertEqual(Counter(line for line in pin_loads.fixture() if set(line.split()) & pins),
+                         Counter(attached))
+        self.assertEqual(sum(' posedge' in line for line in attached), 98)
+        for pair in (0, 3):
+            q = dict(pin_loads.captures(pair))
+            self.assertEqual(len(q), 98)
+            self.assertEqual((q['req'], q['weq']), (pair & 1, pair & 1))
+            self.assertEqual(sum(q[f'd{i}'] for i in range(64)), 64 if pair else 0)
+            self.assertEqual([n for n, v in q.items() if n.startswith('rp') and not v],
+                             [f'rp{i}_{pair}q' for i in range(4)])
+            self.assertEqual(q[f'wp3_{pair ^ 2}q'], 0)
+        buses = dict.fromkeys([*pins, 'req', 'weq', 'clkb', 't1'], 1.25)
+        s = list(pin_loads.deck('model', 'SS', buses, 1))
+        self.assertIn('Cbus_clk clk vss 1.25f', s)
+        self.assertIn('Cbus_din63 din63 vss 1.25f', s)
+        self.assertNotIn('Cclkb clkb vss 54f', s)
+        self.assertEqual(len([line for line in s if line.startswith('.measure tran ')]), 880)
+        for ramp in (12, 48):
+            signals = list(pin_loads.deck('model', 'SS', buses, 1, ramp=ramp))
+            for name, pin in pin_loads.sources():
+                line, = [line for line in signals if line.startswith(f'V{name} ')]
+                for t, value in pin_loads.edges(pin):
+                    self.assertIn(f'{t-ramp//2}p {(1-value)*.63} {t+ramp//2}p {value*.63}', line)
+        with self.assertRaisesRegex(ValueError, 'ramp'):
+            list(pin_loads.deck('model', 'SS', buses, 1, ramp=60))
+        buses.pop('din0')
+        with self.assertRaisesRegex(ValueError, 'din0'):
+            list(pin_loads.metal(buses))
+        buses['din0'] = float('nan')
+        with self.assertRaisesRegex(ValueError, 'din0'):
+            list(pin_loads.metal(buses))
+
+    def test_sweep_directions_and_neighbors(self):
+        for a, b in [('re', 'we'), ('wa6', 'wa7'), ('ra2', 'ra3')]:
+            schedule = {n: dict(pin_loads.edges(n)) for n in (a, b, 'clk')}
+            current = {a: pin_loads.level(a, 0), b: pin_loads.level(b, 0), 'clk': 0}
+            seen = {a: set(), b: set()}
+            for t in range(100, 2100, 100):
+                n, = [n for n in schedule if t in schedule[n]]
+                self.assertNotEqual(current[n], schedule[n][t])
+                current[n] = schedule[n][t]
+                if n != 'clk':
+                    seen[n].add((current[n], current[a if n == b else b], current['clk']))
+            for values in seen.values():
+                self.assertEqual(len(values), 8)
+
+    def test_current_sign_reference_and_corner(self):
+        # A 2 fF load and one edge at 3 fF on DIN[63]. The three reference
+        # capacitors are 1 fF. Capture checks use the SS supply.
+        vdd = .63
+        values = {key: value * vdd for key, _, value in pin_loads.queries() if value is not None}
+        for name, pin in pin_loads.sources():
+            for t, rising in pin_loads.edges(pin):
+                ff = 1 if name != pin else 3 if (pin, t) == ('din63', 200) else 2
+                values[f'm_{name}_{t}'] = ff * 1e-15 * vdd * (1 - 2 * rising)
+
+        def read():
+            return pin_loads.loads('\n'.join(f'{n} = {v}' for n, v in values.items()), 'SS')
+
+        caps = read()
+        self.assertEqual(set(caps), set(pin_loads.INPUTS))
+        self.assertAlmostEqual(caps['din63'], 3)
+        self.assertAlmostEqual(caps['din0'], 2)
+        view = '\n'.join(pin_loads.liberty(caps, 'SS'))
+        self.assertIn('library (vrf_loads_SS)', view)
+        self.assertIn('capacitive_load_unit (1,ff)', view)
+        self.assertIn('bus (DIN)', view)
+        self.assertIn('pin (DIN[63]) {\n        direction : input;\n        capacitance : 3;', view)
+        self.assertEqual(view.count('capacitance : '), 83)
+        self.assertEqual(view.count('pin (DOUT['), 64)
+        self.assertNotIn('timing (', view)
+        del caps['wa0']
+        with self.assertRaises(ValueError):
+            list(pin_loads.liberty(caps, 'SS'))
+        for key, factor, reason in [('m_ref_clk_1000', 1.02, 'integration'),
+                                    ('m_we_200', -1, 'integrated charge'),
+                                    ('m_d63_850', 0, 'voltage checks')]:
+            previous = values[key]
+            values[key] *= factor
+            with self.assertRaisesRegex(ValueError, reason):
+                read()
+            values[key] = previous
+        del values['m_ra0_100']
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            read()
 
 
 class ManagerLoads(unittest.TestCase):
