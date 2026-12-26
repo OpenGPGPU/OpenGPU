@@ -144,7 +144,7 @@ def report(args, scratch):
         if probe:
             if args.compare_setup:
                 probe_yosys_setup.compare(args, scratch, probe, source['tool_image'])
-            results[0]['setup_probe'] = probe_yosys_setup.summarize(args, scratch, probe, live[probe.root])
+            results[0]['setup_probe'] = probe_yosys_setup.summarize(args, scratch, probe, live[probe.root], sizes)
     for result in results:
         if result['module'] == top:
             require(result['sram_instances'] == macros and result['definitions'] == len(children),

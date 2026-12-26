@@ -158,7 +158,7 @@ struct Circuit {
 // into the cone. Only explicitly owned endpoints contribute to the result.
 class Cones {
     const Circuit &c;
-    std::vector<bool> present, active, target, output;
+    std::vector<bool> present, active, target, output, counted;
     std::vector<Id> cells, nets, work;
     Id batch = 0;
 
@@ -228,8 +228,21 @@ class Cones {
         for (Id id : cells) {
             const Gate &g = c.gates[id];
             v << c.names[g.master] << (target[id] ? " e" : " g") << id << '(';
-            if (target[id] && c.types[g.master]->keep)
-                boundary << "e" << id << ' ' << c.names[g.master] << '\n';
+            // Count sequential cells at their capture batch. Count a
+            // combinational gate the first time it drives a traced net,
+            // never when it appears only as a load with missing inputs.
+            const auto &type = *c.types[g.master];
+            bool own = target[id];
+            if (!counted[id] && c.clocks[g.master] == none) {
+                own = type.inputs == 0;
+                for (Id pin = 0; pin < type.outputs; ++pin)
+                    if (active[g.output + pin]) own = true;
+            }
+            if (own) {
+                check(!counted[id], "repeated area owner");
+                counted[id] = true;
+                boundary << (target[id] ? 'e' : 'g') << id << ' ' << c.names[g.master] << '\n';
+            }
             bool comma = false;
             for (const auto &port : c.types[g.master]->ports) {
                 const auto &key = port.first;
@@ -241,6 +254,8 @@ class Cones {
                 for (Id i = 0; i < p.width; ++i) {
                     Id s = net(i);
                     if (s != none && active[s]) any = true;
+                    else if (own && p.input && s != none)
+                        throw std::runtime_error("open input on owned cell");
                     // An off-path copy of a sequential cell can have open
                     // data inputs. Predict the exact unconstrained pin set
                     // independently of OpenSTA. Owners have no such cuts.
@@ -292,7 +307,7 @@ class Cones {
 
 public:
     explicit Cones(const Circuit &c) : c(c), present(c.gates.size()), active(c.driver.size()),
-                                      target(c.gates.size()), output(c.driver.size()) {}
+                                      target(c.gates.size()), output(c.driver.size()), counted(c.gates.size()) {}
 
     void emit(Id limit) {
         Id first = 0;
@@ -327,6 +342,17 @@ public:
                 }
                 break;
             }
+            // OpenROAD preserves non-CORE tie cells even if their only
+            // receivers disappeared. They need no timing endpoints.
+            if (last == c.targets.size()) {
+                for (Id i = 0; i < c.gates.size(); ++i) {
+                    if (counted[i] || present[i]) continue;
+                    const auto &type = *c.types[c.gates[i].master];
+                    check(type.keep && type.inputs == 0, "unaccounted live gate");
+                    check(cells.size() < limit, "no room for preserved ties in final setup batch");
+                    include(i);
+                }
+            }
             write(first, last);
             for (Id g : cells) present[g] = target[g] = false;
             for (Id s : nets) active[s] = output[s] = false;
@@ -335,6 +361,7 @@ public:
             first = last;
         }
         check(batch != 0, "no setup targets");
+        check(std::find(counted.begin(), counted.end(), false) == counted.end(), "incomplete area ownership");
     }
 };
 

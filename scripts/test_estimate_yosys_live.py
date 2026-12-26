@@ -198,17 +198,24 @@ def test_cones_keep_loads_on_both_sides_of_cut(binary, tmp_path):
     result = setup_cones(binary, tmp_path)
     assert result.returncode == 0, result.stderr
     owners = []
+    counted = {}
     for path in tmp_path.glob('batch*.pins'):
         header, *rows = path.read_text().splitlines()
         assert int(header.split()[1]) <= 4
         names = [row.split()[1] for row in rows]
         owners.extend(names)
+        for row in path.with_suffix('.boundary').read_text().splitlines():
+            if ' ' in row:
+                key, master = row.split()
+                assert key not in counted
+                counted[key] = master
         if any(name.startswith('dst') for name in names):
             # One capture cell, one launch cell, both loads on the launch pin.
             netlist = path.with_suffix('.v').read_text()
             assert netlist.count(FF) == 2 and netlist.count('buf ') == 2
             assert netlist.count('.A(n2)') == 2
     assert sorted(owners) == ['dst0/D', 'dst1/D', 'src/D', 'y[0]', 'y[1]']
+    assert sorted(counted.values()) == sorted([FF] * 3 + ['buf'] * 2)
 
 
 def test_cannot_cut_a_single_cone_to_fit(binary, tmp_path):
