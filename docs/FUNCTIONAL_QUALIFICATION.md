@@ -147,9 +147,9 @@ separate from routine PR checks and the six-scene frame-rate qualification.
 
 ### ARTI guest cases on the joint host
 
-All four cases passed in one Debian 12.15 ARM64 guest running Linux 7.2.0.
-The two-CU GSS7/GJP6 resource host used RTL from `0a0dbf2a2`, ARTI
-`5db4e2419` and local FlashSim commit `2dce374`. FlashSim emitted 17,595
+All five cases passed in one Debian 12.15 ARM64 guest running Linux 7.2.0.
+The two-CU GSS7/GJP6 resource host used RTL from `03cf4ee4b`, ARTI
+`5db4e2419` and local FlashSim commit `2dce374`. FlashSim emitted 17,603
 assertions. Both device trees matched all 121 discovery registers.
 The guest registered the 640×480 DRM device and verified the driver,
 clients and libraries. Each client reported `opengpu` and OpenGL ES
@@ -213,8 +213,35 @@ group counts and invocation coordinates, both 16-byte guards and all
 8192 input bytes. The driver must report the offset and block size after
 the native version 2 indirect submission fence succeeds. Decoding the
 arguments on the CPU and launching a direct grid cannot satisfy this check.
-This case uses CPU-supplied counts. GPU producers and zero-sized grids
-still need separate guest coverage.
+The `indirect` case uses CPU-supplied counts.
+
+### ARTI guest GLES 3.1 GPU-written dispatch counts
+
+The `gpu-indirect` case starts the same client's argument record at zero.
+It keeps the same 8192-byte buffer bound as the indirect command source
+for five rounds. Each round uses a direct dispatch with one to five
+workgroups of one invocation each. Group zero computes the next three
+counts from `gl_NumWorkGroups.x` and writes them at bytes 4092–4103.
+After a command and shader storage barrier, the client binds the output
+buffer and dispatches indirectly. It never maps or updates the argument
+buffer between the two launches.
+
+| Producer groups | Expected indirect grid | Consumer invocations |
+|---:|:---:|---:|
+| 1 | 2×1×3 | 12 |
+| 2 | 0×1×3 | 0 |
+| 3 | 2×0×3 | 0 |
+| 4 | 2×1×0 | 0 |
+| 5 | 1×2×2 | 8 |
+
+Each round checks all argument bytes and all 14 output records against
+the table and the expected coordinates. A zero axis must leave every
+output byte at `0x5a`. The final dispatch exercises reuse with a different
+grid and fewer active records. Gallium must report each successful direct
+fence followed by a native indirect completion at offset 4092, including
+all three zero-work submissions. The driver waits synchronously, so
+this test covers visibility and reuse with ordered submissions. It does
+not test racing producers or overlapping execution.
 
 ### Reproducing the ARTI GLES cases
 
@@ -228,12 +255,17 @@ sign fill, truncation of 64-bit slices from wider values and clearing
 unused high bits in partial limbs. The QEMU build needs working Ninja
 device compile and link commands. On this Mac a private copy of the Ninja
 build file refers to the installed Homebrew opt paths for GLib, nettle,
-p11-kit and libusb. Use a private Mesa checkout, GNU patch and the
-AArch64 cross dependencies for the guest build.
+p11-kit and libusb. With Apple Clang 21 from Command Line Tools 27.3,
+the existing QEMU Apple graphics objects still use
+`PGNewDeviceWithDescriptor`. To reproduce the link with those objects,
+prefix only the `build_arti_joint_host.py` command below with
+`SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`.
+Use a private Mesa checkout, GNU patch and the AArch64 cross dependencies
+for the guest build.
 
-The commands exercise all four cases on the current RTL. To repeat the
+The commands exercise all five cases on the current RTL. To repeat the
 measured configuration use the same `src/main`, `project` and `build.sbt`
-as `0a0dbf2a2` with these scripts and guest clients.
+as `03cf4ee4b` with these scripts and guest clients.
 
 ```sh
 export ARTI_DIR ARTI_WORK LINUX_BUILD GPU_SIM=flashsim ARTI_RTL_BACKEND=flashsim
@@ -262,7 +294,8 @@ python3 -B scripts/build_arti_joint_host.py --host "$HOST" --arti "$ARTI_DIR" \
   --dtc "$LINUX_BUILD/scripts/dtc/dtc" --output "$MODEL"
 bash scripts/build_arti_guest_driver.sh "$DRIVER_OUTPUT"
 bash scripts/build_mesa_opengpu.sh
-python3 -B scripts/run_arti_joint_gles.py --case triangle --case blit --case indirect --case texture \
+python3 -B scripts/run_arti_joint_gles.py --case gpu-indirect --case indirect \
+  --case triangle --case blit --case texture \
   --arti "$ARTI_DIR" \
   --linux-build "$LINUX_BUILD" --firmware "$QEMU_FW_DIR" --model "$MODEL" \
   --guest "$DRIVER_OUTPUT" --disk "$ARTI_WORK/debian-gtk-arm64.qcow2"
@@ -286,8 +319,8 @@ the first MMIO access onward. Each poll still clocks the DUT. The timer
 and the four-cycle idle grace during MMIO cannot establish GPU frequency
 or application performance.
 
-The runner uses one disposable 2 GiB guest per command. For `indirect`
-it uses `xorriso` to add the client to the private modules ISO.
+The runner uses one disposable 2 GiB guest per command. For either
+indirect case it uses `xorriso` to add the client to the private modules ISO.
 Debian verifies the selected clients, driver and libraries. Each client needs its own
 completion trace, AXI reads and writes, and readback checks. The run
 requires guest power-down and successful QEMU exit. Select a single
